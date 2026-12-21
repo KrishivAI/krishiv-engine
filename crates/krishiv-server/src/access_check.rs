@@ -9,14 +9,17 @@
 //!   system's; `http://` only to a loopback IP literal. No user info, query or fragment; no
 //!   proxy, no redirect.
 //! - The token file is read for every call, so a rotated member token needs no restart; it is
-//!   never logged.
+//!   never logged. The CA file is stat'ed on every call and the client rebuilt when it changed
+//!   (a bad new file keeps the last good client). A 401 or 403 is logged as the member token
+//!   refused, apart from any other status.
 //! - `platformd` away: any status but 200, a body over [`MAX_BODY`] or that does not parse to the
 //!   answer's shape (an unknown denial reason included), a timeout, a transport failure, an
 //!   unreadable or empty token file.
 
 use std::net::IpAddr;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
 use krishiv_common::config::{
@@ -152,11 +155,37 @@ fn invalid(entry: &ConfigEntry, value: &str, reason: &str) -> KrishivError {
 }
 
 /// The check over HTTP (module docs).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct HttpAccessCheck {
-    client: reqwest::Client,
+    client: Mutex<Built>,
     url: String,
     token_file: PathBuf,
+    ca_file: Option<PathBuf>,
+    timeout: Duration,
+}
+
+/// The client and the stamp of the CA file it was built from (`None` without a CA file).
+#[derive(Debug)]
+struct Built {
+    client: reqwest::Client,
+    ca_stamp: Option<FileStamp>,
+}
+
+/// What tells a rewritten CA file: its modification time and length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> std::io::Result<Self> {
+        let meta = std::fs::metadata(path)?;
+        Ok(Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })
+    }
 }
 
 impl HttpAccessCheck {
@@ -177,48 +206,60 @@ impl HttpAccessCheck {
         config: &AccessCheckConfig,
         timeout: Duration,
     ) -> Result<Self, KrishivError> {
-        let mut builder = reqwest::Client::builder()
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .https_only(config.url.starts_with("https://"));
-        if let Some(path) = &config.ca_file {
-            let shown = path.display().to_string();
-            let pem = std::fs::read(path).map_err(|e| {
-                invalid(
-                    &PLATFORM_ACCESS_CHECK_CA_FILE,
-                    &shown,
-                    &format!("cannot read it: {e}"),
-                )
-            })?;
-            let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|_| {
-                invalid(
-                    &PLATFORM_ACCESS_CHECK_CA_FILE,
-                    &shown,
-                    "it is not a PEM bundle of certificates",
-                )
-            })?;
-            if certs.is_empty() {
-                return Err(invalid(
-                    &PLATFORM_ACCESS_CHECK_CA_FILE,
-                    &shown,
-                    "it holds no certificate",
-                ));
-            }
-            builder = builder.tls_certs_only(certs);
-        }
-        let client = builder.build().map_err(|e| {
-            invalid(
-                &PLATFORM_ACCESS_CHECK_URL,
-                "<redacted>",
-                &format!("cannot build the HTTP client: {e}"),
-            )
-        })?;
+        let built = build(&config.url, config.ca_file.as_deref(), timeout)?;
         Ok(Self {
-            client,
+            client: Mutex::new(built),
             url: config.url.clone(),
             token_file: config.token_file.clone(),
+            ca_file: config.ca_file.clone(),
+            timeout,
         })
+    }
+
+    /// The client to call with. The platform rewrites the CA file in place during the member's
+    /// life (computes.md `update_trust`), so a changed file builds a new client; a file that no
+    /// longer reads or holds no certificate keeps the last good client, logged once per change.
+    fn client(&self) -> reqwest::Client {
+        let mut built = self
+            .client
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(path) = &self.ca_file {
+            let now = FileStamp::of(path).ok();
+            if now.is_some() && now != built.ca_stamp {
+                match build(&self.url, Some(path), self.timeout) {
+                    Ok(fresh) => {
+                        tracing::info!(
+                            target: "krishiv::connect",
+                            ca_file = %path.display(),
+                            "platform access check: the CA file changed; client rebuilt"
+                        );
+                        *built = fresh;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            target: "krishiv::connect",
+                            ca_file = %path.display(),
+                            error = %e,
+                            "platform access check: the changed CA file is not usable; the last good one serves on"
+                        );
+                        built.ca_stamp = now;
+                    }
+                }
+            }
+        }
+        built.client.clone()
+    }
+
+    /// The CA file stamp the current client was built from (tests).
+    #[cfg(test)]
+    fn built_stamp(&self) -> Option<(Option<SystemTime>, u64)> {
+        self.client
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ca_stamp
+            .as_ref()
+            .map(|s| (s.modified, s.len))
     }
 
     async fn call(&self, request: &AccessCheckRequest) -> Result<AccessCheckAnswer, PlatformAway> {
@@ -230,7 +271,7 @@ impl HttpAccessCheck {
             return Err(PlatformAway::new("the member token file is empty"));
         }
         let mut response = self
-            .client
+            .client()
             .post(&self.url)
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -238,8 +279,17 @@ impl HttpAccessCheck {
             .send()
             .await
             .map_err(|e| PlatformAway::new(format!("request failed: {e}")))?;
-        if response.status() != reqwest::StatusCode::OK {
-            return Err(PlatformAway::new(format!("status {}", response.status())));
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            // The member's own credential refused (an expired or revoked member token, review
+            // finding 6), apart from a platform that did not answer.
+            return Err(PlatformAway::new(format!(
+                "status {status}: platformd refused this compute's member token ({})",
+                self.token_file.display()
+            )));
+        }
+        if status != reqwest::StatusCode::OK {
+            return Err(PlatformAway::new(format!("status {status}")));
         }
         let mut body = Vec::new();
         while let Some(chunk) = response
@@ -263,6 +313,49 @@ impl SessionOpenCheck for HttpAccessCheck {
     ) -> BoxFuture<'a, Result<AccessCheckAnswer, PlatformAway>> {
         Box::pin(self.call(request))
     }
+}
+
+/// The client for `url`, trusting only `ca_file`'s roots when set, and the stamp of that file.
+fn build(url: &str, ca_file: Option<&Path>, timeout: Duration) -> Result<Built, KrishivError> {
+    let ca_stamp = ca_file.and_then(|p| FileStamp::of(p).ok());
+    let mut builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .https_only(url.starts_with("https://"));
+    if let Some(path) = ca_file {
+        let shown = path.display().to_string();
+        let pem = std::fs::read(path).map_err(|e| {
+            invalid(
+                &PLATFORM_ACCESS_CHECK_CA_FILE,
+                &shown,
+                &format!("cannot read it: {e}"),
+            )
+        })?;
+        let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|_| {
+            invalid(
+                &PLATFORM_ACCESS_CHECK_CA_FILE,
+                &shown,
+                "it is not a PEM bundle of certificates",
+            )
+        })?;
+        if certs.is_empty() {
+            return Err(invalid(
+                &PLATFORM_ACCESS_CHECK_CA_FILE,
+                &shown,
+                "it holds no certificate",
+            ));
+        }
+        builder = builder.tls_certs_only(certs);
+    }
+    let client = builder.build().map_err(|e| {
+        invalid(
+            &PLATFORM_ACCESS_CHECK_URL,
+            "<redacted>",
+            &format!("cannot build the HTTP client: {e}"),
+        )
+    })?;
+    Ok(Built { client, ca_stamp })
 }
 
 /// The request's JSON (r-next §2): `actor`, `jti` and `program` only when set.

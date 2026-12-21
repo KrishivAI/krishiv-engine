@@ -252,6 +252,53 @@ async fn the_token_file_is_read_for_every_call() {
 }
 
 #[tokio::test]
+async fn a_refused_member_token_is_told_apart_from_an_absent_platform() {
+    let f = Fixture::new(ok("{}")).await;
+    for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+        f.platform.set(status, "");
+        let detail = f.check().await.unwrap_err();
+        assert!(detail.contains("member token"), "{status}: {detail}");
+    }
+    f.platform.set(StatusCode::SERVICE_UNAVAILABLE, "");
+    let detail = f.check().await.unwrap_err();
+    assert!(!detail.contains("member token"), "{detail}");
+}
+
+#[tokio::test]
+async fn a_rewritten_ca_file_is_read_again_and_a_bad_one_keeps_the_last() {
+    let platform = Platform::start(ok(r#"{"allowed": true}"#)).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("t"), "tok").unwrap();
+    let ca = dir.path().join("ca.pem");
+    let good = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../krishiv-session/tests/fixtures/tls/ca.pem"
+    ))
+    .unwrap();
+    std::fs::write(&ca, &good).unwrap();
+    let client = HttpAccessCheck::new(&AccessCheckConfig {
+        url: platform.url(),
+        token_file: dir.path().join("t"),
+        ca_file: Some(ca.clone()),
+        compute_id: "c".to_owned(),
+    })
+    .unwrap();
+    let first = client.built_stamp();
+    client.check(&request()).await.unwrap();
+    // A bad rewrite keeps the last good client, and is not retried until the file changes.
+    std::fs::write(&ca, "not a certificate, and longer than nothing").unwrap();
+    client.check(&request()).await.unwrap();
+    let bad = client.built_stamp();
+    assert_ne!(bad, first);
+    // A good rewrite (another length) builds a new client.
+    let mut again = good.clone();
+    again.extend_from_slice(b"\n");
+    std::fs::write(&ca, &again).unwrap();
+    client.check(&request()).await.unwrap();
+    assert_ne!(client.built_stamp(), bad);
+}
+
+#[tokio::test]
 async fn nobody_listening_is_away() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

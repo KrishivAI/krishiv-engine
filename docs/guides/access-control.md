@@ -70,8 +70,8 @@ can tell before it sends a write.
 
 When the Krishiv platform runs this server as one of its computes, it sets `krishiv.platform.accessCheck.url` (with
 `krishiv.platform.accessCheck.tokenFile`, the compute's member token, and `krishiv.compute.id`). The server then asks
-the platform before it opens any new Spark Connect, Flight SQL or statement-API session, whatever credential the
-caller presented: the session opens only when the platform answers that the caller holds `RUN` on this compute.
+the platform before it opens any new Spark Connect, Flight SQL or statement-API session, a `CloneSession` copy or a
+console editor session, whatever credential the caller presented: the session opens only when the platform answers that the caller holds `RUN` on this compute.
 Requests on a session that is already open are not asked again.
 
 | What the client sees | Why |
@@ -82,6 +82,12 @@ Requests on a session that is already open are not asked again.
 An allowed answer is kept for 30 seconds per caller, so a client that opens several sessions in a row, or a caller
 whose allowed answer is still kept while the platform is briefly away, is not refused. A refusal is never kept. A
 server its owner registered with the platform, rather than one the platform runs, has no such setting and asks nothing.
+
+The platform renews the member token and the platform's CA file (`krishiv.platform.accessCheck.caFile`) in place: the
+token file is read for every check, and the CA file is read again when it changes (a file that no longer reads keeps
+the last good roots, with a warning in the log). A `401` or `403` from the platform is logged as this compute's member
+token refused, apart from a platform that did not answer; clients see `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` in
+both cases.
 
 ## No-paths sessions
 

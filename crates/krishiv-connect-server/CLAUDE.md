@@ -91,9 +91,9 @@ Paths are relative to this crate.
   42501 `PERMISSION_DENIED`, `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` 08004 `UNAVAILABLE`; the reason only in a
   `krishiv::audit` record). `SessionManager::with_open_gate`; `open_declared` / `open_with` (async) ask it before a new
   session is built (Connect `ExecutePlan`/`AnalyzePlan`/`Config`/..., Flight SQL's `create`, the statement API's
-  `open_session`); an id live for the caller's role, released, or malformed is not asked; a synchronous
+  `open_session`; `clone_session` asks it for the target, review of r-next finding 2); an id live for the caller's role, released, or malformed is not asked; a synchronous
   `get_or_create*` that would create with a gate set is refused (fail closed). Tests: `src/auth/session_open_tests.rs`
-  (paused clock), `src/manager/tests.rs` `open_gate`, `tests/session_open.rs` (Connect end to end)
+  (paused clock), `src/manager/tests.rs` `open_gate` (clone included), `tests/session_open.rs` (Connect end to end)
 - `src/cors.rs` (HQ-E3, ADR 0067 §1, review `review-p2-t8-router-edb10bd04` finding 1) `AllowedOrigins` (the list of
   `krishiv.statement.allowedOriginsFile`, one origin per line, shared by clones; `reload` swaps it whole and keeps the
   last good list on a bad file; `krishiv-cli` reads it at start and on SIGHUP) and `CorsLayer`, the tower layer the

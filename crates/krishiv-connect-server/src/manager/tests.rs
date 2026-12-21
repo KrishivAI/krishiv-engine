@@ -914,7 +914,8 @@ mod open_gate {
     use krishiv_common::error::ErrorClass;
     use krishiv_session::Transport;
 
-    use super::{ID, ID2, SessionLimits, alice, bob, manager};
+    use super::{ID, ID2, ID3, SessionLimits, alice, bob, manager};
+    use crate::artifacts::{ArtifactLimits, ArtifactStore};
     use crate::auth::session_open::{
         AccessCheckAnswer, AccessCheckRequest, DenyReason, PlatformAway, SessionOpenCheck,
         SessionOpenGate,
@@ -1021,6 +1022,29 @@ mod open_gate {
             .unwrap_err();
         assert_eq!(e.error_class(), ErrorClass::InvalidHandleSessionClosed);
         assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_clone_is_checked_and_a_denied_clone_builds_nothing() {
+        let check = Arc::new(Counting::default());
+        let m = gated(&check);
+        let store = Arc::new(ArtifactStore::new(ArtifactLimits::default()));
+        let source = m
+            .open_declared(&alice(), ID, None, "u", None)
+            .await
+            .expect("open");
+        m.clone_session(&store, &alice(), &source, ID2)
+            .await
+            .expect("clone");
+        assert_eq!(check.calls.load(Ordering::SeqCst), 2);
+        check.deny.store(true, Ordering::SeqCst);
+        let e = m
+            .clone_session(&store, &alice(), &source, ID3)
+            .await
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivComputeRunRequired);
+        assert_eq!(check.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(m.counts().live, 2);
     }
 
     #[tokio::test]
