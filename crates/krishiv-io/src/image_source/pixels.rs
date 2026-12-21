@@ -20,25 +20,70 @@ pub(super) struct Pixels {
 /// what a decode holds at its peak beyond the file (see [`peak_bytes`]).
 pub(super) type Probed = (Option<ImageFormat>, u32, u32, u64);
 
-/// The format and size of a file, when it is an image of at most `max_pixels`.
-pub(super) fn probe(file: &[u8], max_pixels: u64) -> Option<Probed> {
-    let r = ImageReader::new(Cursor::new(file))
+/// The format and size of a file, when it is an image of at most `max_pixels` whose decoded buffer is at most
+/// `max_bytes`. A larger one is invalid here, before its peak is asked of the pool: the decode could not succeed.
+pub(super) fn probe(file: &[u8], max_pixels: u64, max_bytes: u64) -> Option<Probed> {
+    // The JPEG decoder copies all it is given; the size and colour type need the headers only, and this runs
+    // before anything is reserved for the decode.
+    let head = if file.starts_with(&[0xFF, 0xD8]) {
+        jpeg_header(file)
+    } else {
+        file
+    };
+    let r = ImageReader::new(Cursor::new(head))
         .with_guessed_format()
         .ok()?;
-    let (format, w, h, peak) = match r.format() {
+    let (format, w, h, decoded, peak) = match r.format() {
         Some(format) => {
             let d = r.into_decoder().ok()?;
             let (w, h) = d.dimensions();
             let peak = peak_bytes(format, d.color_type(), w, h, d.total_bytes(), file);
-            (Some(format), w, h, peak)
+            (Some(format), w, h, d.total_bytes(), peak)
         }
         None => {
             let (w, h, _) = wbmp_header(file)?;
             // The 3-byte pixels are the whole decode.
-            (None, w, h, pixel_count(w, h).saturating_mul(3))
+            let bytes = pixel_count(w, h).saturating_mul(3);
+            (None, w, h, bytes, bytes)
         }
     };
-    (pixel_count(w, h) <= max_pixels).then_some((format, w, h, peak))
+    (pixel_count(w, h) <= max_pixels && decoded <= max_bytes).then_some((format, w, h, peak))
+}
+
+/// A JPEG up to the end of its first scan header, or all of it when the markers do not lead there.
+fn jpeg_header(file: &[u8]) -> &[u8] {
+    let mut i = 2; // past SOI
+    loop {
+        if file.get(i) != Some(&0xFF) {
+            return file;
+        }
+        while file.get(i) == Some(&0xFF) {
+            i += 1;
+        }
+        let Some(&marker) = file.get(i) else {
+            return file;
+        };
+        i += 1;
+        if matches!(marker, 0x01 | 0xD0..=0xD9) {
+            continue;
+        }
+        let Some(len) = file
+            .get(i..i + 2)
+            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+        else {
+            return file;
+        };
+        i += len;
+        if marker == 0xDA {
+            return file.get(..i).unwrap_or(file);
+        }
+    }
+}
+
+/// A grayscale PNG of 1, 2 or 4 bits a sample: IHDR's bit depth and colour type 0. Java gives it an indexed
+/// colour model, so Spark returns three channels (unless a `tRNS` chunk adds alpha, which the decoder reports).
+fn packed_gray_png(file: &[u8]) -> bool {
+    file.get(24).is_some_and(|&depth| depth < 8) && file.get(25) == Some(&0)
 }
 
 fn pixel_count(w: u32, h: u32) -> u64 {
@@ -111,7 +156,8 @@ fn jpeg_buffers_coefficients(file: &[u8]) -> bool {
 
 /// What decoding a file holds at its peak, beyond the file: the decoder's own buffer (`decoded` bytes, held twice
 /// by the TIFF codec, which copies `tiff`'s result into its own), the 8-bit output the converted image takes
-/// (`w * h * 1, 3 or 4`), and what a buffering JPEG (`jpeg_buffers_coefficients`) or a GIF holds besides.
+/// (`w * h * 1, 3 or 4`), what a buffering JPEG (`jpeg_buffers_coefficients`) or a GIF holds besides, and the
+/// JPEG decoder's copy of the file.
 /// Measured on the worst files of each format: 16-bit RGBA PNG 12 bytes a pixel, progressive JPEG 9, float RGBA
 /// TIFF 31, 8-bit baseline JPEG, BMP and WBMP 3.
 fn peak_bytes(
@@ -123,7 +169,9 @@ fn peak_bytes(
     file: &[u8],
 ) -> u64 {
     let px = pixel_count(w, h);
-    let out_channels = if !color.has_color() {
+    let out_channels = if format == ImageFormat::Png && packed_gray_png(file) {
+        3
+    } else if !color.has_color() {
         1
     } else if color.has_alpha() {
         4
@@ -138,10 +186,17 @@ fn peak_bytes(
         ImageFormat::Gif => decoded,
         _ => 0,
     };
+    // The JPEG decoder holds its own copy of the file.
+    let copy = if format == ImageFormat::Jpeg {
+        u64::try_from(file.len()).unwrap_or(u64::MAX)
+    } else {
+        0
+    };
     decoded
         .saturating_mul(copies)
         .saturating_add(px.saturating_mul(out_channels))
         .saturating_add(extra)
+        .saturating_add(copy)
 }
 
 /// A WBMP's width, height and where its rows start: type 0, fixed header 0, two multi-byte integers, and rows of
@@ -211,7 +266,8 @@ pub(super) fn decode(file: &[u8], probed: Probed, max_bytes: u64) -> Option<Pixe
     let color = img.color();
     // The GIF decoder always gives RGBA; Java's colour model has alpha only with a transparent index.
     let alpha = color.has_alpha() && (format != ImageFormat::Gif || gif_is_transparent(file));
-    let (channels, mode, data) = if !color.has_color() {
+    let indexed_gray = format == ImageFormat::Png && packed_gray_png(file) && !color.has_alpha();
+    let (channels, mode, data) = if !color.has_color() && !indexed_gray {
         (1, 0, gray(&img))
     } else if alpha {
         let mut p = img.into_rgba8().into_raw();
@@ -300,7 +356,7 @@ mod tests {
     }
 
     fn run(file: &[u8], max_pixels: u64, max_bytes: u64) -> Option<super::Pixels> {
-        let probed = probe(file, max_pixels)?;
+        let probed = probe(file, max_pixels, 1 << 29)?;
         decode(file, probed, max_bytes)
     }
 
@@ -351,7 +407,10 @@ mod tests {
     #[test]
     fn the_peak_follows_the_decoders_own_size() {
         // A 4x3 24-bit BMP: 36 decoded bytes and 36 converted.
-        assert_eq!(super::probe(&bmp(), u64::MAX).expect("probe").3, 72);
+        assert_eq!(
+            super::probe(&bmp(), u64::MAX, u64::MAX).expect("probe").3,
+            72
+        );
         // A 16-bit RGBA PNG's 8 decoded bytes a pixel and 4 converted: the 12 measured.
         let px = 1u64 << 20;
         let png16 = super::peak_bytes(
@@ -382,7 +441,7 @@ mod tests {
         img.write_to(&mut file, image::ImageFormat::Tiff)
             .expect("encode");
         // 16 bytes decoded, held twice, and 4 converted: 36 a pixel.
-        let probed = super::probe(file.get_ref(), u64::MAX).expect("probe");
+        let probed = super::probe(file.get_ref(), u64::MAX, u64::MAX).expect("probe");
         assert_eq!(probed.3, 64 * 36);
     }
 
@@ -424,8 +483,10 @@ mod tests {
                 file,
             )
         };
-        assert_eq!(at(&jpeg(0xC0, 3, &[3]), image::ImageFormat::Jpeg), px * 6);
-        assert_eq!(at(&jpeg(0xC0, 3, &[1]), image::ImageFormat::Jpeg), px * 15);
+        for (file, per_pixel) in [(jpeg(0xC0, 3, &[3]), 6), (jpeg(0xC0, 3, &[1]), 15)] {
+            let want = px * per_pixel + file.len() as u64;
+            assert_eq!(at(&file, image::ImageFormat::Jpeg), want);
+        }
         // A GIF holds its frame and the composited screen.
         assert_eq!(at(&[], image::ImageFormat::Gif), px * 9);
     }
@@ -441,5 +502,16 @@ mod tests {
             &[],
         );
         assert_eq!(peak, u64::MAX);
+    }
+
+    /// A decode past `max_bytes` is invalid at the probe, before any peak is asked for: the WBMP reader and the
+    /// `image` crate's decoders alike.
+    #[test]
+    fn a_decoded_buffer_past_the_limit_is_invalid_at_the_probe() {
+        let wbmp = [0, 0, 8, 2, 0xAA, 0x55];
+        assert!(super::probe(&wbmp, u64::MAX, 48).is_some());
+        assert!(super::probe(&wbmp, u64::MAX, 47).is_none());
+        // `bmp()` decodes to 2 pixels or more of 3 bytes: a limit of 1 byte refuses it.
+        assert!(super::probe(&bmp(), u64::MAX, 1).is_none());
     }
 }

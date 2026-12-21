@@ -57,6 +57,25 @@ def png(color_type: int, channels: int, depth: int = 8, extra: bytes = b"", max_
     )
 
 
+def png_packed(depth: int, extra: bytes = b"") -> bytes:
+    """A grayscale PNG of 1, 2 or 4 bits a sample, packed most significant first."""
+    rows = b""
+    for y in range(H):
+        bits = 0
+        for x in range(W):
+            bits = bits << depth | (x + 3 * y) % (1 << depth)
+        pad = -W * depth % 8
+        rows += b"\0" + (bits << pad).to_bytes((W * depth + pad) // 8, "big")
+    head = struct.pack(">IIBBBBB", W, H, depth, 0, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", head)
+        + extra
+        + chunk(b"IDAT", zlib.compress(rows, 9))
+        + chunk(b"IEND", b"")
+    )
+
+
 def bmp24() -> bytes:
     rows = b"".join(bytes((17 + 53 * x + 79 * y + 101 * c) % 256 for x in range(W) for c in range(3)) for y in range(H))
     info = struct.pack("<IiiHHIIiiII", 40, W, H, 1, 24, 0, len(rows), 2835, 2835, 0, 0)
@@ -142,6 +161,11 @@ def host_files() -> dict[str, bytes]:
     return {
         "png/gray.png": png(0, 1),
         "png/gray16.png": png(0, 1, 16),
+        "png/gray1.png": png_packed(1),
+        "png/gray2.png": png_packed(2),
+        "png/gray4.png": png_packed(4),
+        "png/gray4_trns.png": png_packed(4, chunk(b"tRNS", struct.pack(">H", 3))),
+        "png/gray_trns.png": png(0, 1, extra=chunk(b"tRNS", struct.pack(">H", 17))),
         "png/gray_alpha.png": png(4, 2),
         "png/palette.png": png(3, 1, extra=plte, max_value=3),
         "png/palette_alpha.png": png(3, 1, extra=plte + chunk(b"tRNS", bytes([0, 128, 255, 40])), max_value=3),
@@ -249,7 +273,22 @@ def inside(release: str) -> None:
         except Exception as e:
             lines = [norm(x.strip()) for x in str(e).splitlines() if x.strip()]
             causes = [x for x in lines if x.startswith("Caused by")][:4]
-            return {"error": {"message": lines[0][:600], "causes": [c[:400] for c in causes]}}
+
+            # A bare Java exception has no condition, SQLSTATE or parameters: recorded as nulls.
+            def field(error: Exception, name: str):
+                get = getattr(error, name, None)
+                return get() if get else None
+
+            params = field(e, "getMessageParameters")
+            return {
+                "error": {
+                    "class": field(e, "getCondition"),
+                    "sqlstate": field(e, "getSqlState"),
+                    "parameters": {k: norm(v) for k, v in params.items()} if params else None,
+                    "message": lines[0][:600],
+                    "causes": [c[:400] for c in causes],
+                }
+            }
 
     doc = {
         "format_version": 1,

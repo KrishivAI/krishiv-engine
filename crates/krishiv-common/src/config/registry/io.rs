@@ -369,8 +369,8 @@ pub static IO_IMAGE_MAX_PIXELS: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Int(1 << 26)),
     doc: "The most pixels (width x height) of one image the `image` data source decodes: a larger \
           image is a row with `-1` sizes and empty `data` (Spark has no limit and decodes it). \
-          Decoding reserves 12 bytes per pixel on the query's memory pool, so this also bounds \
-          what one file can take.",
+          Decoding reserves what the decoder will hold on the query's memory pool, which depends on \
+          the format: from about 6 bytes a pixel (8-bit) to 36 (a float RGBA TIFF, held twice).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",

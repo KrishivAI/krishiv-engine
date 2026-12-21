@@ -136,7 +136,7 @@ impl Decoder for ImageDecoder {
             return Ok(Step::NeedData(std::iter::once(0..self.size).collect()));
         }
         if let Some(file) = self.file.as_ref().filter(|_| self.probed.is_none()) {
-            self.probed = Some(pixels::probe(file, self.max_pixels));
+            self.probed = Some(pixels::probe(file, self.max_pixels, MAX_DECODED_BYTES));
         }
         // The decode's peak is reserved before it starts: a refusal is the query's memory error, not
         // an invalid row (that would make the result depend on what else runs).

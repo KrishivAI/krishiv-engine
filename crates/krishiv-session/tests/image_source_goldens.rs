@@ -105,8 +105,13 @@ fn image_source_matches_spark() {
             let got = run(case, root.to_str().unwrap());
             match (case.get("ok"), &got) {
                 (Some(want), Ok(got)) if want == got => {}
-                // Spark raises a bare `IllegalArgumentException` for the one error case.
-                (None, Err(_)) => {}
+                // Spark raises a bare `IllegalArgumentException` (no error class) with `For input string:
+                // "yes"` for the one error case; the engine names the option and the value.
+                (None, Err(e))
+                    if {
+                        let e = e.to_string();
+                        e.contains("dropInvalid") && e.contains("yes")
+                    } => {}
                 (want, got) => failures.push(format!(
                     "{release} {}\n    want {want:?}\n    got  {got:?}",
                     case["name"]
