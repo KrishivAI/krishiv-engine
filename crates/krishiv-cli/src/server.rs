@@ -454,16 +454,29 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
 /// `krishiv.platform.accessCheck.url` is set (MCP-E3 PR 1, SES-E1a: a compute the platform runs).
 ///
 /// # Errors
-/// A bad URL, a missing token file or compute id, an unreadable CA file: the server does not start.
+/// As [`open_gate`].
 fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionManager, String> {
+    Ok(match open_gate(config)? {
+        Some(gate) => manager.with_open_gate(gate),
+        None => manager,
+    })
+}
+
+/// The platform's session-open check, when `krishiv.platform.accessCheck.url` is set.
+///
+/// # Errors
+/// A bad URL, a missing token file or compute id, an unreadable CA file: the server does not start.
+fn open_gate(
+    config: &Config,
+) -> Result<Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>, String> {
     use krishiv_server::access_check::{AccessCheckConfig, HttpAccessCheck};
     let Some(settings) = AccessCheckConfig::from_config(config).map_err(|e| e.to_string())? else {
-        return Ok(manager);
+        return Ok(None);
     };
     let check = HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?;
-    let gate =
-        krishiv_connect_server::auth::SessionOpenGate::new(Arc::new(check), settings.compute_id);
-    Ok(manager.with_open_gate(Arc::new(gate)))
+    Ok(Some(Arc::new(
+        krishiv_connect_server::auth::SessionOpenGate::new(Arc::new(check), settings.compute_id),
+    )))
 }
 
 /// Keeps persisted Python UDFs in the SQLite catalog named by `krishiv.connect.pythonFunctions.catalog` (P3-T072c).
@@ -1103,7 +1116,16 @@ fn admin_router(
                 Ok(session)
             }));
         }
-        let source = source.with_template_sessions(templates);
+        let mut source = source.with_template_sessions(templates);
+        // MCP-E3: the editor's sessions ask the platform as Connect's do (a gate of its own: its own 30 s cache).
+        if let Some(gate) = open_gate(config)? {
+            source = source.with_session_admission(Arc::new(move |caller, session_id| {
+                let gate = Arc::clone(&gate);
+                let caller = caller.clone();
+                let session_id = session_id.to_owned();
+                Box::pin(async move { gate.admit(&caller, &session_id).await })
+            }));
+        }
         // The `Host` allowlist (DNS rebinding, T-W5): on a loopback address the loopback names and
         // `krishiv.ui.allowedHosts`; on another address only when names are configured. The environment variable
         // `KRISHIV_UI_ALLOWED_HOSTS` adds names to either.
