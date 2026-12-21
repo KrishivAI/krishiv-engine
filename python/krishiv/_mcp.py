@@ -10,6 +10,7 @@ Python warnings and every error go to standard error.
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 from typing import TYPE_CHECKING
 
@@ -33,6 +34,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not _native.__mcp__:
         print("krishiv mcp: this build of krishiv has no MCP server", file=sys.stderr)
         return 1
+    # This process is the server and nothing else: Python's own SIGINT handler only sets a flag
+    # while the native call holds the thread, so Ctrl-C or a client's SIGINT would not stop it.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     return _native._mcp_main(args.data, args.allow_root)
 
 

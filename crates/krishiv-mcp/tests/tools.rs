@@ -881,6 +881,7 @@ async fn sql_reference_returns_structured_content() {
     let f = s["functions"].as_array().unwrap();
     assert_eq!(f.len(), 1, "{s}");
     assert_eq!(f[0]["name"], "date_trunc");
+    assert_eq!(f[0]["kind"], "Scalar");
     let line = format!(
         "date_trunc | {} | {} | {}",
         f[0]["kind"].as_str().unwrap(),
@@ -995,6 +996,8 @@ async fn count_total_obeys_the_deadline() {
         Some(s) => {
             assert_eq!(s["status"], "time_cap", "{s}");
             assert_eq!(s["total_exact"], false);
+            // The rows read, not the rows kept (`max_rows + 1`), bound the total from below.
+            assert!(s["rows_total"].as_u64().unwrap_or(0) > 6, "{s}");
         }
         None => assert!(r.text.contains("max_seconds"), "{}", r.text),
     }
