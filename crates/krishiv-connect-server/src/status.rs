@@ -290,6 +290,8 @@ pub(crate) fn exception_classes(
             "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE",
             ILLEGAL_ARGUMENT_EXCEPTION,
         ),
+        // `StatFunctions.multipleApproxQuantiles`' `require`s (the class is Krishiv's).
+        ("KRISHIV_STATISTICS_REQUIREMENT", ILLEGAL_ARGUMENT_EXCEPTION),
         ("PARSE_", PARSE_EXCEPTION),
         ("UNSUPPORTED_DATATYPE", PARSE_EXCEPTION),
         ("INVALID_SQL_SYNTAX", PARSE_EXCEPTION),

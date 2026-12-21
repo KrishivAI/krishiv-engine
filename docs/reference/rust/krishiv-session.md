@@ -1282,11 +1282,17 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
+krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
+krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
+krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
+krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
 krishiv.catalog.default                = <name>
 ```
 
@@ -3627,6 +3633,14 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   ```
   [`Self::load_table`] with what a scan of the table opens. The default resolves the name
   only: a scan of the table is refused.
+
+- ```rust
+  fn load_declared_with<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
+  ```
+  [`Self::load_declared`] inside a query, with what the query's scans read with (`None` outside
+  one: a listing, a `spark.catalog` lookup). A catalog whose table schema lives in a file the
+  catalog only names (an Iceberg table of a metastore) reads it here with `inputs`, so the
+  analyzer gets the file's columns. The default ignores `inputs`.
 
 - ```rust
   fn load_procedure<'a>(self: &'a Self, caller: &'a CatalogCaller, inputs: ScanInputs, name: &'a str) -> BoxFuture<'a, Result<Option<Arc<dyn krishiv_plan::procedure::Procedure>>, KrishivError>> { /* ... */ }
