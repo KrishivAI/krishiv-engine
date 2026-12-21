@@ -93,7 +93,10 @@ fn decode_error(e: super::error::OrcError) -> FormatError {
             }
             .into(),
         ),
-        super::error::OrcError::RowTooLarge { limit, .. } => FormatError::RowTooLarge {
+        // Krishiv: a stripe's dictionaries past the limit are a resource limit too, not a
+        // corrupt file (review of d53ccab35, finding 1).
+        super::error::OrcError::RowTooLarge { limit, .. }
+        | super::error::OrcError::DictionaryTooLarge { limit, .. } => FormatError::RowTooLarge {
             format: "ORC",
             limit,
         },
@@ -780,7 +783,7 @@ impl OrcDecoder {
             BATCH_ROWS,
             selection,
         )
-        .map_err(|e| corrupt(e.to_string()))?
+        .map_err(decode_error)?
         .with_first_rows(first_rows(unit, self.leaves));
         let decode = self.decode_bytes(unit);
         self.open = Some(Open {

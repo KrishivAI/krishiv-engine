@@ -47,7 +47,7 @@ use crate::orc::column::Column;
 use crate::orc::compression::Decompressor;
 use crate::orc::encoding::PrimitiveValueDecoder;
 use crate::orc::encoding::integer::get_unsigned_int_decoder;
-use crate::orc::error::{ArrowSnafu, IoSnafu, OutOfSpecSnafu, Result, ensure};
+use crate::orc::error::{ArrowSnafu, IoSnafu, OrcError, OutOfSpecSnafu, Result, ensure};
 use crate::orc::proto::column_encoding::Kind as ColumnEncodingKind;
 use crate::orc::proto::stream::Kind;
 use crate::orc::stripe::Stripe;
@@ -130,9 +130,11 @@ fn read_dictionary(
     let mut decoder = decoder.charging(held);
     let mut read_chunk = |n: usize| -> Result<StringArray> {
         held.start_batch();
-        let chunk = decoder.next_byte_batch(n, None)?;
+        let chunk = decoder.next_byte_batch(n, None).map_err(too_large)?;
         held.start_batch();
-        held.hold(chunk.get_array_memory_size())?;
+        // What the chunk's values and offsets take, not its buffers' capacity: a value buffer
+        // grown by doubling would count up to twice its bytes (review of d53ccab35, finding 1).
+        held.hold(dictionary_bytes(&chunk)).map_err(too_large)?;
         Ok(chunk)
     };
     if size <= DICTIONARY_CHUNK {
@@ -157,6 +159,23 @@ fn read_dictionary(
         left -= n;
     }
     Ok(out.finish())
+}
+
+/// The bytes a dictionary chunk holds: its string bytes and its offsets.
+fn dictionary_bytes(chunk: &StringArray) -> usize {
+    chunk
+        .value_data()
+        .len()
+        .saturating_add(chunk.offsets().inner().inner().len())
+}
+
+/// A dictionary past the limit is [`OrcError::DictionaryTooLarge`], a resource limit, not a
+/// batch to read again in fewer rows.
+fn too_large(e: OrcError) -> OrcError {
+    match e {
+        OrcError::BatchTooLarge { bytes, limit } => OrcError::DictionaryTooLarge { bytes, limit },
+        e => e,
+    }
 }
 
 // TODO: check this offset size type

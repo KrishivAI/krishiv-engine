@@ -376,6 +376,12 @@ pub(crate) struct NaiveStripeDecoder {
     /// Krishiv: the rows of the next batch, at most `batch_size`: chosen from the bytes per row
     /// the last batch took ([`budget::next_rows`]).
     rows: usize,
+    /// Krishiv: the most rows a batch of this stripe asks for: `batch_size`, lowered to the
+    /// rows a batch was cut to, so a stripe is read again at most log2(`batch_size`) times
+    /// (review of d53ccab35, finding 2).
+    ceiling: usize,
+    /// Krishiv: how many times a batch of this stripe was read again in fewer rows.
+    rereads: usize,
     number_of_rows: usize,
     row_selection: Option<RowSelection>,
     selection_index: usize,
@@ -631,7 +637,7 @@ impl NaiveStripeDecoder {
             }
         }
         if rows > 0 {
-            self.rows = budget::next_rows(bytes.batch().div_ceil(rows), self.batch_size);
+            self.rows = bytes.next_rows(bytes.batch().div_ceil(rows), self.ceiling);
         }
 
         Ok(fields)
@@ -697,6 +703,8 @@ impl NaiveStripeDecoder {
             index: 0,
             batch_size,
             rows: batch_size,
+            ceiling: batch_size,
+            rereads: 0,
             number_of_rows,
             row_selection,
             selection_index: 0,
@@ -712,6 +720,12 @@ impl NaiveStripeDecoder {
         self
     }
 
+    /// Krishiv: how many times a batch of this stripe was read again in fewer rows.
+    #[cfg(test)]
+    pub(crate) fn rereads(&self) -> usize {
+        self.rereads
+    }
+
     /// Krishiv: the bytes the stripe holds (dictionaries) and the last batch took.
     pub(crate) fn decoded_bytes(&self) -> usize {
         let bytes = self.stripe.bytes();
@@ -722,7 +736,10 @@ impl NaiveStripeDecoder {
     /// pass [`budget::MAX_BATCH_BYTES`] is read again as half the rows, from decoders built
     /// again at its first row (the failed one left the column streams out of step), until it
     /// fits or is one row: the rows are picked from the bytes the last batch took, and well
-    /// compressed or skewed rows can take far more (review of 2b3592bf9, finding 1).
+    /// compressed or skewed rows can take far more (review of 2b3592bf9, finding 1). The rows
+    /// a batch was cut to are the most any later batch of the stripe asks for, so the stripe is
+    /// read again at most log2(`batch_size`) times however its rows turn (review of d53ccab35,
+    /// finding 2).
     fn decode_fitting(&mut self, rows: usize) -> Result<(usize, Option<RecordBatch>)> {
         let mut rows = rows;
         loop {
@@ -730,6 +747,8 @@ impl NaiveStripeDecoder {
                 Err(error::OrcError::BatchTooLarge { .. }) if rows > 1 => {
                     self.rebuild_at(self.index)?;
                     rows /= 2;
+                    self.ceiling = self.ceiling.min(rows);
+                    self.rereads += 1;
                 }
                 Err(error::OrcError::BatchTooLarge { bytes, limit }) => {
                     return error::RowTooLargeSnafu { bytes, limit }.fail();
@@ -905,6 +924,49 @@ mod stripe_tests {
         );
         assert!(d.next().is_none());
     }
+
+    /// A stripe whose rows turn long four times is cut at most log2(batch rows) times: the rows
+    /// a batch was cut to hold for the rest of the stripe (review of d53ccab35, finding 2).
+    #[test]
+    fn a_cut_holds_for_the_rest_of_the_stripe() {
+        let want = rows(decoder(TURNS, 1, None));
+        let mut d = limited(TURNS, 1024, 256 << 10);
+        let mut got = 0;
+        for batch in d.by_ref() {
+            got += batch.unwrap().num_rows();
+        }
+        assert_eq!(got, want.len());
+        assert!((1..=10).contains(&d.rereads()), "{} re-reads", d.rereads());
+    }
+
+    /// A dictionary is held at its bytes, not its buffers' capacity: one just over half the
+    /// limit reads, and batches beside it aim at what it leaves (review of d53ccab35,
+    /// finding 1).
+    #[test]
+    fn a_dictionary_is_held_at_its_bytes() {
+        let bytes = LARGE_ROWS[0].1;
+        let want = rows(decoder(bytes, 1, None));
+        // Three strings of 8,000 bytes and four offsets.
+        let d = limited(bytes, 1024, 40_000);
+        assert_eq!(d.stripe.bytes().held(), 24_016);
+        let got: usize = d.map(|b| b.unwrap().num_rows()).sum();
+        assert_eq!(got, want.len());
+    }
+
+    /// A dictionary past the limit is named, when the stripe's decoders are built.
+    #[test]
+    fn a_dictionary_past_the_limit_is_named() {
+        let (stripe, schema) = stripe_of(LARGE_ROWS[0].1);
+        stripe.bytes().set_limit(24_015);
+        let e = NaiveStripeDecoder::new(stripe, schema, 1024).err().unwrap();
+        assert!(
+            matches!(e, error::OrcError::DictionaryTooLarge { limit: 24_015, .. }),
+            "{e:?}"
+        );
+        assert!(e.to_string().contains("dictionaries"), "{e}");
+    }
+
+    const TURNS: &[u8] = include_bytes!("../../../../../tests/fixtures/orc/large-rows/turns.orc");
 
     /// `tests/scripts/gen_orc_large_rows.py`: dictionary, direct, list, skew, one row.
     const LARGE_ROWS: [(&str, &[u8]); 5] = [

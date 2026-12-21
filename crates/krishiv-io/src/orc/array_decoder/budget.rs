@@ -102,12 +102,29 @@ impl BatchBytes {
     pub(crate) fn held(&self) -> usize {
         self.held.load(Ordering::Relaxed)
     }
+
+    /// The rows of the next batch of this stripe, at most `max`: as many as fit, at
+    /// `bytes_per_row`, the smaller of [`TARGET_BATCH_BYTES`] and half of what the stripe's
+    /// held bytes leave under the limit, so a stripe holding a large dictionary aims below the
+    /// limit instead of passing it and reading the batch again (review of d53ccab35, finding 1).
+    pub(crate) fn next_rows(&self, bytes_per_row: usize, max: usize) -> usize {
+        let free = self
+            .limit
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.held());
+        rows_within(TARGET_BATCH_BYTES.min(free / 2), bytes_per_row, max)
+    }
 }
 
 /// The rows of the next batch, at most `max`: as many as fit [`TARGET_BATCH_BYTES`] at
 /// `bytes_per_row`, at least one.
 pub(crate) fn next_rows(bytes_per_row: usize, max: usize) -> usize {
-    (TARGET_BATCH_BYTES / bytes_per_row.max(1)).clamp(1, max.max(1))
+    rows_within(TARGET_BATCH_BYTES, bytes_per_row, max)
+}
+
+/// As many rows as fit `target` bytes at `bytes_per_row`, between one and `max`.
+fn rows_within(target: usize, bytes_per_row: usize, max: usize) -> usize {
+    (target / bytes_per_row.max(1)).clamp(1, max.max(1))
 }
 
 /// The bytes one value of `data_type` takes in the vectors its decoder fills: its fixed Arrow
@@ -199,6 +216,19 @@ mod tests {
         assert_eq!(next_rows(TARGET_BATCH_BYTES / 10, 4096), 10);
         assert_eq!(next_rows(usize::MAX, 4096), 1);
         assert_eq!(next_rows(1, 0), 1);
+    }
+
+    #[test]
+    fn rows_leave_room_for_what_the_stripe_holds() {
+        let bytes = BatchBytes::default();
+        assert_eq!(bytes.next_rows(TARGET_BATCH_BYTES / 10, 4096), 10);
+        // 240 MiB held leaves 16 MiB: a batch aims at 8 MiB.
+        bytes.hold(240 << 20).unwrap();
+        assert_eq!(bytes.next_rows(1 << 20, 4096), 8);
+        bytes.reset();
+        bytes.set_limit(100);
+        bytes.hold(100).unwrap();
+        assert_eq!(bytes.next_rows(1, 4096), 1);
     }
 
     #[test]

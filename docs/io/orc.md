@@ -15,8 +15,10 @@ is skipped; one alone is `UNABLE_TO_INFER_SCHEMA`. A stripe whose writer time zo
 A read schema with a narrower decimal than the file's is refused with `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`
 (Spark rounds the value HALF_UP).
 
-Files from outside are read within limits: a batch holds at most 256 MiB (a row larger than that is
-`KRISHIV_ROW_TOO_LARGE_TO_READ`), and a footer may decode to 16 MiB plus 32 bytes per stored byte. A scan's memory
+Files from outside are read within limits: a batch holds at most 256 MiB together with the stripe's string
+dictionaries (a row larger than that, or dictionaries that alone pass 256 MiB, is
+`KRISHIV_ROW_TOO_LARGE_TO_READ`), and a footer may decode to 16 MiB plus 32 bytes per stored byte of structs and
+strings; while it decodes, the memory taken can be about twice that plus the decompressed footer. A scan's memory
 reservation follows each batch after it is decoded, so a scan of crafted files can hold up to 256 MiB a stream above
 its reserved share.
 

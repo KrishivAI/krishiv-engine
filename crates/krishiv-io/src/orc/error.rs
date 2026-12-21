@@ -100,6 +100,13 @@ pub(crate) enum OrcError {
     )]
     RowTooLarge { bytes: usize, limit: usize },
 
+    /// Krishiv: a stripe's string dictionaries alone need more than the batch limit.
+    #[error(
+        "the string dictionaries of this ORC stripe need at least {bytes} bytes, more than the \
+         {limit} bytes the reader holds for a stripe"
+    )]
+    DictionaryTooLarge { bytes: usize, limit: usize },
+
     #[error("Failed to decode proto, source: {source}")]
     DecodeProto {
         source: crate::orc::proto::wire::ProtoError,

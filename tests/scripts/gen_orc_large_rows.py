@@ -37,6 +37,11 @@ def main(out: str) -> None:
     # 1,024 short rows, then 300 long ones in the same stripe.
     t = pa.table({"s": pa.array(["short"] * 1024 + [blob(i) for i in range(300)], pa.string())})
     orc.write_table(t, f"{out}/skew.orc", compression="zlib", dictionary_key_size_threshold=0.0)
+    # Four turns of 300 short rows then 60 long ones in one stripe: a cut learned at the first
+    # turn holds for the rest of the stripe (review of #1450 at d53ccab35, finding 2).
+    turns = [v for t in range(4) for v in ["short"] * 300 + [blob(t * 60 + i) for i in range(60)]]
+    t = pa.table({"s": pa.array(turns, pa.string())})
+    orc.write_table(t, f"{out}/turns.orc", compression="zlib", dictionary_key_size_threshold=0.0)
     # One row of 64,000 characters.
     t = pa.table({"s": pa.array([blob(0, 64_000)], pa.string())})
     orc.write_table(t, f"{out}/one-row.orc", compression="zlib", dictionary_key_size_threshold=0.0)
