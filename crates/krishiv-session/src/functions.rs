@@ -110,6 +110,19 @@ pub fn lambda<S: Into<String>>(params: impl IntoIterator<Item = S>, body: Column
     ))
 }
 
+/// Starts a `CASE WHEN`: `value` where `condition` is true, as PySpark's `functions.when`.
+/// More branches come from [`Column::when`], the default from [`Column::otherwise`].
+///
+/// ```
+/// use krishiv_session::functions::{col, lit, when};
+/// let size = when(col("a").gt(lit(10)), lit("big")).otherwise(lit("small"))?;
+/// # Ok::<(), krishiv_common::error::KrishivError>(())
+/// ```
+#[must_use]
+pub fn when(condition: Column, value: Column) -> Column {
+    Column::function("when", vec![condition, value], false)
+}
+
 /// The untyped `NULL` literal (`lit(None)` in PySpark; Spark's `void` type).
 ///
 /// ```

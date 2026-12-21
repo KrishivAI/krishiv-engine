@@ -56,6 +56,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.ansi.enabled", &ANSI_ENABLED),
     ("krishiv.sql.path.enabled", &SQL_PATH_ENABLED),
     ("krishiv.ui.embed.linkTtl", &UI_EMBED_LINK_TTL),
+    ("spark.sql.exchange.reuse", &EXCHANGE_REUSE),
     ("krishiv.flightSql.enabled", &FLIGHT_SQL_ENABLED),
     ("krishiv.io.requestTimeout", &IO_REQUEST_TIMEOUT),
     ("krishiv.io.text.inferTime", &IO_TEXT_INFER_TIME),
@@ -79,6 +80,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.optimizer.joinCost", &JOIN_COST),
     ("krishiv.python.udf.threads", &PYTHON_UDF_THREADS),
     ("krishiv.query.maxScanBytes", &QUERY_MAX_SCAN_BYTES),
+    ("krishiv.sql.exchange.reuse", &EXCHANGE_REUSE),
     ("spark.sql.session.timeZone", &SESSION_TIME_ZONE),
     ("spark.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.advisor.skew.factor", &ADVISOR_SKEW_FACTOR),
@@ -235,9 +237,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ),
     ("krishiv.sql.cteRecursionRowLimit", &CTE_RECURSION_ROW_LIMIT),
     ("krishiv.sql.files.commitProtocol", &FILES_COMMIT_PROTOCOL),
+    ("krishiv.sql.variant.pushIntoScan", &VARIANT_PUSH_INTO_SCAN),
     (
         "krishiv.statement.maxResultBytes",
         &STATEMENT_MAX_RESULT_BYTES,
+    ),
+    (
+        "krishiv.stream.minEpochsToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
     ),
     (
         "krishiv.ui.embed.hideAttribution",
@@ -489,6 +496,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_STREAM_IDLE_TIMEOUT,
     ),
     (
+        "krishiv.stream.recovery.verifyState",
+        &STREAM_RECOVERY_VERIFY_STATE,
+    ),
+    (
         "spark.sql.pyspark.plotting.max_rows",
         &PYSPARK_PLOTTING_MAX_ROWS,
     ),
@@ -547,6 +558,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxActivePerCaller",
         &STATEMENT_MAX_ACTIVE_PER_CALLER,
+    ),
+    (
+        "krishiv.stream.recovery.closeTimeout",
+        &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    ),
+    (
+        "krishiv.stream.recovery.maxAncestors",
+        &STREAM_RECOVERY_MAX_ANCESTORS,
     ),
     (
         "krishiv.workload.resourceGroups.file",
@@ -611,6 +630,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.timeTravel.atSyntax.enabled",
         &TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    ),
+    (
+        "spark.sql.variant.pushVariantIntoScan",
+        &VARIANT_PUSH_INTO_SCAN,
     ),
     (
         "krishiv.advisor.missingStats.minQError",
@@ -685,6 +708,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &BUCKETING_MAX_BUCKETS,
     ),
     (
+        "spark.sql.streaming.minBatchesToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
+    ),
+    (
         "spark.sql.variant.inferShreddingSchema",
         &IO_PARQUET_VARIANT_INFER,
     ),
@@ -755,6 +782,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.timeTravel.atSyntax.enabled",
         &TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    ),
+    (
+        "krishiv.stream.recovery.maxFailedStarts",
+        &STREAM_RECOVERY_MAX_FAILED_STARTS,
     ),
     (
         "spark.sql.avro.datetimeRebaseModeInRead",
@@ -915,6 +946,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.io.parquet.dictionaryFilter.enabled",
         &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    ),
+    (
+        "krishiv.stream.recovery.onCorruptCheckpoint",
+        &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
     ),
     (
         "spark.sql.execution.pythonUDF.arrow.enabled",
@@ -1081,6 +1116,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
     ),
     (
+        "spark.sql.optimizer.dynamicPartitionPruning.enabled",
+        &DPP_ENABLED,
+    ),
+    (
         "krishiv.io.parquet.variant.shredding.fieldStatistics",
         &IO_PARQUET_VARIANT_FIELD_STATISTICS,
     ),
@@ -1091,6 +1130,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.legacy.skipTypeValidationOnAlterPartition",
         &LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    ),
+    (
+        "krishiv.sql.optimizer.dynamicPartitionPruning.enabled",
+        &DPP_ENABLED,
     ),
     (
         "spark.connect.execute.manager.abandonedTombstonesSize",
@@ -1161,8 +1204,16 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PYSPARK_LEGACY_INFER_MAP_FROM_FIRST,
     ),
     (
+        "spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly",
+        &DPP_REUSE_BROADCAST_ONLY,
+    ),
+    (
         "spark.sql.pyspark.legacy.inferArrayTypeFromFirstElement.enabled",
         &PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
+    ),
+    (
+        "krishiv.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly",
+        &DPP_REUSE_BROADCAST_ONLY,
     ),
     (
         "krishiv.sql.pyspark.legacy.inferArrayTypeFromFirstElement.enabled",

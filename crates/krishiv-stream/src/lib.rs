@@ -11,22 +11,29 @@
 
 pub mod ack;
 pub mod checkpoint_file;
+pub mod checkpoint_log;
+pub mod checkpoint_root;
 pub mod context;
 pub mod coordinator;
 pub mod delivery;
+pub mod generation;
 pub mod join_bounds;
 pub mod late;
 pub mod late_rows;
 pub mod manifest;
 pub mod operator;
 pub mod output_mode;
+pub mod plan_check;
 pub mod propagate;
+pub mod recovery;
 pub mod sink;
 pub mod source;
 pub mod task;
 pub mod watermark;
 
 pub use ack::{BarrierAck, EventTimeStats};
+pub use checkpoint_file::WriterId;
+pub use checkpoint_log::CheckpointLog;
 pub use context::StreamTaskContext;
 pub use delivery::{
     DeliveryMode, SINK_DELIVERY_OPTION, effective_delivery, requested_delivery,

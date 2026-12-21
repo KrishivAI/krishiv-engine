@@ -51,7 +51,9 @@ Paths are relative to this crate.
   (operation, fetch, response budget, call; §16 M3)
 - `src/update.rs` `DoPut(CommandStatementUpdate)` (design §4.3, §16 M2): classified with `sql_query_with` (a query
   is `KRISHIV_FLIGHT_SQL_QUERY_AS_UPDATE`, nothing runs), run once under an `Operation`; `record_count` from a
-  `num_affected_rows` column, else 0 (note §17 A2: Arrow's JDBC driver reads -1 as a result set and runs it again); a cookie-less update that marks nothing changed runs in a transient session
+  `num_affected_rows` column (a negative one is none), else `Session::rows_written` of the run's operation id (the
+  rows an `INSERT` or CTAS wrote to a file-format table, IE-8b), else 0 (note §17 A2: Arrow's JDBC driver reads -1 as
+  a result set and runs it again); a cookie-less update that marks nothing changed runs in a transient session
   (no `set-cookie`, released at the end of the call)
 - `src/ingest.rs` `DoPut(CommandStatementIngest)`, bulk loads (ADBC `adbc_ingest`): the table definition options
   become `krishiv_session::IngestTarget`; a transaction, any `options` key and an unspecified option are refused
@@ -72,7 +74,8 @@ Paths are relative to this crate.
   (`KRISHIV_FLIGHT_SQL_METADATA_TIMEOUT`, `DEADLINE_EXCEEDED`); reads `Session::catalog()` (`list_embedded_databases`,
   `list_tables`: the `SHOW` checks); schemas and tables of `spark_catalog` only (declared catalogs list none yet),
   temporary views once with the empty catalog (`GetDbSchemas` lists `("", "global_temp")`, and `("", "")` while local
-  temp views exist); a namespace a pattern matched whose `SHOW TABLES IN` is refused is absent (an exact name is
+  temp views exist; `GetCatalogs` lists `""` too, since ADBC's `adbc_get_objects` walks only the listed catalogs,
+  IE-8b; none of the three for a caller that may not list temporary views); a namespace a pattern matched whose `SHOW TABLES IN` is refused is absent (an exact name is
   refused); Flight SQL patterns (`%`, `_`, `\`) ignoring case; `include_schema` reads each schema through
   `schema_for_metadata` (`Browse`, as `DESCRIBE`), over `maxSchemaTables` is `KRISHIV_FLIGHT_SQL_SCHEMA_TABLES_LIMIT`
   (54000), a table whose schema fails is skipped and logged; a refused `global_temp` hides the temporary views and
@@ -111,7 +114,7 @@ Paths are relative to this crate.
   (design §5): the `GetSqlInfo` table (arrow-flight `SqlInfoDataBuilder`): name `Krishiv`, `READ_ONLY` false (true in
   the table a read-only caller gets, ON-E1; the server builds both), SQL yes, Substrait no, transactions none (ADBC
   reads it at connect), cancel yes,
-  backtick quotes, case-insensitive identifiers, bulk ingestion yes without transactions; versions, keywords and the four function lists come from the caller
+  backtick quotes, `\` as the search-string escape (the metadata patterns' escape; without it Arrow's JDBC driver answers `""` and DBeaver sends `_` unescaped, IE-8c), case-insensitive identifiers, bulk ingestion yes without transactions; versions, keywords and the four function lists come from the caller
 - `src/status.rs` `flight_status` / `code_of` (design §6): a `KrishivError` as the Flight SQL gRPC status, from its
   client-safe form (`KrishivError::for_client`); Spark's message text capped at 2 KiB (`... [truncated; error id <id>]`), the full error logged under the id, trailing metadata `x-krishiv-error-class`,
   `x-krishiv-sqlstate`, `x-krishiv-error-id`. Connect's `status_of` is not used here.

@@ -11,7 +11,10 @@ use krishiv_types::stream::{
 };
 
 use super::*;
-use crate::checkpoint_file::CheckpointFileError;
+use crate::checkpoint_file::{CheckpointFileError, WriterId};
+
+const W: WriterId = WriterId([1; 16]);
+use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::sink::{PreparedTxn, TxnPayload};
 
 fn split(source: u32, name: &str) -> SourceSplit {
@@ -32,7 +35,7 @@ fn txn(sink: &SinkId, epoch: u64, payload: TxnPayload) -> PreparedTxn {
     }
 }
 
-fn sample() -> Manifest {
+pub(crate) fn sample() -> Manifest {
     let query = QueryId(0x0123_4567_89ab_cdef_0011_2233_4455_6677);
     let sink = SinkId::parse("lake_1").unwrap();
     let ns = StateNamespace {
@@ -95,18 +98,93 @@ fn sample() -> Manifest {
                 },
             ),
         ]),
+        operators: sample_operators(),
+        next_operator_id: 6,
+        engine_version: "0.4.0-test".to_owned(),
+        plan_features: ["limit_offset".to_owned(), "window".to_owned()].into(),
     }
+}
+
+/// A dedupe (id 5, ordinal 1) under an aggregate (id 4, ordinal 0) with a nested key and two
+/// states, so the schema JSON round trip sees structs, arrays, maps and nullability.
+pub(crate) fn sample_operators() -> BTreeMap<StateOperatorId, StoredOperator> {
+    use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
+    let nested = DataType::Struct(StructType::new([
+        StructField::new(
+            "a",
+            DataType::Array(ArrayType::new(DataType::Integer, false).into()),
+            true,
+        ),
+        StructField::new(
+            "m",
+            DataType::Map(
+                MapType::new(
+                    DataType::String,
+                    DataType::Decimal(krishiv_types::DecimalType::USER_DEFAULT),
+                    true,
+                )
+                .into(),
+            ),
+            false,
+        ),
+    ]));
+    let mut agg = OperatorDescriptor::new(
+        OperatorKind::StateStoreSave,
+        vec![StructField::new("_groupingexpression", nested, true)],
+        vec![StructField::new("count", DataType::Long, false)],
+    )
+    .with_lineage(u64::MAX - 1);
+    let other = agg.states["default"].clone();
+    agg.states.insert(
+        "right".to_owned(),
+        StateSchemas {
+            value_encoding_version: 2,
+            ..other
+        },
+    );
+    let dedupe = OperatorDescriptor::new(
+        OperatorKind::Dedupe,
+        vec![StructField::new("k", DataType::String, true)],
+        vec![],
+    );
+    BTreeMap::from([
+        (
+            StateOperatorId(4),
+            StoredOperator {
+                ordinal: 0,
+                lineage_version: 1,
+                descriptor: agg,
+            },
+        ),
+        (
+            StateOperatorId(5),
+            StoredOperator {
+                ordinal: 1,
+                lineage_version: 1,
+                descriptor: dedupe,
+            },
+        ),
+    ])
 }
 
 #[test]
 fn round_trip() {
     let m = sample();
-    let bytes = m.encode().unwrap();
+    let bytes = m.encode(W).unwrap();
     assert_eq!(Manifest::decode(&bytes).unwrap(), m);
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.starts_with("{\"kind\":\"manifest\",\"format_version\":1,"));
     assert!(text.contains("\"query_id\":\"01234567-89ab-cdef-0011-223344556677\""));
     assert!(text.contains("\"epoch_record_ref\":\"epochs/12.json\""));
+    // Schemas are Spark's JSON form of the struct; lineage is hex.
+    assert!(text.contains(
+        r#""key_schema":"{\"type\":\"struct\",\"fields\":[{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}""#
+    ));
+    assert!(text.contains("\"lineage\":\"fffffffffffffffe\""));
+    // E22: the writing build and the plan's features, sorted.
+    assert!(text.contains(
+        "\"engine_version\":\"0.4.0-test\",\"plan_features\":[\"limit_offset\",\"window\"]"
+    ));
     assert_eq!(Manifest::path(EpochId(12)), "manifests/12.json");
 }
 
@@ -117,12 +195,12 @@ fn at_least_once_txn_is_refused() {
     if let Some(s) = m.sinks.get_mut(&sink) {
         s.open.push(txn(&sink, 12, TxnPayload::None));
     }
-    assert!(matches!(m.encode(), Err(CheckpointFileError::Body { .. })));
+    assert!(matches!(m.encode(W), Err(CheckpointFileError::Body { .. })));
 }
 
 #[test]
 fn corrupt_and_inconsistent_bodies_are_refused() {
-    let bytes = sample().encode().unwrap();
+    let bytes = sample().encode(W).unwrap();
     let text = String::from_utf8(bytes).unwrap();
     // A changed body fails the checksum.
     let tampered = text.replace("epochs/12.json", "epochs/13.json");
@@ -134,14 +212,15 @@ fn corrupt_and_inconsistent_bodies_are_refused() {
     let m = sample();
     let mut json = wire::ManifestJson::from_manifest(&m).unwrap();
     json.set_epoch_record_ref("epochs/1.json");
-    let bad = crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, &json).unwrap();
+    let bad =
+        crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, W, &json).unwrap();
     assert!(matches!(
         Manifest::decode(&bad),
         Err(CheckpointFileError::Body { .. })
     ));
     // A newer format version is not read.
     let newer =
-        crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, &json).unwrap();
+        crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, W, &json).unwrap();
     assert!(matches!(
         Manifest::decode(&newer),
         Err(CheckpointFileError::Version { .. })
@@ -151,7 +230,7 @@ fn corrupt_and_inconsistent_bodies_are_refused() {
 #[test]
 fn bad_fields_are_refused() {
     let m = sample();
-    let good = String::from_utf8(m.encode().unwrap()).unwrap();
+    let good = String::from_utf8(m.encode(W).unwrap()).unwrap();
     let body = good.split_once('\n').unwrap().1;
     for (from, to) in [
         ("\"lake_1\"", "\"bad sink\""),
@@ -159,6 +238,33 @@ fn bad_fields_are_refused() {
         ("\"groups_end\":4096", "\"groups_end\":4097"),
         ("\"bytes\":\"0001ff\"", "\"bytes\":\"0001f\""),
         ("\"bytes\":\"0001ff\"", "\"bytes\":\"0001fg\""),
+        ("\"kind\":\"dedupe\"", "\"kind\":\"dedup\""),
+        ("\"lineage\":\"fffffffffffffffe\"", "\"lineage\":\"x\""),
+        // Not a struct; not a type.
+        (
+            r#""value_schema":"{\"type\":\"struct\",\"fields\":[]}""#,
+            r#""value_schema":"\"long\"""#,
+        ),
+        (
+            r#""value_schema":"{\"type\":\"struct\",\"fields\":[]}""#,
+            r#""value_schema":"{""#,
+        ),
+        ("\"next_operator_id\":6", "\"next_operator_id\":5"),
+        ("\"name\":\"right\"", "\"name\":\"default\""),
+        ("\"id\":5", "\"id\":4"),
+        ("\"ordinal\":1", "\"ordinal\":2"),
+        ("\"ordinal\":1", "\"ordinal\":0"),
+        (
+            "\"engine_version\":\"0.4.0-test\"",
+            "\"engine_version\":\"\"",
+        ),
+        // Plan features are sorted, unique and named (ADR 0040).
+        (
+            "[\"limit_offset\",\"window\"]",
+            "[\"window\",\"limit_offset\"]",
+        ),
+        ("[\"limit_offset\",\"window\"]", "[\"window\",\"window\"]"),
+        ("[\"limit_offset\",\"window\"]", "[\"\",\"window\"]"),
     ] {
         assert!(body.contains(from), "{from}");
         let changed = body.replacen(from, to, 1);
@@ -173,15 +279,69 @@ fn bad_fields_are_refused() {
     }
 }
 
+#[test]
+fn missing_plan_features_names_unknown_and_unimplemented_ids() {
+    let mut m = sample();
+    assert!(m.missing_plan_features(&ReaderFeatures::all()).is_empty());
+    m.plan_features.insert("zz_from_a_newer_build".to_owned());
+    assert_eq!(
+        m.missing_plan_features(&ReaderFeatures::all()),
+        ["zz_from_a_newer_build"]
+    );
+    // A reader without `window` (an older or partial build) misses it too, in sorted order.
+    let older = ReaderFeatures::only([krishiv_plan_codec::Feature::LimitOffset]);
+    assert_eq!(
+        m.missing_plan_features(&older),
+        ["window", "zz_from_a_newer_build"]
+    );
+    // An unknown id survives a round trip, so the refusal can name it.
+    let back = Manifest::decode(&m.encode(W).unwrap()).unwrap();
+    assert_eq!(back.plan_features, m.plan_features);
+}
+
+/// E22, Fable r1 P1: a body the strict decode refuses still names its writer when the two
+/// fields read, so start can refuse a missing feature by name.
+#[test]
+fn a_body_error_names_the_writer_when_it_reads() {
+    let mut m = sample();
+    m.engine_version = "0.9.0".to_owned();
+    m.plan_features.insert("zz_from_a_newer_build".to_owned());
+    let text = String::from_utf8(m.encode(W).unwrap()).unwrap();
+    let mut value: serde_json::Value =
+        serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+    value["added_by_a_newer_build"] = 1.into();
+    match Manifest::decode(&reframe(&value.to_string())) {
+        Err(CheckpointFileError::Body {
+            written_by: Some(by),
+            ..
+        }) => {
+            assert_eq!(by.engine_version, "0.9.0");
+            assert!(
+                by.plan_features
+                    .contains(&"zz_from_a_newer_build".to_owned())
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    value["plan_features"] = "not a list".into();
+    assert!(matches!(
+        Manifest::decode(&reframe(&value.to_string())),
+        Err(CheckpointFileError::Body {
+            written_by: None,
+            ..
+        })
+    ));
+}
+
 /// `body` with a fresh header (valid length and checksum).
 fn reframe(body: &str) -> Vec<u8> {
     let value: serde_json::Value = serde_json::from_str(body).unwrap();
-    crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, &value).unwrap()
+    crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, W, &value).unwrap()
 }
 
 /// `sample`'s body as JSON, changed by `f`, refused as a body error naming `why`.
 fn assert_refused(f: impl FnOnce(&mut serde_json::Value), why: &str) {
-    let good = String::from_utf8(sample().encode().unwrap()).unwrap();
+    let good = String::from_utf8(sample().encode(W).unwrap()).unwrap();
     let mut value: serde_json::Value =
         serde_json::from_str(good.split_once('\n').unwrap().1).unwrap();
     f(&mut value);
@@ -242,4 +402,27 @@ fn sink_commit_groups_must_increase() {
             "groups must increase",
         );
     }
+}
+
+/// `sample()` at `epoch`, encoded as a manifest one format version newer than this build reads.
+pub(crate) fn newer_version_bytes(epoch: u64) -> Vec<u8> {
+    let mut m = sample();
+    m.epoch = EpochId(epoch);
+    let json = wire::ManifestJson::from_manifest(&m).unwrap();
+    crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, W, &json).unwrap()
+}
+
+/// Fable r1 nit 3: a state entry whose operator is not in `operators` does not decode, so the
+/// plan check sees every operator that has state.
+#[test]
+fn state_of_an_operator_not_in_operators_is_refused() {
+    let mut m = sample();
+    let snaps = m.state.remove(&StateOperatorId(4)).unwrap();
+    m.state.insert(StateOperatorId(2), snaps);
+    let err = Manifest::decode(&m.encode(W).unwrap()).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("state of operator id 2 names no operator in `operators`"),
+        "{err}"
+    );
 }

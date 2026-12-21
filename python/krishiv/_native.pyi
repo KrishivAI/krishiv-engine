@@ -18,6 +18,7 @@ __allocator__: str
 __allocator_policy__: str
 __commit__: str
 __ui__: bool
+__mcp__: bool
 __all__ = [
     "AnonymousPythonUdf",
     "ArrowStream",
@@ -32,8 +33,10 @@ __all__ = [
     "__allocator__",
     "__allocator_policy__",
     "__commit__",
+    "__mcp__",
     "__ui__",
     "__version__",
+    "_mcp_main",
     "_pressure_epoch",
     "_spatial_crs",
     "_spatial_srid",
@@ -325,6 +328,7 @@ class AnonymousPythonUdf:
     def version(self) -> int: ...
     def call(self, args: list[Column]) -> Column: ...
 
+def _mcp_main(data: str, allow_root: bool) -> int: ...
 def _pressure_epoch() -> int: ...
 def _spatial_crs(srid: int, geographic: bool) -> str | None: ...
 def _spatial_srid(crs: str, geographic: bool) -> int | None: ...
