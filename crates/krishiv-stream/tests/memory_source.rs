@@ -169,3 +169,15 @@ fn malformed_offsets_units_and_unbounded_reads_are_refused() {
     };
     assert!(block_on(source.reader(unit)).is_err());
 }
+
+#[test]
+fn the_memory_source_names_itself_and_refuses_a_foreign_offset() {
+    let source = source();
+    assert_eq!(source.id(), SourceId(1));
+    assert_eq!(source.schema().fields().len(), 1);
+    assert!(source.replayable());
+    let split = split(&source);
+    let foreign = SourceOffset::new(99, b"x");
+    let starts = BTreeMap::from([(split, foreign)]);
+    assert!(block_on(source.latest_offset(&starts, &ReadLimit::All)).is_err());
+}

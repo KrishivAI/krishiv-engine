@@ -521,3 +521,47 @@ fn an_input_path_with_an_underscore_or_dot_part_still_reads() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn the_file_source_names_itself_and_refuses_what_is_not_its_own() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    for (i, name) in ["in/a", "in/b", "in/c"].iter().enumerate() {
+        store.put(name, 10, 1_000 + i as i64, i as i64);
+    }
+    let source = source(&store, &[])?;
+    assert!(format!("{source:?}").contains("FileSource"));
+    assert_eq!(source.id(), SourceId(0));
+    assert_eq!(source.schema().fields().len(), 1);
+    assert!(source.replayable());
+    assert!(!source.committed_is_destructive());
+    let split = now(source.splits())?.remove(0);
+    assert_eq!(split, SplitId::new("0"));
+    let first = now(source.initial_offset(split.clone(), true))?;
+    // Every limit at once holds: two files, a byte budget, and a row count the source ignores.
+    let limit = ReadLimit::Composite(vec![
+        ReadLimit::MaxFiles(2),
+        ReadLimit::MaxBytes(1_000),
+        ReadLimit::MaxRows(1),
+        ReadLimit::All,
+        ReadLimit::Composite(vec![ReadLimit::MaxFiles(1)]),
+    ]);
+    let ends = now(source.latest_offset(&Offsets::from([(split.clone(), first.clone())]), &limit))?;
+    let end = ends.get(&split).cloned().ok_or("no end")?;
+    assert_ne!(end, first);
+    // An offset of another version is not read.
+    let foreign = SourceOffset::new(first.version + 1, &first.bytes);
+    assert!(now(source.read_units(split.clone(), foreign.clone(), Some(end.clone()))).is_err());
+    assert!(now(source.latest_offset(&Offsets::from([(split.clone(), foreign)]), &limit)).is_err());
+    // A unit that is not a file read unit.
+    let junk = krishiv_stream::ReadUnit {
+        split: split.clone(),
+        index: 0,
+        version: 1,
+        descriptor: Arc::from(&b"junk"[..]),
+    };
+    assert!(now(source.reader(junk)).is_err());
+    // The continuous profile is not served; a commit of the offsets only trims the log.
+    assert!(source.combine_positions(split.clone(), &[]).is_err());
+    now(source.committed(&Offsets::from([(split, end)])))?;
+    Ok(())
+}

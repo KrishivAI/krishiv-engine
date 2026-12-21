@@ -12,10 +12,11 @@ use std::task::{Context, Poll, Waker};
 use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_common::error::ErrorClass;
+use krishiv_stream::sink::{Delivery, PreparedTxn};
 use krishiv_stream::sinks::console::{ConsoleSink, render};
 use krishiv_stream::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use krishiv_stream::sinks::memory::{MemorySink, MemoryTables, OutputMode};
-use krishiv_stream::{StreamCommit, StreamSink, StreamSinkWriter};
+use krishiv_stream::{StreamCommit, StreamSink, StreamSinkWriter, StreamTaskContext};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
 use serde_json::Value;
@@ -431,4 +432,130 @@ fn foreach_batch_is_refused_in_the_continuous_profile() {
     let err = ForeachBatchSink::check_profile(true).err();
     assert!(err.is_some_and(|e| e.to_string().contains("epoch-batched")));
     assert!(ForeachBatchSink::check_profile(false).is_ok());
+}
+
+fn task_ctx(partition: u32) -> TestResult<StreamTaskContext> {
+    Ok(StreamTaskContext {
+        query: QueryId(1),
+        task: krishiv_types::stream::TaskId {
+            fragment: 0,
+            partition,
+        },
+        generation: 0,
+        conf: Arc::default(),
+        key_groups: 0..1,
+        exec: krishiv_exec::testing::standalone_task_context()?,
+    })
+}
+
+fn commit_key() -> StreamCommit {
+    StreamCommit {
+        query_id: QueryId(1),
+        sink_id: SinkId::default_single(),
+        c: EpochId(1),
+        committed_through: None,
+        recovered: false,
+        recovered_set_has_files: false,
+    }
+}
+
+/// Every `StreamSink` method of the at-least-once sinks, through the trait: a commit and a
+/// recovery have nothing to do, a writer is opened from the task's context.
+fn drive_trait(sink: &dyn StreamSink, delivery: Delivery, partition: u32) -> TestResult {
+    assert_eq!(sink.delivery(), delivery);
+    let ctx = task_ctx(partition)?;
+    let mut writer = sink.writer(&ctx)?;
+    now(writer.write(&ints(vec![1, 2])?))?;
+    let txn: PreparedTxn = now(writer.prepare(EpochId(1)))?;
+    now(sink.commit(commit_key(), vec![txn.clone()]))?;
+    now(sink.recover(
+        QueryId(1),
+        &SinkId::default_single(),
+        0,
+        None,
+        None,
+        std::slice::from_ref(&txn),
+    ))?;
+    now(sink.abort(QueryId(1), &SinkId::default_single(), vec![txn]))?;
+    Ok(())
+}
+
+#[test]
+fn the_at_least_once_sinks_serve_the_stream_sink_trait() -> TestResult {
+    let out: krishiv_stream::sinks::console::Output = Arc::new(|_: &str| {});
+    let console = ConsoleSink::try_new(SinkId::default_single(), &opts(&[]), out)?;
+    assert!(format!("{console:?}").contains("ConsoleSink"));
+    drive_trait(&console, Delivery::AtLeastOnceRow, 0)?;
+
+    let tables = MemoryTables::new();
+    let memory = MemorySink::open(
+        &tables,
+        "trait",
+        SinkId::default_single(),
+        OutputMode::Append,
+        None,
+    )?;
+    drive_trait(&memory, Delivery::AtLeastOnceRow, 0)?;
+    assert_eq!(pairs(&tables.rows("trait")), vec![vec![1], vec![2]]);
+
+    let events: Events = Arc::default();
+    let each = foreach(&events, true, None);
+    assert!(format!("{each:?}").contains("ForeachSink"));
+    drive_trait(&each, Delivery::AtLeastOnceRow, 3)?;
+    assert!(!events.lock().map_err(|_| "lock")?.is_empty());
+
+    let calls: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let seen = Arc::clone(&calls);
+    let batch = ForeachBatchSink::new(
+        SinkId::default_single(),
+        Arc::new(move |id: u64, _: &[RecordBatch]| {
+            seen.lock().map_err(|e| e.to_string())?.push(id);
+            Ok(())
+        }),
+    );
+    assert!(format!("{batch:?}").contains("ForeachBatchSink"));
+    drive_trait(&batch, Delivery::AtLeastOnceBatch, 0)?;
+    // Recovery drops what a crashed epoch staged and an abort drops one epoch's: a commit after
+    // either has nothing to hand the function.
+    now(batch.recover(QueryId(1), &SinkId::default_single(), 0, None, None, &[]))?;
+    now(batch.commit(commit_key(), Vec::new()))?;
+    Ok(())
+}
+
+#[test]
+fn console_refuses_a_truncate_that_is_not_a_boolean() -> TestResult {
+    let out: krishiv_stream::sinks::console::Output = Arc::new(|_: &str| {});
+    for (value, ok) in [("FALSE", true), ("True", true), ("maybe", false)] {
+        let r = ConsoleSink::try_new(
+            SinkId::default_single(),
+            &opts(&[("truncate", value)]),
+            Arc::clone(&out),
+        );
+        assert_eq!(r.is_ok(), ok, "{value}");
+        if let Err(e) = r {
+            assert!(e.to_string().contains("For input string: \"maybe\""), "{e}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn console_renders_nothing_for_no_batches_and_null_for_a_null_cell() -> TestResult {
+    let empty = render(0, &[], 20, true)?;
+    assert!(
+        empty.contains("Batch: 0") && !empty.contains('|'),
+        "{empty}"
+    );
+    let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, true)]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![Arc::new(StringArray::from(vec![
+            Some("a\rb\u{0C}\u{08}\u{0B}\u{07}"),
+            None,
+        ]))],
+    )?;
+    let text = render(0, &[batch], 20, false)?;
+    assert!(text.contains("|null "), "{text}");
+    assert!(text.contains("a\\rb\\f\\b\\v\\a"), "{text}");
+    Ok(())
 }
