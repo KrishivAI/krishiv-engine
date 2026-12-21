@@ -2,6 +2,7 @@
 use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
+#[expect(clippy::unwrap_used, reason = "test helper")]
 fn put(dir: &Path, name: &str, body: &str, mode: u32) {
     let p = dir.join(name);
     std::fs::write(&p, body).unwrap();
@@ -84,7 +85,8 @@ fn a_fifo_is_refused_without_waiting_for_a_writer() {
 }
 
 /// A writer in the directory swaps the key between a file and a link to a 0600 file outside;
-/// no read may return the outside value (the name is checked again after the open).
+/// no read may return the outside value. The writer only links and renames, so it swaps many times
+/// in each read.
 #[test]
 fn a_link_swapped_in_after_the_check_is_never_read() {
     use std::sync::Arc;
@@ -103,7 +105,7 @@ fn a_link_swapped_in_after_the_check_is_never_read() {
         std::thread::spawn(move || {
             let (file_tmp, link_tmp) = (root.join("f.tmp"), root.join("l.tmp"));
             while !stop.load(Ordering::SeqCst) {
-                std::fs::copy(root.join("plain"), &file_tmp).unwrap();
+                std::fs::hard_link(root.join("plain"), &file_tmp).unwrap();
                 std::fs::rename(&file_tmp, root.join("k")).unwrap();
                 symlink(&target, &link_tmp).unwrap();
                 std::fs::rename(&link_tmp, root.join("k")).unwrap();
@@ -162,6 +164,57 @@ fn a_link_out_of_the_directory_is_refused() {
         read_key(d.path(), "esc", Layout::File),
         Err(PathFailure::Escapes)
     );
+}
+
+/// Every way out, whatever it points to: `..` past the directory (also from a directory below
+/// it), an absolute link (also back inside), a linked directory.
+#[test]
+fn no_link_leaves_the_directory() {
+    let base = tempfile::tempdir().unwrap();
+    let (root, outside) = (base.path().join("root"), base.path().join("out"));
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    put(&outside, "v", "OUTSIDE", 0o600);
+    put(&root, "in", "inside", 0o600);
+    symlink(&outside, root.join("sub/abs")).unwrap();
+    symlink("../../out", root.join("sub/rel")).unwrap();
+    for (key, target) in [
+        ("up", "../out/v".to_owned()),
+        ("up-again", "sub/../../out/v".to_owned()),
+        ("through-abs", "sub/abs/v".to_owned()),
+        ("through-rel", "sub/rel/v".to_owned()),
+        ("abs-inside", root.join("in").display().to_string()),
+    ] {
+        symlink(target, root.join(key)).unwrap();
+        assert_eq!(
+            read_key(&root, key, Layout::File),
+            Err(PathFailure::Escapes),
+            "{key}"
+        );
+    }
+    symlink("sub/.././/in", root.join("back")).unwrap();
+    assert_eq!(read_key(&root, "back", Layout::File).unwrap(), "inside");
+}
+
+#[test]
+fn a_link_loop_a_directory_and_a_file_used_as_one_are_refused() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("sub")).unwrap();
+    put(d.path(), "in", "inside", 0o600);
+    for (key, target) in [
+        ("loop", "loop"),
+        ("dot", "."),
+        ("below", "in/x"),
+        ("gone", "nope"),
+    ] {
+        symlink(target, d.path().join(key)).unwrap();
+    }
+    let read = |key| read_key(d.path(), key, Layout::File);
+    assert!(matches!(read("loop"), Err(PathFailure::Unavailable(_))));
+    assert!(matches!(read("below"), Err(PathFailure::Unavailable(_))));
+    assert!(matches!(read("dot"), Err(PathFailure::Mode(_))));
+    assert!(matches!(read("sub"), Err(PathFailure::Mode(_))));
+    assert_eq!(read("gone"), Err(PathFailure::NotFound));
 }
 
 #[test]
