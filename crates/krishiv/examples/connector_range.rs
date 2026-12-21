@@ -59,11 +59,12 @@ impl Table for RangeTable {
         _req: &'a ScanRequest,
         _cx: PlanContext,
     ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
-        // Two partitions: [0, n/2) and [n/2, n). A partition is opaque bytes to the engine.
+        // Two partitions: [0, n/2) and [n/2, n). A partition is opaque bytes to the engine; each
+        // carries both of its bounds (with n = 1 both partitions start at 0).
         let half = self.0 / 2;
         let parts = vec![
-            Partition::new(0_i64.to_le_bytes().to_vec()),
-            Partition::new(half.to_le_bytes().to_vec()),
+            Partition::new(bounds(0, half)),
+            Partition::new(bounds(half, self.0)),
         ];
         Box::pin(async move { Ok(ScanPlan::new(parts, true)) })
     }
@@ -75,16 +76,9 @@ impl Table for RangeTable {
         'a,
         Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
     > {
-        let n = self.0;
+        let bytes = task.partition.bytes.clone();
         Box::pin(async move {
-            let bytes: [u8; 8] = task
-                .partition
-                .bytes
-                .clone()
-                .try_into()
-                .map_err(|_| ConnectorError::io("a range partition is eight bytes"))?;
-            let from = i64::from_le_bytes(bytes);
-            let to = if from == 0 { n / 2 } else { n };
+            let (from, to) = from_bounds(&bytes)?;
             let ids: Vec<i64> = (from..to).collect();
             let twice: Vec<i64> = ids.iter().map(|i| i * 2).collect();
             let batch = RecordBatch::try_new(
@@ -99,6 +93,21 @@ impl Table for RangeTable {
             Ok(stream)
         })
     }
+}
+
+/// A partition's bytes: its first id and its end, little-endian.
+fn bounds(from: i64, to: i64) -> Vec<u8> {
+    [from.to_le_bytes(), to.to_le_bytes()].concat()
+}
+
+/// The bounds [`bounds`] wrote.
+fn from_bounds(bytes: &[u8]) -> Result<(i64, i64), ConnectorError> {
+    let bad = || ConnectorError::io("a range partition is sixteen bytes");
+    let (from, to) = bytes.split_at_checked(8).ok_or_else(bad)?;
+    Ok((
+        i64::from_le_bytes(from.try_into().map_err(|_| bad())?),
+        i64::from_le_bytes(to.try_into().map_err(|_| bad())?),
+    ))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -117,5 +126,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(RecordBatch::num_rows)
         .sum();
     println!("range(10) returned {rows} rows");
+    assert_eq!(rows, 10);
+    // One row: both partitions start at 0, and only their ends tell them apart.
+    let one = session
+        .read()
+        .format("range")
+        .option("n", "1")
+        .load(Vec::<String>::new());
+    let rows: usize = futures::executor::block_on(one.collect())?
+        .iter()
+        .map(RecordBatch::num_rows)
+        .sum();
+    println!("range(1) returned {rows} rows");
+    assert_eq!(rows, 1);
     Ok(())
 }
