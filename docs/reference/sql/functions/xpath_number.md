@@ -8,7 +8,7 @@ description: "Returns a double value, the value zero if no match is found, or Na
 
 Returns a double value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric.
 
-**Applies to:** not available in Krishiv yet. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.4.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -20,7 +20,7 @@ xpath_number(xml, xpath)
 
 | | |
 |---|---|
-| Krishiv | Not implemented yet |
+| Krishiv | Implemented |
 | Group | `xml_funcs` |
 | Kind | scalar (function) |
 | Added in Spark | 2.0.0 |
@@ -33,12 +33,13 @@ xpath_number(xml, xpath)
 ```sql
 -- xpath_number, example 1
 > SELECT xpath_number('<a><b>1</b><b>2</b></a>', 'sum(a/b)');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+3.0
 ```
 
 ## Version history
 
 - Added in Spark 2.0.0.
+- Added in Krishiv 0.4.0.
 
 ## Related
 

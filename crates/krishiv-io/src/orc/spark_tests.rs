@@ -10,7 +10,7 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
     Date32Type, Decimal64Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type,
-    Int32Type, Int64Type, TimestampMicrosecondType,
+    Int32Type, Int64Type, Time64NanosecondType, TimestampMicrosecondType,
 };
 use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_schema::{DataType, TimeUnit};
@@ -238,6 +238,46 @@ fn spark_types_of_the_file() {
 }
 
 #[test]
+fn time_columns_read_as_spark_reads_them() {
+    // Spark 4.2.0 writes TIME(p) as a LONG of nanoseconds since midnight with the attribute
+    // `spark.sql.catalyst.type` = `time(p)` (probe `time`).
+    let probe = &golden()["probes"]["time"];
+    assert_eq!(
+        probe["schema"],
+        "struct<id:int,t6:time(6),t3:time(3),t0:time(0)>"
+    );
+    let env = Env::new();
+    let b = read_all(&env, "time", fixture!("time.orc"));
+    let want = probe["rows"].as_array().unwrap();
+    assert_eq!(b.num_rows(), want.len());
+    for (c, (name, p)) in [("t6", 6), ("t3", 3), ("t0", 0)].into_iter().enumerate() {
+        let field = b.schema_ref().field_with_name(name).unwrap().clone();
+        assert_eq!(
+            krishiv_types::DataType::from_arrow_field(&field).unwrap(),
+            krishiv_types::DataType::Time { precision: p },
+            "{name}"
+        );
+        let col = b
+            .column_by_name(name)
+            .unwrap()
+            .as_primitive::<Time64NanosecondType>();
+        for (i, row) in want.iter().enumerate() {
+            let shown = (!col.is_null(i)).then(|| {
+                let ns = col.value(i);
+                let (s, frac) = (ns / 1_000_000_000, ns % 1_000_000_000);
+                let mut t = format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+                if frac != 0 {
+                    write!(t, ".{frac:09}").unwrap();
+                    t.truncate(t.trim_end_matches('0').len());
+                }
+                t
+            });
+            assert_eq!(shown.as_deref(), row[c + 1].as_str(), "{name}[{i}]");
+        }
+    }
+}
+
+#[test]
 fn a_zero_byte_file_has_no_rows() {
     // Spark skips a zero-byte file next to others (probe `empty_next_to_good`: 64 rows of the
     // good file); alone it cannot infer a schema (UNABLE_TO_INFER_SCHEMA, raised by the caller).
@@ -252,4 +292,48 @@ fn a_truncated_file_is_an_error() {
     let env = Env::new();
     let file = env.put("truncated", fixture!("truncated.orc"));
     assert!(env.metadata(&file).is_err());
+}
+
+#[test]
+fn sub_microsecond_timestamps_floor_as_spark_reads_them() {
+    // pyorc (liborc) wrote nanosecond fractions Spark never writes (`gen_orc_pyorc.py`); Spark 4.2.0
+    // floors them to microseconds on both sides of the epoch (probe `subus_ts`). Row 3 is -1 ns as
+    // liborc stores it; ORC Java (and so Spark) reads those bytes as +0.999999999 s.
+    let probe = &golden()["probes"]["subus_ts"];
+    let env = Env::new();
+    let b = read_all(&env, "subus_ts", fixture!("subus_ts.orc"));
+    let want = probe.as_array().unwrap();
+    assert_eq!(b.num_rows(), want.len());
+    let col = b
+        .column_by_name("ts")
+        .unwrap()
+        .as_primitive::<TimestampMicrosecondType>();
+    for (i, row) in want.iter().enumerate() {
+        let got = (!col.is_null(i)).then(|| col.value(i));
+        assert_eq!(got, row[1].as_i64(), "ts[{i}]");
+    }
+}
+
+#[test]
+fn a_decimal_wider_than_its_column_fails_as_spark_fails() {
+    // A DECIMAL(5,2) column holding 12345.60 (pyorc-written): Spark 4.2.0 fails the read with
+    // NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION (probe `decimal_overflow`).
+    let probe = &golden()["probes"]["decimal_overflow"];
+    let env = Env::new();
+    let file = env.put("decimal_overflow", fixture!("decimal_overflow.orc"));
+    let schema = env.metadata(&file).unwrap().schema();
+    let e = env
+        .scan_split(
+            &file,
+            &ScanRequest::all(schema),
+            crate::io::ByteRange::whole(file.size),
+        )
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), probe["error"], "{e}");
+    let want = probe["parameters"].as_object().unwrap();
+    let got = e.message_parameters();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (name, value) in got {
+        assert_eq!(want[*name], value.as_str(), "{name}");
+    }
 }

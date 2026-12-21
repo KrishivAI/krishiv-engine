@@ -46,10 +46,10 @@ fn is_github_hosted(label: &str) -> bool {
 const CELESTO_WORKFLOW: &str = "ci.yml";
 
 /// The whole `runs-on` value of a job that may run on a Celesto CI runner (ADR 0029, amendment 2026-12-17): pull
-/// requests from a branch of this repository, while the repository variable `KRISHIV_CELESTO` is not `off`. Every
-/// other event, the merge queue included, gets a GitHub-hosted runner. Compared whole; which jobs may carry it is
+/// requests from a branch of this repository and merge-queue runs, while the repository variable `KRISHIV_CELESTO` is
+/// not `off`. Every other event gets a GitHub-hosted runner. Compared whole; which jobs may carry it is
 /// pinned in `xtask/tests/policy.rs`.
-const CELESTO_GUARD: &str = "${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}";
+const CELESTO_GUARD: &str = "${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}";
 
 /// Whether `rest` (what follows `uses:`) is pinned: a local action (`./` or `$/`), a Docker
 /// image by digest, or `owner/repo[/path]@<40-hex commit SHA>`.

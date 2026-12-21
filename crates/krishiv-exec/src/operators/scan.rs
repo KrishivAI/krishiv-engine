@@ -143,6 +143,10 @@ pub struct ScanPushdowns {
     /// `P3-sortagg-morsel-runs.md` §2). Scans that cannot prove bounds
     /// leave the cell unfilled, which reads as no proof.
     pub sorted_bounds: Option<super::SortedBoundsTarget>,
+    /// Variant extractions (design 0.4-VS1 §3): each named variant column
+    /// is returned as the struct of its fields. Only for a scan that
+    /// [`supports_variant_requests`](ScanPushdown::supports_variant_requests).
+    pub variant_requests: Vec<krishiv_io::VariantRequest>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
@@ -180,8 +184,20 @@ pub trait ScanPushdown: Send + Sync {
         let _ = referenced;
         false
     }
+    /// Whether `column` is a partition column of the table: a value per
+    /// file, so a runtime filter on it can skip whole files (Spark's dynamic
+    /// partition pruning targets only such columns). The default is false.
+    fn is_partition_column(&self, column: &ColumnPath) -> bool {
+        let _ = column;
+        false
+    }
     /// Whether [`ScanPushdowns::selection`] is honoured.
     fn supports_selection(&self) -> bool {
+        false
+    }
+    /// Whether [`ScanPushdowns::variant_requests`] is honoured. The
+    /// default is false: the scan would return the variant itself.
+    fn supports_variant_requests(&self) -> bool {
         false
     }
     /// The source reading `pushdowns`.
@@ -301,6 +317,8 @@ pub struct MemoryScan {
     /// Something that lives as long as the batches do (a memory reservation); shared by every scan
     /// derived from this one.
     guard: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Its name in metrics: `MemoryScan`, or what [`Self::named`] gave it.
+    name: &'static str,
     /// The bytes a source read to make these batches (a Python data source), charged to the read
     /// budget of each query that scans them (`krishiv.query.maxScanBytes`); shared by every scan
     /// derived from this one. `None` for an in-memory table, which reads nothing from storage.
@@ -404,8 +422,17 @@ impl MemoryScan {
             rows_read: AtomicU64::new(0),
             runtime: super::RuntimeFilters::default(),
             guard: None,
+            name: "MemoryScan",
             read_charge: None,
         })
+    }
+
+    /// This scan, under `name` in metrics: a source of rows that are no table's, whose name must not
+    /// end in `Scan` (the query totals count the rows of every source named so).
+    #[must_use]
+    pub(crate) fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
     }
 
     /// This scan, keeping `guard` alive for as long as it (or a scan derived from it) lives: the
@@ -451,6 +478,7 @@ impl MemoryScan {
             rows_read: AtomicU64::new(0),
             runtime: pushdowns.dynamic,
             guard: self.guard.clone(),
+            name: self.name,
             read_charge: self.read_charge.clone(),
         })
     }
@@ -634,6 +662,7 @@ impl ScanPushdown for MemoryScan {
             rows_read: AtomicU64::new(0),
             runtime: self.runtime.clone(),
             guard: None,
+            name: self.name,
             // Batches given here, not read from the scan's source.
             read_charge: None,
         }))
@@ -650,7 +679,7 @@ impl ScanPushdown for MemoryScan {
 
 impl Source for MemoryScan {
     fn name(&self) -> &'static str {
-        "MemoryScan"
+        self.name
     }
 
     fn schema(&self) -> SchemaRef {

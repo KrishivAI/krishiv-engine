@@ -43,6 +43,22 @@ pub(crate) enum OrcError {
     #[error("Out of spec, message: {msg}")]
     OutOfSpec { msg: String },
 
+    /// A decimal value with more digits than its column's precision. Spark's ORC reader fails the
+    /// same read with `NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION` (Spark 4.2.0 golden
+    /// `decimal_overflow`); the format boundary maps it to that class.
+    #[error(
+        "The {rounded} rounded half up from {original} cannot be represented as Decimal({precision}, {scale})"
+    )]
+    DecimalOutOfRange {
+        /// The value at the column's scale (Spark's `roundedValue`).
+        rounded: String,
+        /// The value with trailing fractional zeros dropped, as Hive's `HiveDecimal` normalises
+        /// it (Spark's `originalValue`).
+        original: String,
+        precision: u8,
+        scale: i8,
+    },
+
     #[error("Failed to decode float, source: {source}")]
     DecodeFloat { source: io::Error },
 

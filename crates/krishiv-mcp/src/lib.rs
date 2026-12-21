@@ -11,10 +11,12 @@
 
 pub mod gate;
 pub mod protocol;
+pub mod run;
 pub mod server;
 pub mod tools;
 
 pub use protocol::{HANDSHAKE_VERSION, PINNED_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
+pub use run::run_stdio;
 pub use server::{
     KrishivMcpServer, TOOL_SERVER_STATUS, dispatch_tool, server_status_payload, status_tool,
 };
