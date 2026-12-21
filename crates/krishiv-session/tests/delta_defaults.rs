@@ -488,3 +488,30 @@ fn constraint_generated_and_identity_ddl_is_refused() {
         "default_and_check_together",
     ]);
 }
+
+#[test]
+fn invalid_defaults_raise_their_error_classes() {
+    use krishiv_common::error::ErrorClass;
+    for (default, ty, class) in [
+        ("id", "INT", ErrorClass::InvalidDefaultValueNotConstant),
+        ("'abc'", "INT", ErrorClass::InvalidDefaultValueDataType),
+        (
+            "uuid()",
+            "STRING",
+            ErrorClass::InvalidDefaultValueNonDeterministic,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t").to_string_lossy().into_owned();
+        let s = Session::builder()
+            .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+            .build()
+            .unwrap();
+        let sql = format!(
+            "CREATE TABLE t (id BIGINT, v {ty} DEFAULT {default}) USING delta \
+             TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '{path}'"
+        );
+        let e = run(&s, &sql).expect_err(&sql);
+        assert_eq!(e.error_class(), class, "{sql}: {e}");
+    }
+}
