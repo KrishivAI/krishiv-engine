@@ -768,3 +768,41 @@ fn the_dataframe_api_reads_through_the_policy() {
     assert_eq!(ints(&collect(cached.select([col("a")]))), [2, 3]);
     assert_eq!(ints(&collect(cached.select([col("b")]))), [0, 0]);
 }
+
+/// F5-MD: `count`, `min` and `max` of a whole table come from its file footers only for a table
+/// read in full; a filtered table is scanned, so the answers count only the rows it shows.
+#[test]
+fn metadata_answers_count_only_the_rows_the_filter_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p").display().to_string();
+    let open = Session::builder()
+        .config("krishiv.optimizer.metadataAnswers", "all")
+        .build()
+        .unwrap();
+    let df = block_on(
+        open.sql("SELECT CAST(id AS INT) AS a, CAST(id * 10 AS INT) AS b FROM range(1, 4, 1, 2)"),
+    )
+    .unwrap();
+    block_on(df.write().format("parquet").save(&path)).unwrap();
+    let create = format!("CREATE TABLE p USING parquet LOCATION '{path}'");
+    run(&open, &create).unwrap();
+    let queries = [
+        "SELECT count(*) FROM p",
+        "SELECT min(a) FROM p",
+        "SELECT max(b) FROM p",
+    ];
+    // Without a policy each query is answered from the footers: the case below is not vacuous.
+    for q in queries {
+        let df = block_on(open.sql(q)).unwrap();
+        let text = block_on(df.explain(krishiv_session::ExplainMode::Extended)).unwrap();
+        assert!(text.contains("MetadataAnswer"), "{q}: {text}");
+    }
+    let s = session_with(
+        policy(Some("a > 1"), &[("b", "b * 0")]),
+        Session::builder().config("krishiv.optimizer.metadataAnswers", "all"),
+    );
+    run(&s, &create).unwrap();
+    assert_eq!(ints(&run(&s, queries[0]).unwrap()), [2]);
+    assert_eq!(ints(&run(&s, queries[1]).unwrap()), [2]);
+    assert_eq!(ints(&run(&s, queries[2]).unwrap()), [0]);
+}
