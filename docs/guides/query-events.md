@@ -55,7 +55,7 @@ several lines here (the file has one line per event), shows the masked text:
 }
 ```
 
-The `finished` event carries `state`, `error_class` and the `usage` record (here `rows_read` 1, `cpu_ns` 923988,
+The `finished` event carries `state`, `error_class` and the `usage` record (here `rows_read` 0, as no table is scanned, `cpu_ns` 923988,
 `wall_ns` 2941877, `peak_memory_bytes` 0).
 
 Events of one query share `query.query_id`; order them by `seq`. A consumer ignores members and kinds it does not

@@ -181,7 +181,7 @@ jobs:
         run: |
           # The whole matrix, not a list of names: an `include` entry that matches no listed leg would add it back.
           abi3='{"name": "abi3-cp311", "python": "3.11", "maturin_args": "", "wheel_tag": "cp311-abi3", "coverage": true}'
-          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest", "wheel_tag": "cp314t", "coverage": false}'
+          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,mcp", "wheel_tag": "cp314t", "coverage": false}'
           if [ "$EVENT" = "pull_request" ]; then
             legs="{\"include\": [$abi3]}"
           else

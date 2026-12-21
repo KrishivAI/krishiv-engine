@@ -20,7 +20,7 @@ use super::table::IcebergTable;
 use super::tests::local_on;
 use crate::plan::VersionSpec;
 
-fn root() -> PathBuf {
+pub(super) fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/iceberg-1.12.0")
 }
 
@@ -42,6 +42,11 @@ pub(super) fn open_table(name: &str, exp: &Value) -> Oracle {
 
 /// [`open_table`] for the warehouse under `root`/`wh`.
 pub(super) fn open_table_in(root: &Path, name: &str, exp: &Value) -> Oracle {
+    open_at(root, name, exp[name]["metadata"].as_str().unwrap())
+}
+
+/// The table whose current metadata file is `metadata`, with `root` as the file system's root.
+pub(super) fn open_at(root: &Path, name: &str, metadata: &str) -> Oracle {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -52,9 +57,8 @@ pub(super) fn open_table_in(root: &Path, name: &str, exp: &Value) -> Oracle {
         let _entered = rt.enter();
         local_on(root, store, IoConfig::default())
     };
-    let metadata = exp[name]["metadata"].as_str().unwrap().to_owned();
     let table = rt
-        .block_on(IcebergTable::load(&reg, &metadata, "db", name))
+        .block_on(IcebergTable::load(&reg, metadata, "db", name))
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     Oracle {
         rt,
@@ -64,7 +68,7 @@ pub(super) fn open_table_in(root: &Path, name: &str, exp: &Value) -> Oracle {
 }
 
 impl Oracle {
-    fn session(&self, version: &VersionSpec) -> Session {
+    pub(super) fn session(&self, version: &VersionSpec) -> Session {
         let p = self
             .rt
             .block_on(IcebergTableProvider::open(
@@ -120,7 +124,7 @@ fn assert_rows(o: &Oracle, version: &VersionSpec, columns: &[&str], rows: &[Valu
 }
 
 /// The scalar columns of a table's rows (a struct, list or map value is not compared as text).
-fn scalar_columns(exp: &Value, name: &str) -> Vec<String> {
+pub(super) fn scalar_columns(exp: &Value, name: &str) -> Vec<String> {
     let rows = exp[name]["rows"].as_array().unwrap();
     exp[name]["columns"]
         .as_array()

@@ -30,6 +30,7 @@ fn scan(ids: &[u64], names: &[&str]) -> LogicalPlan {
         .map(|(id, name)| bound(*id, name))
         .collect();
     LogicalPlan::new(PlanNode::Scan(crate::Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
             time_travel: None,
             name: vec!["t".to_owned()],

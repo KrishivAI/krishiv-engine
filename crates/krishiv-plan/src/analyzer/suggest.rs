@@ -34,6 +34,18 @@ pub(super) fn closest(target: &str, candidates: Vec<Vec<String>>) -> Vec<Vec<Str
         .collect()
 }
 
+/// The proposal text of `UNRESOLVED_COLUMN.WITH_SUGGESTION` for `target` over the plain column names
+/// `columns`: up to five, closest first, each quoted, joined by `, `. For front ends that resolve a
+/// column name outside the analyzer (the native DataFrame API).
+#[must_use]
+pub fn proposal(target: &str, columns: &[String]) -> String {
+    closest(target, columns.iter().map(|c| vec![c.clone()]).collect())
+        .iter()
+        .map(|n| quoted(n))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The edit distance (insertions, deletions and substitutions of
 /// characters) between `a` and `b`.
 fn levenshtein(a: &str, b: &str) -> usize {
@@ -54,6 +66,14 @@ fn levenshtein(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_proposal_is_the_five_closest_quoted_and_joined() {
+        let cols: Vec<String> = ["a1", "a2", "a3", "a4", "a5", "name", "z"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(proposal("nme", &cols), "`name`, `z`, `a1`, `a2`, `a3`");
+    }
 
     fn names(parts: &[&[&str]]) -> Vec<Vec<String>> {
         parts

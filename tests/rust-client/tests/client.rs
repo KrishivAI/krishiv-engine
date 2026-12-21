@@ -182,3 +182,134 @@ fn a_bad_query_is_an_error_not_a_hang() {
     let err = outcome.expect_err("an unknown table must fail");
     assert_eq!(err.error_class, "TABLE_OR_VIEW_NOT_FOUND");
 }
+
+// DataFrame relation checks (IE-7a): the plans a SQL string never sends. The Go and Scala clients of
+// `tests/connect-clients` run the same cases; each must answer as the same query written in SQL.
+mod relations {
+    use super::session;
+    use spark_connect::DataFrame;
+    use spark_connect::functions::{col, sum, upper};
+    use spark_connect::lit;
+    use spark_connect::plan::JoinType;
+    use spark_connect::row::{Row, Value};
+    use spark_connect::session::SparkSession;
+    use spark_connect::types::DataType;
+
+    fn local(spark: &SparkSession, data: &[(i64, &str)], a: &str, b: &str) -> DataFrame {
+        let schema = DataType::from_ddl(&format!("{a} bigint, {b} string")).unwrap();
+        let names = vec![a.to_string(), b.to_string()];
+        let rows = data
+            .iter()
+            .map(|(i, s)| {
+                Row::new(
+                    names.clone(),
+                    vec![Value::Long(*i), Value::String((*s).to_string())],
+                )
+            })
+            .collect();
+        spark.create_dataframe(rows, schema).unwrap()
+    }
+
+    fn text(df: &DataFrame) -> Vec<Vec<String>> {
+        df.collect()
+            .unwrap()
+            .iter()
+            .map(|r| r.values().iter().map(ToString::to_string).collect())
+            .collect()
+    }
+
+    fn rows(want: &[&[&str]]) -> Vec<Vec<String>> {
+        want.iter()
+            .map(|r| r.iter().map(|s| (*s).to_string()).collect())
+            .collect()
+    }
+
+    const DATA: [(i64, &str); 3] = [(1, "a"), (2, "b"), (3, "a")];
+
+    #[test]
+    #[ignore = "needs a running krishiv server"]
+    fn local_relation_collect() {
+        let df = local(&session(), &DATA, "i", "s");
+        assert_eq!(text(&df), rows(&[&["1", "a"], &["2", "b"], &["3", "a"]]));
+    }
+
+    #[test]
+    #[ignore = "needs a running krishiv server"]
+    fn filter_and_select() {
+        let df = local(&session(), &DATA, "i", "s")
+            .filter(col("i").gt(lit(1)))
+            .select([upper(col("s")).alias("u")])
+            .order_by([col("u").asc()]);
+        assert_eq!(text(&df), rows(&[&["A"], &["B"]]));
+    }
+
+    #[test]
+    #[ignore = "needs a running krishiv server"]
+    fn group_by_aggregate() {
+        let df = local(&session(), &DATA, "i", "s")
+            .group_by([col("s")])
+            .agg([sum(col("i")).alias("t")])
+            .order_by([col("s").asc()]);
+        assert_eq!(text(&df), rows(&[&["a", "4"], &["b", "2"]]));
+    }
+
+    #[test]
+    #[ignore = "needs a running krishiv server"]
+    fn order_by_and_limit() {
+        let df = local(&session(), &DATA, "i", "s")
+            .order_by([col("i").desc()])
+            .limit(2);
+        assert_eq!(text(&df), rows(&[&["3", "a"], &["2", "b"]]));
+    }
+
+    #[test]
+    #[ignore = "needs a running krishiv server"]
+    fn inner_join() {
+        let spark = session();
+        let right = local(&spark, &[(2, "x"), (3, "y")], "j", "t");
+        let df = local(&spark, &DATA, "i", "s")
+            .join(&right, Some(col("i").eq(col("j"))), JoinType::Inner)
+            .order_by([col("i").asc()]);
+        assert_eq!(
+            text(&df),
+            rows(&[&["2", "b", "2", "x"], &["3", "a", "3", "y"]])
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a running krishiv server"]
+    fn union_and_distinct() {
+        let spark = session();
+        let left = local(&spark, &DATA, "i", "s").select([col("s")]);
+        // The right operand shares "a" and adds "c": a union that drops either operand shows.
+        let right = local(&spark, &[(9, "a"), (10, "c")], "i", "s").select([col("s")]);
+        let df = left.union(&right).distinct().order_by([col("s").asc()]);
+        assert_eq!(text(&df), rows(&[&["a"], &["b"], &["c"]]));
+    }
+
+    #[test]
+    #[ignore = "needs a running krishiv server"]
+    fn temp_view_round_trip() {
+        let spark = session();
+        local(&spark, &DATA, "i", "s")
+            .create_or_replace_temp_view("i5_rust_view")
+            .unwrap();
+        let df = spark.sql("SELECT count(*) FROM i5_rust_view").unwrap();
+        assert_eq!(text(&df), rows(&[&["3"]]));
+    }
+
+    #[test]
+    #[ignore = "needs a running krishiv server"]
+    fn config_set_get_unset() {
+        let conf = session().conf();
+        conf.set("i5.rust", "x").unwrap();
+        assert_eq!(conf.get("i5.rust").unwrap().as_deref(), Some("x"));
+        conf.unset("i5.rust").unwrap();
+        assert_eq!(
+            conf.get_with_default("i5.rust", Some("dflt"))
+                .unwrap()
+                .as_deref(),
+            Some("dflt")
+        );
+    }
+}

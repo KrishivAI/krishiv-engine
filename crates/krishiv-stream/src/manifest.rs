@@ -4,17 +4,19 @@
 //! create-if-absent, as `manifests/<e>.json` in the [`checkpoint_file`] form. The JSON uses lists
 //! of entries (never maps with encoded keys) and hex for opaque bytes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use krishiv_exec::exchange::stream::InputState;
+use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, WatermarkId,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_file::{self, CheckpointFileError};
+use crate::checkpoint_file::{self, CheckpointFileError, WriterId, WrittenBy};
+use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::sink::{PreparedTxn, TxnPayload};
 
 /// The manifest format version this build writes; it reads this one and the one before (ADR 0026).
@@ -54,6 +56,29 @@ pub struct Manifest {
     pub staged_cleanup_floor: Option<(u32, EpochId)>,
     /// Per sink the checkpoint knows (removed ones too).
     pub sinks: BTreeMap<SinkId, SinkManifest>,
+    /// The plan's stateful operators by id, with their schemas (design D1, D2); a restart checks
+    /// its plan against them before any state is read. Ordinals are `0..len`, each once.
+    pub operators: BTreeMap<StateOperatorId, StoredOperator>,
+    /// The id the next new operator gets; ids are never reused, so every id in `operators` is
+    /// below it. Every id in `state` is one of `operators` (decode checks both).
+    pub next_operator_id: u32,
+    /// The version of the build that wrote this manifest (`ENGINE_VERSION`); named in a refusal.
+    pub engine_version: String,
+    /// The ADR 0040 plan features the query's plan uses (E22). A build that lacks one refuses to
+    /// restore, under both `onCorruptCheckpoint` values (design D5). Unknown ids are kept, so the
+    /// refusal can name them.
+    pub plan_features: BTreeSet<String>,
+}
+
+/// The version of this build, written into every manifest it creates.
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+impl Manifest {
+    /// The plan features of this manifest that `reader` does not implement, sorted (E22).
+    #[must_use]
+    pub fn missing_plan_features(&self, reader: &ReaderFeatures) -> Vec<String> {
+        reader.missing(self.plan_features.iter().map(String::as_str))
+    }
 }
 
 /// One sink's part of a [`Manifest`].
@@ -91,36 +116,59 @@ impl Manifest {
         format!("epochs/{}.json", self.epoch.0)
     }
 
-    /// The file's bytes, at [`MANIFEST_FORMAT_VERSION`].
+    /// The file's bytes, at [`MANIFEST_FORMAT_VERSION`], written by `writer` (the generation's
+    /// id, S0 §5.1).
     ///
     /// # Errors
     /// When a sink lists an at-least-once txn (`TxnPayload::None` never goes into a manifest).
-    pub fn encode(&self) -> Result<Vec<u8>, CheckpointFileError> {
+    pub fn encode(&self, writer: WriterId) -> Result<Vec<u8>, CheckpointFileError> {
         let json = wire::ManifestJson::from_manifest(self).map_err(|message| {
             CheckpointFileError::Body {
                 kind: KIND,
                 message,
+                written_by: None,
             }
         })?;
-        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, &json)
+        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, writer, &json)
     }
 
     /// Reads a manifest file.
     ///
     /// # Errors
     /// [`CheckpointFileError`] for an unreadable version, a torn or corrupt file, or a body that
-    /// is not a valid manifest.
+    /// is not a valid manifest. A body error carries the writer's `engine_version` and
+    /// `plan_features` when a lenient pass still reads them (E22: a newer build's plan is refused
+    /// by its features, not by the field it added).
     pub fn decode(bytes: &[u8]) -> Result<Self, CheckpointFileError> {
-        let (_, json): (u16, wire::ManifestJson) = checkpoint_file::decode(
-            KIND,
-            MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION,
-            bytes,
-        )?;
-        json.into_manifest()
-            .map_err(|message| CheckpointFileError::Body {
-                kind: KIND,
-                message,
-            })
+        let versions = MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION;
+        let strict = checkpoint_file::decode::<wire::ManifestJson>(KIND, versions.clone(), bytes)
+            .and_then(|(_, json)| {
+                json.into_manifest()
+                    .map_err(|message| CheckpointFileError::Body {
+                        kind: KIND,
+                        message,
+                        written_by: None,
+                    })
+            });
+        match strict {
+            Err(CheckpointFileError::Body { kind, message, .. }) => {
+                let written_by =
+                    checkpoint_file::decode::<wire::WrittenByJson>(KIND, versions, bytes)
+                        .ok()
+                        .map(|(_, w)| {
+                            Box::new(WrittenBy {
+                                engine_version: w.engine_version,
+                                plan_features: w.plan_features,
+                            })
+                        });
+                Err(CheckpointFileError::Body {
+                    kind,
+                    message,
+                    written_by,
+                })
+            }
+            other => other,
+        }
     }
 }
 
@@ -128,6 +176,7 @@ impl Manifest {
 /// changes only here.
 mod wire {
     use super::*;
+    use krishiv_types::{DataType, StructField, StructType};
 
     type Parse<T> = Result<T, String>;
 
@@ -148,6 +197,14 @@ mod wire {
         Ok(map)
     }
 
+    /// The two fields of a manifest body that name its writer, read leniently (no other field
+    /// is looked at) when the strict decode fails.
+    #[derive(Deserialize)]
+    pub(super) struct WrittenByJson {
+        pub(super) engine_version: String,
+        pub(super) plan_features: Vec<String>,
+    }
+
     #[derive(Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(super) struct ManifestJson {
@@ -166,6 +223,34 @@ mod wire {
         cleaned_through: Vec<CleanedJson>,
         staged_cleanup_floor: Option<FloorJson>,
         sinks: Vec<SinkJson>,
+        operators: Vec<OperatorJson>,
+        next_operator_id: u32,
+        engine_version: String,
+        /// Sorted and unique (ADR 0040).
+        plan_features: Vec<String>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OperatorJson {
+        id: u32,
+        ordinal: u32,
+        kind: String,
+        /// Hex: a u64 does not survive every JSON reader as a number.
+        lineage: String,
+        lineage_version: u16,
+        states: Vec<StateJson>,
+    }
+
+    /// A schema is Spark's JSON form of its struct type (`DataType.json`), kept as that string so
+    /// its keys stay in Spark's order.
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StateJson {
+        name: String,
+        key_schema: String,
+        value_schema: String,
+        value_encoding_version: u8,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -327,6 +412,95 @@ mod wire {
             source: SourceId(source),
             split: SplitId::new(split),
         }
+    }
+
+    fn schema_json(fields: &[StructField]) -> Parse<String> {
+        Ok(DataType::Struct(StructType::new(fields.iter().cloned())).json())
+    }
+
+    fn schema_fields(v: &str) -> Parse<Vec<StructField>> {
+        match DataType::from_canonical_json(v) {
+            Ok(DataType::Struct(s)) => Ok(s.fields().to_vec()),
+            Ok(other) => Err(format!("schema {} is not a struct", other.json())),
+            Err(e) => Err(format!("schema {v:?}: {e}")),
+        }
+    }
+
+    impl OperatorJson {
+        fn from_operator(id: StateOperatorId, op: &StoredOperator) -> Parse<Self> {
+            let d = &op.descriptor;
+            Ok(Self {
+                id: id.0,
+                ordinal: op.ordinal,
+                kind: d.kind.spark_name().to_owned(),
+                lineage: format!("{:016x}", d.lineage),
+                lineage_version: op.lineage_version,
+                states: d
+                    .states
+                    .iter()
+                    .map(|(name, s)| {
+                        Ok(StateJson {
+                            name: name.clone(),
+                            key_schema: schema_json(&s.key)?,
+                            value_schema: schema_json(&s.value)?,
+                            value_encoding_version: s.value_encoding_version,
+                        })
+                    })
+                    .collect::<Parse<_>>()?,
+            })
+        }
+
+        fn into_operator(self) -> Parse<(StateOperatorId, StoredOperator)> {
+            let kind = OperatorKind::from_spark_name(&self.kind)
+                .ok_or_else(|| format!("unknown operator kind {:?}", self.kind))?;
+            let lineage = u64::from_str_radix(&self.lineage, 16)
+                .map_err(|_| format!("bad lineage {:?}", self.lineage))?;
+            let mut states = BTreeMap::new();
+            for s in self.states {
+                let schemas = StateSchemas {
+                    key: schema_fields(&s.key_schema)?,
+                    value: schema_fields(&s.value_schema)?,
+                    value_encoding_version: s.value_encoding_version,
+                };
+                if states.insert(s.name.clone(), schemas).is_some() {
+                    return Err(format!(
+                        "operator {} lists state {:?} twice",
+                        self.id, s.name
+                    ));
+                }
+            }
+            Ok((
+                StateOperatorId(self.id),
+                StoredOperator {
+                    ordinal: self.ordinal,
+                    lineage_version: self.lineage_version,
+                    descriptor: OperatorDescriptor {
+                        kind,
+                        lineage,
+                        states,
+                    },
+                },
+            ))
+        }
+    }
+
+    /// Ordinals `0..len` once each; every operator id below `next`.
+    fn check_operators(ops: &BTreeMap<StateOperatorId, StoredOperator>, next: u32) -> Parse<()> {
+        let mut ordinals: Vec<u32> = ops.values().map(|op| op.ordinal).collect();
+        ordinals.sort_unstable();
+        if ordinals.iter().zip(0u32..).any(|(&o, i)| o != i) {
+            return Err(format!(
+                "operator ordinals {ordinals:?} are not 0..{}",
+                ops.len()
+            ));
+        }
+        if let Some(id) = ops.keys().find(|id| id.0 >= next) {
+            return Err(format!(
+                "operator id {} is not below next_operator_id {next}",
+                id.0
+            ));
+        }
+        Ok(())
     }
 
     impl From<&StateSnapshot> for SnapshotJson {
@@ -504,6 +678,14 @@ mod wire {
                     epoch: e.0,
                 }),
                 sinks,
+                operators: m
+                    .operators
+                    .iter()
+                    .map(|(id, op)| OperatorJson::from_operator(*id, op))
+                    .collect::<Parse<_>>()?,
+                next_operator_id: m.next_operator_id,
+                engine_version: m.engine_version.clone(),
+                plan_features: m.plan_features.iter().cloned().collect(),
             })
         }
 
@@ -532,6 +714,30 @@ mod wire {
                     Ok((StateOperatorId(op.operator), snaps))
                 }),
             )?;
+            let mut operators = BTreeMap::new();
+            for op in self.operators {
+                let (id, op) = op.into_operator()?;
+                if operators.insert(id, op).is_some() {
+                    return Err(format!("operator id {} listed twice", id.0));
+                }
+            }
+            check_operators(&operators, self.next_operator_id)?;
+            // Every state belongs to an operator the plan check sees (Fable r1 nit 3).
+            if let Some(id) = state.keys().find(|id| !operators.contains_key(id)) {
+                return Err(format!(
+                    "state of operator id {} names no operator in `operators`",
+                    id.0
+                ));
+            }
+            if self.engine_version.is_empty() {
+                return Err("engine_version is empty".to_owned());
+            }
+            if self.plan_features.windows(2).any(|w| w[0] >= w[1]) {
+                return Err("plan_features are not sorted and unique".to_owned());
+            }
+            if self.plan_features.iter().any(String::is_empty) {
+                return Err("a plan feature id is empty".to_owned());
+            }
             let sinks = unique(
                 "sinks",
                 self.sinks.into_iter().map(|s| {
@@ -626,10 +832,14 @@ mod wire {
                     .staged_cleanup_floor
                     .map(|f| (f.generation, EpochId(f.epoch))),
                 sinks,
+                operators,
+                next_operator_id: self.next_operator_id,
+                engine_version: self.engine_version,
+                plan_features: self.plan_features.into_iter().collect(),
             })
         }
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

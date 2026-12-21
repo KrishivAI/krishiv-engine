@@ -9,6 +9,15 @@ use arrow_array::{Array, Int64Array, RecordBatch};
 use futures::executor::block_on;
 use krishiv_session::{ExplainMode, Session};
 
+/// A session that scans for every count: by default one over a whole table is answered from its
+/// metadata, without a scan (`metadata_answers.rs`).
+fn scanning() -> Session {
+    Session::builder()
+        .config("krishiv.optimizer.metadataAnswers", "off")
+        .build()
+        .unwrap()
+}
+
 fn write_parquet(s: &Session, path: &str, sql: &str) {
     let df = block_on(s.sql(sql)).unwrap();
     block_on(df.write().parquet(path)).unwrap();
@@ -42,7 +51,7 @@ fn count(s: &Session, sql: &str) -> (i64, String) {
 fn count_star_over_parquet_reads_no_column() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t").display().to_string();
-    let s = Session::new().unwrap();
+    let s = scanning();
     write_parquet(
         &s,
         &path,
@@ -121,7 +130,7 @@ fn count_star_over_a_temporary_view_and_a_table_reads_no_column() {
     // catalog tables over Parquet go through the same file provider.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v").display().to_string();
-    let s = Session::new().unwrap();
+    let s = scanning();
     write_parquet(
         &s,
         &path,
