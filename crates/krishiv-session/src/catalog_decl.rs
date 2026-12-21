@@ -5,10 +5,11 @@
 //! connects: a catalog that is down does not stop the server.
 //!
 //! ```text
-//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | hadoop | memory
 //! krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
 //!                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 //! krishiv.catalog.<name>.warehouse       = analytics
+//!                                          (hadoop: required, /path, file:///path or an object-store URL; no uri)
 //! krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 //! krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
 //! krishiv.catalog.<name>.clientId        = krishiv                              (client-credentials)
@@ -114,6 +115,9 @@ pub enum CatalogType {
     /// Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
     /// (`type = sql`, or `sqlite`).
     Sqlite,
+    /// Iceberg's file-system ("Hadoop") catalog: tables under a `warehouse` path, found through
+    /// `metadata/version-hint.text` (`type = hadoop`, Spark's `type = hadoop`).
+    Hadoop,
     /// An in-memory catalog.
     Memory,
 }
@@ -128,6 +132,7 @@ impl CatalogType {
             Self::Unity => "unity",
             Self::Glue => "glue",
             Self::Sqlite => "sqlite",
+            Self::Hadoop => "hadoop",
             Self::Memory => "memory",
         }
     }
@@ -139,6 +144,7 @@ impl CatalogType {
             "unity" => Self::Unity,
             "glue" => Self::Glue,
             "sql" | "sqlite" => Self::Sqlite,
+            "hadoop" => Self::Hadoop,
             "memory" => Self::Memory,
             _ => return None,
         })
@@ -152,7 +158,7 @@ impl CatalogType {
             Self::Glue => &["region", "endpoint", "catalogId"],
             Self::Unity => &["write"],
             Self::Sqlite => &["catalogName"],
-            Self::Memory => &[],
+            Self::Hadoop | Self::Memory => &[],
         }
     }
 
@@ -702,7 +708,14 @@ fn map_spark(
                     "hive" => "hive",
                     "glue" => "glue",
                     "jdbc" => "sql",
-                    _ => return Err(invalid(key, value, "expected rest, hive, glue or jdbc")),
+                    "hadoop" => "hadoop",
+                    _ => {
+                        return Err(invalid(
+                            key,
+                            value,
+                            "expected rest, hive, glue, jdbc or hadoop",
+                        ));
+                    }
                 };
                 put("type", key, kind);
             }
@@ -935,7 +948,7 @@ fn decl(
         invalid(
             type_key,
             type_text,
-            "expected iceberg-rest, hive, unity, glue, sql, sqlite or memory",
+            "expected iceberg-rest, hive, unity, glue, sql, sqlite, hadoop or memory",
         )
     })?;
     if !compiled.contains(&kind) {
@@ -997,6 +1010,13 @@ fn decl(
     if let Some(u) = &uri {
         let (k, _) = get("uri").unwrap_or_default();
         let lower = u.to_ascii_lowercase();
+        if kind == CatalogType::Hadoop {
+            return Err(invalid(
+                k,
+                &shown_uri(u),
+                "a hadoop catalog takes no uri: its tables live under its warehouse",
+            ));
+        }
         let scheme_ok = match kind {
             CatalogType::Hive => lower.starts_with("thrift://"),
             CatalogType::Sqlite => {
@@ -1025,6 +1045,13 @@ fn decl(
         }
     }
     let warehouse = get("warehouse").map(|(_, v)| v.to_owned());
+    if kind == CatalogType::Hadoop && warehouse.as_deref().is_none_or(str::is_empty) {
+        return Err(invalid(
+            &key_of("warehouse"),
+            "",
+            "a hadoop catalog needs a warehouse",
+        ));
+    }
     if kind == CatalogType::IcebergRest
         && warehouse
             .as_deref()

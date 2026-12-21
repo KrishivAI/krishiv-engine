@@ -7,12 +7,13 @@ use krishiv_io::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 
 use super::*;
 
-const ALL: [CatalogType; 6] = [
+const ALL: [CatalogType; 7] = [
     CatalogType::IcebergRest,
     CatalogType::Hive,
     CatalogType::Unity,
     CatalogType::Glue,
     CatalogType::Sqlite,
+    CatalogType::Hadoop,
     CatalogType::Memory,
 ];
 
@@ -1095,6 +1096,62 @@ fn sql_catalogs_parse_from_every_spelling() {
         "krishiv.catalog.lake.option.write",
     ));
     for (pairs, key) in refused {
+        let e = parse(&pairs, DeclMode::Embedded).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INVALID_CONFIG_VALUE",
+            "{pairs:?}: {e}"
+        );
+        assert!(e.to_string().contains(key), "{pairs:?}: {e}");
+    }
+}
+
+/// Iceberg's file-system ("Hadoop") catalog (IF-2a PR 2, design `0.4-hms-glue.md` §6): `type = hadoop` and Spark's
+/// `type = hadoop`, over a `warehouse`; it takes no `uri` and no option.
+#[test]
+fn hadoop_catalogs_parse_from_both_spellings() {
+    for pairs in [
+        vec![
+            ("krishiv.catalog.lake.type", "hadoop"),
+            ("krishiv.catalog.lake.warehouse", "/var/lib/k/wh"),
+        ],
+        vec![
+            (
+                "spark.sql.catalog.lake",
+                "org.apache.iceberg.spark.SparkCatalog",
+            ),
+            ("spark.sql.catalog.lake.type", "hadoop"),
+            ("spark.sql.catalog.lake.warehouse", "file:///var/lib/k/wh"),
+        ],
+    ] {
+        let d = parse(&pairs, DeclMode::Server).unwrap();
+        assert_eq!(d.catalogs[0].kind, CatalogType::Hadoop, "{pairs:?}");
+        assert_eq!(d.catalogs[0].kind.name(), "hadoop");
+        assert!(d.catalogs[0].warehouse.is_some());
+        assert!(d.catalogs[0].declared_hosts().is_empty());
+    }
+    for (pairs, key) in [
+        (
+            vec![
+                ("krishiv.catalog.lake.type", "hadoop"),
+                ("krishiv.catalog.lake.warehouse", "/wh"),
+                ("krishiv.catalog.lake.uri", "https://example.com/"),
+            ],
+            "krishiv.catalog.lake.uri",
+        ),
+        (
+            vec![
+                ("krishiv.catalog.lake.type", "hadoop"),
+                ("krishiv.catalog.lake.warehouse", "/wh"),
+                ("krishiv.catalog.lake.option.write", "true"),
+            ],
+            "krishiv.catalog.lake.option.write",
+        ),
+        (
+            vec![("krishiv.catalog.lake.type", "hadoop")],
+            "krishiv.catalog.lake.warehouse",
+        ),
+    ] {
         let e = parse(&pairs, DeclMode::Embedded).unwrap_err();
         assert_eq!(
             e.error_class().name(),
