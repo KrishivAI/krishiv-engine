@@ -34,6 +34,14 @@ pub(crate) enum ProtoError {
     /// Messages nested deeper than [`MAX_DEPTH`].
     #[error("protobuf messages nest deeper than {MAX_DEPTH}")]
     TooDeep,
+    /// An enum field holding a value its enum does not name (a newer writer's, or corruption).
+    #[error("protobuf field {tag} holds unknown enum value {value}")]
+    UnknownEnum {
+        /// The field number.
+        tag: u32,
+        /// The value found.
+        value: i32,
+    },
 }
 
 /// Wire type 0.
@@ -164,6 +172,19 @@ impl<'a> Wire<'a> {
     /// An `int32` (or enum) field.
     pub(crate) fn int32(&mut self, tag: u32, wire: u8) -> Result<i32, ProtoError> {
         Ok(i32::from_le_bytes(low32(self.varint(tag, wire)?)))
+    }
+
+    /// An enum field, as its raw value; a value `E` does not name is refused, so no getter can
+    /// read it as the enum's default.
+    pub(crate) fn enumeration<E: TryFrom<i32, Error = i32>>(
+        &mut self,
+        tag: u32,
+        wire: u8,
+    ) -> Result<i32, ProtoError> {
+        let value = self.int32(tag, wire)?;
+        E::try_from(value)
+            .map(|_| value)
+            .map_err(|value| ProtoError::UnknownEnum { tag, value })
     }
 
     /// A `sint64` field (zigzag).
@@ -444,6 +465,22 @@ mod tests {
             let child = self.0.get_or_insert_with(Default::default);
             r.merge_message(tag, wire, child.as_mut())
         }
+    }
+
+    #[test]
+    fn an_unknown_enum_value_is_refused() {
+        use crate::orc::proto::{CompressionKind, PostScript};
+        // 2: compression = 1 (ZLIB) decodes; 2: compression = 99 names no codec.
+        let ps = PostScript::decode(&[0x10, 0x01]).unwrap();
+        assert_eq!(ps.compression(), CompressionKind::Zlib);
+        assert_eq!(
+            PostScript::decode(&[0x10, 0x63]),
+            Err(ProtoError::UnknownEnum { tag: 2, value: 99 })
+        );
+        assert_eq!(
+            crate::orc::proto::Stream::decode(&[0x08, 0x0b]),
+            Err(ProtoError::UnknownEnum { tag: 1, value: 11 })
+        );
     }
 
     #[test]
