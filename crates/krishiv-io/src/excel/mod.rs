@@ -123,7 +123,17 @@ async fn columns_of(
             .map_err(FormatError::Other)?;
         match read_sheet(&bytes, &prepared, o, budget)? {
             Outcome::NeedMemory(n) => budget = n,
-            Outcome::Sheet(grid) => return Ok(Some(Columns::of(&grid, o)?)),
+            Outcome::Sheet(grid) => {
+                // The header names copy their text: reserved before they do.
+                let names = Columns::header_bytes(&grid, o)?;
+                io.resize_reservation(
+                    &mut held,
+                    bytes.len().saturating_add(budget).saturating_add(names),
+                )
+                .await
+                .map_err(FormatError::Other)?;
+                return Ok(Some(Columns::of(&grid, o)?));
+            }
             Outcome::Missing if o.ignore_missing_sheet => return Ok(None),
             Outcome::Missing | Outcome::Names(_) => {
                 return Err(FormatError::Other(crate::text::invalid_option(

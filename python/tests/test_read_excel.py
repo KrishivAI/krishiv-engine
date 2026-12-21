@@ -29,5 +29,7 @@ def test_excel_reads_a_sheet_with_its_header(spark: SparkSession) -> None:
 def test_excel_is_the_excel_format(spark: SparkSession) -> None:
     via_shortcut = spark.read.option("dataAddress", "Totals!B3:D4").excel(str(PEOPLE)).collect()
     via_format = spark.read.format("excel").option("dataAddress", "Totals!B3:D4").load(str(PEOPLE)).collect()
-    assert [tuple(r) for r in via_shortcut] == [tuple(r) for r in via_format]
-    assert len(via_shortcut) == 2
+    # The two header rows of the fixture's Totals sheet (TOTALS_HEADER in gen_excel_fixtures.py), B3:D4.
+    expected = [("Q1", "Q1", "Q2"), ("sales", "cost", "sales")]
+    assert [tuple(r) for r in via_shortcut] == expected
+    assert [tuple(r) for r in via_format] == expected

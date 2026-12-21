@@ -45,8 +45,9 @@ use krishiv_memory::Reservation;
 const BATCH_ROWS: u32 = 4096;
 const BATCH_CELLS: u32 = 256 << 10;
 
-/// A batch ends after the row that brings its text to this many bytes: a
-/// shared string is held once here but copied into every row that shows it.
+/// A batch ends before the row that would take its text past this many
+/// bytes (a row alone may): a shared string is held once here but copied into
+/// every row that shows it, so each row's text is reserved before it is built.
 const BATCH_TEXT: usize = 8 << 20;
 
 /// How often the decoder asks the scan to make room for one reservation:
@@ -95,6 +96,8 @@ pub(crate) struct ExcelDecoder {
     /// The next data row to emit, and the first cell not yet passed.
     row: u32,
     cell: usize,
+    /// The text of the batch being built, reserved before each row is.
+    building: usize,
     /// `listSheets`: the names not yet emitted.
     names: Option<Vec<String>>,
     metrics: ScanUnitMetrics,
@@ -156,6 +159,7 @@ impl ExcelDecoder {
             frame: Frame::default(),
             row: 0,
             cell: 0,
+            building: 0,
             names: None,
             metrics: ScanUnitMetrics {
                 units: units.units.len() as u64,
@@ -171,6 +175,23 @@ impl ExcelDecoder {
             .map_or(0, Bytes::len)
             .saturating_add(self.budget)
             .saturating_add(self.grid.bytes)
+            .saturating_add(self.building)
+    }
+
+    /// Reserves `text` more bytes of the batch being built, before they are
+    /// copied: a shared string is held once by the grid but copied into
+    /// every cell that shows it.
+    ///
+    /// # Errors
+    /// The pool's, when it has no room for them.
+    fn reserve_text(&mut self, text: usize) -> FormatResult<()> {
+        self.building = self.building.saturating_add(text);
+        let needed = self.needed();
+        let Some(held) = &mut self.held else {
+            return Ok(());
+        };
+        held.try_grow(needed.saturating_sub(held.size()))
+            .map_err(|e| FormatError::Other(e.into()))
     }
 
     /// Announces `budget`, for the scan to make room.
@@ -308,26 +329,43 @@ impl ExcelDecoder {
             .collect::<Result<Vec<_>, _>>()
             .map_err(FormatError::Other)?;
         let mut values: Vec<Option<usize>> = vec![None; self.outs.len()];
-        let cells = &self.grid.cells;
-        let mut text = 0;
-        while self.row < last && text < BATCH_TEXT {
+        let mut text = 0usize;
+        while self.row < last {
             let row = self.row;
             values.iter_mut().for_each(|v| *v = None);
-            while let Some(c) = cells.get(self.cell).filter(|c| c.row == row) {
+            let mut end = self.cell;
+            while let Some(c) = self.grid.cells.get(end).filter(|c| c.row == row) {
                 if let Some(out) = self
                     .frame
                     .position(c.col)
                     .and_then(|p| self.wanted.get(p).copied().flatten())
                 {
-                    values[out] = Some(self.cell);
+                    values[out] = Some(end);
                 }
-                self.cell += 1;
+                end += 1;
             }
+            // The row's text, measured before any of it is copied: a batch
+            // ends before a row that would take it past `BATCH_TEXT`, and a
+            // row alone is reserved before it is built.
+            let row_text = values
+                .iter()
+                .flatten()
+                .map(|&at| {
+                    self.grid
+                        .text(&self.grid.cells[at].value)
+                        .map_or(0, str::len)
+                })
+                .fold(0usize, usize::saturating_add);
+            if self.row > first && text.saturating_add(row_text) > BATCH_TEXT {
+                break;
+            }
+            self.reserve_text(row_text)?;
+            text = text.saturating_add(row_text);
+            self.cell = end;
             for (i, o) in self.outs.iter().enumerate() {
                 match values[i] {
                     Some(at) => {
-                        text += self.grid.text(&cells[at].value).map_or(0, str::len);
-                        let v = convert(&self.grid, &cells[at].value, &o.kind, &self.dt)
+                        let v = convert(&self.grid, &self.grid.cells[at].value, &o.kind, &self.dt)
                             .map_err(FormatError::Other)?;
                         columns[i].append(&v);
                     }
@@ -339,6 +377,9 @@ impl ExcelDecoder {
         let rows = (self.row - first) as usize;
         self.metrics.rows += rows as u64;
         let arrays = columns.iter_mut().map(Column::finish).collect();
+        // The batch leaves with this step: its reservation goes back.
+        self.building = 0;
+        self.release();
         self.batch(arrays, rows)
     }
 }

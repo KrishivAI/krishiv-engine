@@ -402,8 +402,9 @@ impl<'o> Collect<'o> {
             Value::Text(s) => s.len(),
             _ => 0,
         };
-        // A growing vector holds up to twice its cells.
-        self.charge(2 * CELL_BYTES + text)?;
+        // A growing vector holds up to twice its cells, and `finish`'s
+        // stable sort takes scratch of up to as many cells again.
+        self.charge(3 * CELL_BYTES + text)?;
         self.grid.cells.push(GridCell { row, col, value });
         Ok(())
     }
@@ -460,6 +461,9 @@ impl<'o> Collect<'o> {
     }
 
     fn finish(mut self) -> Grid {
+        // Stable: of two cells at one position the later one is read
+        // (`decode.rs`), so their order is kept. Its scratch (at most one
+        // cell per cell) is charged in `push`.
         self.grid.cells.sort_by_key(|c| (c.row, c.col));
         self.grid.cells.shrink_to_fit();
         self.grid

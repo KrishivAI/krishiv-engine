@@ -52,18 +52,33 @@ fn a_small_memory_limit_fails_the_gated_scan() {
         env.fixture("people.xlsx"),
         env.fixture("people.xls"),
     ];
-    for (file, small) in files.iter().zip([16 << 20, 16 << 20, 1 << 20, 1 << 20]) {
+    let people: Vec<String> = ["id", "1", "2", "3", "4"].map(String::from).to_vec();
+    let expected: [Vec<String>; 4] = [
+        (0..4000).map(|i| format!("{i:02000}")).collect(),
+        vec!["x".repeat(4000); 4000],
+        people.clone(),
+        people,
+    ];
+    let column = |got: &[RecordBatch]| -> Vec<String> {
+        got.iter()
+            .flat_map(|b| (0..b.num_rows()).map(|i| text(b.column(0), i).unwrap_or_default()))
+            .collect()
+    };
+    for ((file, small), want) in files
+        .iter()
+        .zip([16 << 20, 16 << 20, 1 << 20, 1 << 20])
+        .zip(&expected)
+    {
         let name = file.display_path();
         let (got, peak) = env.scan_gated(file, &req, &options(&[]), None);
-        let rows: usize = got.unwrap().iter().map(RecordBatch::num_rows).sum();
-        assert!(rows >= 5, "{name}");
+        assert!(column(&got.unwrap()) == *want, "{name}");
         assert!(peak > small, "{name}: {peak}");
         let (got, _) = env.scan_gated(file, &req, &options(&[]), Some(small));
         let e = got.expect_err(&name);
         assert!(refused_for_memory(&e), "{name}: {e}");
         // With just the room it took, it reads.
         let (got, _) = env.scan_gated(file, &req, &options(&[]), Some(2 * peak));
-        got.unwrap();
+        assert!(column(&got.unwrap()) == *want, "{name}");
     }
 }
 
@@ -387,7 +402,13 @@ fn repeated_long_text_comes_in_small_batches() {
         .scan(&file, &ScanRequest::all(strings_schema(1)), &options(&[]))
         .unwrap();
     let sizes: Vec<usize> = got.iter().map(RecordBatch::num_rows).collect();
-    assert_eq!(sizes, [280, 280, 40]);
+    // A batch ends before the row that would take it past 8 MiB of text.
+    assert_eq!(sizes, [279, 279, 42]);
+    for b in &got {
+        for i in 0..b.num_rows() {
+            assert_eq!(text(b.column(0), i).as_deref(), Some(long.as_str()));
+        }
+    }
 }
 
 /// Two cells at opposite corners: the full read stops with an error that

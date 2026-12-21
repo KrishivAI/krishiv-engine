@@ -187,7 +187,7 @@ fn utf8_len(text: &[u8], wide: bool) -> usize {
 #[derive(Default)]
 struct Globals {
     /// Where each sheet's records start.
-    sheets: Vec<usize>,
+    sheets: Vec<u32>,
     /// The length of each shared string.
     strings: Vec<u32>,
     /// The longest name a formula can spell out (a sheet's or a defined
@@ -206,7 +206,7 @@ fn globals(stream: &[u8]) -> FormatResult<Globals> {
             BOUND_SHEET => {
                 // A sheet past the stream: calamine reports it.
                 if let Some(at) = u32_at(data, 0) {
-                    g.sheets.push(at as usize);
+                    g.sheets.push(at);
                 }
                 g.longest_name = g.longest_name.max(data.len().saturating_mul(3));
             }
@@ -355,26 +355,21 @@ pub(super) fn opening(bytes: &[u8]) -> FormatResult<usize> {
     }
     let g = globals(&stream)?;
     let (mut listed, mut text, mut longest_text) = (0, 0_usize, 0);
-    // A sheet listed twice is read once here; calamine reads it twice, so
-    // its text still counts twice below.
-    let mut seen: std::collections::HashMap<usize, SheetCost> = std::collections::HashMap::new();
+    // Each listed sheet is read again, as calamine reads it once per
+    // listing, and its scan counts against `SCAN_STREAMS` every time: many
+    // listings of one long substream are refused, not scanned many times
+    // (review of f446c4572). Nothing is kept per sheet, so this pass holds
+    // the stream and the globals only.
     let mut scanned = 0_usize;
     for at in &g.sheets {
-        let Some(records) = stream.get(*at..) else {
+        let Some(records) = stream.get(*at as usize..) else {
             break;
         };
-        let s = match seen.get(at) {
-            Some(s) => *s,
-            None => {
-                let s = sheet(records, &g);
-                scanned = scanned.saturating_add(s.scanned);
-                if scanned > stream.len().saturating_mul(SCAN_STREAMS) {
-                    return Err(corrupt("sheets whose records overlap"));
-                }
-                seen.insert(*at, s);
-                s
-            }
-        };
+        let s = sheet(records, &g);
+        scanned = scanned.saturating_add(s.scanned);
+        if scanned > stream.len().saturating_mul(SCAN_STREAMS) {
+            return Err(corrupt("sheets whose records overlap"));
+        }
         listed = listed.max(
             s.cells
                 .saturating_mul(LISTED_CELL)

@@ -162,8 +162,37 @@ pub(crate) struct Columns {
     pub types: Vec<T>,
 }
 
+/// The most bytes [`display`] gives a cell that is not text (a number,
+/// a date and time, a duration).
+const SHORT_TEXT: usize = 64;
+
 impl Columns {
-    /// The columns of `grid` read with `o`.
+    /// What [`Columns::of`] allocates for the header names of `grid`: each
+    /// header cell's text, copied once into its part and once more when the
+    /// parts are joined. Measured without copying anything: a shared string
+    /// is held once by the grid but copied for every header cell that shows
+    /// it, so the caller reserves this first.
+    ///
+    /// # Errors
+    /// As [`Frame::of`].
+    pub(crate) fn header_bytes(grid: &Grid, o: &ExcelOptions) -> FormatResult<usize> {
+        let frame = Frame::of(grid, o)?;
+        let start = frame.data_start(o.header_rows);
+        Ok(grid
+            .cells
+            .iter()
+            .filter(|c| c.row >= frame.first_row && c.row < start.min(frame.end_row))
+            .filter(|c| frame.position(c.col).is_some())
+            .map(|c| {
+                grid.text(&c.value)
+                    .map_or(SHORT_TEXT, str::len)
+                    .saturating_mul(2)
+            })
+            .fold(0, usize::saturating_add))
+    }
+
+    /// The columns of `grid` read with `o`; [`Columns::header_bytes`] is
+    /// what its names take.
     ///
     /// # Errors
     /// As [`Frame::of`].
@@ -234,24 +263,38 @@ impl Columns {
 }
 
 /// `names` with each repeated name (case-insensitively) followed by its
-/// column's number.
+/// column's number; a number that makes another column's name is followed by
+/// `_2`, `_3`, ... until the name is free.
 fn dedupe(names: Vec<String>) -> Vec<String> {
+    use std::collections::{HashMap, HashSet};
     let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
-    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
     for l in &lower {
         *counts.entry(l.as_str()).or_default() += 1;
     }
-    names
-        .into_iter()
-        .enumerate()
-        .map(|(i, n)| {
-            if counts.get(lower[i].as_str()).copied().unwrap_or(0) > 1 {
-                format!("{n}{}", i + 1)
-            } else {
-                n
-            }
-        })
-        .collect()
+    let repeated = |i: usize| counts.get(lower[i].as_str()).copied().unwrap_or(0) > 1;
+    // Names kept as they are first, so a generated one never takes them.
+    let mut taken: HashSet<String> = (0..names.len())
+        .filter(|&i| !repeated(i))
+        .map(|i| lower[i].clone())
+        .collect();
+    let mut out = Vec::with_capacity(names.len());
+    for (i, n) in names.into_iter().enumerate() {
+        if !repeated(i) {
+            out.push(n);
+            continue;
+        }
+        let base = format!("{n}{}", i + 1);
+        let mut name = base.clone();
+        let mut k = 1;
+        while taken.contains(&name.to_lowercase()) {
+            k += 1;
+            name = format!("{base}_{k}");
+        }
+        taken.insert(name.to_lowercase());
+        out.push(name);
+    }
+    out
 }
 
 /// The schema of `operation=listSheets`.
@@ -295,5 +338,30 @@ mod tests {
             dedupe(vec!["a".into(), "A".into(), "b".into()]),
             ["a1", "A2", "b"]
         );
+    }
+
+    #[test]
+    fn generated_names_do_not_take_other_names() {
+        assert_eq!(
+            dedupe(vec!["a".into(), "a".into(), "a1".into()]),
+            ["a1_2", "a2", "a1"]
+        );
+        assert_eq!(
+            dedupe(vec!["a".into(), "A".into(), "a1".into(), "a1_2".into()]),
+            ["a1_3", "A2", "a1", "a1_2"]
+        );
+        // Merging the names of a wider file dedupes again: still distinct.
+        let mut c = Columns {
+            names: vec!["x".into(), "x2".into()],
+            types: vec![T::Int, T::Int],
+        };
+        c.merge(Columns {
+            names: vec!["x".into(), "x2".into(), "x".into()],
+            types: vec![T::Int, T::Int, T::Int],
+        });
+        let lower: std::collections::HashSet<String> =
+            c.names.iter().map(|n| n.to_lowercase()).collect();
+        assert_eq!(lower.len(), 3, "{:?}", c.names);
+        assert_eq!(c.names, ["x1", "x2", "x3"]);
     }
 }
