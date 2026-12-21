@@ -186,3 +186,62 @@ fn a_nested_loop_returning_build_rows_adds_their_match_bitmap() {
     );
     assert_eq!(full.peak_bytes - inner.peak_bytes, DIM_ROWS.div_ceil(8));
 }
+
+#[test]
+fn an_aggregate_estimates_its_groups_and_has_a_default_basis_without_their_count() {
+    let env = env(30.0);
+    let m = memory(
+        &env,
+        "SELECT a, sum(b) FROM dim GROUP BY a",
+        "HashAggregate",
+        Config::new(),
+    );
+    // `dim.a` has no distinct count: every row may be its own group.
+    assert_eq!(m.basis, MemoryBasis::Default);
+    assert!(m.peak_bytes >= DIM_ROWS * 12, "{m:?}");
+    assert!(m.min_bytes < m.peak_bytes, "{m:?}");
+}
+
+#[test]
+fn a_global_aggregate_is_small_whatever_its_input() {
+    let m = memory(
+        &env(30.0),
+        "SELECT sum(b), count(*) FROM fact",
+        "HashAggregate",
+        Config::new(),
+    );
+    assert_eq!(m.basis, MemoryBasis::Statistics);
+    assert_eq!(m.peak_bytes, m.min_bytes);
+    assert!(m.peak_bytes < 64 << 20, "{m:?}");
+}
+
+#[test]
+fn a_collected_column_moves_the_estimate_with_its_width() {
+    let sql = "SELECT a, collect_list(s) FROM dim GROUP BY a";
+    let narrow = memory(&env(30.0), sql, "HashAggregate", Config::new());
+    let wide = memory(&env(130.0), sql, "HashAggregate", Config::new());
+    assert_eq!(wide.peak_bytes - narrow.peak_bytes, 100 * DIM_ROWS);
+}
+
+#[test]
+fn a_window_estimates_its_largest_partition() {
+    let env = env(30.0);
+    let over = |sql: &str| memory(&env, sql, "Window", Config::new());
+    let whole = over("SELECT sum(b) OVER () FROM fact");
+    let keyed = over("SELECT sum(b) OVER (PARTITION BY a) FROM fact");
+    // `fact.a` has no distinct count.
+    assert_eq!(keyed.basis, MemoryBasis::Default);
+    assert_eq!(whole.basis, MemoryBasis::Statistics);
+    assert!(whole.min_bytes < whole.peak_bytes, "{whole:?}");
+}
+
+#[test]
+fn a_filter_over_a_window_keeps_its_estimate() {
+    let m = memory(
+        &env(30.0),
+        "SELECT * FROM (SELECT a, row_number() OVER (ORDER BY b) AS n FROM dim) WHERE n <= 100000",
+        "Window",
+        Config::new(),
+    );
+    assert!(m.min_bytes <= m.peak_bytes && m.peak_bytes > 0, "{m:?}");
+}

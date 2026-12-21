@@ -6,11 +6,14 @@
 //! layout change moves the estimate too. Estimates never change a plan.
 
 use krishiv_optimizer::{RowBytes, row_bytes_of};
-use krishiv_plan::LogicalPlan;
+use krishiv_plan::{AttrId, LogicalPlan};
 use krishiv_types::DataType;
 
 use super::build::{Planned, Planner};
+use crate::aggregate::{AggregateInput, aggregate_estimate};
 use crate::context::ExecConfig;
+use crate::error::Result;
+use crate::physical::{AggregatePlan, PhysNode, aggregate_spec};
 
 /// What an estimate was made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +124,33 @@ fn row_count(rows: f64) -> u64 {
     } else {
         0
     }
+}
+
+/// Whether column `column` of `planned` holds string or binary values.
+fn variable(planned: &Planned, column: usize) -> bool {
+    use arrow_schema::DataType as Arrow;
+    planned.schema.fields().get(column).is_some_and(|f| {
+        matches!(
+            f.data_type(),
+            Arrow::Utf8
+                | Arrow::LargeUtf8
+                | Arrow::Utf8View
+                | Arrow::Binary
+                | Arrow::LargeBinary
+                | Arrow::BinaryView
+        )
+    })
+}
+
+/// A count as a size in memory, saturating.
+fn size(n: u64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// An estimated (peak, minimum) of sizes as the estimate's byte counts.
+fn sizes_u64((peak, min): (usize, usize)) -> (u64, u64) {
+    let wide = |n| u64::try_from(n).unwrap_or(u64::MAX);
+    (wide(peak), wide(min))
 }
 
 /// Bytes of a row width, rounded up.
@@ -239,6 +269,117 @@ impl Planner<'_> {
             self.cx.memory_target.drivers,
         );
         MemoryEstimate::new(sizes, self.basis(plan), row.lower_bound)
+    }
+
+    /// `planned` with the estimated memory (design 4.2) of its window, over
+    /// the rows of `plan`; unchanged when its root is no window. The largest
+    /// partition is taken as the average one (rows over the distinct
+    /// partition keys); the basis is a default when a key has no distinct
+    /// count.
+    pub(super) fn annotate_window(&self, plan: &LogicalPlan, planned: Planned) -> Result<Planned> {
+        let PhysNode::Window { window, .. } = &planned.node else {
+            return Ok(planned);
+        };
+        let rows = size(row_count(self.stats.rows(plan)));
+        let attrs = self.stats.get(plan);
+        let groups = window
+            .partition_by
+            .iter()
+            .try_fold(1_usize, |all, &column| {
+                let id: Option<&AttrId> = planned.layout.get(column);
+                id.and_then(|id| attrs?.cols.get(id))
+                    .filter(|a| a.ndv_known())
+                    .map(|a| all.saturating_mul(size(row_count(a.ndv)).max(1)))
+            });
+        // The window's input columns: the layout without the function outputs.
+        let inputs = planned.layout.len().saturating_sub(window.functions.len());
+        let row = self.columns_bytes(plan, &planned, 0..inputs);
+        let config = ExecConfig::from_config(&self.cx.config);
+        let partition = rows.div_ceil(groups.unwrap_or(1).clamp(1, rows.max(1)));
+        let sizes = crate::window::window_estimate(
+            window,
+            rows,
+            partition,
+            width_bytes(row),
+            config.batch_size,
+            self.cx.memory_target.drivers,
+        )?;
+        let basis = if groups.is_some() {
+            self.basis(plan)
+        } else {
+            MemoryBasis::Default
+        };
+        let memory = MemoryEstimate::new(sizes_u64(sizes), basis, row.lower_bound);
+        let mut planned = planned;
+        planned.explain = planned.explain.with_facts(super::NodeFacts {
+            memory: Some(memory),
+            ..Default::default()
+        });
+        Ok(planned)
+    }
+
+    /// The estimated memory of the aggregation `plan` (design 4.2) over
+    /// `input`, planned from `from`, giving the groups of `node`, on the
+    /// context's target. The basis is a default when a grouping key has no
+    /// distinct count.
+    pub(super) fn aggregate_memory(
+        &self,
+        node: &LogicalPlan,
+        from: &LogicalPlan,
+        input: &Planned,
+        plan: &AggregatePlan,
+    ) -> Result<MemoryEstimate> {
+        let rows = row_count(self.stats.rows(from));
+        let groups = row_count(self.stats.rows(node));
+        let attrs = self.stats.get(from);
+        let ndv = |column: usize| {
+            let id: Option<&AttrId> = input.layout.get(column);
+            id.and_then(|id| attrs?.cols.get(id))
+                .filter(|a| a.ndv_known())
+                .map(|a| row_count(a.ndv))
+        };
+        let mut lower_bound = false;
+        let mut width = |columns: &[usize]| {
+            let row = self.columns_bytes(from, input, columns.iter().copied());
+            lower_bound |= row.lower_bound;
+            width_bytes(row)
+        };
+        let key_heap = plan
+            .group_by
+            .iter()
+            .filter(|c| variable(input, **c))
+            .map(|c| width(&[*c]))
+            .sum();
+        let arg_widths = plan.aggregates.iter().map(|a| width(&a.args)).collect();
+        let distinct = plan
+            .aggregates
+            .iter()
+            .zip(&plan.distinct)
+            .filter(|(_, distinct)| **distinct)
+            .map(|(a, _)| {
+                let values = a.args.first().and_then(|c| ndv(*c));
+                let pairs = values.map_or(rows, |v| v.saturating_mul(groups.max(1)).min(rows));
+                let mut columns = plan.group_by.clone();
+                columns.extend(&a.args);
+                (pairs, width(&columns))
+            })
+            .collect();
+        let sizes = AggregateInput {
+            rows,
+            groups,
+            key_heap,
+            arg_widths,
+            distinct,
+            drivers: self.cx.memory_target.drivers,
+        };
+        let spec = aggregate_spec(&input.schema, plan, &self.env, None);
+        let (sizes, unknown) = aggregate_estimate(spec, &sizes)?;
+        let basis = if plan.group_by.iter().all(|c| ndv(*c).is_some()) {
+            self.basis(from)
+        } else {
+            MemoryBasis::Default
+        };
+        Ok(MemoryEstimate::new(sizes, basis, lower_bound || unknown))
     }
 
     /// The estimated memory of a top-N (design 4.2) keeping `keep` rows of

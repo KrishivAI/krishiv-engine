@@ -217,7 +217,16 @@ pub(crate) const FIRST_ADAPT_ROWS: usize = 1 << 17;
 /// full fixed index grows (DuckDB 2.0's `GROWTH_DUPLICATE_BYTES_FACTOR`).
 const GROW_DUPLICATE_FACTOR: usize = 4;
 /// Bytes per index bucket: a `u32` reference and hashbrown's control byte.
-const BUCKET_BYTES: usize = size_of::<u32>() + 1;
+pub(crate) const BUCKET_BYTES: usize = size_of::<u32>() + 1;
+
+/// The index a driver of `threads` allocates before its first group: the
+/// fixed one of a thread-local table, none for a growing table.
+pub(crate) fn sink_index_bytes(threads: usize) -> usize {
+    match Mode::local(false, threads) {
+        Mode::Fixed { limit } => (limit * 3 / 2).next_power_of_two() * BUCKET_BYTES,
+        Mode::Grow | Mode::Append => 0,
+    }
+}
 
 /// Rows of a merge whose slots and candidate rows are prefetched together
 /// (the join's lookups measured the same at 32, 64 and 256).
