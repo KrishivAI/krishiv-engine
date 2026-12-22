@@ -244,6 +244,7 @@ fn select_from(
             extensions: Vec::new(),
             span,
         }],
+        ansi_relation_precedence: false,
         lateral_views: Vec::new(),
         pivot: None,
         unpivot: None,
