@@ -30,8 +30,9 @@ pub(super) fn principal(p: &Principal) -> pb::Principal {
 
 /// A `RowColumnPolicy` answer as the analyzer's: each expression parsed as Spark SQL under the
 /// default parser options. `None` (a denial) when one does not parse or names itself (`x AS y`).
+/// Only an empty filter means every row: a blank one does not parse, so it denies.
 pub(super) fn row_column_policy(p: &pb::RowColumnPolicy) -> Option<RowColumnPolicy> {
-    let row_filter = if p.row_filter.trim().is_empty() {
+    let row_filter = if p.row_filter.is_empty() {
         None
     } else {
         Some(policy_expression(&p.row_filter)?)

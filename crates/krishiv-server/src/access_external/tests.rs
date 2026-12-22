@@ -94,7 +94,7 @@ impl AccessPolicyService for Fake {
                     row_filter: filter.to_owned(),
                     column_masks: [("b".to_owned(), "0".to_owned())].into_iter().collect(),
                 };
-                let n = ["rows", "nopolicy", "twice", "broken"]
+                let n = ["rows", "nopolicy", "twice", "broken", "blank"]
                     .iter()
                     .position(|p| t.name.starts_with(p));
                 if n.is_some() {
@@ -107,6 +107,7 @@ impl AccessPolicyService for Fake {
                         policies.push(policy("a > 2"));
                     }
                     Some(3) => policies.push(policy("a >")),
+                    Some(4) => policies.push(policy("  ")),
                     _ => {}
                 }
             }
@@ -289,7 +290,7 @@ async fn a_row_filter_and_masks_reach_the_analyzer() {
             .await
             .unwrap(),
     );
-    for name in ["nopolicy", "twice", "broken"] {
+    for name in ["nopolicy", "twice", "broken", "blank"] {
         let d = policy
             .check(&p, &table(name), Privilege::Select)
             .await
