@@ -128,6 +128,22 @@ SQLSTATE `54000`.
 One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files.
 ~~~
 
+## KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE
+
+SQLSTATE `08004`.
+
+~~~text
+Cannot open a session on compute <computeId>: the platform's access check did not answer. Retry in a moment; if it keeps failing, tell the platform's operator.
+~~~
+
+## KRISHIV_COMPUTE_RUN_REQUIRED
+
+SQLSTATE `42501`.
+
+~~~text
+Cannot open a session on compute <computeId>: opening one needs the RUN privilege on it. Ask an administrator of the compute to grant RUN.
+~~~
+
 ## KRISHIV_CONCURRENT_COMMIT
 
 SQLSTATE `40001`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -579,6 +595,14 @@ SQLSTATE `42501`.
 A read-only session runs read statements only; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again.
+~~~
+
 ## KRISHIV_MV_INCREMENTAL_REFRESH_FAILED
 
 SQLSTATE `55000`.
@@ -593,6 +617,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
+~~~
+
+## KRISHIV_MV_TABLE_STATE_MISMATCH
+
+SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table of the materialized view <mvName> does not hold the rows its incremental state expects (<count> rows): <reason>. The refresh failed and its state is retired; the next refresh of <mvName> is a full refresh.
 ~~~
 
 ## KRISHIV_NATIVE_ENGINE_UNAVAILABLE

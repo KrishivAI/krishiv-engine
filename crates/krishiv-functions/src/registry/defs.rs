@@ -1097,6 +1097,16 @@ fn to_timestamp_ntz_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(ArgType::new(DataType::TimestampNtz, nullable))
 }
 
+/// The `TIMESTAMP_NTZ` form of `try_to_timestamp`, as [`try_to_timestamp_result`].
+fn try_to_timestamp_ntz_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    let nullable = if c.args().len() > 1 {
+        true
+    } else {
+        one_arg_temporal_nullable(c, &DataType::TimestampNtz)
+    };
+    Ok(ArgType::new(DataType::TimestampNtz, nullable))
+}
+
 /// `unix_timestamp`/`to_unix_timestamp`: NULL with ANSI off whatever the
 /// arguments, else NULL when an argument may be (Spark's `ToTimestamp`
 /// nullability, which `UnixTime` inherits).
@@ -1386,6 +1396,11 @@ fn datetime() -> Vec<Spec> {
         to_timestamp_ntz_result,
     ));
     out.extend(scalar(
+        &["__try_to_timestamp_ntz"],
+        &Inputs::Built(InputBuilder(to_date_inputs)),
+        try_to_timestamp_ntz_result,
+    ));
+    out.extend(scalar(
         &["unix_timestamp", "to_unix_timestamp"],
         &Inputs::Built(InputBuilder(unix_inputs)),
         unix_result,
@@ -1636,6 +1651,7 @@ pub(super) fn specs() -> Vec<Spec> {
     out.extend(super::bitmap::specs());
     out.extend(super::hll::specs());
     out.extend(super::theta::specs());
+    out.extend(super::approx_top_k::specs());
     out.extend(super::kll::specs());
     out.extend(super::tuple::specs());
     out.extend(super::bitwise::specs());

@@ -15,7 +15,7 @@
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use arrow_array::{Array as _, Int64Array, RecordBatch};
@@ -26,6 +26,10 @@ use axum::http::{Request, StatusCode, header};
 use futures::StreamExt as _;
 use krishiv_common::config::Config;
 use krishiv_common::principal::{Principal, PrincipalKind};
+use krishiv_connect_server::auth::session_open::{
+    AccessCheckAnswer, AccessCheckRequest, DenyReason, PlatformAway, SessionOpenCheck,
+    SessionOpenGate,
+};
 use krishiv_connect_server::server::PeerInfo;
 use krishiv_connect_server::{
     ConnectAuth, SessionLimits, SessionManager, StatementApi, StatementConfig, role_sessions,
@@ -94,6 +98,17 @@ fn build_auth(
     authenticator: Option<Arc<dyn Authenticator>>,
     extra_auth: &[(&str, &str)],
 ) -> Api {
+    build_gated(edit, limits, authenticator, extra_auth, None)
+}
+
+/// [`build_auth`] with the platform's session-open gate on the session manager (MCP-E3).
+fn build_gated(
+    edit: impl FnOnce(&mut StatementConfig),
+    limits: SessionLimits,
+    authenticator: Option<Arc<dyn Authenticator>>,
+    extra_auth: &[(&str, &str)],
+    gate: Option<Arc<SessionOpenGate>>,
+) -> Api {
     let dir = tempfile::tempdir().expect("tempdir");
     let o = secret(dir.path(), "o", OPERATOR);
     let a = secret(dir.path(), "a", ADMIN);
@@ -112,7 +127,11 @@ fn build_auth(
     let denials = Arc::new(krishiv_session::auth::DeniedCounts::new());
     let factory =
         role_sessions(Session::new().expect("session"), &config, denials).expect("factory");
-    let manager = Arc::new(SessionManager::new(factory, limits));
+    let mut manager = SessionManager::new(factory, limits);
+    if let Some(gate) = gate {
+        manager = manager.with_open_gate(gate);
+    }
+    let manager = Arc::new(manager);
     let mut statement = StatementConfig::from_config(&config, dir.path().join("results"));
     edit(&mut statement);
     let connect_auth = match authenticator {
@@ -2317,4 +2336,78 @@ async fn error_message_parameters_are_redacted_like_the_message() {
     assert!(s["error"]["error_class"].is_string(), "{text}");
     assert!(text.contains("message_parameters"), "{text}");
     assert!(!text.contains("hunter2secret"), "{text}");
+}
+
+/// MCP-E3 (review of r-next, finding 2): a statement opens a session, so the platform's
+/// session-open check is asked first; a refused caller runs nothing and keeps no session, an
+/// allowed one runs as before.
+#[derive(Debug, Default)]
+struct DenyOlga {
+    calls: AtomicUsize,
+    away: AtomicBool,
+}
+
+impl SessionOpenCheck for DenyOlga {
+    fn check<'a>(
+        &'a self,
+        request: &'a AccessCheckRequest,
+    ) -> BoxFuture<'a, Result<AccessCheckAnswer, PlatformAway>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let answer = if request.subject.name == "olga" {
+            AccessCheckAnswer::Denied(DenyReason::NoRun)
+        } else if self.away.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(PlatformAway::new("stub away")) });
+        } else {
+            AccessCheckAnswer::Allowed {
+                principal: None,
+                actor: None,
+                grant: None,
+            }
+        };
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_asks_the_session_open_check_first() {
+    let check = Arc::new(DenyOlga::default());
+    let gate = SessionOpenGate::new(Arc::clone(&check) as Arc<dyn SessionOpenCheck>, "cmp-1");
+    let api = build_gated(
+        |_| {},
+        SessionLimits::default(),
+        None,
+        &[],
+        Some(Arc::new(gate)),
+    );
+    let refused = submit(&api, OPERATOR, json!({"statement": "SELECT 1"})).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::FORBIDDEN,
+        "{:?}",
+        refused.json()
+    );
+    assert_eq!(error_class(&refused), "KRISHIV_COMPUTE_RUN_REQUIRED");
+    assert_eq!(api.manager.counts().live, 0);
+    let ran = submit(&api, ADMIN, json!({"statement": "SELECT 1"})).await;
+    assert_eq!(ran.status, StatusCode::OK);
+    assert_eq!(ran.json()["state"], "succeeded", "{}", ran.json());
+    assert_eq!(check.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_session_open_check_is_503() {
+    let check = Arc::new(DenyOlga::default());
+    check.away.store(true, Ordering::SeqCst);
+    let gate = SessionOpenGate::new(Arc::clone(&check) as Arc<dyn SessionOpenCheck>, "cmp-1");
+    let api = build_gated(
+        |_| {},
+        SessionLimits::default(),
+        None,
+        &[],
+        Some(Arc::new(gate)),
+    );
+    let a = submit(&api, ADMIN, json!({"statement": "SELECT 1"})).await;
+    assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE, "{:?}", a.json());
+    assert_eq!(error_class(&a), "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE");
+    assert_eq!(api.manager.counts().live, 0);
 }

@@ -664,7 +664,7 @@ async fn submit_as(
         None => {
             // The session first: statements share the Connect session limits, and one that cannot
             // get a session never ran, so it is refused here (`429`), not answered `failed`.
-            match run::open_session(inner, caller) {
+            match run::open_session(inner, caller).await {
                 Ok(s) => session = Some(s),
                 Err(e) => return session_refusal(&e),
             }
@@ -845,10 +845,15 @@ fn too_many(e: &KrishivError) -> Response {
 }
 
 /// A session the manager would not open: `429` past a Connect session limit, `503` while the
-/// server shuts down, `500` otherwise.
+/// server shuts down or the platform's session-open check cannot be asked, `403` when the
+/// platform refuses the caller `RUN` (MCP-E3), `500` otherwise.
 fn session_refusal(e: &KrishivError) -> Response {
     match e.error_class() {
         ErrorClass::KrishivSessionLimit => too_many(e),
+        ErrorClass::KrishivComputeRunRequired => error_response(StatusCode::FORBIDDEN, e),
+        ErrorClass::KrishivComputeAccessCheckUnavailable => {
+            error_response(StatusCode::SERVICE_UNAVAILABLE, e)
+        }
         ErrorClass::InvalidHandleSessionClosed => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             &KrishivServerDraining {}.into(),

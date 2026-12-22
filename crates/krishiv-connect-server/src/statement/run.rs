@@ -83,14 +83,15 @@ impl Drop for StatementSession {
 /// # Errors
 /// What the session manager refuses: `KRISHIV_SESSION_LIMIT` past `krishiv.connect.maxSessions`
 /// or `maxSessionsPerPrincipal`, `INVALID_HANDLE.SESSION_CLOSED` while it shuts down.
-pub(super) fn open_session(
+pub(super) async fn open_session(
     inner: &Arc<StatementInner>,
     caller: &Authenticated,
 ) -> Result<StatementSession, KrishivError> {
     let id = session_uuid()?;
     let entry = inner
         .manager
-        .get_or_create_with(caller, &id, None, "", Transport::Statement)?;
+        .open_with(caller, &id, None, "", Transport::Statement)
+        .await?;
     Ok(StatementSession {
         inner: Arc::clone(inner),
         owner: SessionOwner::of(caller),

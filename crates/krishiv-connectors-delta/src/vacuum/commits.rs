@@ -114,5 +114,6 @@ fn marker(
         read_set: ReadSet::default(),
         actions: crate::commit::actions::TableActions::default(),
         user_metadata: None,
+        sink: None,
     }
 }
