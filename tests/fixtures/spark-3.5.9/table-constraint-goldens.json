@@ -1,0 +1,559 @@
+{
+ "format_version": 1,
+ "spark_version": "3.5.9",
+ "generator": "tests/scripts/gen_table_constraint_goldens.py",
+ "cases": [
+  {
+   "sql": "CREATE TABLE t1 (id INT, CHECK (id > 0)) USING parquet",
+   "table": "t1",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t2 (id INT CHECK (id > 0)) USING parquet",
+   "table": "t2",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CHECK'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t3 (id INT, CONSTRAINT c CHECK (id > 0)) USING parquet",
+   "table": "t3",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CHECK'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t4 (id INT, CONSTRAINT c CHECK (id > 0) NOT ENFORCED) USING parquet",
+   "table": "t4",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CHECK'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t5 (id INT, CONSTRAINT c CHECK (id > 0) ENFORCED) USING parquet",
+   "table": "t5",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CHECK'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t6 (id INT PRIMARY KEY) USING parquet",
+   "table": "t6",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'PRIMARY'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t7 (id INT NOT NULL PRIMARY KEY) USING parquet",
+   "table": "t7",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'PRIMARY'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t8 (id INT, PRIMARY KEY (id)) USING parquet",
+   "table": "t8",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'id'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t9 (id INT, CONSTRAINT p PRIMARY KEY (id) NOT ENFORCED) USING parquet",
+   "table": "t9",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'PRIMARY'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t10 (id INT, PRIMARY KEY (id) RELY) USING parquet",
+   "table": "t10",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'id'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t11 (id INT, PRIMARY KEY (id) ENFORCED) USING parquet",
+   "table": "t11",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'id'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t12 (id INT UNIQUE) USING parquet",
+   "table": "t12",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'UNIQUE'",
+    "hint": ": extra input 'UNIQUE'"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t13 (id INT, UNIQUE (id)) USING parquet",
+   "table": "t13",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t14 (id INT REFERENCES other(id)) USING parquet",
+   "table": "t14",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'REFERENCES'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t15 (id INT, FOREIGN KEY (id) REFERENCES other(id)) USING parquet",
+   "table": "t15",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'id'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t16 (id INT, CHECK (nope > 0)) USING parquet",
+   "table": "t16",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t17 (id INT, CHECK (id)) USING parquet",
+   "table": "t17",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t18 (id INT, CHECK (rand() > 0)) USING parquet",
+   "table": "t18",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t19 (id INT, CONSTRAINT c CHECK (id > 0), CONSTRAINT c CHECK (id > 1)) USING parquet",
+   "table": "t19",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CHECK'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t20 (id INT PRIMARY KEY, PRIMARY KEY (id)) USING parquet",
+   "table": "t20",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'PRIMARY'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t21 (id INT, CHECK (id > 0))",
+   "table": "t21",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t22 (id INT PRIMARY KEY)",
+   "table": "t22",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'PRIMARY'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t23 (id INT, CHECK (id > 0)) USING json",
+   "table": "t23",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t24 (id INT PRIMARY KEY) USING json",
+   "table": "t24",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'PRIMARY'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE base (id INT, CHECK (id > 0)) USING parquet",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE IF NOT EXISTS base (id INT, CHECK (id > 0)) USING parquet",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "CREATE OR REPLACE TABLE base (id INT, CHECK (id > 0)) USING parquet",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE cx (CHECK (id > 0)) USING parquet AS SELECT 1 AS id",
+   "table": "cx",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE cy (id INT, CHECK (id > 0)) USING parquet AS SELECT 1 AS id",
+   "table": "cy",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE EXTERNAL TABLE ce (id INT, CHECK (id > 0)) USING parquet LOCATION '/tmp/ce'",
+   "table": "ce",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT c CHECK (id > 0)",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CHECK (id > 0)",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CHECK'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT c CHECK (nope > 0)",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT p PRIMARY KEY (id)",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT u UNIQUE (id)",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT f FOREIGN KEY (id) REFERENCES other(id)",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base DROP CONSTRAINT c",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base DROP CONSTRAINT IF EXISTS c",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE nope ADD CONSTRAINT c CHECK (id > 0)",
+   "table": "nope",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE ue (id INT, UNIQUE (id) ENFORCED) USING parquet",
+   "table": "ue",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE un (id INT, UNIQUE (id) NOT ENFORCED) USING parquet",
+   "table": "un",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'('",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE fe (id INT, FOREIGN KEY (id) REFERENCES o(id) ENFORCED) USING parquet",
+   "table": "fe",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'id'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE fn (id INT REFERENCES o(id) NOT ENFORCED) USING parquet",
+   "table": "fn",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'REFERENCES'",
+    "hint": ""
+   },
+   "exists": false
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT u UNIQUE (id) ENFORCED",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base DROP CONSTRAINT c RESTRICT",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base DROP CONSTRAINT IF EXISTS c CASCADE",
+   "table": "base",
+   "ok": false,
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sql_state": "42601",
+   "message_parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   },
+   "exists": true
+  }
+ ]
+}

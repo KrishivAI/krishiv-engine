@@ -214,6 +214,18 @@ The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as
 errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
 column with an alias to read it by name.
 
+## `CHECK` constraints with an invalid expression
+
+Krishiv refuses a `CHECK`, `PRIMARY KEY`, `UNIQUE` or `FOREIGN KEY` on a table that is not a Delta table with
+`UNSUPPORTED_FEATURE.TABLE_OPERATION`, as Spark does. When a `CHECK` in `CREATE TABLE` also names an unknown column, is
+not a boolean or is not deterministic, Spark reports that first (`UNRESOLVED_COLUMN`, `DATATYPE_MISMATCH`,
+`NON_DETERMINISTIC_CHECK_CONSTRAINT`); Krishiv does not analyse the expression and gives the refusal of the constraint.
+The table is not created in either engine.
+
+Spark 4.1 takes a constraint in `CREATE TABLE` and drops it without a word: the table is created and nothing checks the
+constraint. In the 4.1 profile Krishiv refuses the statement, as Spark 4.2 does, so a table never seems to have a
+constraint that it does not have.
+
 ## Errors without Spark's position or class
 
 - `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.

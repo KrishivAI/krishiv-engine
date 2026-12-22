@@ -1348,6 +1348,15 @@ impl Session {
                 .alter_delta_table(a, &name, &table, original, &env)
                 .await;
         }
+        match &a.action {
+            AlterTableAction::AddConstraint(_) => {
+                return Err(table_operation(&name, "ADD CONSTRAINT"));
+            }
+            AlterTableAction::DropConstraint { .. } => {
+                return Err(table_operation(&name, "DROP CONSTRAINT"));
+            }
+            _ => {}
+        }
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
@@ -1676,6 +1685,7 @@ impl Session {
                     Some("ALTER TABLE ... SET LOCATION ...")
                 }
                 AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
+                AlterTableAction::DropConstraint { .. } => Some("ALTER TABLE ... DROP CONSTRAINT"),
                 _ => None,
             };
             // Spark 4.2.0 refuses these on a plain view the same way (goldens `view_partition_actions`).
@@ -1728,6 +1738,11 @@ impl Session {
             }
         } else if matches!(a.action, AlterTableAction::SetComment(_)) {
             "COMMENT ON TABLE"
+        } else if matches!(a.action, AlterTableAction::AddConstraint(_)) {
+            // Its own operation also gives the missing table the full search path (Spark 4.2.0).
+            "ALTER TABLE ... ADD CONSTRAINT"
+        } else if matches!(a.action, AlterTableAction::DropConstraint { .. }) {
+            "ALTER TABLE ... DROP CONSTRAINT"
         } else {
             "ALTER TABLE"
         };
