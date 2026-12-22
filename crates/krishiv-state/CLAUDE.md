@@ -31,8 +31,10 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   path `state/<op>/<name>/<start>-<end>/<uuid>` under the backend root (a clone into an existing clone's path returns
   it as it is, so a fixed path would let a replacement task read a dead attempt's flushed writes). Writes buffer in
   the handle; `flush` writes them into the instance; reads use the SlateDB snapshot of the last commit (the newest
-  `READ_EPOCHS` = 4 epochs stay readable). `commit_epoch` = write, memtable flush, checkpoint `e<epoch>` with
-  `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call
+  `READ_EPOCHS` = 4 epochs stay readable). An instance holds at most
+  64 MiB of unflushed (encoded) writes and 256 Ki rows (a tombstone takes far more in the memtable than its encoded
+  bytes), L0 files 16 MiB; its compactions read ahead at most 64 MiB. `commit_epoch` = write, memtable flush,
+  checkpoint `e<epoch>` with `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call
   per key group. Restore = clone of the snapshot's checkpoint into a new instance, projected to the handle's key
   groups. A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: snapshot handle format 1
   (epoch, groups, checkpoint id, ancestry depth for S7's restart limit, instance path relative to the root, so a

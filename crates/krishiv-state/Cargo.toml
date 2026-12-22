@@ -35,6 +35,9 @@ uuid = { workspace = true, optional = true, features = ["v4"] }
 async-trait.workspace = true
 criterion.workspace = true
 futures = { workspace = true, features = ["executor"] }
+# The live-heap peak of the wide-key test (`tests/wide.rs`), under the allocator the binaries ship.
+krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
+mimalloc.workspace = true
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

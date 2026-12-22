@@ -31,6 +31,11 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use proptest::prelude::*;
 
+/// The binaries' allocator, counting live bytes for `one_wide_key_in_bounded_memory`.
+#[global_allocator]
+static GLOBAL: krishiv_alloc::heap::Counting<mimalloc::MiMalloc> =
+    krishiv_alloc::heap::Counting(mimalloc::MiMalloc);
+
 type Result<T, E = KrishivError> = std::result::Result<T, E>;
 
 fn ns(name: &str) -> StateNamespace {
@@ -726,7 +731,8 @@ fn key_layout_v1_bytes() {
 /// row, and so does the eviction of the whole key.
 ///
 /// 20 MB on `Memory` by default. `KRISHIV_WIDE_KEY_MB=2048` runs that size on SlateDb over local
-/// files (under `TMPDIR`) and holds the whole process under 256 MiB.
+/// files (under `TMPDIR`), with a 32 MiB block cache, and holds the process's live heap under
+/// 256 MiB. The resident set is printed beside it: it adds what the allocator keeps of freed blocks.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_wide_key_in_bounded_memory() {
     const PER_EPOCH: i64 = 5_000;
@@ -739,8 +745,13 @@ async fn one_wide_key_in_bounded_memory() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let be: Arc<dyn StateBackend> = if mb.is_some() {
         Arc::new(
-            SlateDbBackend::local(dir.path(), &SlateDbOptions::default())
-                .unwrap_or_else(|e| panic!("{e}")),
+            SlateDbBackend::local(
+                dir.path(),
+                &SlateDbOptions {
+                    block_cache_bytes: 32 << 20,
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
         )
     } else {
         Arc::new(MemoryBackend::new())
@@ -772,6 +783,7 @@ async fn one_wide_key_in_bounded_memory() {
             "epoch {e}: nothing held after the commit"
         );
     }
+    println!("after appends: {}", memory());
     let total = epochs * PER_EPOCH;
     let epoch_bytes = usize::try_from(PER_EPOCH).unwrap_or_default() * 260;
     assert!(
@@ -804,6 +816,7 @@ async fn one_wide_key_in_bounded_memory() {
         }
     }
     assert_eq!(n, usize::try_from(total).unwrap_or_default());
+    println!("after reads: {}", memory());
     let evict = std::time::Instant::now();
     let gone = s.evict_below(g0(), k, &sort_i64(total)).await;
     let counted = evict.elapsed();
@@ -816,22 +829,30 @@ async fn one_wide_key_in_bounded_memory() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let evicted = evict.elapsed();
+    println!("after eviction: {}", memory());
     if mb.is_some() {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        let peak_kib: u64 = status
-            .lines()
-            .find_map(|l| l.strip_prefix("VmHWM:"))
-            .and_then(|v| v.trim().trim_end_matches(" kB").parse().ok())
-            .unwrap_or_else(|| panic!("no VmHWM"));
         let per_row = |d: std::time::Duration| d.as_nanos() / u128::from(total.cast_unsigned());
         println!(
-            "{epochs} MB in one key: peak RSS {} MiB; eviction {} ns/row, {} ns/row with its commit",
-            peak_kib / 1024,
+            "{epochs} MB in one key: eviction {} ns/row, {} ns/row with its commit",
             per_row(counted),
             per_row(evicted)
         );
-        assert!(peak_kib < 256 * 1024, "peak RSS {peak_kib} KiB");
+        let peak = krishiv_alloc::heap::peak();
+        assert!(peak < 256 << 20, "peak live heap {peak} bytes");
     }
+}
+
+/// The live heap now and at its peak, and the resident set likewise.
+fn memory() -> String {
+    let resident = std::fs::read_to_string("/proc/self/status")
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with("VmHWM:") || l.starts_with("VmRSS:"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mib = |b: usize| b >> 20;
+    let (live, peak) = (krishiv_alloc::heap::live(), krishiv_alloc::heap::peak());
+    format!("live {} MiB, peak {} MiB; {resident}", mib(live), mib(peak))
 }
 
 /// What a [`Counting`] handle was asked for.

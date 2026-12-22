@@ -61,6 +61,27 @@ pub const SLATEDB_BACKEND: &str = "slatedb";
 /// A read at an older epoch fails; the operators read at the newest one.
 pub const READ_EPOCHS: usize = 4;
 
+/// Encoded bytes an instance holds before its writes wait for a flush. SlateDB's default is 1 GiB per instance, which
+/// a `delete_range` over a wide key fills with tombstones.
+const MAX_UNFLUSHED_BYTES: usize = 64 << 20;
+
+/// Rows an instance holds before `apply` flushes its memtable and waits. [`MAX_UNFLUSHED_BYTES`] counts a row's encoded
+/// bytes only, about 30 for a tombstone that takes some 200 in the memtable (skip-list node, its own copy of the key),
+/// so it alone would let a `delete_range` over a wide key hold several times 64 MiB. This many rows add at most about
+/// 50 MiB on top of their encoded bytes.
+const MAX_UNFLUSHED_ROWS: usize = 256 * 1024;
+
+/// Size of an L0 file; SlateDB requires it to be below [`MAX_UNFLUSHED_BYTES`] (its default is 64 MiB).
+const L0_SST_BYTES: usize = 16 << 20;
+
+/// Compactions an instance runs at once, and key ranges one compaction is split into. A compaction reads ahead
+/// [`COMPACTION_FETCH_BYTES`] in each of up to 8 input runs per range, so an instance reads ahead at most
+/// 2 x 2 x 8 x 2 MiB = 64 MiB; SlateDB's defaults (4 x 4 x 8 inputs x 4 requests of 2 MiB) allow 1 GiB.
+const COMPACTIONS: usize = 2;
+
+/// Bytes of one compaction read; one request per input is outstanding.
+const COMPACTION_FETCH_BYTES: usize = 2 << 20;
+
 /// Keys deleted per write batch by `delete_range`.
 const DELETE_BATCH: usize = 1024;
 
@@ -105,6 +126,8 @@ pub struct SlateDbBackend {
     next_cache_id: Arc<AtomicU64>,
     /// Test-only changes to every instance's SlateDB settings (small L0 files, a fast compactor).
     tune: Option<fn(&mut Settings)>,
+    /// [`MAX_UNFLUSHED_ROWS`], lower in tests.
+    max_unflushed_rows: usize,
 }
 
 impl fmt::Debug for SlateDbBackend {
@@ -131,6 +154,7 @@ impl SlateDbBackend {
             cache: Arc::new(cache),
             next_cache_id: Arc::new(AtomicU64::new(1)),
             tune: None,
+            max_unflushed_rows: MAX_UNFLUSHED_ROWS,
         }
     }
 
@@ -173,8 +197,19 @@ impl SlateDbBackend {
     pub(crate) async fn open_writer(&self, rel: &Path) -> Result<Db, ::slatedb::Error> {
         let mut settings = Settings {
             wal_enabled: false,
+            max_unflushed_bytes: MAX_UNFLUSHED_BYTES,
+            l0_sst_size_bytes: L0_SST_BYTES,
             ..Settings::default()
         };
+        if let Some(compactor) = &mut settings.compactor_options {
+            compactor.max_concurrent_compactions = COMPACTIONS;
+            if let Some(worker) = &mut compactor.worker {
+                worker.max_concurrent_compactions = COMPACTIONS;
+                worker.max_subcompactions = COMPACTIONS;
+                worker.max_fetch_tasks = 1;
+                worker.bytes_to_fetch = COMPACTION_FETCH_BYTES;
+            }
+        }
         if let Some(tune) = self.tune {
             tune(&mut settings);
         }
@@ -247,6 +282,10 @@ impl SlateDbBackend {
             depth: source.as_ref().map_or(0, |s| s.depth.saturating_add(1)),
             buffer: Vec::new(),
             buffered: 0,
+            unflushed: Unflushed {
+                rows: 0,
+                max: self.max_unflushed_rows,
+            },
             invalid: None,
             broken: None,
         }))
@@ -356,9 +395,41 @@ enum Op {
     DeleteRange(Bytes, Bytes),
 }
 
+/// Rows written into an instance since its last memtable flush.
+struct Unflushed {
+    rows: usize,
+    max: usize,
+}
+
+impl Unflushed {
+    /// Writes the `n` rows of `batch`, and flushes the memtable once it holds `max` rows. What the flush writes stays
+    /// uncommitted: only a checkpoint makes an epoch readable or restorable.
+    async fn write(
+        &mut self,
+        db: &Db,
+        batch: WriteBatch,
+        n: usize,
+    ) -> Result<(), ::slatedb::Error> {
+        db.write(batch).await?;
+        self.rows += n;
+        if self.rows >= self.max {
+            flush_memtable(db).await?;
+            self.rows = 0;
+        }
+        Ok(())
+    }
+}
+
+async fn flush_memtable(db: &Db) -> Result<(), ::slatedb::Error> {
+    db.flush_with_options(FlushOptions {
+        flush_type: FlushType::MemTable,
+    })
+    .await
+}
+
 /// Writes `ops` into `db` in order; a `DeleteRange` deletes what the instance holds in the range at that point,
 /// flushed writes of the open epoch included.
-async fn apply(db: &Db, ops: Vec<Op>) -> Result<(), ::slatedb::Error> {
+async fn apply(db: &Db, ops: Vec<Op>, unflushed: &mut Unflushed) -> Result<(), ::slatedb::Error> {
     let mut batch = WriteBatch::new();
     let mut n = 0_usize;
     for op in ops {
@@ -373,8 +444,8 @@ async fn apply(db: &Db, ops: Vec<Op>) -> Result<(), ::slatedb::Error> {
             }
             Op::DeleteRange(from, to) => {
                 if n > 0 {
-                    db.write(std::mem::replace(&mut batch, WriteBatch::new()))
-                        .await?;
+                    let full = std::mem::replace(&mut batch, WriteBatch::new());
+                    unflushed.write(db, full, n).await?;
                     n = 0;
                 }
                 if from >= to {
@@ -387,19 +458,19 @@ async fn apply(db: &Db, ops: Vec<Op>) -> Result<(), ::slatedb::Error> {
                     deletes.delete(&kv.key);
                     m += 1;
                     if m == DELETE_BATCH {
-                        db.write(std::mem::replace(&mut deletes, WriteBatch::new()))
-                            .await?;
+                        let full = std::mem::replace(&mut deletes, WriteBatch::new());
+                        unflushed.write(db, full, m).await?;
                         m = 0;
                     }
                 }
                 if m > 0 {
-                    db.write(deletes).await?;
+                    unflushed.write(db, deletes, m).await?;
                 }
             }
         }
     }
     if n > 0 {
-        db.write(batch).await?;
+        unflushed.write(db, batch, n).await?;
     }
     Ok(())
 }
@@ -418,6 +489,7 @@ struct SlateDbHandle {
     depth: u16,
     buffer: Vec<Op>,
     buffered: usize,
+    unflushed: Unflushed,
     invalid: Option<InvalidWrite>,
     /// Why a failed flush or commit broke the handle.
     broken: Option<String>,
@@ -532,7 +604,7 @@ impl SlateDbHandle {
         self.usable()?;
         let ops = std::mem::take(&mut self.buffer);
         self.buffered = 0;
-        if let Err(e) = apply(&self.db, ops).await {
+        if let Err(e) = apply(&self.db, ops, &mut self.unflushed).await {
             let err = write_err(&format!("write of {:?}", self.ns), &e);
             self.broken = Some(e.to_string());
             return Err(err);
@@ -552,11 +624,8 @@ impl SlateDbHandle {
         }
         self.flush_buffer().await?;
         let committed = async {
-            self.db
-                .flush_with_options(FlushOptions {
-                    flush_type: FlushType::MemTable,
-                })
-                .await?;
+            flush_memtable(&self.db).await?;
+            self.unflushed.rows = 0;
             // The checkpoint's manifest lies between these two reads of the live one; a compaction
             // picked up in between could drop the last ancestor file from the second. The larger
             // depth is the safe side for `maxAncestors` (design D3).
