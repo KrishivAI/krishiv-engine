@@ -798,6 +798,7 @@
  {"name":"SparkSession.new_session_as","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.new_session_as_with_profile","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.new_session_with_profile","kind":"method","python":"no","rust":"yes","js":"no"},
+ {"name":"SparkSession.pipelines","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.principal","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.put_source_provider","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.python_udtf_frame","kind":"method","python":"no","rust":"yes","js":"no"},
