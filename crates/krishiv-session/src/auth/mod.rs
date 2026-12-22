@@ -84,7 +84,7 @@ pub use config::{AuthConfig, RoleLists, ThrottleConfig, TokenSpec, is_auth_key};
 pub use credential::{CredentialKind, ExchangeClaims, InboundCredential};
 pub use denials::{DeniedCount, DeniedCounts};
 pub use der::{CertNames, DerError};
-pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig};
+pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig, is_name};
 pub use jose::Alg;
 pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;

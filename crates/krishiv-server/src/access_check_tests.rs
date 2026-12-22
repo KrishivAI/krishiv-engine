@@ -13,7 +13,7 @@ use krishiv_common::config::Config;
 use krishiv_common::error::ErrorClass;
 use krishiv_connect_server::auth::SessionOpenCheck;
 use krishiv_connect_server::auth::session_open::{
-    AccessCheckAnswer, AccessCheckRequest, CheckSubject, DenyReason,
+    AccessCheckAnswer, AccessCheckRequest, CheckKind, CheckSubject, DenyReason, ProgramIdentity,
 };
 use serde_json::{Value, json};
 
@@ -111,6 +111,8 @@ fn request() -> AccessCheckRequest {
         CheckSubject {
             name: "alice".to_owned(),
             tenant: Some("acme".to_owned()),
+            method: Some("token"),
+            delegated_by: None,
         },
     )
 }
@@ -178,7 +180,41 @@ async fn an_allowed_answer_and_what_the_request_carries() {
         seen.bodies[0],
         json!({"kind": "token", "compute_id": "cmp-1", "verb": "RUN",
             "session_id": "00000000-0000-4000-8000-000000000001",
-            "subject": {"name": "alice", "tenant": "acme"}})
+            "subject": {"name": "alice", "tenant": "acme", "method": "token"}})
+    );
+}
+
+#[test]
+fn a_certificates_delegate_is_in_the_body() {
+    let mut r = request();
+    r.subject.method = Some("certificate");
+    r.subject.delegated_by = Some("spiffe://inst/platformd/statements".to_owned());
+    assert_eq!(
+        request_body(&r),
+        json!({"kind": "token", "compute_id": "cmp-1", "verb": "RUN",
+            "session_id": "00000000-0000-4000-8000-000000000001",
+            "subject": {"name": "alice", "tenant": "acme", "method": "certificate"},
+            "delegated_by": "spiffe://inst/platformd/statements"})
+    );
+}
+
+#[test]
+fn a_programs_body_names_the_token_and_the_certificate_and_no_tenant() {
+    let mut r = request();
+    r.kind = CheckKind::Program;
+    r.subject.method = None;
+    r.actor = Some("agent-7".to_owned());
+    r.jti = Some("jti-1".to_owned());
+    r.program = Some(ProgramIdentity {
+        name: "krishiv-dataplane/platform-mcp".to_owned(),
+        sha256: "ab".repeat(32),
+    });
+    assert_eq!(
+        request_body(&r),
+        json!({"kind": "program", "compute_id": "cmp-1", "verb": "RUN",
+            "session_id": "00000000-0000-4000-8000-000000000001",
+            "subject": {"name": "alice"}, "actor": "agent-7", "jti": "jti-1",
+            "program": {"name": "krishiv-dataplane/platform-mcp", "sha256": "ab".repeat(32)}})
     );
 }
 

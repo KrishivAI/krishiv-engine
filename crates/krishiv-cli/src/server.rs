@@ -343,6 +343,7 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
         }
         engine.push((k.to_owned(), v.clone()));
     }
+    check_confirmed_programs(&auth, &config)?;
     Ok(Settings {
         config,
         auth,
@@ -460,6 +461,23 @@ fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionMan
         Some(gate) => manager.with_open_gate(gate),
         None => manager,
     })
+}
+
+/// A program of `krishiv.auth.program.confirmedRoles` may open a session only on the platform's word
+/// (MCP-E3), so naming one without the access check stops the start.
+///
+/// # Errors
+/// Confirmed roles are set and `krishiv.platform.accessCheck.url` is not.
+fn check_confirmed_programs(auth: &AuthConfig, config: &Config) -> Result<(), String> {
+    let url = &krishiv_common::config::PLATFORM_ACCESS_CHECK_URL;
+    let checked = config.get(url).as_str().is_some_and(|u| !u.is_empty());
+    if checked || auth.mtls.program.confirmed.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "krishiv.auth.program.confirmedRoles needs {}: the platform confirms each session such a program opens",
+        url.key
+    ))
 }
 
 /// The platform's session-open check, when `krishiv.platform.accessCheck.url` is set.
@@ -1127,7 +1145,14 @@ fn admin_router(
                 let gate = Arc::clone(&gate);
                 let caller = caller.clone();
                 let session_id = session_id.to_owned();
-                Box::pin(async move { gate.admit(&caller, &session_id).await })
+                Box::pin(async move {
+                    // The editor builds its session from the caller, not from the answer, so a
+                    // confirmed program (whose identity is the answer) gets none here.
+                    if caller.program.is_some() {
+                        return Err(gate.refuse_program(&caller, &session_id));
+                    }
+                    gate.admit(&caller, &session_id).await.map(|_| ())
+                })
             }));
         }
         // The `Host` allowlist (DNS rebinding, T-W5): on a loopback address the loopback names and
@@ -1564,6 +1589,36 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "krishiv.compute.id" && v == "ws1/c1")
         );
+    }
+
+    /// MCP-E3 F5: a program the platform must confirm cannot be configured without the platform's
+    /// check; a trusted one can.
+    #[test]
+    fn confirmed_programs_need_the_access_check() {
+        let with = |extra: &[(&str, &str)]| {
+            let conf: Vec<_> = [
+                ("krishiv.auth.clientCertificates", "optional"),
+                ("krishiv.auth.clientCa", "file:/etc/krishiv/ca.pem"),
+            ]
+            .iter()
+            .chain(extra)
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+            load_settings(&conf).map(|_| ())
+        };
+        let confirmed = (
+            "krishiv.auth.program.confirmedRoles",
+            "krishiv-dataplane/platform-mcp",
+        );
+        let url = (
+            "krishiv.platform.accessCheck.url",
+            "https://platform.example/access:check",
+        );
+        let refused = with(&[confirmed]).unwrap_err();
+        assert!(refused.contains(confirmed.0), "{refused}");
+        assert!(refused.contains(url.0), "{refused}");
+        with(&[confirmed, url]).unwrap();
+        with(&[("krishiv.auth.program.trustedRoles", "platformd/statements")]).unwrap();
     }
 
     /// The statement API's origins file is read at start: unset is none, a bad or missing file stops the start (HQ-E3).

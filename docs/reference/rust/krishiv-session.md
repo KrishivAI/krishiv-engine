@@ -1174,6 +1174,12 @@ pub use impersonation::Denial;
 pub use impersonation::ImpersonationConfig;
 ```
 
+#### Re-export `is_name`
+
+```rust
+pub use impersonation::is_name;
+```
+
 #### Re-export `Alg`
 
 ```rust
@@ -2553,6 +2559,7 @@ pub struct IdentityKey {
     pub delegated_by: Option<String>,
     pub limit_key: Option<String>,
     pub name: Option<String>,
+    pub actor: Option<String>,
 }
 ```
 
@@ -2566,6 +2573,7 @@ pub struct IdentityKey {
 | `delegated_by` | `Option<String>` | `Principal::delegated_by`: the service acting for the principal. |
 | `limit_key` | `Option<String>` | The principal without its groups (kind, tenant, name, `delegated_by`): what per-principal<br>limits count by, so a caller cannot get a fresh budget by varying its groups. |
 | `name` | `Option<String>` | `Principal::name` (already part of `principal_id`): the end user a catalog with<br>`option.actAsUser` names; `None` for the server identity. |
+| `actor` | `Option<String>` | `Principal::actor`: the agent that runs the statement for the principal. For audit records;<br>a cache keyed by an identity leaves it out. |
 
 ##### Implementations
 
@@ -3987,6 +3995,7 @@ pub struct QueryRef {
     pub session_id: String,
     pub principal: String,
     pub delegated_by: Option<String>,
+    pub actor: Option<String>,
     pub compute_id: String,
     pub trace_id: Option<String>,
     pub tags: Vec<(String, String)>,
@@ -4005,6 +4014,7 @@ pub struct QueryRef {
 | `session_id` | `String` | The session it ran in. |
 | `principal` | `String` | The principal that ran it. |
 | `delegated_by` | `Option<String>` | The service principal acting for `principal`, if any. |
+| `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
 | `compute_id` | `String` | `krishiv.compute.id`: what the usage is billed to. |
 | `trace_id` | `Option<String>` | The W3C trace id, if the request carried one. |
 | `tags` | `Vec<(String, String)>` | The session's tags and the request's. |
@@ -4802,6 +4812,7 @@ pub struct UsageRecord {
     pub kind: UsageKind,
     pub principal: String,
     pub delegated_by: Option<String>,
+    pub actor: Option<String>,
     pub session_id: String,
     pub compute_id: String,
     pub workload_class: Option<String>,
@@ -4834,6 +4845,7 @@ pub struct UsageRecord {
 | `kind` | `UsageKind` | Sample or final. |
 | `principal` | `String` | The principal charged. |
 | `delegated_by` | `Option<String>` | The service acting for it. |
+| `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
 | `session_id` | `String` | The session. |
 | `compute_id` | `String` | What the usage is billed to. |
 | `workload_class` | `Option<String>` | `interactive`, `batch` and so on, once the query ran. |

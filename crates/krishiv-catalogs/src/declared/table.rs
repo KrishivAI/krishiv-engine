@@ -58,7 +58,9 @@ use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
 };
 
-use super::vended::{Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead};
+use super::vended::{
+    Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity,
+};
 use super::{quoted, rest_caller};
 use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient, RestError, RestLimits, Snapshots};
 use crate::location::{LocationPolicy, LocationRule, RemoteLocationPolicy, refused};
@@ -173,11 +175,7 @@ impl RestCatalog {
     /// The cache key of `caller`'s load of `namespace.name`: per caller on a delegated
     /// catalog, per catalog otherwise (§3.5).
     fn key(&self, caller: &CatalogCaller, namespace: &[String], name: &str) -> Key {
-        let identity = if self.delegated {
-            caller.identity.clone()
-        } else {
-            IdentityKey::server(self.name.clone())
-        };
+        let identity = cache_identity(&caller.identity, &self.name, self.delegated);
         (identity, namespace.to_vec(), name.to_owned())
     }
 

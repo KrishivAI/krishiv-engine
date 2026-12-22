@@ -907,18 +907,20 @@ mod open_gate {
         reason = "`#[tokio::test]` blocks on a runtime of its own per test, outside any query"
     )]
 
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use futures::future::BoxFuture;
     use krishiv_common::error::ErrorClass;
+    use krishiv_common::principal::{Principal, PrincipalKind};
     use krishiv_session::Transport;
+    use krishiv_session::auth::{Authenticated, ConfirmedProgram, Method, Role};
 
     use super::{ID, ID2, ID3, SessionLimits, alice, bob, manager};
     use crate::artifacts::{ArtifactLimits, ArtifactStore};
     use crate::auth::session_open::{
-        AccessCheckAnswer, AccessCheckRequest, DenyReason, PlatformAway, SessionOpenCheck,
-        SessionOpenGate,
+        AccessCheckAnswer, AccessCheckRequest, AnsweredPrincipal, DenyReason, PlatformAway,
+        SessionOpenCheck, SessionOpenGate,
     };
 
     #[derive(Debug, Default)]
@@ -1078,5 +1080,145 @@ mod open_gate {
             .expect("open");
         m.get_or_create(&bob(), ID2, None, "u")
             .expect("sync create");
+    }
+
+    /// The platform's answers for program opens: the request's own person and actor, in `groups`.
+    #[derive(Debug)]
+    struct Platform {
+        calls: AtomicUsize,
+        groups: Mutex<Vec<String>>,
+    }
+
+    impl SessionOpenCheck for Platform {
+        fn check<'a>(
+            &'a self,
+            request: &'a AccessCheckRequest,
+        ) -> BoxFuture<'a, Result<AccessCheckAnswer, PlatformAway>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let groups = self.groups.lock().unwrap().clone();
+            Box::pin(async move {
+                Ok(AccessCheckAnswer::Allowed {
+                    principal: Some(AnsweredPrincipal {
+                        name: request.subject.name.clone(),
+                        tenant: Some("acme".to_owned()),
+                        groups,
+                        role: "user".to_owned(),
+                    }),
+                    actor: request.actor.clone(),
+                    grant: None,
+                })
+            })
+        }
+    }
+
+    fn platform() -> (Arc<Platform>, super::SessionManager) {
+        let check = Arc::new(Platform {
+            calls: AtomicUsize::new(0),
+            groups: Mutex::new(vec!["a".to_owned(), "b".to_owned()]),
+        });
+        let gate = SessionOpenGate::new(Arc::clone(&check) as Arc<dyn SessionOpenCheck>, "cmp-1");
+        let m = manager(SessionLimits::default()).with_open_gate(Arc::new(gate));
+        (check, m)
+    }
+
+    fn program(actor: &str, token_id: &str) -> Authenticated {
+        const NAME: &str = "spiffe://acme-install/krishiv-dataplane/platform-mcp";
+        let mut p = Principal::new("alice", PrincipalKind::User).with_actor(actor);
+        p.delegated_by = Some(NAME.to_owned());
+        Authenticated::new(p, None, Method::Mtls)
+            .with_program(ConfirmedProgram::new(NAME, b"leaf"))
+            .with_token_id(Some(token_id.to_owned()))
+    }
+
+    #[tokio::test]
+    async fn a_programs_session_has_the_answered_identity_and_is_found_again() {
+        let (check, m) = platform();
+        let caller = program("agent", "jti-1");
+        let open = m
+            .open_declared(&caller, ID, None, "u", None)
+            .await
+            .expect("open");
+        assert_eq!(open.caller().role, Some(Role::Viewer));
+        assert_eq!(open.caller().principal.tenant.as_deref(), Some("acme"));
+        assert_eq!(open.caller().principal.groups, ["a", "b"]);
+        assert_eq!(open.caller().principal.actor.as_deref(), Some("agent"));
+        // The next RPC carries the asked identity again: the same session, no second call.
+        let again = m
+            .open_declared(&caller, ID, None, "u", None)
+            .await
+            .expect("again");
+        assert!(Arc::ptr_eq(&open, &again));
+        assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn another_token_or_actor_never_gets_the_session_and_has_its_own_check() {
+        let (check, m) = platform();
+        let first = m
+            .open_declared(&program("agent", "jti-1"), ID, None, "u", None)
+            .await
+            .expect("open");
+        for (caller, own_id) in [
+            (program("agent", "jti-2"), ID2),
+            (program("other", "jti-1"), ID3),
+        ] {
+            let before = check.calls.load(Ordering::SeqCst);
+            // The first session's id is another owner's: unknown, and the platform is not asked.
+            let e = m
+                .open_declared(&caller, ID, None, "u", None)
+                .await
+                .unwrap_err();
+            assert_eq!(e.error_class(), ErrorClass::InvalidHandleSessionNotFound);
+            assert_eq!(check.calls.load(Ordering::SeqCst), before);
+            // An id of its own is a new session, with a check of its own.
+            let own = m
+                .open_declared(&caller, own_id, None, "u", None)
+                .await
+                .expect("open");
+            assert!(!Arc::ptr_eq(&first, &own));
+            assert_eq!(check.calls.load(Ordering::SeqCst), before + 1);
+        }
+        assert_eq!(m.counts().live, 3);
+    }
+
+    #[tokio::test]
+    async fn a_program_gets_no_session_without_a_check() {
+        let m = manager(SessionLimits::default());
+        let e = m
+            .open_declared(&program("agent", "jti-1"), ID, None, "u", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivComputeAccessCheckUnavailable
+        );
+        assert_eq!(m.counts().live, 0);
+    }
+
+    #[tokio::test]
+    async fn a_programs_clone_needs_the_answer_its_source_was_built_from() {
+        let (check, m) = platform();
+        let store = Arc::new(ArtifactStore::new(ArtifactLimits::default()));
+        let caller = program("agent", "jti-1");
+        let source = m
+            .open_declared(&caller, ID, None, "u", None)
+            .await
+            .expect("open");
+        // The order of the groups says nothing.
+        *check.groups.lock().unwrap() = vec!["b".to_owned(), "a".to_owned()];
+        let clone = m
+            .clone_session(&store, &caller, &source, ID2)
+            .await
+            .expect("clone");
+        assert_eq!(clone.caller().role, Some(Role::Viewer));
+        // Alice left group a: a copy would keep its policy.
+        *check.groups.lock().unwrap() = vec!["b".to_owned()];
+        let e = m
+            .clone_session(&store, &caller, &source, ID3)
+            .await
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivComputeRunRequired);
+        assert_eq!(check.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(m.counts().live, 2);
     }
 }

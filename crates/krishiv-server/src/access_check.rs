@@ -29,7 +29,8 @@ use krishiv_common::config::{
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_connect_server::auth::SessionOpenCheck;
 use krishiv_connect_server::auth::session_open::{
-    AccessCheckAnswer, AccessCheckRequest, AnsweredPrincipal, DenyReason, Grant, PlatformAway,
+    AccessCheckAnswer, AccessCheckRequest, AnsweredPrincipal, CheckKind, DenyReason, Grant,
+    PlatformAway,
 };
 use serde_json::{Map, Value, json};
 
@@ -380,10 +381,18 @@ pub fn request_body(request: &AccessCheckRequest) -> Value {
     body.insert("compute_id".into(), json!(request.compute_id));
     body.insert("verb".into(), json!(request.verb));
     body.insert("session_id".into(), json!(request.session_id));
-    body.insert(
-        "subject".into(),
-        json!({"name": request.subject.name, "tenant": request.subject.tenant}),
-    );
+    let mut subject = Map::new();
+    subject.insert("name".into(), json!(request.subject.name));
+    if request.kind == CheckKind::Token {
+        subject.insert("tenant".into(), json!(request.subject.tenant));
+    }
+    if let Some(method) = request.subject.method {
+        subject.insert("method".into(), json!(method));
+    }
+    body.insert("subject".into(), Value::Object(subject));
+    if let Some(delegated_by) = &request.subject.delegated_by {
+        body.insert("delegated_by".into(), json!(delegated_by));
+    }
     if let Some(actor) = &request.actor {
         body.insert("actor".into(), json!(actor));
     }
