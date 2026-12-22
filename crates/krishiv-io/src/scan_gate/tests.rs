@@ -681,12 +681,10 @@ fn a_held_stream_growing_its_share_waits_for_another_streams_share() {
         gate.acquire_held(b, 64 << 10, None).await.unwrap();
         let ask = gate.acquire_held(b, 1 << 20, None);
         tokio::pin!(ask);
-        let waited = tokio::time::timeout(std::time::Duration::from_millis(50), ask.as_mut()).await;
-        assert!(waited.is_err(), "b waits for a's share, not an error");
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(ask.as_mut().poll(cx))).await;
+        assert!(first.is_pending(), "b waits for a's share: {first:?}");
         gate.shrink(a, 0);
-        let granted =
-            tokio::time::timeout(std::time::Duration::from_millis(500), ask.as_mut()).await;
-        assert!(matches!(granted, Ok(Ok(()))), "{granted:?}");
+        ask.await.unwrap();
         assert_eq!(gate.share(b), (64 << 10) + (1 << 20));
         gate.shrink(b, 0);
         assert_eq!((gate.active(), gate.reserved()), (0, 0));

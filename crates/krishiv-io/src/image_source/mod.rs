@@ -7,6 +7,7 @@ mod decode;
 #[cfg(test)]
 mod memory_tests;
 mod pixels;
+mod spliced;
 
 use std::sync::{Arc, LazyLock};
 

@@ -82,7 +82,8 @@ def bmp24() -> bytes:
     return b"BM" + struct.pack("<IHHI", 54 + len(rows), 0, 0, 54) + info + rows
 
 
-def gif(transparent: bool = False) -> bytes:
+def gif(transparent: bool = False, screen: tuple[int, int] = (W, H), at: tuple[int, int] = (0, 0)) -> bytes:
+    """A W x H first frame at `at` on a logical screen of size `screen`."""
     palette = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 40, 80, 120])
     codes: list[int] = []
     for i in range(W * H):
@@ -94,11 +95,11 @@ def gif(transparent: bool = False) -> bytes:
     control = bytes([0x21, 0xF9, 4, 1, 0, 0, 3, 0]) if transparent else b""
     return (
         b"GIF89a"
-        + struct.pack("<HHBBB", W, H, 0x91, 0, 0)
+        + struct.pack("<HHBBB", *screen, 0x91, 0, 0)
         + palette
         + control
         + b","
-        + struct.pack("<HHHHB", 0, 0, W, H, 0)
+        + struct.pack("<HHHHB", *at, W, H, 0)
         + bytes([2, len(data)])
         + data
         + b"\0;"
@@ -180,6 +181,9 @@ def host_files() -> dict[str, bytes]:
         "wbmp/b.wbmp": wbmp(10, 3),
         "gif/four.gif": gif(),
         "gif/transparent.gif": gif(transparent=True),
+        "gif/inside.gif": gif(screen=(8, 6), at=(2, 1)),
+        "gif/inside_transparent.gif": gif(transparent=True, screen=(8, 6), at=(2, 1)),
+        "gif/beyond.gif": gif(screen=(2, 2)),
         "webp/one.webp": base64.b64decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="),
         "bad/truncated.png": rgb[:40],
         "bad/text.png": b"not an image",

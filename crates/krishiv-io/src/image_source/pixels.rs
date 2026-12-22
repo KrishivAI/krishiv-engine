@@ -2,9 +2,9 @@
 //! Decoding one file into the fields of Spark's `ImageSchema`: rows of 8-bit samples, BGR or BGRA, with OpenCV's
 //! `mode` codes. A file that does not decode within the limits is an invalid image, never an error.
 
-use std::io::Cursor;
-
 use image::{ColorType, DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits};
+
+use super::spliced::Spliced;
 
 /// One decoded image as Spark stores it.
 #[derive(Debug)]
@@ -20,8 +20,11 @@ pub(super) struct Pixels {
 /// what a decode holds at its peak beyond the file (see [`peak_bytes`]).
 pub(super) type Probed = (Option<ImageFormat>, u32, u32, u64);
 
-/// The format and size of a file, when it is an image of at most `max_pixels` whose decoded buffer is at most
-/// `max_bytes`. A larger one is invalid here, before its peak is asked of the pool: the decode could not succeed.
+/// What a TIFF decode needs of its limit besides the two decoded buffers.
+const TIFF_HEADROOM: u64 = 1 << 20;
+
+/// The format and size of a file, when it is an image of at most `max_pixels` whose decoded buffers (two for a
+/// TIFF) are at most `max_bytes`. A larger one is invalid here, before its peak is asked of the pool: the decode could not succeed.
 pub(super) fn probe(file: &[u8], max_pixels: u64, max_bytes: u64) -> Option<Probed> {
     // The JPEG decoder copies all it is given; the size and colour type need the headers only, and this runs
     // before anything is reserved for the decode.
@@ -30,7 +33,7 @@ pub(super) fn probe(file: &[u8], max_pixels: u64, max_bytes: u64) -> Option<Prob
     } else {
         file
     };
-    let r = ImageReader::new(Cursor::new(head))
+    let r = ImageReader::new(Spliced::of(head))
         .with_guessed_format()
         .ok()?;
     let (format, w, h, decoded, peak) = match r.format() {
@@ -46,6 +49,12 @@ pub(super) fn probe(file: &[u8], max_pixels: u64, max_bytes: u64) -> Option<Prob
             let bytes = pixel_count(w, h).saturating_mul(3);
             (None, w, h, bytes, bytes)
         }
+    };
+    // The TIFF codec holds `tiff`'s result and its own copy of it, both within the decoder's limit, and `tiff`
+    // reads the tag values and strips within what is left.
+    let decoded = match format {
+        Some(ImageFormat::Tiff) => decoded.saturating_mul(2).saturating_add(TIFF_HEADROOM),
+        _ => decoded,
     };
     (pixel_count(w, h) <= max_pixels && decoded <= max_bytes).then_some((format, w, h, peak))
 }
@@ -156,8 +165,8 @@ fn jpeg_buffers_coefficients(file: &[u8]) -> bool {
 
 /// What decoding a file holds at its peak, beyond the file: the decoder's own buffer (`decoded` bytes, held twice
 /// by the TIFF codec, which copies `tiff`'s result into its own), the 8-bit output the converted image takes
-/// (`w * h * 1, 3 or 4`), what a buffering JPEG (`jpeg_buffers_coefficients`) or a GIF holds besides, and the
-/// JPEG decoder's copy of the file.
+/// (`w * h * 1, 3 or 4`), what a buffering JPEG (`jpeg_buffers_coefficients`) holds besides, and the JPEG
+/// decoder's copy of the file.
 /// Measured on the worst files of each format: 16-bit RGBA PNG 12 bytes a pixel, progressive JPEG 9, float RGBA
 /// TIFF 31, 8-bit baseline JPEG, BMP and WBMP 3.
 fn peak_bytes(
@@ -180,11 +189,11 @@ fn peak_bytes(
     };
     let copies = if format == ImageFormat::Tiff { 2 } else { 1 };
     // A buffering JPEG holds the coefficient planes too (measured 14.4 bytes a pixel in all for a non-interleaved
-    // baseline file); a GIF whose frame is smaller than its screen holds the frame and the composited screen.
-    let extra = match format {
-        ImageFormat::Jpeg if jpeg_buffers_coefficients(file) => px.saturating_mul(9),
-        ImageFormat::Gif => decoded,
-        _ => 0,
+    // baseline file).
+    let extra = if format == ImageFormat::Jpeg && jpeg_buffers_coefficients(file) {
+        px.saturating_mul(9)
+    } else {
+        0
     };
     // The JPEG decoder holds its own copy of the file.
     let copy = if format == ImageFormat::Jpeg {
@@ -256,7 +265,7 @@ pub(super) fn decode(file: &[u8], probed: Probed, max_bytes: u64) -> Option<Pixe
             data: wbmp_pixels(file, w, h)?,
         });
     };
-    let mut r = ImageReader::new(Cursor::new(file))
+    let mut r = ImageReader::new(Spliced::of(file))
         .with_guessed_format()
         .ok()?;
     let mut limits = Limits::default();
@@ -443,6 +452,11 @@ mod tests {
         // 16 bytes decoded, held twice, and 4 converted: 36 a pixel.
         let probed = super::probe(file.get_ref(), u64::MAX, u64::MAX).expect("probe");
         assert_eq!(probed.3, 64 * 36);
+        // Both buffers fit the decoder's limit, or the file is invalid at the probe.
+        let limit = 64 * 32 + super::TIFF_HEADROOM;
+        assert!(super::probe(file.get_ref(), u64::MAX, limit - 1).is_none());
+        let probed = super::probe(file.get_ref(), u64::MAX, limit).expect("probe");
+        assert!(super::decode(file.get_ref(), probed, limit).is_some());
     }
 
     /// SOI, a frame of `frame` components (marker `sof`), the scans `(components)` each followed by entropy data
@@ -487,8 +501,8 @@ mod tests {
             let want = px * per_pixel + file.len() as u64;
             assert_eq!(at(&file, image::ImageFormat::Jpeg), want);
         }
-        // A GIF holds its frame and the composited screen.
-        assert_eq!(at(&[], image::ImageFormat::Gif), px * 9);
+        // A GIF is decoded into its frame: no second buffer.
+        assert_eq!(at(&[], image::ImageFormat::Gif), px * 6);
     }
 
     #[test]

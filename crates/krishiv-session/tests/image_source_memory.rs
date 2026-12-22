@@ -76,13 +76,14 @@ fn a_folder_of_ordinary_images_waits_for_a_reservation() {
     for i in 0..24 {
         std::fs::write(dir.path().join(format!("f{i:02}.bmp")), rle_bmp(4000, 3000)).unwrap();
     }
-    let batches = query(dir.path(), "300m", "SELECT count(image.width) FROM t")
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        batches
-            .iter()
-            .map(arrow_array::RecordBatch::num_rows)
-            .sum::<usize>(),
-        1
-    );
+    let sql = "SELECT count(image.width), sum(image.width) FROM t";
+    let batches = query(dir.path(), "300m", sql).unwrap_or_else(|e| panic!("{e}"));
+    let value = |i: usize| {
+        batches[0]
+            .column(i)
+            .as_primitive::<arrow_array::types::Int64Type>()
+            .value(0)
+    };
+    // Every file decoded: an invalid row would have width -1.
+    assert_eq!((value(0), value(1)), (24, 24 * 4000));
 }
