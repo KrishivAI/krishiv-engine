@@ -40,3 +40,15 @@ fn try_to_timestamp_follows_the_timestamp_type() {
         assert!(text.contains("true"), "{text}");
     }
 }
+
+#[test]
+fn try_cast_to_a_nested_type_names_its_operand() {
+    let s = Session::new().unwrap();
+    let got = columns(
+        &s,
+        "SELECT try_cast(array('a') AS ARRAY<INT>), try_cast(map('a', 'b') AS MAP<STRING, INT>), \
+         try_cast('1' AS INT)",
+    );
+    let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["array(a)", "map(a, b)", "TRY_CAST(1 AS INT)"]);
+}

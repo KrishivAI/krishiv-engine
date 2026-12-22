@@ -74,9 +74,8 @@ const GAPS: &[&str] = &[
     "decimal-aggregates|ansi=false",
     "var-types|ansi=true",
     "var-types|ansi=false",
-    // #1274: TRY_CAST(array) column name (ANSI off); `try_divide(1, 0) + (1 div 0)` (ANSI on).
+    // #1274: Spark folds `try_divide(1, 0) + (1 div 0)` to NULL; Krishiv raises.
     "try-still-raises|ansi=true",
-    "try-still-raises|ansi=false",
     // #1275: Spark has no SQLSTATE for a timestamp overflow.
     "timestamp-overflow|ansi=true",
     "timestamp-overflow|ansi=false",
@@ -142,10 +141,6 @@ const PINNED: &[(&str, &str)] = &[
         "String(\"1.083333333333333\"), String(\"0.9285714285714284\")",
     ),
     ("try-still-raises|ansi=true", "failed with DIVIDE_BY_ZERO"),
-    (
-        "try-still-raises|ansi=false",
-        "TRY_CAST(array(a) AS ARRAY<INT>):array<int>:true",
-    ),
     (
         "timestamp-overflow|ansi=true",
         "SQLSTATE Some(\"22008\"), Spark None",
