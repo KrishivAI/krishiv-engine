@@ -445,3 +445,112 @@ fn an_iceberg_calls_exchange_at_a_declared_endpoint_takes_rfc8693_form() {
         assert!(b.contains("audience=uc"), "{b}");
     }
 }
+
+/// Review fd96f71c9 F1: the delegated half of the same fix. An exchange at a declared `tokenEndpoint` with a query
+/// builds the Iceberg client (`RestConfig::validate`), keeps the query on the wire and still sends the exchange grant
+/// in the form body.
+#[test]
+fn a_delegated_exchange_endpoint_query_survives_the_build_and_the_exchange_request() {
+    let server = server_with_tokens();
+    let unity = delegated_unity(&server, Some("/idp/token?tenant=analytics"));
+    let policy: Arc<dyn LocationPolicy + Send + Sync> = Arc::new(EmbeddedLocations::default());
+    let catalog = super::unity_iceberg::catalog(
+        &decl(&server, &[PREFIXES]),
+        &unity,
+        policy,
+        Arc::new(VendedCache::default()),
+    )
+    .unwrap();
+    let caller = oidc_caller("alice", "alice-jwt");
+    assert!(
+        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+            .unwrap()
+            .is_none()
+    );
+    let exchanges = sent(&server, "/idp/token");
+    assert!(!exchanges.is_empty(), "the IdP was asked");
+    for e in &exchanges {
+        assert_eq!(e.target, "/idp/token?tenant=analytics", "query kept");
+        assert!(
+            e.body
+                .contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange"),
+            "{e:?}"
+        );
+        assert!(e.body.contains("subject_token=alice-jwt"), "{e:?}");
+    }
+}
+
+/// Review f92eda963 F1: a token endpoint that carries a query passes the declaration, builds the Iceberg side too and
+/// the token request arrives at the path with its query kept and the grant in the form body; a base `uri` with a query
+/// is refused by the factory's validation.
+#[test]
+fn a_token_endpoint_query_survives_validation_the_build_and_the_token_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let load = body(&table);
+    let server = serve(move |r| match path(r) {
+        "/idp/token" => Reply::Json(
+            200,
+            r#"{"access_token": "tok-q", "token_type": "Bearer", "expires_in": 3600}"#.into(),
+        ),
+        UC_TABLE => Reply::Json(200, uc_table("EXTERNAL")),
+        CONFIG => Reply::Json(
+            200,
+            r#"{"defaults": {}, "overrides": {"prefix": "catalogs/lake"}}"#.into(),
+        ),
+        LOAD => Reply::Json(200, load.clone()),
+        _ => Reply::Json(
+            404,
+            r#"{"error_code": "NOT_FOUND", "message": "no"}"#.into(),
+        ),
+    });
+    // `env:PATH` stands in for a secret: set in every environment the tests run in.
+    let endpoint = format!("{}/idp/token?tenant=analytics", server.base);
+    let extra = [
+        ("krishiv.catalog.lake.auth", "client-credentials"),
+        ("krishiv.catalog.lake.clientId", "krishiv"),
+        ("krishiv.catalog.lake.clientSecret", "env:PATH"),
+        ("krishiv.catalog.lake.tokenEndpoint", endpoint.as_str()),
+        ("krishiv.catalog.lake.allowInsecure", "true"),
+        PREFIXES,
+    ];
+    let d = decl(&server, &extra);
+    let dependencies = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    UnityFactory.validate(&d, &dependencies).unwrap();
+    let catalog = UnityFactory.build(&d, &dependencies).unwrap();
+    let caller = CatalogCaller::server("lake");
+    assert!(
+        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+            .unwrap()
+            .is_some()
+    );
+    let tokens = sent(&server, "/idp/token");
+    assert!(!tokens.is_empty(), "the IdP was asked");
+    for t in &tokens {
+        assert_eq!(t.target, "/idp/token?tenant=analytics", "query kept");
+        assert!(t.body.contains("grant_type=client_credentials"), "{t:?}");
+    }
+    for at in [UC_TABLE, CONFIG, LOAD] {
+        assert_eq!(
+            sent(&server, at)[0].header("authorization"),
+            Some("Bearer tok-q"),
+            "{at}"
+        );
+    }
+
+    let with_query = format!("{}/?x=1", server.base);
+    let mut d = CatalogDeclarations::parse(
+        [
+            ("krishiv.catalog.lake.type", "unity"),
+            ("krishiv.catalog.lake.uri", with_query.as_str()),
+        ],
+        DeclMode::Embedded,
+        &[CatalogType::Unity],
+        None,
+    )
+    .unwrap();
+    let e = UnityFactory
+        .validate(&d.catalogs.remove(0), &dependencies)
+        .unwrap_err();
+    assert!(e.to_string().contains("query"), "{e}");
+}

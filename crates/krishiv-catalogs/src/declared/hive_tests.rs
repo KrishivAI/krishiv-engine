@@ -414,3 +414,53 @@ fn the_factory_refuses_what_it_cannot_serve() {
         "{e}"
     );
 }
+
+/// A declared Delta table is written with its own log's defaults, never NULL and never those of a
+/// session catalog table of the same name.
+#[test]
+fn a_session_write_takes_the_declared_tables_defaults() {
+    use super::delta_test_tables::{write_log, write_rows};
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("t");
+    let file = write_rows(&data);
+    let protocol =
+        r#"{"minReaderVersion":1,"minWriterVersion":7,"writerFeatures":["allowColumnDefaults"]}"#;
+    write_log(&data, &file, protocol, "{}");
+    let log = data.join("_delta_log/00000000000000000000.json");
+    let bare = r#"name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}"#;
+    let defaulted = r#"name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"'z'\"}"#;
+    let commit = std::fs::read_to_string(&log).unwrap();
+    assert!(commit.contains(bare));
+    std::fs::write(&log, commit.replace(bare, defaulted)).unwrap();
+    let t = Table {
+        cols: vec![("col", "array<string>")],
+        location: krishiv_exec::files::file_url(&dir.path().join("t-__PLACEHOLDER__")),
+        input_format: "org.apache.hadoop.mapred.SequenceFileInputFormat",
+        serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        serde_params: vec![("path", krishiv_exec::files::file_url(&data))],
+        params: vec![("spark.sql.sources.provider", "delta".to_owned())],
+    };
+    let (address, _server) = metastore(1000, t);
+    let s = session(&address);
+    let sql = |q: &str| run(&s, q).unwrap();
+    sql("CREATE DATABASE db");
+    sql("CREATE TABLE db.t (id BIGINT, name STRING DEFAULT 'wrong') USING parquet");
+
+    sql("INSERT INTO hms.db.t (id) VALUES (3)");
+    sql("INSERT INTO hms.db.t VALUES (4, DEFAULT)");
+    block_on(async {
+        let added = s.sql("SELECT CAST(5 AS BIGINT) AS id").await?;
+        added.write_to_table("hms.db.t").append().await
+    })
+    .unwrap();
+    sql("UPDATE hms.db.t SET name = DEFAULT WHERE id = 1");
+    sql(
+        "MERGE INTO hms.db.t t USING (SELECT CAST(6 AS BIGINT) AS id) s ON t.id = s.id \
+         WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)",
+    );
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM hms.db.t"),
+        pairs(&[(1, "z"), (2, "b"), (3, "z"), (4, "z"), (5, "z"), (6, "z")])
+    );
+}

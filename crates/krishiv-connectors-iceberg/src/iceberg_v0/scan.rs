@@ -12,15 +12,16 @@ use std::sync::Arc;
 use futures::{StreamExt, TryStreamExt};
 use iceberg::io::{FileIO, FileRead};
 use iceberg::spec::{
-    DataContentType, DataFileFormat, FormatVersion, Literal, Manifest, ManifestContentType,
-    ManifestFile, ManifestList, ManifestStatus, NestedField, PrimitiveLiteral, PrimitiveType,
-    Schema, SnapshotReference, SnapshotRetention, TableMetadata, Type,
+    DataContentType, DataFileFormat, FormatVersion, Literal, ManifestContentType, ManifestFile,
+    ManifestList, ManifestStatus, NestedField, PrimitiveLiteral, PrimitiveType, Schema,
+    SnapshotReference, SnapshotRetention, TableMetadata, Type,
 };
 use krishiv_common::error::{
     ErrorClass, InternalError, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
 };
 use krishiv_io::{ColumnPath, PushdownExpr};
 
+use super::manifest_avro;
 use super::manifest_cache::{Cached, CachedEntry, ManifestCache, ManifestKey};
 use super::storage::from_iceberg;
 use super::types::spark_schema;
@@ -465,7 +466,7 @@ fn primitive_bytes(p: &PrimitiveLiteral) -> Option<Vec<u8>> {
 /// # Errors
 /// An internal error naming iceberg-rust's message for a manifest it cannot parse.
 pub(crate) fn parse_manifest(bytes: &[u8], spec_id: i32) -> Result<Vec<ParsedEntry>, KrishivError> {
-    let manifest = Manifest::parse_avro(bytes).map_err(from_iceberg)?;
+    let manifest = manifest_avro::parse_avro(bytes).map_err(from_iceberg)?;
     let (entries, _) = manifest.into_parts();
     Ok(entries
         .iter()
