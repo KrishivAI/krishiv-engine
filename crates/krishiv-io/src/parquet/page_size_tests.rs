@@ -166,3 +166,25 @@ fn pages_real_writers_make_pass_the_guard() {
         }
     }
 }
+
+/// The decoding estimate of a row group that converts variants (pushed
+/// extractions, whole-variant reads) holds one more batch than a plain read:
+/// `finish` builds the converted columns beside the decoded ones.
+#[test]
+fn a_row_group_that_converts_variants_reserves_a_second_batch() {
+    let strings = StringArray::from_iter_values((0..1000).map(|i| format!("{i:0>200}")));
+    let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Utf8, false)]));
+    let batch = RecordBatch::try_new(schema, vec![Arc::new(strings)]).unwrap();
+    let bytes = bytes::Bytes::from(write(&[batch], WriterProperties::builder().build()));
+    let meta = parquet::file::metadata::ParquetMetaDataReader::new()
+        .parse_and_finish(&bytes)
+        .unwrap();
+    let rg = meta.row_group(0);
+    let plain = super::decode::decode_bytes(rg, &[0], false);
+    let converting = super::decode::decode_bytes(rg, &[0], true);
+    // plain = one page + one batch (1000 rows fit a batch, so it is the
+    // whole column); converting adds that batch again
+    let unc = usize::try_from(rg.column(0).uncompressed_size()).unwrap();
+    assert_eq!(converting - plain, unc / 1000 * 1000);
+    assert!(converting > plain);
+}

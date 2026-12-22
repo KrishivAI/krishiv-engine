@@ -1079,15 +1079,8 @@ mod tests {
 
     #[test]
     fn not_yet_and_unknown_names_are_reported_with_their_line() {
-        let f = scan_sql(
-            "t.sql",
-            "SELECT 1,\n  approx_top_k_estimate(s), nope_fn(1)",
-            1,
-        );
-        assert_eq!(
-            names(&f),
-            [("approx_top_k_estimate", "not yet"), ("nope_fn", "unknown")]
-        );
+        let f = scan_sql("t.sql", "SELECT 1,\n  reflect(s), nope_fn(1)", 1);
+        assert_eq!(names(&f), [("reflect", "not yet"), ("nope_fn", "unknown")]);
         assert_eq!(f[0].line, 2);
     }
 

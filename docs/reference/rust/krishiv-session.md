@@ -154,6 +154,11 @@ Everything, including durable writes, DDL and cluster changes.
     unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
     ```
 
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
 - **Copy**
 - **Debug**
   - ```rust
@@ -167,6 +172,10 @@ Everything, including durable writes, DDL and cluster changes.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -340,6 +349,10 @@ The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener).
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -486,6 +499,10 @@ principal's name as the user name.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -779,6 +796,10 @@ pub struct Authenticated {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -930,6 +951,10 @@ The peer failed too often and is refused for a while.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1282,11 +1307,17 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
+krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
+krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
+krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
+krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
 krishiv.catalog.default                = <name>
 ```
 
@@ -1374,6 +1405,10 @@ reads `${env:..}` / `${system:..}` as Spark does. Never for a runtime that serve
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1507,6 +1542,11 @@ An in-memory catalog.
     unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
     ```
 
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
 - **Copy**
 - **Debug**
   - ```rust
@@ -1515,6 +1555,10 @@ An in-memory catalog.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1649,6 +1693,10 @@ The user's own token, when its audience names the catalog.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -1755,6 +1803,10 @@ pub struct ActorClient {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1937,6 +1989,10 @@ Fields:
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -2053,6 +2109,10 @@ The server's credentials under `krishiv.io.objectStore.allowedPrefixes`.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -2198,6 +2258,10 @@ pub struct CatalogDecl {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -2321,6 +2385,10 @@ pub struct CatalogDeclarations {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -2542,6 +2610,11 @@ pub struct IdentityKey {
     unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
     ```
 
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
 - **Debug**
   - ```rust
     fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
@@ -2549,6 +2622,10 @@ pub struct IdentityKey {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -3629,6 +3706,14 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   only: a scan of the table is refused.
 
 - ```rust
+  fn load_declared_with<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
+  ```
+  [`Self::load_declared`] inside a query, with what the query's scans read with (`None` outside
+  one: a listing, a `spark.catalog` lookup). A catalog whose table schema lives in a file the
+  catalog only names (an Iceberg table of a metastore) reads it here with `inputs`, so the
+  analyzer gets the file's columns. The default ignores `inputs`.
+
+- ```rust
   fn load_procedure<'a>(self: &'a Self, caller: &'a CatalogCaller, inputs: ScanInputs, name: &'a str) -> BoxFuture<'a, Result<Option<Arc<dyn krishiv_plan::procedure::Procedure>>, KrishivError>> { /* ... */ }
   ```
   The procedure `name` (lower-case) of the catalog's `system` namespace for `caller`
@@ -3835,6 +3920,10 @@ pub struct SchemaVersion {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -3962,6 +4051,10 @@ pub struct QueryRef {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -4496,6 +4589,10 @@ The exact figures at the query's end.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -4621,6 +4718,10 @@ pub struct UsageRecordId {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -4938,6 +5039,10 @@ pub enum EventKindTag {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -5842,6 +5947,12 @@ pub use args::NumberOrColumn;
 pub use generated::*;
 ```
 
+#### Re-export `lambda::*`
+
+```rust
+pub use lambda::*;
+```
+
 ## Module `grants`
 
 The `grants` access-policy provider.
@@ -5946,6 +6057,10 @@ The `system` policy (the role matrix).
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -6067,6 +6182,10 @@ pub struct DeniedCount {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -6404,6 +6523,10 @@ The `external` provider: a `krishiv.access.v1` policy service.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -6797,6 +6920,10 @@ pub struct Database {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -6914,6 +7041,10 @@ pub struct Table {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -7041,6 +7172,10 @@ pub struct Column {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7158,6 +7293,10 @@ pub struct Function {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -7804,6 +7943,10 @@ The stream was cancelled.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7917,6 +8060,10 @@ pub struct AgentResult {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -8140,6 +8287,10 @@ The query was cancelled ([`AgentStatus::StoppedCancelled`]).
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -8302,6 +8453,16 @@ rows or its time is up; one call renders whatever it read.
 
 ```rust
 pub fn render_batches(schema: &arrow_schema::Schema, batches: &[arrow_array::RecordBatch], opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
+```
+
+#### Function `render_stopped_counted`
+
+Renders a read that a cap or a cancel stopped, of which `batches` kept the first rows and
+`seen` counts every row read (`≥ seen` in the footer). [`render_batches`] with
+[`AgentRender::stop`] set, when the caller counted rows it did not keep.
+
+```rust
+pub fn render_stopped_counted(schema: &arrow_schema::Schema, batches: &[arrow_array::RecordBatch], seen: usize, opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
 ```
 
 #### Function `render_counted`

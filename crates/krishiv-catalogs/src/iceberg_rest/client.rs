@@ -92,6 +92,10 @@ const ANY_404: &[&str] = &["*"];
 /// listener reads for plain act-as).
 pub const ACT_AS_USER: &str = "x-krishiv-act-as-user";
 
+/// The `loadCredentials` header asking a Krishiv catalog for a key that writes (value `write`); the Iceberg REST
+/// specification has no such request.
+const KRISHIV_ACCESS: &str = "x-krishiv-access";
+
 /// The longest `next-page-token` accepted; a token is an opaque cursor, not a payload.
 const MAX_PAGE_TOKEN_BYTES: usize = 4096;
 
@@ -973,23 +977,31 @@ impl RestClient {
         namespace: &[String],
         table: &str,
     ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
-        self.load_credentials_for(caller, &mut None, namespace, table)
+        self.load_credentials_for(caller, &mut None, namespace, table, false)
     }
 
     /// [`load_credentials_as`](Self::load_credentials_as), sent with the catalog-supplied `table_token` of this table
     /// when given (design P3-T067 §4.1; a 401 or 419 for it falls back to the caller's token and sets `table_token` to
-    /// `None`).
+    /// `None`). With `write`, the request carries [`KRISHIV_ACCESS`]`: write`: a Krishiv catalog answers a read key
+    /// unless it is asked for a write one, and refuses that to a caller who may not write the table; every other
+    /// catalog ignores the header and answers by the caller's grants, as the specification has it.
     pub(crate) fn load_credentials_for(
         &self,
         caller: &RestCaller,
         table_token: &mut Option<&SecretString>,
         namespace: &[String],
         table: &str,
+        write: bool,
     ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
         // One deadline for the whole call: the config fetch on first use, every page, the token.
         let deadline = self.deadline();
         let server = self.server(caller, deadline)?;
         let what = relation(namespace, Some(table));
+        let access: &[(&'static str, String)] = if write {
+            &[(KRISHIV_ACCESS, "write".to_owned())]
+        } else {
+            &[]
+        };
         if !server.config.supports(LOAD_CREDENTIALS) {
             return Err(KrishivUnsupportedFeature {
                 feature: format!(
@@ -1012,7 +1024,7 @@ impl RestClient {
                 caller,
                 &mut *table_token,
                 &url,
-                &[],
+                access,
                 deadline,
                 // Any 404 of the credentials route itself is `None`, not only a `NoSuch*` one: the caller reloads
                 // the table, which tells whether it is really gone (a catalog may advertise the route and answer it
