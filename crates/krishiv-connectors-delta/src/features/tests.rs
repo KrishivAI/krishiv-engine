@@ -268,7 +268,6 @@ fn delta_write_refusals() {
         "icebergCompatV2",
         "clustering",
         "materializePartitionColumns",
-        "allowColumnDefaults",
         "variantShredding-preview",
         "checkConstraints",
         "generatedColumns",
