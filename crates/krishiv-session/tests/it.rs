@@ -13,6 +13,8 @@ mod acceptance_catalog_ddl;
 #[expect(clippy::unwrap_used, clippy::panic, reason = "test support")]
 mod common;
 mod file_url;
+#[path = "lambda_builders.rs"]
+mod lambda_builders;
 mod literal_path;
 mod vector_support;
 
@@ -120,6 +122,8 @@ mod charset_switches;
 mod checkpoint;
 #[path = "clause_forms.rs"]
 mod clause_forms;
+#[path = "clone_read_only.rs"]
+mod clone_read_only;
 #[path = "clone_working_directory.rs"]
 mod clone_working_directory;
 #[path = "collation_analysis.rs"]

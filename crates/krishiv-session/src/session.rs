@@ -1655,6 +1655,10 @@ impl Session {
         // The view side table: where each view the query and its functions' bodies inlined landed.
         inlined.extend(env.sql_functions.body_views());
         keeps.extend(env.sql_functions.body_keeps());
+        // A read-only session makes no view, so an observation one carries is another session's.
+        if self.state.mode.reads_only() {
+            keeps.clear();
+        }
         analyzed.views = krishiv_plan::analyzer::views::locate_views(analyzed.plan.root(), inlined);
         for view in views {
             let securable = krishiv_plan::analyzer::Securable::View(view);

@@ -375,7 +375,8 @@ impl Session {
     }
 
     /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
-    /// or [`Self::new_read_only_session_with_profile`], or derived from such a session by
+    /// or [`Self::new_read_only_session_with_profile`], copied by [`Self::clone_read_only`], or derived
+    /// from such a session by
     /// [`Self::clone_session`], [`Self::new_session`] or [`Self::new_session_as`] (each keeps it).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
@@ -520,9 +521,55 @@ impl Session {
     /// # Errors
     /// `INVALID_HANDLE.SESSION_CLOSED` when this session is closed.
     pub fn clone_session(&self) -> Result<Self, KrishivError> {
+        self.copied(false)
+    }
+
+    /// A copy of this session that only reads (the data assistant's session): [`Self::clone_session`]
+    /// in the mode of [`Self::new_read_only_session_with_profile`]. It sees this session's temporary
+    /// tables and views, SQL functions, variables, settings and current namespace as they are now, for
+    /// the same principal under the same policy. It runs only statements that read, and `USE`. Nothing
+    /// it runs changes this session.
+    ///
+    /// No statement reads a path. That includes a copied view whose text names one; a view made by
+    /// `CREATE TEMPORARY VIEW .. USING .. OPTIONS (path ..)` reads the files it was registered with.
+    ///
+    /// `${name}` in a statement stays as written (`spark.sql.variable.substitute` is false in the copy
+    /// alone): whoever writes the statements could otherwise read this process's environment with
+    /// `${env:NAME}`.
+    ///
+    /// User code does not come along: the copy has no Rust UDF, no Python UDF or table function and no
+    /// Python runtime, so a query, or a copied view, that calls one fails. Functions the embedder put in
+    /// the function registry are the engine's and stay. A copied view of an observed frame does not
+    /// complete this session's [`Observation`](crate::Observation).
+    ///
+    /// Nor does the user token of the session's latest request ([`Self::set_inbound_credential`]): a
+    /// `delegated` catalog refuses the copy until its caller sets one, as for [`Self::clone_session`].
+    ///
+    /// The caller must not run other statements on this session during the copy: like
+    /// [`Self::clone_session`] it is not atomic, and a statement that runs at the same time may be in
+    /// the copy only in part.
+    ///
+    /// ```
+    /// use futures::executor::block_on;
+    /// let s = krishiv_session::Session::new()?;
+    /// block_on(s.sql("CREATE TEMPORARY VIEW v AS SELECT 1 AS x"))?;
+    /// let c = s.clone_read_only()?;
+    /// block_on(block_on(c.sql("SELECT x FROM v"))?.collect())?;
+    /// assert!(block_on(c.sql("DROP VIEW v")).is_err());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` when this session is closed.
+    pub fn clone_read_only(&self) -> Result<Self, KrishivError> {
+        self.copied(true)
+    }
+
+    /// The copy of [`Self::clone_session`], or with `read_only` of [`Self::clone_read_only`].
+    fn copied(&self, read_only: bool) -> Result<Self, KrishivError> {
         self.check_open()?;
         let state = &self.state;
-        let parts = SessionParts {
+        let mut parts = SessionParts {
             profile: state.profile,
             principal: Arc::clone(&state.principal),
             policy: Arc::clone(&state.policy),
@@ -532,21 +579,43 @@ impl Session {
             mode: state.mode,
             managed: state.managed.clone(),
         };
-        let python_runtime = state
-            .python_runtime
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        // A session that already only reads keeps its policy: wrapping it again adds nothing.
+        if read_only && !state.mode.reads_only() {
+            parts.policy = Arc::new(crate::ReadOnlyPolicy::for_session(parts.policy));
+            parts.mode = SessionMode::ReadOnly;
+            parts.managed = None;
+        }
+        let python_runtime = if read_only {
+            None
+        } else {
+            state
+                .python_runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
         let sql_functions = state.sql_functions.copy();
         let catalog = state.catalog.copy();
+        let conf = state.conf.copy_onto(&state.runtime.current_config());
+        if read_only {
+            conf.update(|c| c.set("spark.sql.variable.substitute", "false").map(drop))?;
+        }
         let seed = Seed {
-            conf: state.conf.copy_onto(&state.runtime.current_config()),
+            conf,
             catalog,
             variables: state.variables.copy(),
             // Shared, not copied: the SDK's library has no copy (a public
             // surface), and Connect clients cannot register Rust UDFs.
-            udfs: Arc::clone(&state.udfs),
-            python_udfs: state.python_udfs.copy(),
+            udfs: if read_only {
+                Arc::new(UdfLibrary::new())
+            } else {
+                Arc::clone(&state.udfs)
+            },
+            python_udfs: if read_only {
+                crate::python_udfs::PythonUdfLibrary::new()
+            } else {
+                state.python_udfs.copy()
+            },
             python_runtime,
             sql_functions,
             // Shared: the copied memory tables hold their leases in this

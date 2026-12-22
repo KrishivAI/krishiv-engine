@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `Session::clone_read_only`, the session a data assistant's tools run on: it reads what the user's
+//! session has, refuses everything else, carries no user code, and changes nothing of the user's.
+#![cfg(test)]
+use std::sync::Arc;
+use std::time::Duration;
+
+use arrow_array::{ArrayRef, RecordBatch};
+use arrow_cast::display::array_value_to_string;
+use futures::executor::block_on;
+use krishiv_common::error::KrishivError;
+use krishiv_plan::PythonEvalType;
+use krishiv_session::functions::{col, python_udf_call, sum};
+use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
+use krishiv_session::{
+    AccessPolicy, AllowAll, ArgField, EngineRuntime, InvokeContext, Observation, Principal,
+    PrincipalKind, PythonUdfDef, ReturnField, ScalarUdf, Session, Signature, UdfArg, UdfError,
+};
+use krishiv_types::{DataType, StructField, StructType};
+
+const REFUSED: &str = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+
+/// The query's rows, one line each.
+fn rows(s: &Session, sql: &str) -> Result<String, KrishivError> {
+    let batches = block_on(async { s.sql(sql).await?.collect().await })?;
+    Ok(text(&batches))
+}
+
+fn text(batches: &[RecordBatch]) -> String {
+    let mut out = String::new();
+    for b in batches {
+        for row in 0..b.num_rows() {
+            for c in b.columns() {
+                out.push_str(&array_value_to_string(c, row).unwrap());
+                out.push('|');
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn run(s: &Session, sql: &str) {
+    rows(s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+/// The error class `sql` fails with.
+fn class(s: &Session, sql: &str) -> String {
+    match rows(s, sql) {
+        Ok(out) => panic!("{sql} ran:\n{out}"),
+        Err(e) => e.error_class().name().to_owned(),
+    }
+}
+
+/// A user's session with a table, a view, a function, a variable, a setting and a namespace of its own.
+fn user() -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(rt).build().unwrap();
+    for sql in [
+        "CREATE NAMESPACE sales",
+        "USE sales",
+        "CREATE TABLE t (a INT) USING parquet",
+        "INSERT INTO t VALUES (1), (2)",
+        "CREATE TEMPORARY VIEW v AS SELECT a + 1 AS b FROM t",
+        "CREATE TEMPORARY FUNCTION twice(x INT) RETURNS INT RETURN x * 2",
+        "DECLARE VARIABLE n INT DEFAULT 7",
+        "SET my.flag = on",
+    ] {
+        run(&s, sql);
+    }
+    (dir, s)
+}
+
+/// What a tool could have changed in the user's session.
+fn state(s: &Session) -> Vec<String> {
+    let mut out: Vec<String> = [
+        "SELECT * FROM t ORDER BY a",
+        "SELECT * FROM v ORDER BY b",
+        "SELECT twice(4), n",
+        "SHOW TABLES",
+        "SHOW VIEWS",
+        "SHOW NAMESPACES",
+        "SHOW USER FUNCTIONS",
+        "SET",
+    ]
+    .iter()
+    .map(|sql| rows(s, sql).unwrap_or_else(|e| panic!("{sql}: {e}")))
+    .collect();
+    out.push(s.catalog().current_database());
+    out
+}
+
+#[test]
+fn the_copy_reads_what_the_session_has() {
+    let (_dir, s) = user();
+    let c = s.clone_read_only().unwrap();
+    assert!(c.is_read_only() && !s.is_read_only());
+    assert_eq!(c.spark_profile(), s.spark_profile());
+    for sql in [
+        "SELECT * FROM v ORDER BY b",
+        "SELECT twice(a), n FROM t ORDER BY a",
+    ] {
+        assert_eq!(rows(&c, sql).unwrap(), rows(&s, sql).unwrap(), "{sql}");
+    }
+    assert_eq!(c.conf().get("my.flag").as_deref(), Some("on"));
+    assert_eq!(c.catalog().current_database(), "sales");
+}
+
+#[test]
+fn the_copy_refuses_every_change_and_the_session_stays_as_it_was() {
+    let (dir, s) = user();
+    let before = state(&s);
+    let c = s.clone_read_only().unwrap();
+    let out = dir.path().join("out");
+    let export = format!(
+        "INSERT OVERWRITE DIRECTORY '{}' USING parquet SELECT * FROM t",
+        out.display()
+    );
+    for sql in [
+        "INSERT INTO t VALUES (3)",
+        "CREATE TABLE u AS SELECT * FROM t",
+        "DROP TABLE t",
+        "TRUNCATE TABLE t",
+        "CREATE TEMPORARY VIEW w AS SELECT 1 AS a",
+        "CREATE OR REPLACE TEMPORARY VIEW v AS SELECT 1 AS b",
+        "DROP VIEW v",
+        "DROP NAMESPACE sales CASCADE",
+        "SET my.flag = off",
+        "RESET",
+        "SET VAR n = 8",
+        "DROP TEMPORARY VARIABLE n",
+        "CREATE TEMPORARY FUNCTION f() RETURNS INT RETURN 1",
+        "DROP TEMPORARY FUNCTION twice",
+        "CACHE TABLE t",
+        "EXECUTE IMMEDIATE 'DROP TABLE t'",
+        "EXPLAIN ANALYZE INSERT INTO t VALUES (3)",
+        "BEGIN SELECT 1; DROP TABLE t; END",
+        export.as_str(),
+    ] {
+        assert_eq!(class(&c, sql), REFUSED, "{sql}");
+    }
+    // A JVM function is refused for every session, before the mode is asked.
+    assert_eq!(
+        class(&c, "CREATE TEMPORARY FUNCTION g AS 'com.example.G'"),
+        "KRISHIV_JVM_FUNCTION_UNSUPPORTED"
+    );
+    // A write behind a read in one string is no statement at all.
+    assert_eq!(class(&c, "SELECT 1; DROP TABLE t"), "PARSE_SYNTAX_ERROR");
+    assert!(c.conf().set("my.flag", "off").is_err());
+    assert!(!c.catalog().drop_temp_view("v"));
+    assert!(!out.exists());
+    assert_eq!(state(&s), before);
+    // `USE` moves the copy only.
+    run(&c, "USE default");
+    assert_eq!(state(&s), before);
+}
+
+#[test]
+fn the_copy_reads_no_path_but_the_files_of_a_registered_view() {
+    let (dir, s) = user();
+    let at = dir.path().join("files");
+    run(
+        &s,
+        &format!(
+            "INSERT OVERWRITE DIRECTORY '{}' USING parquet SELECT 1 AS a",
+            at.display()
+        ),
+    );
+    let direct = format!("SELECT * FROM parquet.`{}`", at.display());
+    run(&s, &format!("CREATE TEMPORARY VIEW by_text AS {direct}"));
+    run(
+        &s,
+        &format!(
+            "CREATE TEMPORARY VIEW by_options USING parquet OPTIONS (path '{}')",
+            at.display()
+        ),
+    );
+    block_on(async {
+        let df = s.sql(&direct).await.unwrap();
+        df.create_or_replace_temp_view("by_frame").await.unwrap();
+    });
+    let c = s.clone_read_only().unwrap();
+    assert_eq!(class(&c, &direct), REFUSED);
+    for view in ["by_text", "by_frame"] {
+        let sql = format!("SELECT * FROM {view}");
+        run(&s, &sql);
+        assert_eq!(class(&c, &sql), REFUSED, "{view}");
+    }
+    // The user registered these files, and no statement of the copy can register others.
+    assert_eq!(
+        rows(&c, "SELECT * FROM by_options").unwrap(),
+        rows(&s, "SELECT * FROM by_options").unwrap()
+    );
+    let register = format!(
+        "CREATE TEMPORARY VIEW more USING parquet OPTIONS (path '{}')",
+        at.display()
+    );
+    assert_eq!(class(&c, &register), REFUSED);
+}
+
+#[test]
+fn the_copy_substitutes_nothing_from_the_environment_or_the_settings() {
+    let (_dir, s) = user();
+    // Cargo sets `CARGO_PKG_NAME` for every test.
+    let sql = "SELECT '${env:CARGO_PKG_NAME}' AS e, '${my.flag}' AS f";
+    let users = rows(&s, sql).unwrap();
+    assert!(
+        users.contains("krishiv-session") && users.contains("on"),
+        "{users}"
+    );
+    for c in [
+        s.clone_read_only().unwrap(),
+        s.clone_read_only().unwrap().clone_session().unwrap(),
+    ] {
+        let on_copy = rows(&c, sql).unwrap();
+        assert!(on_copy.contains("${env:CARGO_PKG_NAME}"), "{on_copy}");
+        assert!(on_copy.contains("${my.flag}"), "{on_copy}");
+        // Nor through a string the statement runs.
+        let nested = rows(
+            &c,
+            "EXECUTE IMMEDIATE 'SELECT \\'${env:CARGO_PKG_NAME}\\' AS e'",
+        );
+        assert!(!nested.is_ok_and(|r| r.contains("krishiv-session")));
+    }
+    // The user's session keeps substituting.
+    assert_eq!(rows(&s, sql).unwrap(), users);
+}
+
+/// A native UDF, as the user's own code.
+#[derive(Debug)]
+struct One;
+
+impl ScalarUdf for One {
+    fn name(&self) -> &str {
+        "one"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn signature(&self) -> &Signature {
+        static SIG: std::sync::OnceLock<Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| Signature::Exact(Vec::new()))
+    }
+    fn return_field(&self, _: &[ArgField]) -> Result<ReturnField, UdfError> {
+        Ok(ReturnField {
+            data_type: DataType::Integer,
+            nullable: false,
+        })
+    }
+    fn invoke(
+        &self,
+        _: &[UdfArg<'_>],
+        rows: usize,
+        _: &InvokeContext,
+    ) -> Result<ArrayRef, UdfError> {
+        Ok(Arc::new(arrow_array::Int32Array::from(vec![1; rows])) as ArrayRef)
+    }
+}
+
+fn python(name: &str) -> PythonUdfDef {
+    PythonUdfDef {
+        name: name.to_owned(),
+        eval_type: PythonEvalType::ArrowBatched,
+        return_type: DataType::Long,
+        deterministic: true,
+        thread_safe: true,
+    }
+}
+
+/// Fails the test when the copy asks for user code.
+#[derive(Debug)]
+struct Never;
+
+impl krishiv_exec::python_eval::UdfRuntime for Never {
+    fn prepare(
+        &self,
+        spec: &krishiv_exec::python_eval::UdfCallSpec,
+    ) -> krishiv_exec::Result<Arc<dyn krishiv_exec::python_eval::PreparedUdf>> {
+        panic!("the copy ran the user's {}", spec.name)
+    }
+}
+
+#[test]
+fn user_code_stays_behind() {
+    let s = Session::new().unwrap();
+    s.set_python_udf_runtime(Arc::new(Never));
+    s.register_udf(One).unwrap();
+    s.register_python_udf(python("py"));
+    s.register_python_udtf(krishiv_session::PythonUdtfDef {
+        name: "pyrows".to_owned(),
+        eval_type: PythonEvalType::TableUdf,
+        return_type: Some(DataType::Struct(StructType::new([StructField::new(
+            "a",
+            DataType::Long,
+            true,
+        )]))),
+        deterministic: true,
+    })
+    .unwrap();
+    run(&s, "CREATE TEMPORARY VIEW made AS SELECT * FROM pyrows(1)");
+    run(&s, "CREATE TEMPORARY VIEW native AS SELECT one() AS a");
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW named AS SELECT py(id) AS a FROM range(2)",
+    );
+    block_on(async {
+        let call = python_udf_call(&python("inline"), 1 << 31, [col("id")]).unwrap();
+        let df = s.sql("SELECT id FROM range(2)").await.unwrap();
+        let df = df.select([call.alias("a")]);
+        df.create_or_replace_temp_view("inline").await.unwrap();
+    });
+    run(&s, "SELECT * FROM native");
+    let c = s.clone_read_only().unwrap();
+    for (sql, names) in [
+        ("SELECT one()", "one"),
+        ("SELECT py(1L)", "py"),
+        ("SELECT * FROM native", "one"),
+        ("SELECT * FROM named", "py"),
+        ("SELECT * FROM inline", "inline"),
+        ("SELECT * FROM pyrows(1)", "pyrows"),
+        ("SELECT * FROM made", "pyrows"),
+    ] {
+        let e = rows(&c, sql).expect_err(sql);
+        println!("{sql}: {e}");
+        assert!(e.to_string().contains(names), "{sql}: {e}");
+    }
+    assert!(c.register_udf(One).is_err());
+    // The user's session still has them.
+    run(&s, "SELECT one()");
+}
+
+#[test]
+fn a_copied_view_does_not_complete_the_users_observation() {
+    let s = Session::new().unwrap();
+    let (local, global) = (Observation::new(), Observation::new());
+    block_on(async {
+        let df = s.sql("SELECT id FROM range(5)").await.unwrap();
+        let of = |o: &Observation| df.observe(o, [sum(col("id")).alias("s")]).unwrap();
+        of(&local)
+            .create_or_replace_temp_view("seen")
+            .await
+            .unwrap();
+        of(&global)
+            .create_or_replace_global_temp_view("clone_read_only_seen")
+            .await
+            .unwrap();
+    });
+    let c = s.clone_read_only().unwrap();
+    for (view, obs) in [
+        ("seen", &local),
+        ("global_temp.clone_read_only_seen", &global),
+    ] {
+        let sql = format!("SELECT * FROM {view}");
+        run(&c, &sql);
+        assert!(
+            obs.get_timeout(Duration::from_millis(50))
+                .unwrap()
+                .is_none(),
+            "{view}: the copy completed it"
+        );
+        run(&s, &sql);
+        assert!(
+            obs.get_timeout(Duration::from_secs(5)).unwrap().is_some(),
+            "{view}: the user's own query did not"
+        );
+    }
+    run(&s, "DROP VIEW global_temp.clone_read_only_seen");
+}
+
+#[test]
+fn the_copy_has_the_users_grants_and_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let grants = Grants::new(Arc::new(MemoryGrantStore::new()));
+    let session = |name: &str, admin: bool| {
+        let inner: Arc<dyn AccessPolicy> = Arc::new(AllowAll);
+        let policy = Arc::new(GrantsPolicy::new(Arc::clone(&grants), inner, admin));
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+            .grants(policy)
+            .build()
+            .unwrap()
+    };
+    let root = session("root", true);
+    for sql in [
+        "CREATE TABLE open (a INT) USING parquet",
+        "CREATE TABLE closed (a INT) USING parquet",
+        "GRANT USAGE ON CATALOG spark_catalog TO user:ana",
+        "GRANT USAGE ON SCHEMA default TO user:ana",
+        "GRANT SELECT ON TABLE open TO user:ana",
+    ] {
+        run(&root, sql);
+    }
+    let ana = session("ana", false);
+    let c = ana.clone_read_only().unwrap();
+    run(&c, "SELECT * FROM open");
+    let denied = class(&ana, "SELECT * FROM closed");
+    assert_eq!(class(&c, "SELECT * FROM closed"), denied);
+    assert_eq!(
+        class(&c, "GRANT SELECT ON TABLE closed TO user:ana"),
+        REFUSED
+    );
+    // A grant taken back holds for a copy made before it.
+    run(&root, "REVOKE SELECT ON TABLE open FROM user:ana");
+    assert_eq!(class(&c, "SELECT * FROM open"), denied);
+}
+
+#[test]
+fn a_copy_of_a_copy_only_reads_and_a_closed_session_has_none() {
+    let (_dir, s) = user();
+    let c = s.clone_read_only().unwrap().clone_read_only().unwrap();
+    assert_eq!(
+        rows(&c, "SELECT * FROM v").unwrap(),
+        rows(&s, "SELECT * FROM v").unwrap()
+    );
+    assert_eq!(class(&c, "DROP TABLE t"), REFUSED);
+    // A plain copy of a read-only session stays read-only.
+    assert_eq!(class(&c.clone_session().unwrap(), "DROP TABLE t"), REFUSED);
+    s.close();
+    assert_eq!(
+        s.clone_read_only().unwrap_err().error_class().name(),
+        "INVALID_HANDLE.SESSION_CLOSED"
+    );
+}

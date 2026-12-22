@@ -322,6 +322,35 @@ fn each_read_only_refusal_leaves_one_audit_record() {
     assert!(records[0].contains("provider=read_only"), "{records:?}");
 }
 
+/// A refusal on a session's read-only copy is audited as the user's own, and the copy's reads are not.
+#[test]
+fn a_refusal_on_a_read_only_copy_is_audited_under_the_users_name() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let s = Session::builder()
+        .principal(Principal::new("cleo", PrincipalKind::User))
+        .build()
+        .unwrap();
+    let take = || {
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|r: &String| r.contains("principal=cleo "));
+        *all = rest;
+        own
+    };
+    let copy = s.clone_read_only().unwrap();
+    block_on(copy.sql("SELECT 1 AS a")).unwrap();
+    assert!(take().is_empty(), "a read leaves no audit record");
+    block_on(copy.sql("DROP TABLE IF EXISTS t")).unwrap_err();
+    let records = take();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(
+        records[0].contains("error_class=KRISHIV_MCP_STATEMENT_NOT_ALLOWED")
+            && records[0].contains("provider=read_only"),
+        "{records:?}"
+    );
+}
+
 /// A scalar UDF the read-only session must refuse to register.
 #[derive(Debug)]
 struct One;
