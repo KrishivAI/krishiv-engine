@@ -642,6 +642,29 @@ impl AccessPolicy for DenyOne {
     }
 }
 
+/// A policy that puts an empty row and column policy on one identifier, exactly.
+struct GuardOne(String);
+
+impl AccessPolicy for GuardOne {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        s: &'a Securable,
+        _: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let decision = if s.to_string() == self.0 {
+            AccessDecision::AllowWith(RowColumnPolicy::default())
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
 fn scan(name: &[&str], columns: &[(&str, DataType)]) -> LogicalPlan {
     LogicalPlan::new(PlanNode::Scan(crate::Scan {
         variant_requests: Vec::new(),
