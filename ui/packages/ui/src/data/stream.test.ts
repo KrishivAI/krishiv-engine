@@ -1,18 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { MAX_SAMPLES, POLL_MS, WINDOW_MS, pushSample, sparkLines, streamHref, streamRef, type Sample } from "./stream";
+import { MAX_SAMPLES, POLL_MS, WINDOW_MS, pushSample, sparkLines, streamHref, type Sample } from "./stream";
 
-describe("streamRef", () => {
-  it("uses the name when the stream has one", () => {
-    expect(streamRef({ stream_id: "s-1", name: "orders" })).toBe("orders");
-  });
-  it("falls back to the id for a missing, null or blank name", () => {
-    expect(streamRef({ stream_id: "s-1" })).toBe("s-1");
-    expect(streamRef({ stream_id: "s-1", name: null })).toBe("s-1");
-    expect(streamRef({ stream_id: "s-1", name: "  " })).toBe("s-1");
-  });
-  it("links with the segment encoded once", () => {
-    expect(streamHref({ stream_id: "s-1", name: "a/b c" })).toBe("#/streams/a%2Fb%20c");
+describe("streamHref", () => {
+  it("links by id, whatever the name, with the segment encoded once", () => {
+    const named = { stream_id: "s/1 a", name: "orders" };
+    expect(streamHref(named)).toBe("#/streams/s%2F1%20a");
     expect(streamHref({ stream_id: "s-1" })).toBe("#/streams/s-1");
   });
 });

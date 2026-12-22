@@ -800,11 +800,11 @@ def route(
         and len(parts) == 5
         and mode == "server"
     ):
-        # One stream: its name first, then its id; an unknown one is a 404, as `stream_detail` answers.
+        # One stream: its id first, then its name; an unknown one is a 404, as `stream_detail` answers.
         wanted = unquote(parts[4])
         streams = fresh_streams()
-        found = next((s for s in streams if s["name"] == wanted), None) or next(
-            (s for s in streams if s["stream_id"] == wanted), None
+        found = next((s for s in streams if s["stream_id"] == wanted), None) or next(
+            (s for s in streams if s["name"] == wanted), None
         )
         return found
     if (

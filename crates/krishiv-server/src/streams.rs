@@ -108,15 +108,15 @@ pub(crate) async fn streams(State(s): State<UiState>) -> Response {
     )
 }
 
-/// The stream `id` names in the console's links: a stream's `name` when one stream has it, else its
-/// `stream_id`. Names come first because a link carries the name when the stream has one; a stopped and a
-/// running stream may share a name, and the order of the list (running first, then newest) picks.
+/// The stream `id` names: the one whose `stream_id` it is, else one with that `name`. Ids come first because a
+/// name is free text that anyone may give a stream: a stream named like another's id must not answer for it. A
+/// stopped and a running stream may share a name, and the order of the list (running first, then newest) picks.
 fn find<'a>(rows: &'a [Row], id: &str) -> Option<&'a Row> {
     let listed = listed(rows);
     listed
         .iter()
-        .find(|r| text(r, "name") == id)
-        .or_else(|| listed.iter().find(|r| text(r, "stream_id") == id))
+        .find(|r| text(r, "stream_id") == id)
+        .or_else(|| listed.iter().find(|r| text(r, "name") == id))
         .copied()
 }
 
@@ -129,7 +129,7 @@ fn no_such_stream() -> Response {
     )
 }
 
-/// One stream's columns, by name or id (see [`find`]), with the state advisor's `state_hint` and the `pipeline`
+/// One stream's columns, by id or name (see [`find`]), with the state advisor's `state_hint` and the `pipeline`
 /// it belongs to (null when none).
 async fn stream_row(s: &UiState, id: &str) -> Result<Row, Box<Response>> {
     let rows = table(s, SystemTable::Streams).await?;
@@ -149,9 +149,10 @@ pub(crate) async fn stream_detail(State(s): State<UiState>, Path(id): Path<Strin
 }
 
 /// `GET /api/internal/streams/{id}/embed-link[?ttl=seconds&theme=json]`: a signed read-only link to one stream's
-/// page (`stream:` scope, P4-T056) for an embedding console, as the query's link is issued. `id` is a name or an
-/// id, resolved here once: the link is signed for the `stream_id` it has now, so a later stream that takes the
-/// name is not opened by it. An unknown stream is 404.
+/// page (`stream:` scope, P4-T056) for an embedding console, as the query's link is issued. `id` is an id
+/// or a name (see [`find`]), resolved here once: the link is signed for the `stream_id` it has now, so a later
+/// stream that takes the name is not opened by it. The answer's `stream` is that id: a host that renews a link asks
+/// with it, not with the name, which may be another stream's by then. An unknown stream is 404.
 pub(crate) async fn stream_embed_link(
     State(s): State<UiState>,
     Path(id): Path<String>,

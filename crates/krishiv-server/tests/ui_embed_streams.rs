@@ -331,6 +331,21 @@ async fn a_link_asked_for_by_name_is_for_the_stream_that_has_the_name_now() {
 }
 
 #[tokio::test]
+async fn a_link_asked_for_by_id_is_never_for_a_stream_named_like_that_id() {
+    let row = |id: &str, name: &str, state: &str| json!({"stream_id": id, "name": name, "state": state, "started_at": 1});
+    // The stream named `s1` is listed first (running), so only the order of the lookup keeps `s1` the id.
+    let rows = json!([row("s2", "s1", "running"), row("s1", "orders", "stopped")]);
+    let (addr, _) = start_with(Arc::new(Changing(Mutex::new(rows)))).await;
+    let (status, v) = get(addr, "/api/internal/streams/s1/embed-link", true).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["stream"], "s1");
+    assert!(
+        v["url"].as_str().unwrap().starts_with("/streams/s1?"),
+        "{v}"
+    );
+}
+
+#[tokio::test]
 async fn no_link_is_issued_for_an_unknown_stream() {
     let (addr, _) = start().await;
     let (status, body) = get(addr, "/api/internal/streams/nope/embed-link", true).await;

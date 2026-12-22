@@ -14,16 +14,11 @@ export const MAX_SAMPLES = 2 * Math.ceil(WINDOW_MS / POLL_MS) + 1;
 export type Sample = { at: number; value: number | null };
 
 /**
- * The path segment that names a stream: its name when it has one, otherwise its id (names are nullable). The server
- * looks a segment up as a name first, then as an id, so this is the rule every link follows.
+ * The console address of a stream's detail page. It carries the id, never the name: streams may share a name, and a
+ * stream may be named like another's id. (The server also takes a name there, for an address typed by hand.)
  */
-export function streamRef(s: { stream_id: string; name?: string | null }): string {
-  return s.name !== null && s.name !== undefined && s.name.trim() !== "" ? s.name : s.stream_id;
-}
-
-/** The console address of a stream's detail page. */
-export function streamHref(s: { stream_id: string; name?: string | null }): string {
-  return `#/streams/${encodeURIComponent(streamRef(s))}`;
+export function streamHref(s: { stream_id: string }): string {
+  return `#/streams/${encodeURIComponent(s.stream_id)}`;
 }
 
 /**

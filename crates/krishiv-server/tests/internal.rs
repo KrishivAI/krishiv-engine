@@ -1251,7 +1251,7 @@ async fn the_streams_page_lists_running_streams_first_with_only_allowlisted_colu
 }
 
 #[tokio::test]
-async fn a_stream_is_found_by_name_first_then_by_id_with_only_allowlisted_columns() {
+async fn a_stream_is_found_by_id_first_then_by_name_with_only_allowlisted_columns() {
     let (addr, _) = start(false).await;
     let live = get(addr, "/api/internal/streams/orders").await;
     assert_eq!(live["stream_id"], "st-live");
@@ -1263,9 +1263,11 @@ async fn a_stream_is_found_by_name_first_then_by_id_with_only_allowlisted_column
     let unnamed = get(addr, "/api/internal/streams/st-new").await;
     assert_eq!(unnamed["error"], "source gone");
     assert_eq!(unnamed["pipeline"], Value::Null);
-    // `st-old` is both a stream's id and another stream's name: the name wins.
-    let shadow = get(addr, "/api/internal/streams/st-old").await;
-    assert_eq!(shadow["stream_id"], "st-shadow");
+    // `st-old` is both a stream's id and another stream's name: the id wins, and the other is reached by its own.
+    let old = get(addr, "/api/internal/streams/st-old").await;
+    assert_eq!(old["stream_id"], "st-old");
+    let shadow = get(addr, "/api/internal/streams/st-shadow").await;
+    assert_eq!(shadow["name"], "st-old");
     assert_eq!(
         get(addr, "/api/internal/streams/clicks").await["stream_id"],
         "st-old"
