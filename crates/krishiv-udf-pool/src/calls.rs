@@ -266,6 +266,13 @@ impl CallThreads {
         self.push(queue, owner, job, true)
     }
 
+    /// Whether anything waits for the pool: a call for a thread, or an operator for its slots. A read whose
+    /// consumer stalls then gives way (`source_read.rs`).
+    pub(crate) fn contended(&self) -> bool {
+        let queue = self.shared.lock();
+        !queue.calls.is_empty() || !queue.waiting_slots.is_empty()
+    }
+
     fn push(
         &self,
         mut queue: MutexGuard<'_, Queue>,
@@ -640,6 +647,38 @@ mod tests {
             capped: true,
             ..owner(session)
         }
+    }
+
+    #[test]
+    fn a_waiting_call_is_contention_and_a_running_one_is_not() {
+        let calls = CallThreads::new(1, 1, Duration::from_secs(60));
+        assert!(!calls.contended());
+        let (go, wait) = mpsc::channel::<()>();
+        let (started, running) = mpsc::channel();
+        calls
+            .submit(
+                owner("a"),
+                Box::new(move || {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                }),
+            )
+            .expect("submitted");
+        running.recv().expect("it runs");
+        assert!(!calls.contended(), "nobody waits");
+        let (done, finished) = mpsc::channel();
+        calls
+            .submit(
+                owner("b"),
+                Box::new(move || {
+                    let _ = done.send(());
+                }),
+            )
+            .expect("submitted");
+        assert!(calls.contended());
+        go.send(()).expect("the first call ends");
+        finished.recv().expect("the second runs");
+        assert!(!calls.contended());
     }
 
     #[test]

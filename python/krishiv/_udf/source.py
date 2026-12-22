@@ -6,7 +6,7 @@
   and its schema.
 - :func:`plan` (``plan_data_source_read.py`` and ``data_source_pushdown_filters.py``): the instance and the offered
   filters to the reader, its partitions and which filters it took. It reads no rows.
-- :func:`read` (the read function those return): every partition, one after the other, as one Arrow stream.
+- :func:`read` (the read function those return): one partition, batch by batch.
 
 Between steps everything is pickled, as in Spark, so each step may run in another worker, and a partition's read
 gets a reader of its own: what ``partitions()`` or another partition's ``read`` changed on the reader is not seen.
@@ -21,7 +21,6 @@ import datetime
 import decimal
 import inspect
 import json
-import os
 from collections.abc import Iterator
 from itertools import chain, islice
 from typing import Any
@@ -41,14 +40,6 @@ class SourceError(Exception):
     def __init__(self, step: tuple[str, str]) -> None:
         super().__init__(f"{step[0]} {step[1]}")
         self.step = step
-
-
-class SourceLimitError(Exception):
-    """A read over the server's limit: the server raises ``KRISHIV_PYTHON_DATA_SOURCE_LIMIT``."""
-
-    def __init__(self, held: int) -> None:
-        super().__init__(f"{held} bytes")
-        self.held = held
 
 
 def _mismatch(error: Any, expected: str, actual: str) -> Exception:
@@ -193,8 +184,9 @@ def _partitions(module: Any, reader: Any) -> list[Any]:
 
 
 def plan(instance: bytes, request: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
-    """Plans a read of the pickled ``instance``: ``{"pushed": [position]}`` and the pickled reader with its pickled
-    partitions, for :func:`read`."""
+    """Plans a read of the pickled ``instance``: ``{"pushed": [position], "count": partitions}``, and the pickled
+    reader and partitions behind a table of their lengths (8 bytes each, little endian), so that the server can send
+    :func:`read` the reader with only its own partition."""
     step = INITIALIZE
     try:
         import pyspark.sql.datasource as module  # ty: ignore[unresolved-import]  # pool workers only
@@ -205,8 +197,9 @@ def plan(instance: bytes, request: dict[str, Any]) -> tuple[dict[str, Any], byte
         # Before `partitions()`, as Spark writes the read function first.
         function = cloudpickle.dumps((reader, source))
         step = PARTITIONS
-        partitions = [cloudpickle.dumps(p) for p in _partitions(module, reader)]
-        return {"pushed": pushed}, cloudpickle.dumps((function, partitions))
+        pieces = [function, *(cloudpickle.dumps(p) for p in _partitions(module, reader))]
+        lengths = b"".join(len(p).to_bytes(8, "little") for p in pieces)
+        return {"pushed": pushed, "count": len(pieces) - 1}, b"".join([lengths, *pieces])
     except BaseException as error:
         raise SourceError(step) from error
 
@@ -296,10 +289,11 @@ def _batches(output: Any, schema: Any, arrow_schema: Any, max_rows: int, source:
             yield pa.RecordBatch.from_struct_array(pa.array([{} for _ in taken], type=pa.struct([])))
 
 
-def read(planned: bytes, request: dict[str, Any], fd: int) -> int:
-    """Reads what :func:`plan` planned into file ``fd`` as one uncompressed Arrow stream and returns its length.
-    The source is asked for no more once the stream holds over ``request``'s ``max`` bytes. The user's exceptions
-    propagate: the server raises them as a failed task's (``PYTHON_EXCEPTION``)."""
+def read(planned: bytes, request: dict[str, Any]) -> Iterator[Any]:
+    """The batches of one partition of a planned read, in the engine's Arrow forms: ``planned`` is the reader of
+    :func:`plan`, ``request["reader"]`` bytes long, followed by the partition.
+    The source is asked for a batch only when the caller asks for one. The user's exceptions propagate: the server
+    raises them as a failed task's (``PYTHON_EXCEPTION``)."""
     import pyarrow as pa
     from pyspark import cloudpickle  # ty: ignore[unresolved-import]  # pool workers only
 
@@ -311,30 +305,20 @@ def read(planned: bytes, request: dict[str, Any], fd: int) -> int:
     arrow_schema = to_arrow_schema(schema, timezone="UTC")
     # Batches are checked in Spark's Arrow forms and sent in the engine's (strings and binaries as views).
     sent = pa.schema([f.with_type(_engine_arrow_type(f.type)) for f in arrow_schema])
-    function, partitions = cloudpickle.loads(planned)
-    limit = int(request["max"])
-    with os.fdopen(os.dup(fd), "wb") as file, pa.PythonFile(file, "w") as sink:
-        with pa.ipc.new_stream(sink, sent) as writer:
-            for partition in partitions:
-                reader, source = cloudpickle.loads(function)
-                output = reader.read(cloudpickle.loads(partition))
-                if not isinstance(output, Iterator):
-                    raise PySparkRuntimeError(
-                        errorClass="DATA_SOURCE_INVALID_RETURN_TYPE",
-                        messageParameters={
-                            "type": type(output).__name__,
-                            "name": source.name(),
-                            "supported_types": "iterator",
-                        },
-                    )
-                for batch in _batches(output, schema, arrow_schema, int(request["max_rows"]), source):
-                    if batch.num_columns:
-                        columns = [_to_engine(c, f.type) for c, f in zip(batch.columns, sent, strict=True)]
-                        batch = pa.RecordBatch.from_arrays(columns, schema=sent)
-                    writer.write_batch(batch)
-                    if sink.tell() > limit:
-                        raise SourceLimitError(sink.tell())
-        length: int = sink.tell()
-    if length > limit:
-        raise SourceLimitError(length)
-    return length
+    split = int(request["reader"])
+    reader, source = cloudpickle.loads(planned[:split])
+    output = reader.read(cloudpickle.loads(planned[split:]))
+    if not isinstance(output, Iterator):
+        raise PySparkRuntimeError(
+            errorClass="DATA_SOURCE_INVALID_RETURN_TYPE",
+            messageParameters={
+                "type": type(output).__name__,
+                "name": source.name(),
+                "supported_types": "iterator",
+            },
+        )
+    for batch in _batches(output, schema, arrow_schema, int(request["max_rows"]), source):
+        if batch.num_columns:
+            columns = [_to_engine(c, f.type) for c, f in zip(batch.columns, sent, strict=True)]
+            batch = pa.RecordBatch.from_arrays(columns, schema=sent)
+        yield batch

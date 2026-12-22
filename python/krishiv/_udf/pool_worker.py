@@ -9,7 +9,7 @@ the server's descriptor limit where that call is missing (some CPython builds im
 loop over every number, minutes for ``2**31``). Only then does it put ``DIR`` on ``sys.path`` and call
 :func:`main`. ``DIR`` holds this package under a stub ``krishiv/__init__.py`` (``_host``).
 
-Wire ``krishiv.udf.wire.v1`` over the control socket (``AF_UNIX``/``SOCK_SEQPACKET``, the worker's stdin): one
+Wire ``krishiv.udf.wire.v2`` over the control socket (``AF_UNIX``/``SOCK_SEQPACKET``, the worker's stdin): one
 message is one JSON object, ``t`` naming its kind, with any descriptors attached as ``SCM_RIGHTS``. Data never
 crosses the socket: an Arrow IPC stream in a memfd does.
 
@@ -39,8 +39,10 @@ crosses the socket: an Arrow IPC stream in a memfd does.
 - a Python data source (``source.py``) is a ``udf`` with eval type -1, its command the cloudpickled class alone.
   server → worker: ``source`` ``{step, udf, blob, len}`` + a sealed memfd holding ``blob`` bytes (nothing, the
   pickled instance, or the planned read) and then ``len`` bytes of JSON, the request; ``step`` is ``create``,
-  ``plan`` or ``read``; answered by ``sourced`` ``{blob, len}`` + a memfd of the same shape, or ``error``. A
-  ``create`` or ``plan`` error carries ``action`` and ``type``, Spark's names for the step that failed.
+  ``plan`` or ``read``. ``create`` and ``plan`` are answered by ``sourced`` ``{blob, len}`` + a memfd of the same
+  shape, or by ``error`` with ``action`` and ``type``, Spark's names for the step that failed. ``read`` reads one
+  partition: each batch is a ``result`` ``{len}`` + a memfd holding an Arrow stream, after which the worker waits
+  for ``next`` ``{}``; it ends with ``done`` ``{}`` or ``error``.
 - EOF on the socket: the worker exits 0.
 
 ``error`` is ``{kind, message}``: ``kind`` ``python`` is an exception raised while loading or running the UDF
@@ -59,7 +61,7 @@ import traceback
 from typing import Any
 
 #: The wire version; the server refuses a ``hello`` with another.
-WIRE = 1
+WIRE = 2
 #: The largest control message either side sends (the server's receive buffer is larger).
 MAX_MESSAGE = 1 << 17
 #: A traceback longer than this is cut, keeping its end (the exception line).
@@ -406,9 +408,9 @@ class _Worker:
             raise PySparkValueError(f"the analyze result of {len(data)} bytes is over the limit of {limit} bytes")
         return _write_memfd(memoryview(data))
 
-    def source(self, msg: dict[str, Any], fd: int) -> tuple[int, int, int]:
+    def source(self, msg: dict[str, Any], fd: int) -> tuple[int, int, int] | None:
         """Runs one step of a loaded Python data source (``source.py``); returns a memfd holding the answer's
-        bytes, then its JSON, and the length of each."""
+        bytes, then its JSON, and the length of each. A ``read`` sends its batches itself and returns ``None``."""
         from krishiv._udf import source as steps
         from krishiv._udf._host import set_runner_conf
 
@@ -429,35 +431,52 @@ class _Worker:
         set_runner_conf(conf)
         blob = data.slice(0, blob_len).to_pybytes()
         if step == "read":
-            result_fd = os.memfd_create("krishiv-udf-result", os.MFD_CLOEXEC)
-            try:
-                return result_fd, steps.read(blob, request, result_fd), 0
-            except BaseException:
-                os.close(result_fd)
-                raise
+            for batch in steps.read(blob, request):
+                self._send_partition_batch(batch)
+            _send(self.sock, {"t": "done"})
+            return None
         answer, made = steps.create(loaded.load, request) if step == "create" else steps.plan(blob, request)
         text = json.dumps(answer, separators=(",", ":")).encode()
         result_fd, _ = _write_memfd(memoryview(made + text))
         return result_fd, len(made), len(text)
 
+    def _send_partition_batch(self, batch: Any) -> None:
+        """Sends one batch of a partition and waits until the server asks for the next."""
+        result_fd, length = _write_batch(batch)
+        try:
+            _send(self.sock, {"t": "result", "len": length}, [result_fd])
+        finally:
+            os.close(result_fd)
+        data, fds, flags, _addr = socket.recv_fds(self.sock, MAX_MESSAGE, 1)
+        for extra in fds:
+            os.close(extra)
+        if not data:
+            raise _ProtocolError("the server closed the socket inside a read")
+        try:
+            kind = json.loads(data)["t"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise _ProtocolError(f"unreadable message inside a read: {e}") from None
+        if kind != "next" or fds or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            raise _ProtocolError(f"unexpected message {kind!r} inside a read")
+
     def serve_source(self, msg: dict[str, Any], fd: int) -> bool:
         """Answers a ``source`` message; whether the worker can go on."""
-        from krishiv._udf.source import SourceError, SourceLimitError
+        from krishiv._udf.source import SourceError
 
         try:
-            result_fd, blob_len, length = self.source(msg, fd)
+            answer = self.source(msg, fd)
         except _ProtocolError as e:
             _error(self.sock, "protocol", str(e))
             return False
         except SourceError as e:
             _error(self.sock, "python", _traceback(e.__cause__ or e), action=e.step[0], type=e.step[1])
             return True
-        except SourceLimitError as e:
-            _error(self.sock, "limit", str(e.held))
-            return True
         except BaseException as e:  # a read's user code; Spark reports `SystemExit` too
             _error(self.sock, "python", _traceback(e))
             return True
+        if answer is None:
+            return True
+        result_fd, blob_len, length = answer
         try:
             _send(self.sock, {"t": "sourced", "blob": blob_len, "len": length}, [result_fd])
         finally:

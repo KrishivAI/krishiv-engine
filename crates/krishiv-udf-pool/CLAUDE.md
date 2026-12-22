@@ -7,7 +7,7 @@ never by the PyO3 module (`krishiv-python` keeps the in-process runtime, and the
 ## Purpose
 The isolated Python UDF worker pool of server mode (P3-T014, PR-26b; design `design/P3-T014-connect-udfs-sandbox.md`
 §3 in krishiv-internal). Workers are separate Python processes, one principal and one session each, started through
-the sandbox trampoline, talking wire `krishiv.udf.wire.v1` over a `SOCK_SEQPACKET` socket with data in memfds.
+the sandbox trampoline, talking wire `krishiv.udf.wire.v2` over a `SOCK_SEQPACKET` socket with data in memfds.
 
 ## Key files
 Paths are relative to this crate.
@@ -48,15 +48,21 @@ Paths are relative to this crate.
   memfd too (`udtf_len`)
 - `src/sources.rs` (P4 I6, IE-11c; design P3-T040 part 2 §5.3) a Connect client's Python data sources:
   `SourcePayload` (one per registration: a worker loads its class once), `SessionUdfs::source_class`, then
-  `SourceClass::create` -> `SourceInstance::plan` (filters offered, partitions; no rows) -> `SourceRead::read`
-  (every partition in turn), each a future on a call thread, its worker killed when it is dropped (wire
-  `source`/`sourced`; the class loads under eval type -1). Pickled state stays opaque bytes here, so steps may run on
+  `SourceClass::create` -> `SourceInstance::plan` (filters offered, partitions; no rows) -> `SourceRead::open`
+  (one partition, a `PartitionRead` stream; `count()` of them, read in parallel as far as the pool's caps allow),
+  each on a call thread, its worker killed when it is dropped (wire `source`/`sourced`; a read sends `result` per
+  batch and waits for `next`; the class loads under eval type -1). Pickled state stays opaque bytes here, so steps may run on
   different workers; the reader is pickled before `partitions()` and each partition reads with a reader of its own, as
   in Spark. A `create`/`plan` failure is `PYTHON_DATA_SOURCE_ERROR` with Spark's action and type, a `read` one
-  `PYTHON_EXCEPTION`, a read over `SourceReadLimits::max_bytes` `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The server's own bounds on an answer: 16 MiB pickled (no reservation counts it)
+  `PYTHON_EXCEPTION`, a stalled read over `SourceReadLimits::max_spill_bytes` on disk `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The server's own bounds on an answer: 16 MiB pickled (no reservation counts it)
   and 1 MiB of typed JSON. Python side:
-  `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of the result (the caller's
+  `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of a batch (the caller's
   scan reserves it), writes. No caller yet: Connect register and read come next
+- `src/source_read.rs` `PartitionRead` and its `BatchSender`: one batch waits in memory for the consumer, and the
+  worker makes the next only when that one was taken. A read stalled for `GRACE` while others wait for the pool
+  (`CallThreads::contended`) writes its batches to an unlinked temporary file instead, so reads that nobody takes
+  from never hold every worker (a merge or a join that drains one partition first would hang). Spilled batches are
+  read back in `poll_next`, on the consumer's thread
 - Spark 4.1+'s result-schema check of the map kinds under
   `spark.sql.execution.arrow.pyspark.validateSchema.enabled` lives in `krishiv-exec`
   `src/python_relation/schema_check.rs` (`ARROW_TYPE_MISMATCH`, compatible nullability), shared by both runtimes

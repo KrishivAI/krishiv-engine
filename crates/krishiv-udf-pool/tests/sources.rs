@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Python data sources on the pool with real workers: `create`, `plan` (with filters) and `read`, what carries
-//! over between them, their errors' classes, the read's limit and a cancel.
+//! over between them, their errors' classes, partitions read in parallel, a stalled read that gives way and a cancel.
 //!
 //! As `tests/relations.rs`: the interpreter comes from `KRISHIV_TEST_UDF_PYTHON`, and without it every test
 //! passes with a note, unless `KRISHIV_UDF_POOL_REQUIRED` is set.
@@ -22,6 +22,7 @@ use arrow_array::types::{Decimal128Type, Int64Type, TimestampMicrosecondType};
 use arrow_array::{Array as _, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
+use futures::{StreamExt as _, TryStreamExt as _};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::SourceFilter;
 use krishiv_io::{ColumnPath, ScalarValue};
@@ -64,7 +65,10 @@ fn python() -> Option<PathBuf> {
 }
 
 fn udfs(python: &Path) -> (Pool, SessionUdfs) {
-    let mut config = PoolConfig::default();
+    udfs_with(python, PoolConfig::default())
+}
+
+fn udfs_with(python: &Path, mut config: PoolConfig) -> (Pool, SessionUdfs) {
     config.executables = vec![python.display().to_string()];
     config.launcher = Launcher {
         program: std::env::current_exe().expect("test binary"),
@@ -134,10 +138,24 @@ fn create(
 }
 
 /// Two rows a batch, 1 MiB in all.
-const LIMITS: SourceReadLimits = SourceReadLimits {
-    max_records_per_batch: 2,
-    max_bytes: 1 << 20,
-};
+fn limits() -> SourceReadLimits {
+    SourceReadLimits {
+        max_records_per_batch: 2,
+        spill_dir: std::env::temp_dir(),
+        max_spill_bytes: 1 << 20,
+    }
+}
+
+/// Every partition of `read`, in turn.
+fn batches(read: &SourceRead) -> Result<Vec<RecordBatch>, KrishivError> {
+    let mut all = Vec::new();
+    for partition in 0..read.count() {
+        all.extend(block_on(
+            read.open(partition, limits())?.try_collect::<Vec<_>>(),
+        )?);
+    }
+    Ok(all)
+}
 
 fn longs(batches: &[RecordBatch]) -> Vec<i64> {
     batches
@@ -147,7 +165,7 @@ fn longs(batches: &[RecordBatch]) -> Vec<i64> {
 }
 
 fn read(read: &SourceRead) -> Vec<i64> {
-    longs(&block_on(read.read(LIMITS)).expect("read"))
+    longs(&batches(read).expect("read"))
 }
 
 /// `[class, rest of the message]` of `e`, for a user error.
@@ -178,7 +196,7 @@ fn a_source_reads_its_partitions_with_its_options() {
     let expected = [70, 70, 70, 1, 71, 71, 71, 1];
     assert_eq!(read(&planned), expected);
     assert_eq!(read(&planned), expected, "a second execution");
-    let batches = block_on(planned.read(LIMITS)).expect("read");
+    let batches = batches(&planned).expect("read");
     assert!(batches.iter().all(|b| b.num_rows() == 2), "{batches:?}");
     assert_eq!(batches[1].column(1).data_type(), &ArrowType::Utf8View);
     // The tuples' strings and the named Row's `s`, per partition.
@@ -227,7 +245,7 @@ fn filters_are_offered_and_the_kept_ones_named() {
     ];
     let planned = block_on(instance.plan(&filters, true)).expect("plan");
     assert_eq!(planned.pushed, [true, true, false, false, false, false]);
-    let batches = block_on(planned.read(LIMITS)).expect("read");
+    let batches = batches(&planned).expect("read");
     let text = batches[0].column(1).as_string_view().value(0).to_owned();
     for expected in [
         "EqualTo(attribute=('a',), value=5)",
@@ -305,7 +323,7 @@ fn each_step_s_failure_has_spark_s_class_and_the_worker_goes_on() {
     ] {
         let instance = create(&udfs, &source, &[("at", at)]).expect("create");
         let planned = block_on(instance.plan(&[], false)).expect("plan");
-        let e = block_on(planned.read(LIMITS)).expect_err(at);
+        let e = batches(&planned).expect_err(at);
         let (c, text) = class(&e);
         assert_eq!(c, ErrorClass::PythonException, "{at}");
         assert!(text.contains(said), "{at}: {text}");
@@ -342,7 +360,7 @@ fn rows_and_batches_of_every_shape_arrive_in_the_engine_s_forms() {
     for (arrow, batches_of) in [("false", vec![2]), ("true", vec![1, 1])] {
         let instance = create(&udfs, &source, &[("arrow", arrow)]).expect("create");
         let planned = block_on(instance.plan(&[], false)).expect("plan");
-        let batches = block_on(planned.read(LIMITS)).expect("read");
+        let batches = batches(&planned).expect("read");
         let rows: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
         assert_eq!(rows, batches_of, "arrow={arrow}");
         let first = &batches[0];
@@ -369,27 +387,99 @@ fn rows_and_batches_of_every_shape_arrive_in_the_engine_s_forms() {
     }
 }
 
+/// Waits until `pool` has `workers` live workers.
+fn wait_for_workers(pool: &Pool, workers: usize) {
+    let started = std::time::Instant::now();
+    while pool.live_workers() != workers {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "{} live workers, not {workers}",
+            pool.live_workers()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 #[test]
-fn a_read_stops_at_its_limit() {
+fn partitions_are_read_side_by_side_and_lazily() {
     let Some(python) = python() else { return };
-    let (_pool, udfs) = udfs(&python);
-    // Endless: only the limit ends it.
+    let (pool, udfs) = udfs(&python);
+    // Endless: neither read ends, and nothing is read further than one batch ahead.
     let source = payload(
         &python,
-        "class R(DataSourceReader):\n  def read(self, p):\n    while True: yield (1, 'x' * 1000)\n\
+        "class R(DataSourceReader):\n  def partitions(self): return [InputPartition(i) for i in range(2)]\n  \
+         def read(self, p):\n    while True: yield (p.value, 'x' * 1000)\n\
          class S(DataSource):\n  @classmethod\n  def name(cls): return 'demo'\n  \
          def schema(self): return 'a bigint, s string'\n  \
          def reader(self, schema): return R()",
     );
     let instance = create(&udfs, &source, &[]).expect("create");
     let planned = block_on(instance.plan(&[], false)).expect("plan");
-    let e = block_on(planned.read(LIMITS)).expect_err("over the limit");
+    assert_eq!(planned.count(), 2);
+    assert!(planned.open(2, limits()).is_err(), "no such partition");
+    let mut reads: Vec<_> = (0..2)
+        .map(|i| planned.open(i, limits()).expect("open"))
+        .collect();
+    for _ in 0..3 {
+        for (i, read) in (0_i64..).zip(&mut reads) {
+            let batch = block_on(read.next()).expect("endless").expect("batch");
+            assert_eq!(longs(&[batch]), [i, i]);
+        }
+    }
+    assert_eq!(pool.live_workers(), 2, "each partition has its own worker");
+    drop(reads);
+    wait_for_workers(&pool, 0);
+}
+
+#[test]
+fn a_stalled_read_gives_way_to_the_reads_that_wait() {
+    let Some(python) = python() else { return };
+    let mut config = PoolConfig::default();
+    config.max_total = 2;
+    config.max_per_session = 2;
+    let (_pool, udfs) = udfs_with(&python, config);
+    let source = payload(
+        &python,
+        "class R(DataSourceReader):\n  def partitions(self): return [InputPartition(i) for i in range(4)]\n  \
+         def read(self, p):\n    for i in range(10): yield (p.value * 100 + i, 'x')\n\
+         class S(DataSource):\n  @classmethod\n  def name(cls): return 'demo'\n  \
+         def schema(self): return 'a bigint, s string'\n  \
+         def reader(self, schema): return R()",
+    );
+    let instance = create(&udfs, &source, &[]).expect("create");
+    let planned = block_on(instance.plan(&[], false)).expect("plan");
+    let rows = |i: i64| (i * 100..i * 100 + 10).collect::<Vec<_>>();
+    let open = |max_spill_bytes| -> Vec<_> {
+        let limits = SourceReadLimits {
+            max_spill_bytes,
+            ..limits()
+        };
+        (0..4)
+            .map(|i| planned.open(i, limits.clone()).expect("open"))
+            .collect()
+    };
+    // Two workers, and nobody takes from the first three reads: the last one would wait for ever.
+    let mut reads = open(1 << 20);
+    for i in (0_i64..4).rev() {
+        let read = reads.pop().expect("a read");
+        let batches: Vec<_> = block_on(read.try_collect()).expect("read");
+        assert_eq!(longs(&batches), rows(i));
+    }
+    // With no room on disk a stalled read fails instead, after the batch it held; the last goes on.
+    let mut reads = open(1);
+    let last: Vec<_> = block_on(reads.pop().expect("a read").try_collect()).expect("read");
+    assert_eq!(longs(&last), rows(3));
+    let mut first = reads.swap_remove(0);
+    let batch = block_on(first.next()).expect("a batch").expect("read");
+    assert_eq!(longs(&[batch]), [0, 1]);
+    let e = block_on(first.next())
+        .expect("a failure")
+        .expect_err("over the limit");
     assert_eq!(
         e.error_class(),
         ErrorClass::KrishivPythonDataSourceLimit,
         "{e}"
     );
-    assert!(e.to_string().contains("1048576"), "{e}");
 }
 
 #[test]
@@ -407,14 +497,14 @@ fn a_dropped_read_kills_its_worker() {
     let planned = block_on(instance.plan(&[], false)).expect("plan");
     assert_eq!(pool.snapshot().idle, 1, "the planned source's worker waits");
     // Poll the read until it has taken that worker (it is busy in `time.sleep`, so the idle reaper cannot
-    // be what removes it), then drop the future: only the cancel path can end the worker now.
-    let mut pending = Box::pin(planned.read(LIMITS));
+    // be what removes it), then drop the stream: only the cancel path can end the worker now.
+    let mut pending = planned.open(0, limits()).expect("open");
     let waker = futures::task::noop_waker();
     let mut cx = std::task::Context::from_waker(&waker);
     let started = std::time::Instant::now();
     while pool.snapshot().idle > 0 {
         assert!(
-            pending.as_mut().poll(&mut cx).is_pending(),
+            pending.poll_next_unpin(&mut cx).is_pending(),
             "the read cannot finish: it sleeps"
         );
         assert!(
@@ -448,27 +538,70 @@ fn hostile(python: &Path, hook: &str, patch: &str) -> SourcePayload {
     )
 }
 
-/// The server holds its bounds against a worker that does not: one that sends more than the read's limit, or a
-/// length its file does not have.
+/// The server checks each batch of a worker that does not: its columns are the source's.
 #[test]
 fn a_read_answer_is_checked_by_the_server() {
     let Some(python) = python() else { return };
     let (_pool, udfs) = udfs(&python);
-    for (patch, class) in [
-        (
-            "s.read = lambda planned, request, fd: os.ftruncate(fd, 2 << 20) or (2 << 20)",
-            ErrorClass::KrishivPythonDataSourceLimit,
-        ),
-        (
-            "s.read = lambda planned, request, fd: 100",
-            ErrorClass::KrishivPythonWorkerExited,
-        ),
-    ] {
-        let source = hostile(&python, "reader", patch);
+    for columns in ["{'a': [1]}", "{'a': ['x'], 's': ['y']}"] {
+        let patch = format!(
+            "import pyarrow as pa; s.read = lambda planned, request: iter([pa.record_batch({columns})])"
+        );
+        let source = hostile(&python, "reader", &patch);
         let instance = create(&udfs, &source, &[]).expect("create");
         let planned = block_on(instance.plan(&[], false)).expect("plan");
-        let e = block_on(planned.read(LIMITS)).expect_err("refused");
-        assert_eq!(e.error_class(), class, "{e}");
+        let e = batches(&planned).expect_err("refused");
+        assert_eq!(e.error_class(), ErrorClass::PythonException, "{e}");
+        assert!(e.to_string().contains("invalid result"), "{e}");
+    }
+}
+
+/// A worker that breaks the protocol of a read's batches fails that read only: its process is
+/// given up and the pool serves the next read.
+#[test]
+fn a_broken_batch_message_fails_the_read_and_not_the_pool() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    let wrap = |name: &str, body: &str| {
+        format!("import krishiv._udf.pool_worker as w; real = w.{name}; w.{name} = {body}")
+    };
+    for (what, patch) in [
+        (
+            "a length past the file's end",
+            wrap(
+                "_write_batch",
+                "lambda b: (lambda r: (r[0], r[1] + 4096))(real(b))",
+            ),
+        ),
+        (
+            "a result without its file",
+            wrap(
+                "_send",
+                "lambda sock, msg, fds=None: real(sock, msg, None if msg.get('t') == 'result' else fds)",
+            ),
+        ),
+        (
+            "another message in place of a result",
+            wrap(
+                "_send",
+                "lambda sock, msg, fds=None: real(sock, {'t': 'want'} if msg.get('t') == 'result' else msg, None if msg.get('t') == 'result' else fds)",
+            ),
+        ),
+    ] {
+        let source = hostile(&python, "reader", &patch);
+        let instance = create(&udfs, &source, &[]).expect("create");
+        let planned = block_on(instance.plan(&[], false)).expect("plan");
+        assert!(batches(&planned).is_err(), "{what} was accepted");
+
+        let source = hostile(&python, "reader", "pass");
+        let instance = create(&udfs, &source, &[]).expect("create");
+        let planned = block_on(instance.plan(&[], false)).expect("plan");
+        let rows: usize = batches(&planned)
+            .unwrap_or_else(|e| panic!("the read after {what}: {e}"))
+            .iter()
+            .map(RecordBatch::num_rows)
+            .sum();
+        assert_eq!(rows, 1, "the read after {what}");
     }
 }
 
