@@ -15,8 +15,8 @@ Output ``$KRISHIV_DATA/gharchive/<name>-v2/``:
 
 * ``events.parquet``: ``id`` (string), ``type`` (string), ``created_at`` (string) and ``raw`` (the event's JSON text,
   one row per event, in file order; a row group every ``ROW_GROUP_ROWS`` events, so a file of N events has at least
-  N / ``ROW_GROUP_ROWS`` row groups, which the row-group pruning measure (K2) needs). Plain Parquet, no VARIANT: the two
-  converters below parse ``raw`` themselves.
+  N / ``ROW_GROUP_ROWS`` row groups, which the row-group pruning measure (K2) needs once VS1b prunes on extracted
+  paths). Plain Parquet, no VARIANT: the two converters below parse ``raw`` themselves.
 * ``MANIFEST.json``: row count and a content digest (SHA-256 over each ``raw`` line's length and UTF-8 bytes,
   independent of the Parquet encoder), the pin and the library versions.
 * ``convert-spark.scala`` and ``convert-krishiv.sql``: the two conversions to a VARIANT table, ``events_spark/`` (Spark
@@ -47,7 +47,7 @@ from .paths import data_root
 GENERATOR_VERSION = "v2"
 SEED = 20261218
 CHUNK = 100_000  # rows per synthetic RNG stream and per batch written
-ROW_GROUP_ROWS = 10_000  # rows per row group of events.parquet (the converters keep this layout)
+ROW_GROUP_ROWS = 10_000  # rows per row group of events.parquet; the converters' own row groups differ (see the docs)
 MANIFEST = "MANIFEST.json"
 PIN_FILE = Path(__file__).resolve().parents[2] / "datasets" / "gharchive-pin.json"
 
@@ -330,7 +330,7 @@ SPARK_CONVERT = """\
 //   docker run --rm -u 0 -v "$PWD:/d" apache/spark:4.3.0 sh -c "chown -R $(id -u):$(id -g) /d/events_spark"
 // Defaults on purpose: spark.sql.variant.writeShredding.enabled and inferShreddingSchema are true from 4.1. The
 // row groups are 1 MiB (Spark's default is 128 MiB, which would write one row group for the whole file), so a
-// selective path read can skip most of them, as K2 measures.
+// statistics let a selective path read skip most of them once the scan prunes on extracted paths (VS1b).
 spark.sparkContext.hadoopConfiguration.setInt("parquet.block.size", 1 << 20)
 spark.read.parquet("/d/events.parquet").selectExpr("id", "parse_json(raw) AS v")
   .coalesce(1).write.mode("errorifexists").parquet("/d/events_spark")

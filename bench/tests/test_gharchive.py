@@ -118,7 +118,9 @@ def test_source_has_enough_row_groups_for_k2(tmp_path, monkeypatch):
 def test_q04_bounds_name_pushes_of_the_data(tiny):
     """q04's push_id range starts at or before the data's first push, so it selects rows rather than nothing."""
     sql = next(q.sql for q in load_queries("gharchive", "krishiv") if q.id == "q04")
-    lo, hi = (int(x) for x in re.search(r"BETWEEN (\d+) AND (\d+)", sql).groups())
+    m = re.search(r"BETWEEN (\d+) AND (\d+)", sql)
+    assert m is not None, "q04 has no push_id range"
+    lo, hi = (int(x) for x in m.groups())
     pushes = [
         json.loads(r["raw"])["payload"]["push_id"]
         for r in pq.read_table(tiny / "events.parquet").to_pylist()

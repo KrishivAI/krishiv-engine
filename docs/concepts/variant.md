@@ -18,7 +18,7 @@ as typed Parquet columns (`typed_value`), and whatever does not fit stays in a b
   `spark.sql.variant.writeShredding.enabled` is off under the 4.0 profile.
 - **Read.** With `spark.sql.variant.pushVariantIntoScan` on (the default; off under profiles before 4.1; Krishiv's own key is `krishiv.sql.variant.pushIntoScan`, [configuration reference](../reference/config/index.md)), a query that only
   extracts paths (`variant_get`, `try_variant_get`, `v:a.b::int`) is rewritten by the optimizer into a read of those paths, so a shredded file is read as typed columns. A bare use of `v` beside an
-  extraction reads the whole value. Row-group statistics of the typed columns prune a filter on a shredded leaf.
+  extraction reads the whole value. The row-group statistics of the typed columns allow a filter on a shredded leaf to skip row groups; the scan does not use them for extracted paths yet (VS1b).
 - **Interop.** Files Spark 4.2 and 4.3 write, Krishiv reads, and the reverse; the nightly read-back job
   (`tests/scripts/variant_shredding_readback.sh`) has Spark read the files Krishiv writes.
 
