@@ -76,3 +76,5 @@ pub use stores::{
     S3_SESSION_TOKEN, StoreRegistry, check_hf_file_path, is_server_scoped_option, is_store_option,
     parse_object_url,
 };
+#[cfg(feature = "cloud")]
+pub use stores::{AwsCredentialChain, AwsKeys};

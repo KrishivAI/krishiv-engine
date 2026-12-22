@@ -177,18 +177,29 @@ fn the_factory_refuses_what_it_cannot_serve() {
         "{e}"
     );
     assert!(!e.to_string().contains(SECRET), "{e}");
-    // No keys: there is no default credential chain.
-    let e = validate(&[
+    // No keys: the credentials of the process, asked for when the first request is signed.
+    let keyless = [
         ("krishiv.catalog.gl.type", "glue"),
         ("krishiv.catalog.gl.option.region", "eu-west-1"),
-    ])
-    .unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivInvalidConfigValue,
-        "{e}"
-    );
-    assert!(e.to_string().contains("accessKeyId"), "{e}");
+    ];
+    validate(&keyless).unwrap();
+    // Some of the keys is a mistake, not a request for the default credentials.
+    for part in [
+        ("krishiv.catalog.gl.option.accessKeyId", "AKIDEXAMPLE"),
+        (
+            "krishiv.catalog.gl.option.secretAccessKey",
+            "env:GLUE_SECRET",
+        ),
+        ("krishiv.catalog.gl.option.sessionToken", "env:GLUE_TOKEN"),
+    ] {
+        let e = validate(&[keyless[0], keyless[1], part]).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivInvalidConfigValue,
+            "{e}"
+        );
+        assert!(e.to_string().contains("accessKeyId"), "{e}");
+    }
     let e = validate(&[
         ("krishiv.catalog.gl.type", "glue"),
         ("krishiv.catalog.gl.option.accessKeyId", "AKIDEXAMPLE"),

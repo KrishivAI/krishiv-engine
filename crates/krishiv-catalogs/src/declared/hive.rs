@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`HiveFactory`], the session registry's `hive` factory (features `session` and `hive`, together
 //! `hive-session`; design `0.4-hms-glue.md` §2): a [`HiveCatalog`] per declared catalog over the
-//! thrift metastore at `uri` (`thrift://host:port`), dialled through the egress rule scoped to the
-//! declared host.
+//! thrift metastore at `uri` (`thrift://host:port`, or several separated by commas), dialled through
+//! the egress rule scoped to the declared hosts.
 //!
 //! `option.requestTimeout` overrides `krishiv.catalog.requestTimeout` for this catalog. A table
 //! is mapped by [`table_of`]: `table_type=ICEBERG` by its `metadata_location`; a Spark data source
@@ -62,13 +62,15 @@ impl HiveFactory {
                 decl.name
             )));
         }
-        let uri = decl
-            .uri
-            .as_deref()
-            .ok_or_else(|| invalid(decl, "uri", "this catalog type needs a uri"))?;
-        let address = thrift_address(uri)
-            .ok_or_else(|| invalid(decl, "uri", "expected thrift://host:port"))?;
-        let mut config = HmsConfig::new(address);
+        let addresses: Option<Vec<String>> = decl.uris().into_iter().map(thrift_address).collect();
+        let addresses = addresses.filter(|a| !a.is_empty()).ok_or_else(|| {
+            invalid(
+                decl,
+                "uri",
+                "expected thrift://host:port, or several separated by commas without spaces",
+            )
+        })?;
+        let mut config = HmsConfig::with_addresses(addresses);
         config.request_timeout = match decl.options.get("requestTimeout") {
             Some(raw) => CATALOG_REQUEST_TIMEOUT
                 .parse(&key_of(decl, "option.requestTimeout"), raw)?

@@ -24,6 +24,6 @@ mod write_tests;
 
 pub use catalog::{GlueCatalog, GlueFormat, GlueTable};
 pub use client::GlueClient;
-pub use config::{GlueConfig, GlueLimits};
+pub use config::{GlueConfig, GlueCredentials, GlueLimits};
 pub use error::{GlueError, GlueLimit};
 pub use write::{Created, Dropped, GlueTableValue};

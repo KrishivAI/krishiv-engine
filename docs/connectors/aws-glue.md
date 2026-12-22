@@ -11,14 +11,26 @@ the Glue JSON API signed with Signature Version 4, no AWS SDK). A `krishiv serve
 ```text
 krishiv.catalog.lake.type                    = glue
 krishiv.catalog.lake.option.region           = eu-west-1                 (required)
-krishiv.catalog.lake.option.accessKeyId      = AKIA...                   (or env:NAME | file:/path)
-krishiv.catalog.lake.option.secretAccessKey  = env:GLUE_SECRET           (env:NAME | file:/path)
+krishiv.catalog.lake.option.accessKeyId      = AKIA...                   (optional; or env:NAME | file:/path)
+krishiv.catalog.lake.option.secretAccessKey  = env:GLUE_SECRET           (with accessKeyId; env:NAME | file:/path)
 krishiv.catalog.lake.option.sessionToken     = file:/run/glue-token      (temporary credentials)
 krishiv.catalog.lake.option.catalogId        = 123456789012              (default: the keys' account)
 krishiv.catalog.lake.option.endpoint         = https://vpce-....glue.eu-west-1.vpce.amazonaws.com
 ```
 
-There is no default AWS credential chain: a declaration without `accessKeyId` and `secretAccessKey` refuses startup. `auth` must be `none`. `option.write = true` makes Iceberg tables writable: an append, an overwrite or a delete commits by moving the table's `metadata_location` in the Glue table (a conditional update, so a concurrent commit is a conflict, never overwritten). Delta and Parquet tables stay read-only, and DDL (create, drop, alter) is refused. An `http://` endpoint sends the signed requests and the session token in clear:
+Without `accessKeyId`, `secretAccessKey` and `sessionToken`, requests are signed with the AWS credentials of the process, the first of these that is
+configured, renewed before they expire:
+
+1. the environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`);
+2. a web identity token (`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, as IAM roles for service accounts on EKS set them);
+3. a container role (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` on ECS, `AWS_CONTAINER_CREDENTIALS_FULL_URI` with
+   `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` for EKS Pod Identity);
+4. the EC2 instance role.
+
+Profiles (`AWS_PROFILE`, `~/.aws`) and SSO are not read. Only some of the three options, or only half of a pair of environment variables, refuses
+startup. A server's process credentials sign for every user of the catalog, so give them only what those users may see.
+
+`auth` must be `none`. `option.write = true` makes Iceberg tables writable: an append, an overwrite or a delete commits by moving the table's `metadata_location` in the Glue table (a conditional update, so a concurrent commit is a conflict, never overwritten). Delta and Parquet tables stay read-only, and DDL (create, drop, alter) is refused. An `http://` endpoint sends the signed requests and the session token in clear:
 `krishiv server` refuses it at startup unless the catalog sets `allowInsecure = true`.
 
 Tables read as on the [Hive metastore](hive-metastore.md): Iceberg (`table_type=ICEBERG`) from its `metadata_location` with the metadata file's

@@ -4,11 +4,12 @@
 //! request on the egress policy client scoped to the declared `endpoint`'s host.
 //!
 //! The declaration: `option.region` (required), `option.endpoint` (a VPC endpoint or a test
-//! server; `http://` only with `allowInsecure`), `option.catalogId`, and the static keys
+//! server; `http://` only with `allowInsecure`), `option.catalogId`, and optionally the static keys
 //! `option.accessKeyId`, `option.secretAccessKey`, `option.sessionToken`. The secret key and the
 //! session token are references (`env:NAME`, `file:/path`), resolved when the catalog is built,
-//! as the REST `token` is; the key id may be written as it is. Krishiv has no AWS SDK, so there is
-//! no default credential chain: no keys is refused at startup. `option.write = true` gives the catalog's Iceberg
+//! as the REST `token` is; the key id may be written as it is. A declaration without
+//! keys signs with the credentials of the process ([`AwsCredentialChain`]: environment variables, a
+//! web identity token, a container or instance role). `option.write = true` gives the catalog's Iceberg
 //! tables a [`GluePointerStore`] (`option.glue.skip-archive`, true/false, default true).
 
 use std::sync::Arc;
@@ -22,14 +23,14 @@ use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory};
-use krishiv_store::{PolicyConnector, Redirects};
+use krishiv_store::{AwsCredentialChain, AwsKeys, PolicyConnector, Redirects, SharedHttpClients};
 use url::Url;
 
 use super::glue_commit::{GluePointerStore, GlueWriteSettings};
 use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable};
 use super::table::{EmbeddedLocations, METADATA_TTL};
 use super::{bool_option, key_of, unsupported, writes};
-use crate::glue::{GlueCatalog, GlueConfig, GlueFormat};
+use crate::glue::{GlueCatalog, GlueConfig, GlueCredentials, GlueFormat};
 use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations};
 
 /// Builds `glue` catalogs over Krishiv's Glue client.
@@ -45,6 +46,27 @@ fn invalid(decl: &CatalogDecl, field: &str, reason: &str) -> KrishivError {
     .into()
 }
 
+/// The AWS credentials of this process for `decl`; nothing is asked for before the first request.
+fn process_credentials(
+    decl: &CatalogDecl,
+    region: &str,
+    clients: &SharedHttpClients,
+) -> Result<AwsCredentialChain, KrishivError> {
+    let settings = format!(
+        "(`{}` and `{}`, or the AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment variables)",
+        key_of(decl, "option.accessKeyId"),
+        key_of(decl, "option.secretAccessKey")
+    );
+    AwsCredentialChain::from_env(region, "glue", &settings, Some(clients)).map_err(|e| {
+        tracing::warn!(target: "krishiv::catalog", catalog = %decl.name, error = %e, "the AWS credentials of the process cannot be used");
+        invalid(
+            decl,
+            "option.accessKeyId",
+            "it is not set, and the AWS_* environment variables of the process do not form a credential",
+        )
+    })
+}
+
 impl GlueFactory {
     /// The client configuration `decl` declares; secrets are resolved only with `resolve`.
     fn config(
@@ -53,10 +75,10 @@ impl GlueFactory {
         resolve: bool,
     ) -> Result<GlueConfig, KrishivError> {
         if decl.auth != CatalogAuth::None {
-            // Glue requests are signed with the declared keys; a bearer token has nowhere to go.
+            // Glue requests are signed with AWS keys; a bearer token has nowhere to go.
             return Err(unsupported(format!(
                 "auth other than none for the AWS Glue catalog `{}` (it signs with option.accessKeyId and \
-                 option.secretAccessKey)",
+                 option.secretAccessKey, or the AWS credentials of the process)",
                 decl.name
             )));
         }
@@ -75,30 +97,58 @@ impl GlueFactory {
                 Ok(SecretString::new("placeholder"))
             }
         };
-        let (Some(key_id), Some(secret)) = (option("accessKeyId"), reference("secretAccessKey")?)
-        else {
-            return Err(invalid(
-                decl,
-                "option.accessKeyId",
-                "this catalog type needs option.accessKeyId and option.secretAccessKey (no AWS default \
-                 credential chain)",
-            ));
+        let connector = || {
+            PolicyConnector::new(
+                deps.egress.scope(decl.declared_hosts()),
+                Redirects::None,
+                deps.proxy.clone(),
+            )
         };
-        // The key id is not secret, but may be kept beside the secret key and referenced the same way.
-        let key_id = if key_id.starts_with("env:") || key_id.starts_with("file:") {
-            let r = SecretRef::parse(&key_of(decl, "option.accessKeyId"), key_id, false)?;
-            if resolve {
-                resolved(&r, "accessKeyId")?.expose_secret().to_owned()
-            } else {
-                "AKIDPLACEHOLDER".to_owned()
+        let token = reference("sessionToken")?;
+        let credentials = match (option("accessKeyId"), reference("secretAccessKey")?) {
+            (Some(key_id), Some(secret)) => {
+                // The key id is not secret, but may be kept beside the secret key and referenced the
+                // same way.
+                let access_key_id = if key_id.starts_with("env:") || key_id.starts_with("file:") {
+                    let r = SecretRef::parse(&key_of(decl, "option.accessKeyId"), key_id, false)?;
+                    if resolve {
+                        resolved(&r, "accessKeyId")?.expose_secret().to_owned()
+                    } else {
+                        "AKIDPLACEHOLDER".to_owned()
+                    }
+                } else {
+                    key_id.to_owned()
+                };
+                GlueCredentials::Static(AwsKeys {
+                    access_key_id,
+                    secret_access_key: resolved(&secret, "secretAccessKey")?,
+                    session_token: token.map(|r| resolved(&r, "sessionToken")).transpose()?,
+                })
             }
-        } else {
-            key_id.to_owned()
+            (None, None) if token.is_none() => {
+                if resolve {
+                    // Unlike Glue's own client, this one may reach the metadata addresses of a
+                    // container or an instance.
+                    let clients = SharedHttpClients::with_egress(connector());
+                    GlueCredentials::Chain(process_credentials(decl, region, &clients)?)
+                } else {
+                    GlueCredentials::Static(AwsKeys {
+                        access_key_id: "AKIDPLACEHOLDER".to_owned(),
+                        secret_access_key: SecretString::new("placeholder"),
+                        session_token: None,
+                    })
+                }
+            }
+            _ => {
+                return Err(invalid(
+                    decl,
+                    "option.accessKeyId",
+                    "set both option.accessKeyId and option.secretAccessKey (option.sessionToken goes with \
+                     them), or none of the three to use the AWS credentials of the process",
+                ));
+            }
         };
-        let mut config = GlueConfig::new(region, &key_id, resolved(&secret, "secretAccessKey")?)?;
-        config.session_token = reference("sessionToken")?
-            .map(|r| resolved(&r, "sessionToken"))
-            .transpose()?;
+        let mut config = GlueConfig::with_credentials(region, credentials)?;
         config.catalog_id = option("catalogId").map(str::to_owned);
         if let Some(endpoint) = option("endpoint") {
             config.endpoint = Url::parse(endpoint)
@@ -118,14 +168,7 @@ impl GlueFactory {
         config.limits.request_timeout = deps.request_timeout;
         config.limits.max_response_bytes =
             usize::try_from(deps.max_response_bytes).unwrap_or(usize::MAX);
-        config.egress = Some(
-            PolicyConnector::new(
-                deps.egress.scope(decl.declared_hosts()),
-                Redirects::None,
-                deps.proxy.clone(),
-            )
-            .without_provider_literals(),
-        );
+        config.egress = Some(connector().without_provider_literals());
         config.validate()?;
         Ok(config)
     }

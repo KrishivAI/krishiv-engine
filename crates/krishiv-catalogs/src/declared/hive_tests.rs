@@ -106,13 +106,58 @@ fn declaration(pairs: &[(&str, &str)]) -> Result<CatalogDecl, KrishivError> {
 }
 
 fn session(address: &str) -> Session {
-    let uri = format!("thrift://{address}");
+    session_at(&format!("thrift://{address}"))
+}
+
+fn session_at(uri: &str) -> Session {
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(HiveFactory))
         .setting("krishiv.catalog.hms.type", "hive")
-        .setting("krishiv.catalog.hms.uri", uri.as_str());
+        .setting("krishiv.catalog.hms.uri", uri);
     let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
     Session::builder().runtime(runtime).build().unwrap()
+}
+
+#[test]
+fn a_table_reads_past_a_metastore_that_is_down() {
+    // Whichever is tried first: nothing listens on port 1.
+    let dir = tempfile::tempdir().unwrap();
+    let (address, server) = metastore(
+        1,
+        iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]),
+    );
+    let s = session_at(&format!(
+        "thrift://127.0.0.1:1,thrift://{address},thrift://127.0.0.1:1,"
+    ));
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM hms.db.t"),
+        pairs(&[(1, "a"), (2, "b"), (3, "c")])
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn every_uri_of_the_list_is_checked() {
+    for (uri, ok) in [
+        ("thrift://a:9083,thrift://b:9083", true),
+        // Spark ignores a trailing comma, and refuses a space or an empty entry.
+        ("thrift://a:9083,", true),
+        ("thrift://a:9083, thrift://b:9083", false),
+        ("thrift://a:9083 ,thrift://b:9083", false),
+        ("thrift://a:9083,,thrift://b:9083", false),
+        ("thrift://a:9083,b:9083", false),
+        ("thrift://a:9083,http://b:9083", false),
+        ("thrift://a:9083,thrift://b", false),
+    ] {
+        let decl = declaration(&[
+            ("krishiv.catalog.hms.type", "hive"),
+            ("krishiv.catalog.hms.uri", uri),
+        ])
+        .unwrap();
+        let checked =
+            HiveFactory.validate(&decl, &deps(DeclMode::Embedded, PrivateAddresses::Allow));
+        assert_eq!(checked.is_ok(), ok, "{uri}: {checked:?}");
+    }
 }
 
 fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {

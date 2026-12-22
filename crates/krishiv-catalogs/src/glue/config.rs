@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The declaration of one AWS Glue Data Catalog: region (or an endpoint override), static credentials, an optional
-//! catalog id and the limits (design P3-lakehouse §2.3). Roles, web identity and instance profiles are T067, not here.
+//! The declaration of one AWS Glue Data Catalog: region (or an endpoint override), credentials, an optional catalog
+//! id and the limits (design P3-lakehouse §2.3).
 
 use std::time::Duration;
 
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue, KrishivUnsupportedFeature};
 use krishiv_common::secret::SecretString;
+use krishiv_store::{AwsCredentialChain, AwsKeys};
 use url::Url;
 
 /// The limits of one call, checked before or while a response is parsed. Callers set the fields directly:
@@ -83,6 +84,15 @@ impl GlueLimits {
     }
 }
 
+/// What signs the requests of one catalog.
+#[derive(Debug, Clone)]
+pub enum GlueCredentials {
+    /// Declared keys, the same for every request.
+    Static(AwsKeys),
+    /// The credentials of the process, asked for before every request (temporary keys change).
+    Chain(AwsCredentialChain),
+}
+
 /// One Glue Data Catalog as its declaration describes it.
 #[derive(Debug, Clone)]
 pub struct GlueConfig {
@@ -91,12 +101,8 @@ pub struct GlueConfig {
     /// The endpoint, `https://glue.<region>.amazonaws.com` unless a VPC endpoint, LocalStack or a test server is
     /// named. Its path must be empty or `/`.
     pub endpoint: Url,
-    /// The access key id.
-    pub access_key_id: String,
-    /// The secret access key.
-    pub secret_access_key: SecretString,
-    /// The session token of temporary credentials.
-    pub session_token: Option<SecretString>,
+    /// What signs the requests.
+    pub credentials: GlueCredentials,
     /// The Glue catalog id (an AWS account id); `None` is the caller's own account.
     pub catalog_id: Option<String>,
     /// Allow an `http://` endpoint. Off by default: a signed request over plain HTTP is replayable within its five
@@ -137,6 +143,22 @@ impl GlueConfig {
         access_key_id: &str,
         secret_access_key: SecretString,
     ) -> Result<Self, KrishivError> {
+        let keys = AwsKeys {
+            access_key_id: access_key_id.to_owned(),
+            secret_access_key,
+            session_token: None,
+        };
+        Self::with_credentials(region, GlueCredentials::Static(keys))
+    }
+
+    /// A catalog in `region` whose requests `credentials` sign, at the region's public endpoint.
+    ///
+    /// # Errors
+    /// `region` is not a region name, or static keys are empty.
+    pub fn with_credentials(
+        region: &str,
+        credentials: GlueCredentials,
+    ) -> Result<Self, KrishivError> {
         if !is_region(region) {
             return Err(invalid("region", "it is not an AWS region name"));
         }
@@ -146,9 +168,7 @@ impl GlueConfig {
         let config = Self {
             region: region.to_owned(),
             endpoint,
-            access_key_id: access_key_id.to_owned(),
-            secret_access_key,
-            session_token: None,
+            credentials,
             catalog_id: None,
             allow_http: false,
             limits: GlueLimits::default(),
@@ -166,17 +186,14 @@ impl GlueConfig {
         if !is_region(&self.region) {
             return Err(invalid("region", "it is not an AWS region name"));
         }
-        if self.access_key_id.is_empty()
-            || self.access_key_id.len() > 128
-            || !self
-                .access_key_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric())
-        {
-            return Err(invalid("accessKeyId", "it is not an access key id"));
-        }
-        if self.secret_access_key.expose_secret().is_empty() {
-            return Err(invalid("secretAccessKey", "it must not be empty"));
+        if let GlueCredentials::Static(keys) = &self.credentials {
+            let id = &keys.access_key_id;
+            if id.is_empty() || id.len() > 128 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Err(invalid("accessKeyId", "it is not an access key id"));
+            }
+            if keys.secret_access_key.expose_secret().is_empty() {
+                return Err(invalid("secretAccessKey", "it must not be empty"));
+            }
         }
         if let Some(id) = &self.catalog_id
             && (id.is_empty() || id.len() > 255 || id.chars().any(char::is_control))
@@ -273,12 +290,12 @@ mod tests {
                 "{region:?}"
             );
         }
-        let mut c = config();
-        c.access_key_id = "bad key".into();
-        assert!(c.validate().is_err());
-        let mut c = config();
-        c.secret_access_key = SecretString::new("");
-        assert!(c.validate().is_err());
+        for (id, secret) in [("bad key", "s"), ("", "s"), ("AKID", "")] {
+            assert!(
+                GlueConfig::new("us-east-1", id, SecretString::new(secret)).is_err(),
+                "{id:?}"
+            );
+        }
         let mut c = config();
         c.limits.max_depth = 129;
         assert!(c.validate().is_err());
@@ -286,8 +303,12 @@ mod tests {
 
     #[test]
     fn the_keys_are_not_printed() {
-        let mut c = config();
-        c.session_token = Some(SecretString::new("tok-secret"));
+        let keys = AwsKeys {
+            access_key_id: "AKID".into(),
+            secret_access_key: SecretString::new("sekret"),
+            session_token: Some(SecretString::new("tok-secret")),
+        };
+        let c = GlueConfig::with_credentials("us-east-1", GlueCredentials::Static(keys)).unwrap();
         let shown = format!("{c:?}");
         assert!(
             !shown.contains("sekret") && !shown.contains("tok-secret"),

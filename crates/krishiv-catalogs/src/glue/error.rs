@@ -53,6 +53,9 @@ pub enum GlueError {
         /// The system trust store is empty (`krishiv_store::is_missing_tls_roots`).
         no_tls_roots: bool,
     },
+    /// The process has no AWS credentials to sign with, or the service that gives them failed; the text is for
+    /// the log. Nothing was sent to Glue.
+    Credentials(String),
     /// The egress policy refused the host, before anything was sent (SK3 E1).
     Egress(krishiv_store::egress::EgressRefusal),
 }
@@ -92,6 +95,7 @@ impl GlueError {
             Self::Protocol(d) => format!("protocol: {}", shortened(d)),
             Self::Transport(d) => format!("transport: {}", shortened(d)),
             Self::Client { detail, .. } => format!("HTTP client: {}", shortened(detail)),
+            Self::Credentials(d) => format!("credentials: {}", shortened(d)),
             Self::Egress(refusal) => format!("egress policy: {refusal}"),
         }
     }
@@ -109,6 +113,12 @@ impl GlueError {
             Self::Client { .. } => {
                 "the HTTP client could not be built; the server log has the detail (target \
                  `krishiv::catalog`)"
+                    .to_owned()
+            }
+            Self::Credentials(_) => {
+                "no AWS credentials could be obtained: set option.accessKeyId and option.secretAccessKey, or give \
+                 the process AWS credentials (environment variables, a web identity token, a container or \
+                 instance role); the server log has the detail (target `krishiv::catalog`)"
                     .to_owned()
             }
             Self::Egress(_) => "the egress policy refused the host".to_owned(),
@@ -201,6 +211,7 @@ mod tests {
             },
             GlueError::Protocol("p".into()),
             GlueError::Transport("t".into()),
+            GlueError::Credentials("c".into()),
             GlueError::Client {
                 detail: "d".into(),
                 no_tls_roots: false,

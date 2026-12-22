@@ -11,12 +11,13 @@ declared `hive` catalogs; no release artifact enables it yet, and a server or se
 
 ```text
 krishiv.catalog.hms.type                = hive
-krishiv.catalog.hms.uri                 = thrift://metastore.example.com:9083   (one metastore; the port is required)
+krishiv.catalog.hms.uri                 = thrift://metastore.example.com:9083   (the port is required)
 krishiv.catalog.hms.option.requestTimeout = 30s                                 (default: krishiv.catalog.requestTimeout)
 ```
 
-`uri` names one metastore: Spark's comma-separated `hive.metastore.uris` form (`thrift://a:9083,thrift://b:9083`) is refused at startup; declare
-one of them. `auth` must be `none` (there is no SASL or Kerberos). `option.write = true` makes Iceberg tables writable: an append, an overwrite or a delete commits by moving the table's `metadata_location` in the metastore (a conditional update, so a concurrent commit is a conflict, never overwritten). Delta and Parquet tables stay read-only, and DDL (create, drop, alter) is refused. The other common keys are
+`uri` takes several metastores over one database as Spark's `hive.metastore.uris` does: `thrift://a:9083,thrift://b:9083`, with no spaces. Each new
+connection tries them in a random order, as Spark's Hive client does, and passes over one that does not answer; each gets an equal share of the time
+left of `requestTimeout`. Every entry must be `thrift://host:port`, or startup fails. `auth` must be `none` (there is no SASL or Kerberos). `option.write = true` makes Iceberg tables writable: an append, an overwrite or a delete commits by moving the table's `metadata_location` in the metastore (a conditional update, so a concurrent commit is a conflict, never overwritten). Delta and Parquet tables stay read-only, and DDL (create, drop, alter) is refused. The other common keys are
 in [Iceberg REST catalog](iceberg-rest-catalog.md#iceberg-rest-catalog).
 
 What a query reads, by what the metastore says of the table:
