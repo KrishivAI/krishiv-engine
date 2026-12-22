@@ -124,9 +124,9 @@ class Cursor:
         """Runs ``operation`` once per parameter list; it has no result, and ``rowcount`` is ``-1``."""
         self._check()
         rows = [_values.check_parameters(p) for p in seq_of_parameters]
-        self._reset()
         if len({len(row) for row in rows}) > 1:
             raise ProgrammingError("the parameter lists differ in length")
+        self._reset()
         if rows:
             self._statement.run_many(operation, rows)
         return self

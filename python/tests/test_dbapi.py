@@ -188,3 +188,11 @@ def test_server_error_text_gives_the_class_and_sqlstate(message: str, kind: type
     error = from_adbc(Exception(message))
     assert type(error) is kind
     assert error.sqlstate == sqlstate
+
+
+def test_executemany_of_differing_lengths_keeps_the_last_result(connection: Any) -> None:
+    cursor = connection.cursor()
+    cursor.execute("SELECT 1")
+    with pytest.raises(dbapi.ProgrammingError, match="differ in length"):
+        cursor.executemany("SELECT ?", [(1,), (1, 2)])
+    assert cursor.fetchall() == [(1,)]
