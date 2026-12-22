@@ -63,3 +63,13 @@ def test_create_and_insert_by_a_delta_path_keep_its_drive(spark: SparkSession, t
     spark.sql(f"INSERT INTO delta.`{path}` VALUES (1), (2)")
     rows = spark.read.format("delta").load(str(target)).orderBy("id").collect()
     assert [r["id"] for r in rows] == [1, 2]
+
+
+def test_reader_options_reach_a_delta_table_read_by_name(spark: SparkSession, tmp_path: Path) -> None:
+    path = str(tmp_path / "v")
+    spark.createDataFrame([(1,), (2,)], ["id"]).write.format("delta").save(path)
+    spark.createDataFrame([(3,)], ["id"]).write.format("delta").mode("append").save(path)
+    spark.sql(f"CREATE TABLE by_name_v USING delta LOCATION '{path}'")
+    assert spark.read.option("versionAsOf", 0).table("by_name_v").count() == 2
+    assert spark.read.table("by_name_v").count() == 3
+    assert spark.table("by_name_v").count() == 3

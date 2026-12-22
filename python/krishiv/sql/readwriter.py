@@ -183,7 +183,7 @@ class DataFrameReader:
         """The table or view ``tableName`` as a DataFrame (as ``spark.table``)."""
         if not isinstance(tableName, str):
             raise not_expected_type("tableName", "str", tableName)
-        return self._session.table(tableName)
+        return DataFrame(self._session._native.table(tableName, self._options), self._session)
 
     def orc(self, path: str | list[str], **options: object) -> DataFrame:
         """Reads ORC file(s) at ``path``."""

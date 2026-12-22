@@ -150,7 +150,8 @@ impl DataFrameReader {
         self.format("text").load(paths)
     }
 
-    /// The table or view `name` (PySpark's `read.table`), as [`Session::table`].
+    /// The table or view `name` (PySpark's `read.table`), read with this reader's options: a
+    /// table that cannot honour one refuses it (`versionAsOf`, `snapshot-id`, `readChangeFeed`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -159,7 +160,7 @@ impl DataFrameReader {
     /// ```
     #[must_use]
     pub fn table(self, name: &str) -> DataFrame {
-        self.session.table(name)
+        self.session.table_with(name, self.options)
     }
 
     /// Reads Parquet files (PySpark's `read.parquet`).

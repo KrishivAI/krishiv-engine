@@ -804,3 +804,49 @@ fn delta_cdf_cte_shadowing_follows_case_sensitivity() {
     assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
     assert!(e.to_string().contains("as a change feed and again"), "{e}");
 }
+
+/// `spark.read.option(..).table(name)` reads a catalog table with the option, as `load(path)`
+/// reads the same log with it: none is dropped (SC-13).
+#[test]
+fn delta_reader_options_reach_a_table_read_by_name() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    let golden = golden();
+    let second = expand("{ts:1}", &golden["tables"]["basic"]);
+    let rows = |frame: DataFrame| {
+        let batches = block_on(frame.collect())?;
+        Ok::<_, KrishivError>(batches.iter().map(RecordBatch::num_rows).sum::<usize>())
+    };
+    let latest = rows(s.read().table("t")).unwrap();
+    for (key, value) in [
+        ("versionAsOf", "1"),
+        ("VERSIONASOF", "1"),
+        ("timestampAsOf", second.as_str()),
+        ("versionAsOf", "99"),
+        ("readChangeFeed", "true"),
+    ] {
+        let feed = key == "readChangeFeed";
+        let both = |r: krishiv_session::DataFrameReader| {
+            let r = r.option(key, value);
+            if feed {
+                r.option("startingVersion", "0")
+            } else {
+                r
+            }
+        };
+        let by_name = rows(both(s.read()).table("t"));
+        let by_path = rows(both(s.read().format("delta")).load([t.path()]));
+        match (by_name, by_path) {
+            (Ok(name), Ok(path)) => {
+                assert_eq!(name, path, "{key}={value}");
+                assert_ne!(name, latest, "{key}={value} must not read the latest rows");
+            }
+            (Err(name), Err(path)) => assert_eq!(
+                name.error_class().name(),
+                path.error_class().name(),
+                "{key}={value}: {name} / {path}"
+            ),
+            (name, path) => panic!("{key}={value}: by name {name:?}, by path {path:?}"),
+        }
+    }
+}
