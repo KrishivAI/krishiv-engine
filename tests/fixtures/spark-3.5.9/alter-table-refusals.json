@@ -1,0 +1,286 @@
+{
+ "spark": "3.5.9",
+ "setup": [
+  "CREATE TABLE t (a INT, b STRING, s STRUCT<x: INT>) USING parquet",
+  "CREATE TEMP VIEW tv AS SELECT 1 a",
+  "CREATE VIEW pv AS SELECT 1 a"
+ ],
+ "cases": [
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a TYPE BIGINT",
+   "error_class": "NOT_SUPPORTED_CHANGE_COLUMN",
+   "sqlstate": null,
+   "parameters": {
+    "originType": "\"INT\"",
+    "newType": "\"BIGINT\"",
+    "newName": "`a`",
+    "originName": "`a`",
+    "table": "`spark_catalog`.`default`.`t`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0)",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t DROP CONSTRAINT c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE tv ALTER COLUMN a TYPE BIGINT",
+   "error_class": "_LEGACY_ERROR_TEMP_1013",
+   "sqlstate": null,
+   "parameters": {
+    "nameParts": "tv",
+    "viewStr": "temp view",
+    "cmd": "ALTER TABLE ... ALTER COLUMN",
+    "hintStr": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE tv ADD CONSTRAINT c CHECK (a > 0)",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE tv DROP CONSTRAINT c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE pv ALTER COLUMN a TYPE BIGINT",
+   "error_class": "_LEGACY_ERROR_TEMP_1013",
+   "sqlstate": null,
+   "parameters": {
+    "nameParts": "spark_catalog.default.pv",
+    "viewStr": "view",
+    "cmd": "ALTER TABLE ... ALTER COLUMN",
+    "hintStr": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE pv ADD CONSTRAINT c CHECK (a > 0)",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE pv DROP CONSTRAINT c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE nope ALTER COLUMN a TYPE BIGINT",
+   "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`nope`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE nope ADD CONSTRAINT c CHECK (a > 0)",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE nope DROP CONSTRAINT c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a TYPE INT",
+   "rows": [],
+   "columns": []
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a TYPE STRING",
+   "error_class": "NOT_SUPPORTED_CHANGE_COLUMN",
+   "sqlstate": null,
+   "parameters": {
+    "originType": "\"INT\"",
+    "newType": "\"STRING\"",
+    "newName": "`a`",
+    "originName": "`a`",
+    "table": "`spark_catalog`.`default`.`t`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN zz TYPE BIGINT",
+   "error_class": "_LEGACY_ERROR_TEMP_1331",
+   "sqlstate": null,
+   "parameters": {
+    "fieldName": "zz",
+    "table": "spark_catalog.default.t",
+    "schema": "root\n |-- a: integer (nullable = true)\n |-- b: string (nullable = true)\n |-- s: struct (nullable = true)\n |    |-- x: integer (nullable = true)\n"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN s.x TYPE BIGINT",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN with qualified column"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a FIRST",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN ... FIRST | ALTER"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a SET NOT NULL",
+   "error_class": "_LEGACY_ERROR_TEMP_1053",
+   "sqlstate": null,
+   "parameters": {}
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a DROP NOT NULL",
+   "error_class": "_LEGACY_ERROR_TEMP_1053",
+   "sqlstate": null,
+   "parameters": {}
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a TYPE BIGINT, b TYPE INT",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "','",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a a BIGINT",
+   "error_class": "NOT_SUPPORTED_CHANGE_COLUMN",
+   "sqlstate": null,
+   "parameters": {
+    "originType": "\"INT\"",
+    "newType": "\"BIGINT\"",
+    "newName": "`a`",
+    "originName": "`a`",
+    "table": "`spark_catalog`.`default`.`t`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a TYPE BIGINT",
+   "error_class": "NOT_SUPPORTED_CHANGE_COLUMN",
+   "sqlstate": null,
+   "parameters": {
+    "originType": "\"INT\"",
+    "newType": "\"BIGINT\"",
+    "newName": "`a`",
+    "originName": "`a`",
+    "table": "`spark_catalog`.`default`.`t`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t DROP CONSTRAINT IF EXISTS c",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CHECK (a > 0)",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CHECK'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c PRIMARY KEY (a)",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c UNIQUE (a)",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (a) REFERENCES t (a)",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (zz > 0)",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) ENFORCED",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) NOT ENFORCED",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'CONSTRAINT'",
+    "hint": ""
+   }
+  }
+ ]
+}
