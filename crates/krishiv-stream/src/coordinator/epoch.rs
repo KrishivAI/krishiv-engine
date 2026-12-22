@@ -304,6 +304,15 @@ impl EpochTracker {
         let (epoch, task) = (ack.epoch, ack.task);
         let Some(entry) = self.epochs.get(&epoch) else {
             if self.forgotten_through.is_some_and(|f| epoch <= f) {
+                // A forgotten epoch had every ack it waited for. An `Ended` of it repeats the
+                // end taken, or follows the task's barrier ack of that epoch: two different acks,
+                // an error as while the epoch was kept (dropped, the task would stay waited for).
+                if kind == AckKind::Ended && self.ended.get(&task).is_none_or(|e| e.ack != ack) {
+                    return Err(internal(format!(
+                        "task {task:?} ended in epoch {}, forgotten, which it did not end in",
+                        epoch.0
+                    )));
+                }
                 self.dropped.forgotten += 1;
                 return Ok(AckOutcome::Dropped(Dropped::Forgotten));
             }

@@ -604,13 +604,24 @@ impl<'a> ContinuousLoop<'a> {
     }
 
     /// Keeps an ended task's unfinished splits for the next record opened, each from its position
-    /// in the task's last ack, else from its newest cut or start (R15).
+    /// in the task's last ack, else from the position it was last handed over at (the task ended
+    /// before it reported the split, and that handover's epoch may not have aligned yet), else
+    /// from its newest cut or start (R15).
     fn take_orphans(&mut self) -> Result<(), KrishivError> {
         for (split, units) in std::mem::take(&mut self.core.orphaned) {
             let at = if units.is_empty() {
-                self.positions.get(&split).cloned().ok_or_else(|| {
-                    internal(format!("split {split:?} of an ended task has no position"))
-                })?
+                let handed = self.core.handovers.get(&split).and_then(|moves| {
+                    moves
+                        .iter()
+                        .rev()
+                        .filter(|h| h.taken_at.is_none())
+                        .find_map(|h| h.at.clone())
+                });
+                handed
+                    .or_else(|| self.positions.get(&split).cloned())
+                    .ok_or_else(|| {
+                        internal(format!("split {split:?} of an ended task has no position"))
+                    })?
             } else {
                 self.core.io.combine_positions(&split, &units)?
             };

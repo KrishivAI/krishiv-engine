@@ -428,3 +428,32 @@ fn an_end_in_an_open_epoch_is_taken_and_its_injection_does_not_wait_for_it() {
     assert_eq!(t.ack(ack(0, 0), AckKind::Barrier).ok(), Some(taken(true)));
     assert_eq!(t.acks(EpochId(0)).count(), 2);
 }
+
+/// An `Ended` ack of a forgotten epoch is dropped only as a repeat of the end taken; after a
+/// barrier ack of that epoch it is two different acks, an error as while the epoch was kept.
+#[test]
+fn a_late_end_of_a_forgotten_epoch_is_a_repeat_or_an_error() {
+    let mut t = EpochTracker::new(GEN, 2);
+    start(&mut t, 0, false);
+    assert_eq!(t.ack(ack(0, 1), AckKind::Ended).unwrap(), taken(false));
+    assert_eq!(t.ack(ack(0, 0), AckKind::Barrier).unwrap(), taken(true));
+    t.align(EpochId(0)).unwrap();
+    t.forget_through(EpochId(0)).unwrap();
+    assert_eq!(
+        t.ack(ack(0, 1), AckKind::Ended).unwrap(),
+        AckOutcome::Dropped(Dropped::Forgotten),
+        "the end again"
+    );
+    let mut other = ack(0, 1);
+    other.rows_in = 3;
+    let err = t.ack(other, AckKind::Ended).unwrap_err();
+    assert_eq!(class(&err), "INTERNAL_ERROR");
+    let err = t.ack(ack(0, 0), AckKind::Ended).unwrap_err();
+    assert_eq!(class(&err), "INTERNAL_ERROR", "{err}");
+    assert!(err.to_string().contains("did not end in"), "{err}");
+    assert_eq!(
+        t.ack(ack(0, 0), AckKind::Barrier).unwrap(),
+        AckOutcome::Dropped(Dropped::Forgotten),
+        "a barrier repeat is still dropped"
+    );
+}

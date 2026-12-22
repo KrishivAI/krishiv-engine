@@ -113,6 +113,10 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) orphaned: Vec<(SourceSplit, Vec<(ReadUnit, SourceOffset)>)>,
     /// Per moved split, its handovers in the order they happened (R15).
     pub(crate) handovers: BTreeMap<SourceSplit, Vec<Handover>>,
+    /// Ended tasks' positions of moved splits that no manifest carries again: a handover's,
+    /// once another task reported the split and the handover was pruned (R15). The split may
+    /// later end with no owner; the ended task's old position must not come back then.
+    pub(crate) released: BTreeSet<(TaskId, SourceSplit)>,
     /// Every split ended through the newest aligned epoch, from the restored manifest on: each
     /// manifest lists them all (S0 §5.5), and none is listed or read again.
     pub(crate) ended_splits: BTreeSet<SourceSplit>,
@@ -153,6 +157,7 @@ impl<'a> LoopCore<'a> {
             stale_losses: 0,
             orphaned: Vec::new(),
             handovers: BTreeMap::new(),
+            released: BTreeSet::new(),
             ended_splits: BTreeSet::new(),
             found: BTreeSet::new(),
             cancelled: false,
@@ -421,6 +426,9 @@ impl<'a> LoopCore<'a> {
 
     /// Whether `epoch`'s manifest carries ended task `task`'s position of `split`.
     fn carries(&self, task: TaskId, split: &SourceSplit, epoch: EpochId) -> bool {
+        if self.released.contains(&(task, split.clone())) {
+            return false;
+        }
         match self.handovers.get(split) {
             Some(moves) => moves.iter().any(|h| h.from == task && h.carried_in(epoch)),
             None => self.assignment.owner(split).is_none(),
@@ -455,10 +463,18 @@ impl<'a> LoopCore<'a> {
         self.ended_splits.extend(ended);
     }
 
-    /// Drops the handovers that no epoch after `epoch` carries.
+    /// Drops the handovers that no epoch after `epoch` carries; their ended tasks' positions of
+    /// the split are [`LoopCore::released`] for good.
     pub(crate) fn prune_handovers(&mut self, epoch: EpochId) {
-        self.handovers.retain(|_, moves| {
-            moves.retain(|h| h.taken_at.is_none_or(|t| t > epoch));
+        let released = &mut self.released;
+        self.handovers.retain(|split, moves| {
+            moves.retain(|h| {
+                let keep = h.taken_at.is_none_or(|t| t > epoch);
+                if !keep {
+                    let _new = released.insert((h.from, split.clone()));
+                }
+                keep
+            });
             !moves.is_empty()
         });
     }
@@ -502,6 +518,9 @@ impl<'a> LoopCore<'a> {
                 }
                 // R15: only a taken end drops the task (another generation's is dropped).
                 if let AckOutcome::Taken { .. } = self.tracker.ack(ack, AckKind::Ended)? {
+                    // This end's ack replaces any older one of the task, and with it what was
+                    // released of that one.
+                    self.released.retain(|(t, _)| *t != task);
                     self.note_takeover(task, epoch, &reported);
                     for split in self.assignment.remove_task(task) {
                         if !ended.contains(&split) {

@@ -838,6 +838,135 @@ async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried(
     }
 }
 
+/// R15: a split handed over twice before the first handover's epoch aligns is read on from
+/// where the first ended task left it, not from its start: the second task ended before it
+/// reported the split, so only the handover knows the position.
+#[tokio::test(start_paused = true)]
+async fn a_second_handover_before_the_epoch_aligns_keeps_the_handed_position() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    // No task acks a barrier, so e0 never aligns.
+    io.auto_ack.store(false, Ordering::SeqCst);
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut config = config();
+    config.tasks = vec![task(0), task(1), task(2)];
+    let mut lp = ContinuousLoop::new(
+        &io,
+        &store,
+        config,
+        &cadence,
+        WatermarkTracker::continuous([]),
+        EpochId::FIRST,
+    );
+    let start = started(&mut lp, &io).await;
+    let owner = |s: &SourceSplit| {
+        start
+            .units
+            .iter()
+            .find(|(_, units)| units.iter().any(|(u, _)| u == s))
+            .map(|(t, _)| t.partition)
+    };
+    assert_eq!(owner(&split(1)), Some(1), "{:?}", start.units);
+    // s1's owner ends in the open e0 at position 9.
+    let first = ack(
+        EpochId(0),
+        task(1),
+        vec![(split(1), unit(&split(1), 0), off(9))],
+    );
+    let _sent = io.tx.send(CoordinatorEvent::Ended(first));
+    // `run` runs once per loop (a dropped run poisons it), so the second end is sent while it runs.
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let assigned = io.assigned.lock().map(|a| a.clone()).unwrap_or_default();
+        assert_eq!(
+            assigned
+                .iter()
+                .map(|(_, t, s)| (*t, s.clone()))
+                .collect::<Vec<_>>(),
+            [(2, split(1))],
+            "to the task with the fewest splits"
+        );
+        // Task 2 ends in e0 too, before it opened s1's unit: its ack has no position for s1.
+        let _sent = io.tx.send(CoordinatorEvent::Ended(ack(
+            EpochId(0),
+            task(2),
+            Vec::new(),
+        )));
+    };
+    let ((), ()) = tokio::join!(run_for(&mut lp, Duration::from_millis(3_500)), second);
+    let assigned = io.assigned.lock().map(|a| a.clone()).unwrap_or_default();
+    assert_eq!(
+        assigned
+            .iter()
+            .map(|(_, t, s)| (*t, s.clone()))
+            .collect::<Vec<_>>(),
+        [(2, split(1)), (0, split(1))],
+        "then to the last live task"
+    );
+    let reads: Vec<_> = io
+        .reads
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(s, _, _)| s == &split(1))
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            (split(1), off(0), None),
+            (split(1), off(9), None),
+            (split(1), off(9), None)
+        ],
+        "the start reads s1 from 0, then both handovers read on from 9"
+    );
+}
+
+/// R15: once a moved split's new owner reported it, the ended task's old position never comes
+/// back, also after the split ends and has no owner.
+#[tokio::test(start_paused = true)]
+async fn a_moved_split_that_ends_drops_the_ended_tasks_position_for_good() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    // Task 1 ends at e1's barrier still holding s1; s1 moves to task 0, whose e4 ack ends it.
+    if let (Ok(mut ends), Ok(mut split_ends)) = (io.ends.lock(), io.split_ends.lock()) {
+        let _e1 = ends.insert(1, 1);
+        let _e4 = split_ends.insert(4, split(1));
+    }
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(8_500)).await;
+    let manifests = io
+        .writer
+        .manifests
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    assert!(manifests.iter().any(|(e, _)| *e >= 7), "{manifests:?}");
+    for (epoch, acks) in &manifests {
+        let s1: Vec<u32> = acks
+            .iter()
+            .filter(|(_, splits)| splits.contains(&split(1)))
+            .map(|(t, _)| *t)
+            .collect();
+        // One position at most, task 0's from e3 on (it reports s1 then), none after the end.
+        assert!(
+            s1.len() <= 1,
+            "e{epoch}: s1 from more than one task: {acks:?}"
+        );
+        if *epoch >= 3 {
+            assert!(
+                !s1.contains(&1),
+                "e{epoch}: the ended task's position is back: {acks:?}"
+            );
+        }
+        if *epoch >= 5 {
+            assert!(s1.is_empty(), "e{epoch}: s1 ended in e4: {acks:?}");
+        }
+    }
+}
+
 /// S0 §5.5: a split that ends in an `EpochOnly` epoch is in every later manifest's ended splits.
 #[tokio::test(start_paused = true)]
 async fn a_split_ended_in_an_epoch_only_epoch_is_in_every_later_manifest() {
