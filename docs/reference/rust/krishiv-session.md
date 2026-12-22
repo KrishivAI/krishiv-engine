@@ -6738,6 +6738,10 @@ Fields:
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -6856,6 +6860,10 @@ A SQL statement.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -6987,6 +6995,10 @@ An external sink.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7101,6 +7113,10 @@ pub struct SourceLocation {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -7239,6 +7255,10 @@ Fields:
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7361,6 +7381,10 @@ pub struct FlowSpec {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -7514,6 +7538,10 @@ pub struct MemberSpec {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7626,6 +7654,10 @@ pub struct PipelineGraph {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -7752,6 +7784,10 @@ pub struct AnalysisInputs {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7865,6 +7901,10 @@ Recompute the member from its sources.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -8135,6 +8175,10 @@ The `PRIMARY KEY` differs.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -8262,6 +8306,10 @@ The state is kept.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -8385,6 +8433,10 @@ pub struct MemberPlan {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -8496,6 +8548,10 @@ pub struct DeployPlan {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -8746,6 +8802,10 @@ Stopped before the end.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -8859,6 +8919,10 @@ pub struct RunEvent {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -8968,6 +9032,10 @@ pub struct PipelineRun {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
