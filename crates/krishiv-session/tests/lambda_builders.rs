@@ -6,8 +6,8 @@
 use futures::executor::block_on;
 use krishiv_session::functions::{
     aggregate, aggregate_finish, array_sort, array_sort_by, col, exists, filter, filter_indexed,
-    forall, lit, map_filter, map_zip_with, reduce, transform, transform_indexed, transform_keys,
-    transform_values, zip_with,
+    forall, lit, map_filter, map_zip_with, reduce, reduce_finish, transform, transform_indexed,
+    transform_keys, transform_values, zip_with,
 };
 use krishiv_session::{Column, Session};
 
@@ -75,6 +75,11 @@ fn arrays() {
         XS,
         aggregate_finish(col("xs"), lit(0), |a, x| a + x, |a| a * lit(2)),
         "aggregate(xs, 0, (a, x) -> a + x, a -> a * 2)",
+    );
+    same(
+        XS,
+        reduce_finish(col("xs"), lit(0), |a, x| a + x, |a| a * lit(2)),
+        "reduce(xs, 0, (a, x) -> a + x, a -> a * 2)",
     );
     same(XS, array_sort(col("xs")), "array_sort(xs)");
     same(
