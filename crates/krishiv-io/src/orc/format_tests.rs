@@ -518,6 +518,19 @@ fn a_union_without_variants_is_an_error_not_a_panic() {
     assert!(e.to_string().contains("CANNOT_READ_FILE_FOOTER"), "{e}");
 }
 
+#[test]
+fn a_footer_that_inflates_well_reads_and_one_past_its_limit_is_a_resource_limit() {
+    use super::reader::metadata::tail_tests::file_with_footer_padding;
+    let env = Env::new();
+    // Review of c9dac0d71, P1: a footer of a few kilobytes that holds 2 MiB (long string
+    // statistics written by pyarrow) was refused as corrupt.
+    let file = env.put("long-statistics.orc", &file_with_footer_padding(2 << 20));
+    env.metadata(&file).expect("an honest footer reads");
+    let file = env.put("footer-past-limit.orc", &file_with_footer_padding(17 << 20));
+    let e = env.metadata(&file).expect_err("refused").to_string();
+    assert!(e.contains("KRISHIV_ROW_TOO_LARGE_TO_READ"), "{e}");
+}
+
 const LIST_BOMB: &[u8] =
     include_bytes!("../../../../tests/fixtures/orc/crafted/list-length-bomb.orc");
 

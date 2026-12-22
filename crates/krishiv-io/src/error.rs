@@ -60,8 +60,8 @@ pub enum FormatError {
         /// The most bytes held.
         limit: usize,
     },
-    /// One row alone decodes past what the reader decodes at once: a resource
-    /// limit, not [`Self::Corrupt`] (the file may be valid), so
+    /// One row, one stripe's string dictionaries or a file footer decodes past
+    /// what the reader decodes at once: a resource limit, not [`Self::Corrupt`] (the file may be valid), so
     /// `ignoreCorruptFiles` does not skip it.
     RowTooLarge {
         /// The format's name, e.g. `ORC`.
@@ -168,7 +168,10 @@ impl fmt::Display for FormatError {
                 write!(f, "a {codec} chunk inflates past {limit} bytes")
             }
             Self::RowTooLarge { format, limit } => {
-                write!(f, "one {format} row decodes past {limit} bytes")
+                write!(
+                    f,
+                    "reading a {format} file needs more than {limit} bytes at once"
+                )
             }
             Self::InvalidUtf8(r) => write!(f, "invalid UTF-8 in a string: {r}"),
             Self::WriteFailed(r) => write!(f, "cannot write: {r}"),

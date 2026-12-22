@@ -93,14 +93,24 @@ fn decode_error(e: super::error::OrcError) -> FormatError {
             }
             .into(),
         ),
-        // Krishiv: a stripe's dictionaries past the limit are a resource limit too, not a
-        // corrupt file (review of d53ccab35, finding 1).
+        // Krishiv: a stripe's dictionaries or a footer past their limit are resource limits
+        // too, not a corrupt file (reviews of d53ccab35 and c9dac0d71).
         super::error::OrcError::RowTooLarge { limit, .. }
-        | super::error::OrcError::DictionaryTooLarge { limit, .. } => FormatError::RowTooLarge {
+        | super::error::OrcError::DictionaryTooLarge { limit, .. }
+        | super::error::OrcError::FooterTooLarge { limit, .. } => FormatError::RowTooLarge {
             format: "ORC",
             limit,
         },
         e => corrupt(e.to_string()),
+    }
+}
+
+/// A footer past a limit is a resource limit (`ignoreCorruptFiles` does not skip the
+/// file); any other failure to read it is a corrupt footer.
+fn footer_error(e: super::error::OrcError) -> FormatError {
+    match e {
+        super::error::OrcError::FooterTooLarge { .. } => decode_error(e),
+        e => corrupt_footer(e.to_string()),
     }
 }
 
@@ -459,7 +469,7 @@ async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> 
             len: file.size,
         }
     };
-    let meta = read_metadata(&mut window).map_err(|e| corrupt_footer(e.to_string()))?;
+    let meta = read_metadata(&mut window).map_err(footer_error)?;
     let mut stripes = Vec::with_capacity(meta.stripe_metadatas().len());
     let mut first_row = 0_u64;
     // Krishiv: stripes hold bytes and follow each other, so there are at most as many as the

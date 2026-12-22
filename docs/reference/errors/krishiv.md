@@ -824,7 +824,7 @@ The role <role> does not exist. Create it with CREATE ROLE first.
 SQLSTATE `54000`.
 
 ~~~text
-One row of the <format> file <path> needs more than <limit> bytes decoded, which Krishiv does not decode at once. The file is corrupt or crafted, or one row holds a value too large to read; Spark reads single values up to 2 GiB. Split the large values into smaller rows.
+Reading the <format> file <path> needs more than <limit> bytes decoded at once for one row, for one stripe's string dictionaries or for the file footer, which Krishiv does not decode. The file is corrupt or crafted, or holds values too large to read; Spark reads single values up to 2 GiB. Split large values into smaller rows; for dictionaries, write smaller stripes or turn dictionary encoding off.
 ~~~
 
 ## KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE

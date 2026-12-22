@@ -52,7 +52,8 @@ use crate::orc::proto::wire::Decode;
 use bytes::{Bytes, BytesMut};
 
 use crate::orc::compression::{Compression, Decompressor};
-use crate::orc::error::{self, EmptyFileSnafu, OutOfSpecSnafu, Result};
+use crate::orc::error::{self, EmptyFileSnafu, OrcError, OutOfSpecSnafu, Result};
+use crate::orc::proto::wire::ProtoError;
 use crate::orc::proto::{self, Footer, Metadata, PostScript};
 use crate::orc::schema::RootDataType;
 use crate::orc::statistics::ColumnStatistics;
@@ -66,12 +67,6 @@ const DEFAULT_FOOTER_SIZE: u64 = 16 * 1024;
 /// (`format.rs` `MAX_TAIL`).
 const MAX_SECTION_BYTES: u64 = 256 << 20;
 
-/// Krishiv: the footer may decompress to this many times its stored bytes, and to at least
-/// [`MIN_INFLATED`]: a writer's footer compresses a few times, not thousands (review of
-/// b59ea8cc3, P1: a 16 KB zlib footer inflated to 16 MiB of empty stripes).
-const MAX_RATIO: u64 = 32;
-const MIN_INFLATED: u64 = 1 << 20;
-
 /// Krishiv: the footer decodes to at most [`BASE_BUILT`] bytes of structs, vector entries and
 /// strings, plus [`BUILT_PER_STORED_BYTE`] per stored byte. A message of two bytes on the wire
 /// becomes a struct of a hundred bytes or more, so a footer that inflates well (empty stripes,
@@ -83,11 +78,13 @@ const MIN_INFLATED: u64 = 1 << 20;
 const BASE_BUILT: u64 = 16 << 20;
 const BUILT_PER_STORED_BYTE: u64 = 32;
 
-/// The bytes a footer of `stored` bytes may inflate to.
+/// The bytes a footer of `stored` bytes may inflate to: what it may build
+/// ([`built_limit`], which bounds the structs and strings made from them), within
+/// [`MAX_SECTION_BYTES`]. A tighter ratio refused honest files: pyarrow writes a string
+/// column's whole smallest and largest value into the statistics, and two such values that
+/// compress well inflate far past the footer's stored bytes (review of c9dac0d71, P1).
 fn inflate_limit(stored: u64) -> u64 {
-    stored
-        .saturating_mul(MAX_RATIO)
-        .clamp(MIN_INFLATED, MAX_SECTION_BYTES)
+    built_limit(stored).min(MAX_SECTION_BYTES)
 }
 
 /// The bytes of structs, vector entries and strings a footer of `stored` bytes may decode to.
@@ -312,8 +309,18 @@ fn to_usize(length: u64) -> Result<usize> {
 fn deserialize_footer(bytes: Bytes, compression: Option<Compression>) -> Result<Footer> {
     let stored = bytes.len() as u64;
     let buffer = decompress_section(bytes, compression, "footer", inflate_limit(stored))?;
-    Footer::decode_limited(buffer.as_slice(), u64::MAX, built_limit(stored))
-        .context(error::DecodeProtoSnafu)
+    match Footer::decode_limited(buffer.as_slice(), u64::MAX, built_limit(stored)) {
+        Err(e @ ProtoError::TooManyBytes(limit)) => Err(footer_too_large(e.to_string(), limit)),
+        decoded => decoded.context(error::DecodeProtoSnafu),
+    }
+}
+
+/// Krishiv: a footer past a limit is a resource limit, not a corrupt file: it may be valid.
+fn footer_too_large(reason: String, limit: u64) -> OrcError {
+    OrcError::FooterTooLarge {
+        reason,
+        limit: usize::try_from(limit).unwrap_or(usize::MAX),
+    }
 }
 
 /// Krishiv: a tail section decompressed, refused past `limit` bytes. The compressed bytes are
@@ -331,16 +338,14 @@ fn decompress_section(
         .read_to_end(&mut buffer)
         .context(error::IoSnafu)?;
     if buffer.len() as u64 > limit {
-        return OutOfSpecSnafu {
-            msg: format!("the {what} decompresses to more than {limit} bytes"),
-        }
-        .fail();
+        let reason = format!("the {what} decompresses to more than {limit} bytes");
+        return Err(footer_too_large(reason, limit));
     }
     Ok(buffer)
 }
 
 #[cfg(test)]
-mod tail_tests {
+pub(crate) mod tail_tests {
     use bytes::Bytes;
 
     use super::read_metadata;
@@ -453,6 +458,34 @@ mod tail_tests {
     }
 
     const BLOCK: usize = (1 << 23) - 2;
+
+    /// A zlib ORC file of no stripes whose footer holds `pad` zero bytes in an unknown field,
+    /// which deflate about a thousand times: what the statistics of long strings do.
+    pub(crate) fn file_with_footer_padding(pad: usize) -> Vec<u8> {
+        let mut footer = vec![];
+        field_varint(1, 3, &mut footer);
+        field_varint(2, 0, &mut footer);
+        let mut ty = vec![];
+        field_varint(1, 12, &mut ty);
+        field_bytes(4, &ty, &mut footer);
+        field_varint(6, 0, &mut footer);
+        field_bytes(900, &vec![0; pad], &mut footer);
+        let mut stored = vec![];
+        chunks(&footer, true, &mut stored);
+
+        let mut postscript = vec![];
+        field_varint(1, stored.len() as u64, &mut postscript);
+        field_varint(2, 1, &mut postscript);
+        field_varint(3, BLOCK as u64, &mut postscript);
+        field_bytes(4, &[0, 12], &mut postscript);
+        field_varint(5, 0, &mut postscript);
+        field_bytes(8000, b"ORC", &mut postscript);
+        let mut file = b"ORC".to_vec();
+        file.extend_from_slice(&stored);
+        file.extend_from_slice(&postscript);
+        file.push(u8::try_from(postscript.len()).unwrap());
+        file
+    }
 
     #[test]
     fn a_footer_of_empty_stripes_is_refused_by_the_bytes_it_builds() {

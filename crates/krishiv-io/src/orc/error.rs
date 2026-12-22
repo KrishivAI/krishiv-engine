@@ -107,6 +107,10 @@ pub(crate) enum OrcError {
     )]
     DictionaryTooLarge { bytes: usize, limit: usize },
 
+    /// Krishiv: the file footer inflates or decodes past what the reader holds.
+    #[error("{reason}")]
+    FooterTooLarge { reason: String, limit: usize },
+
     #[error("Failed to decode proto, source: {source}")]
     DecodeProto {
         source: crate::orc::proto::wire::ProtoError,
