@@ -6533,6 +6533,15 @@ The types and signatures are fixed here so that the surfaces can be built on
 them; [`Pipelines::deploy`] and [`Pipelines::run`] do not work yet and return
 `KRISHIV_UNSUPPORTED_FEATURE`, writing nothing.
 
+Every type is `#[non_exhaustive]`, because parts of the design are still to come: flow
+`AUTO CDC` details, the `incremental` option of a member, the cause of a change and whether
+client code was accepted, artifact bytes on a deploy, a key for a run without `storage`, and
+a `storage` of its own for a named pipeline. Build a request with its `new` or `default` and
+set the fields.
+
+The `caller` of a request must be the session's own principal: `deploy` and `run` will refuse
+any other, so that building a request never names somebody else.
+
 ```rust
 pub mod pipelines { /* ... */ }
 ```
@@ -6548,6 +6557,10 @@ pub type DatasetName = Vec<String>;
 ```
 
 #### Enum `PipelineKey`
+
+**Attributes:**
+
+- `NonExhaustive`
 
 What identifies a pipeline, by the surface that deploys it.
 
@@ -6673,6 +6686,10 @@ Fields:
 - **WithSubscriber**
 #### Enum `Surface`
 
+**Attributes:**
+
+- `NonExhaustive`
+
 The surface a deploy came from. It selects the default for a changed member.
 
 ```rust
@@ -6790,6 +6807,10 @@ A SQL statement.
 - **UnwindSafe**
 - **WithSubscriber**
 #### Enum `MemberKind`
+
+**Attributes:**
+
+- `NonExhaustive`
 
 The kind of a pipeline member.
 
@@ -6912,9 +6933,133 @@ An external sink.
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Struct `SourceLocation`
+
+**Attributes:**
+
+- `NonExhaustive`
+
+Where a member or flow is declared in the client's project, for error texts.
+
+```rust
+pub struct SourceLocation {
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `file` | `Option<String>` | The file. |
+| `line` | `Option<u32>` | The line in it, counted from 1. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> SourceLocation { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> SourceLocation { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &SourceLocation) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Enum `Definition`
 
+**Attributes:**
+
+- `NonExhaustive`
+
 The source of a member or flow, as the client sent it.
+
+`Debug` writes lengths, not the query, which can hold secrets.
 
 ```rust
 pub enum Definition {
@@ -6982,7 +7127,7 @@ Fields:
 
 - **Debug**
   - ```rust
-    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
     ```
 
 - **Eq**
@@ -7042,13 +7187,19 @@ Fields:
 - **WithSubscriber**
 #### Struct `FlowSpec`
 
+**Attributes:**
+
+- `NonExhaustive`
+
 A flow that writes into a streaming table or sink.
 
 ```rust
 pub struct FlowSpec {
-    pub name: String,
+    pub name: DatasetName,
     pub once: bool,
     pub source: Definition,
+    pub analysis: Option<AnalysisInputs>,
+    pub location: Option<SourceLocation>,
 }
 ```
 
@@ -7056,11 +7207,20 @@ pub struct FlowSpec {
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `name` | `String` | The flow's name. |
+| `name` | `DatasetName` | The flow's name. |
 | `once` | `bool` | Whether the flow runs once. |
 | `source` | `Definition` | The query the flow runs. |
+| `analysis` | `Option<AnalysisInputs>` | What this flow is analyzed with, `None` for the request's inputs. |
+| `location` | `Option<SourceLocation>` | Where the flow is declared. |
 
 ##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(name: DatasetName, source: Definition) -> Self { /* ... */ }
+  ```
+  A flow that runs `source` continuously, with the request's analysis inputs.
 
 ###### Trait Implementations
 
@@ -7153,19 +7313,32 @@ pub struct FlowSpec {
 - **WithSubscriber**
 #### Struct `MemberSpec`
 
+**Attributes:**
+
+- `NonExhaustive`
+
 One dataset of a pipeline graph.
+
+`Debug` writes the keys of `table_properties` and `sink_options`, not
+their values.
 
 ```rust
 pub struct MemberSpec {
     pub name: DatasetName,
     pub kind: MemberKind,
     pub source: Option<Definition>,
+    pub analysis: Option<AnalysisInputs>,
     pub flows: Vec<FlowSpec>,
     pub primary_key: Vec<String>,
+    pub schema: Option<krishiv_types::StructType>,
+    pub partition_columns: Vec<String>,
+    pub clustering_columns: Vec<String>,
     pub format: Option<String>,
     pub table_properties: std::collections::BTreeMap<String, String>,
+    pub sink_options: std::collections::BTreeMap<String, String>,
     pub comment: Option<String>,
     pub schedule: Option<String>,
+    pub location: Option<SourceLocation>,
 }
 ```
 
@@ -7176,14 +7349,27 @@ pub struct MemberSpec {
 | `name` | `DatasetName` | The dataset's name. |
 | `kind` | `MemberKind` | Its kind. |
 | `source` | `Option<Definition>` | The defining query of a member that has exactly one. |
+| `analysis` | `Option<AnalysisInputs>` | What `source` is analyzed with, `None` for the request's inputs. |
 | `flows` | `Vec<FlowSpec>` | The flows of a streaming table or sink. |
 | `primary_key` | `Vec<String>` | The declared `PRIMARY KEY` columns. |
+| `schema` | `Option<krishiv_types::StructType>` | The declared schema. |
+| `partition_columns` | `Vec<String>` | The partition columns. |
+| `clustering_columns` | `Vec<String>` | The clustering columns. |
 | `format` | `Option<String>` | The table format, `None` for the default. |
 | `table_properties` | `std::collections::BTreeMap<String, String>` | Table properties. |
+| `sink_options` | `std::collections::BTreeMap<String, String>` | The options of a sink, whose format is `format`. |
 | `comment` | `Option<String>` | The comment. |
 | `schedule` | `Option<String>` | The refresh schedule. |
+| `location` | `Option<SourceLocation>` | Where the member is declared. |
 
 ##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(name: DatasetName, kind: MemberKind) -> Self { /* ... */ }
+  ```
+  A dataset with a name and a kind, everything else unset.
 
 ###### Trait Implementations
 
@@ -7216,7 +7402,7 @@ pub struct MemberSpec {
 
 - **Debug**
   - ```rust
-    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
     ```
 
 - **Eq**
@@ -7275,6 +7461,10 @@ pub struct MemberSpec {
 - **UnwindSafe**
 - **WithSubscriber**
 #### Struct `PipelineGraph`
+
+**Attributes:**
+
+- `NonExhaustive`
 
 The datasets of a pipeline.
 
@@ -7388,7 +7578,13 @@ pub struct PipelineGraph {
 - **WithSubscriber**
 #### Struct `AnalysisInputs`
 
-The inputs every member is analyzed with.
+**Attributes:**
+
+- `NonExhaustive`
+
+The inputs a definition is analyzed with.
+
+`Debug` writes the keys of `conf`, not their values.
 
 ```rust
 pub struct AnalysisInputs {
@@ -7439,7 +7635,7 @@ pub struct AnalysisInputs {
 
 - **Debug**
   - ```rust
-    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
     ```
 
 - **Default**
@@ -7503,6 +7699,10 @@ pub struct AnalysisInputs {
 - **UnwindSafe**
 - **WithSubscriber**
 #### Enum `Decision`
+
+**Attributes:**
+
+- `NonExhaustive`
 
 What to do with a member whose definition changed.
 
@@ -7617,6 +7817,10 @@ Recompute the member from its sources.
 - **WithSubscriber**
 #### Struct `DeployRequest`
 
+**Attributes:**
+
+- `NonExhaustive`
+
 A request to deploy a pipeline.
 
 ```rust
@@ -7650,6 +7854,13 @@ pub struct DeployRequest {
 | `caller` | `crate::Principal` | Who asks. |
 
 ##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(key: PipelineKey, surface: Surface, graph: PipelineGraph, caller: Principal) -> Self { /* ... */ }
+  ```
+  A deploy of `graph`: not a dry run, with no decisions, `force` or `adopt`.
 
 ###### Trait Implementations
 
@@ -7729,6 +7940,10 @@ pub struct DeployRequest {
 - **UnwindSafe**
 - **WithSubscriber**
 #### Enum `MemberClass`
+
+**Attributes:**
+
+- `NonExhaustive`
 
 How a member differs from the current deployment.
 
@@ -7868,6 +8083,10 @@ The `PRIMARY KEY` differs.
 - **WithSubscriber**
 #### Enum `Effect`
 
+**Attributes:**
+
+- `NonExhaustive`
+
 What the next run does to a member because of this deploy.
 
 ```rust
@@ -7991,6 +8210,10 @@ The state is kept.
 - **WithSubscriber**
 #### Struct `MemberPlan`
 
+**Attributes:**
+
+- `NonExhaustive`
+
 The plan for one member.
 
 ```rust
@@ -8001,6 +8224,7 @@ pub struct MemberPlan {
     pub effect: Effect,
     pub refresh_reasons: Vec<String>,
     pub lints: Vec<String>,
+    pub schema: Option<krishiv_types::StructType>,
 }
 ```
 
@@ -8014,6 +8238,7 @@ pub struct MemberPlan {
 | `effect` | `Effect` | The effect on the next run. |
 | `refresh_reasons` | `Vec<String>` | Why the next refresh is expected to be full, if it is. |
 | `lints` | `Vec<String>` | Lint findings. |
+| `schema` | `Option<krishiv_types::StructType>` | The schema of the dataset in the new graph, `None` when it is removed. |
 
 ##### Implementations
 
@@ -8107,6 +8332,10 @@ pub struct MemberPlan {
 - **UnwindSafe**
 - **WithSubscriber**
 #### Struct `DeployPlan`
+
+**Attributes:**
+
+- `NonExhaustive`
 
 What a deploy did, or would do.
 
@@ -8219,6 +8448,10 @@ pub struct DeployPlan {
 - **WithSubscriber**
 #### Struct `RunRequest`
 
+**Attributes:**
+
+- `NonExhaustive`
+
 A request to run a deployed pipeline.
 
 ```rust
@@ -8236,12 +8469,19 @@ pub struct RunRequest {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `key` | `PipelineKey` | Which pipeline. |
-| `refresh_selection` | `Vec<DatasetName>` | Members to refresh; empty with no other selection means all. |
+| `refresh_selection` | `Vec<DatasetName>` | Members to refresh; empty with no other selection means all. A<br>selection runs exactly the datasets it names, as in Spark. |
 | `full_refresh_selection` | `Vec<DatasetName>` | Members to fully refresh. |
 | `full_refresh_all` | `bool` | Fully refresh every member. |
 | `caller` | `crate::Principal` | Who asks. The run itself executes as the pipeline's owner. |
 
 ##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(key: PipelineKey, caller: Principal) -> Self { /* ... */ }
+  ```
+  A run of every member.
 
 ###### Trait Implementations
 
@@ -8321,6 +8561,10 @@ pub struct RunRequest {
 - **UnwindSafe**
 - **WithSubscriber**
 #### Enum `RunStatus`
+
+**Attributes:**
+
+- `NonExhaustive`
 
 The state of a run.
 
@@ -8450,6 +8694,10 @@ Stopped before the end.
 - **WithSubscriber**
 #### Struct `RunEvent`
 
+**Attributes:**
+
+- `NonExhaustive`
+
 Progress of a run.
 
 ```rust
@@ -8558,6 +8806,10 @@ pub struct RunEvent {
 - **UnwindSafe**
 - **WithSubscriber**
 #### Struct `PipelineRun`
+
+**Attributes:**
+
+- `NonExhaustive`
 
 A finished run.
 

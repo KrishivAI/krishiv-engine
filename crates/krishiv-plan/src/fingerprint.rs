@@ -23,7 +23,15 @@
 //! The fingerprint starts with [`FINGERPRINT_VERSION`]. A change to what the walk writes bumps
 //! it, and the deploy then reads both the old and the new walk (design §3.2: N and N-1) or treats
 //! the difference as `analyzer_changed`. [`ResolutionConf`] is destructured without `..`, so a
-//! new flag does not compile until it is written here and the version is considered.
+//! new flag does not compile until it is written here and the version is considered. The golden
+//! values in `tests/fingerprint.rs` pin what version 1 writes.
+//!
+//! Scan columns are pruned to the referenced ones only when every node of the plan is one the
+//! walk proves: scans and ranges, the one-row relation, project, filter, aggregate (partial
+//! too), sort, limit, offset, tail, window, sample, observe, hints, subquery aliases, joins,
+//! unions, distinct, set operations, `WITH` and its references. With any other node (a shifted
+//! instance, a recursive loop, an unresolved form, ...) every scan column counts, so an added
+//! source column reads as a change: the fingerprint can over-report, never under-report.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -31,7 +39,9 @@ use std::sync::Arc;
 use twox_hash::XxHash3_128;
 
 use crate::analyzer::{ResolutionConf, SparkProfile};
-use crate::{Expr, ExprNode, JoinCondition, LogicalPlan, Plan, PlanNode, ResolvedExpr, cache};
+use crate::{
+    CteRef, Expr, ExprNode, JoinCondition, LogicalPlan, Plan, PlanNode, ResolvedExpr, cache,
+};
 
 /// The version of what [`plan_fingerprint`] writes.
 pub const FINGERPRINT_VERSION: u8 = 1;
@@ -76,14 +86,18 @@ pub fn plan_fingerprint(
     PlanFingerprint(XxHash3_128::oneshot(&bytes))
 }
 
-/// `key_fp`: the declared primary-key columns in order (case-folded, as the catalog stores
-/// them); no key is a fixed value, so "no key" and "a key" never collide.
+/// `key_fp`: the declared primary-key columns in order; no key is a fixed value, so "no key"
+/// and "a key" never collide.
+///
+/// The names are hashed as given: pass them as the member's analyzed schema spells them, not as
+/// the `PRIMARY KEY` clause does. Folding them here would make `a` and `A` one column under
+/// case-sensitive analysis.
 #[must_use]
 pub fn key_fingerprint(key_columns: &[&str]) -> PlanFingerprint {
     let mut bytes = vec![FINGERPRINT_VERSION, b'k'];
     bytes.extend_from_slice(&(key_columns.len() as u64).to_le_bytes());
     for c in key_columns {
-        write_text(&mut bytes, &c.to_lowercase());
+        write_text(&mut bytes, c);
     }
     PlanFingerprint(XxHash3_128::oneshot(&bytes))
 }
@@ -204,6 +218,7 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
     // Expressions share subtrees too: one visit each, or a chain of reuses is exponential.
     let mut seen_exprs: HashSet<*const Expr> = HashSet::new();
     let mut stack: Vec<&LogicalPlan> = vec![root];
+    let mut cte_refs: Vec<&CteRef> = Vec::new();
     for c in root.resolved_output()? {
         refs.insert(c.id.0);
     }
@@ -229,13 +244,18 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
             | PlanNode::CollectMetrics { .. }
             | PlanNode::Sample { .. }
             | PlanNode::Hint { .. }
-            | PlanNode::JoinHint { .. } => false,
+            | PlanNode::JoinHint { .. }
+            | PlanNode::WithCte { .. } => false,
+            PlanNode::CteRef(r) => {
+                cte_refs.push(r);
+                false
+            }
             PlanNode::SubqueryAlias { columns, .. } => !columns.is_empty(),
             PlanNode::Join { condition, .. } => {
                 matches!(condition, JoinCondition::Using(_) | JoinCondition::Natural)
             }
             PlanNode::Union { .. } | PlanNode::Distinct { .. } | PlanNode::SetOp { .. } => true,
-            // Anything else (a CTE, a shifted instance, a loop, an unresolved form, a node with
+            // Anything else (a shifted instance, a loop, an unresolved form, a node with
             // ids outside its expressions): no pruning at all.
             _ => return None,
         };
@@ -255,6 +275,19 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
                 refs.insert(col.id.0);
             }
             stack.push(s);
+        }
+    }
+    // A reference reads its definition's columns under new ids. Repeat, since a definition
+    // may itself read an earlier one.
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for r in &cte_refs {
+            for (source, output) in r.source.iter().zip(&r.output) {
+                if refs.contains(&output.id.0) {
+                    grew |= refs.insert(source.0);
+                }
+            }
         }
     }
     Some(refs)
