@@ -1,0 +1,1 @@
+New crate `krishiv-jose`: the server's strict check of OIDC access tokens (JWT parsing, claim rules and, with the feature `verify`, RSA and ECDSA signatures) as a small library without the query engine. The server accepts the same tokens as before.
