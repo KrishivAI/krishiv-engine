@@ -103,6 +103,7 @@ pub mod show {
 mod partition_advice;
 mod partition_keys;
 mod partitions;
+pub mod pipelines;
 mod plan_round_trip;
 mod profile;
 mod profile_history;

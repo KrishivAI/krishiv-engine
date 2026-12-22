@@ -328,11 +328,7 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     }
 }
 
-#[cfg(any(
-    feature = "unity-session",
-    feature = "hive-session",
-    feature = "glue-session"
-))]
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod file_scan;
 #[cfg(feature = "glue-session")]
 mod glue;
@@ -414,5 +410,7 @@ mod unity_vended_tests;
 mod unity_write_tests;
 #[cfg(test)]
 mod vended_read_tests;
+#[cfg(test)]
+mod vended_write_tests;
 #[cfg(test)]
 mod write_tests;
