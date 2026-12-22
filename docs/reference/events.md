@@ -41,11 +41,21 @@ is the same in all of a query's records. A null member counts as absent. The end
 settled; do not treat `record_id` as a billing-grade key yet. Members: `kind` (`progress` or `final`), `fidelity` (`exact`), `principal`, `delegated_by`, `session_id`,
 `compute_id`, `workload_class`, `resource_group`, `statement_class`, `window_start_ms`, `window_end_ms`,
 `wall_ns` (queue time excluded for a query that started; a query cancelled before it started reports the time since its submission), `queued_ns`, `planning_ns` (the parse, analysis, optimization and physical planning before the run, outside `wall_ns` and the queue; null for a query that never ran or was answered from the result cache; for a write, the analysis and planning of the query it runs; minor 1), `cpu_ns`, `bytes_scanned`, `rows_read`, `files_read`, `bytes_written`,
-`rows_written`, `files_written`, `spill_bytes`, `spill_files`, `peak_memory_bytes`, `result_cache_hit`.
+`rows_written`, `files_written`, `spill_bytes`, `spill_files`, `peak_memory_bytes`, `result_cache_hit`,
+`bytes_by_location`.
+
+`bytes_by_location` splits `bytes_scanned` and `bytes_written` by store, so that transfer can be priced: entries of
+`{"location", "cloud", "region", "bytes_read", "bytes_written"}`. `location` is the store as paths print it, without
+credentials (`s3://bucket`; `file://` for local files). `cloud` is `aws`, `azure`, `gcp`, `local` or `other`; an S3
+store with its own endpoint is `other`. `region` is the configured region, null when none is (it is never guessed).
+At most 32 stores are named; the rest add up in one entry with a null `location`. A block-cache hit is not a transfer
+and shuffle is not included. When `bytes_scanned` is null, every `bytes_read` is null and stores that were only read
+are left out. When combining records, add up entries with the same `location`, `cloud` and `region`.
+It is not a column of `system.query_history`.
 The figures of a `final` record are the `system.queries` row's.
 
 A `progress` record carries what is counted while the query runs: `wall_ns` since execution started (null before),
-`cpu_ns`, `bytes_scanned`, `bytes_written`, `files_written`, `spill_bytes`, `spill_files` and `peak_memory_bytes`.
+`cpu_ns`, `bytes_scanned`, `bytes_written`, `bytes_by_location`, `files_written`, `spill_bytes`, `spill_files` and `peak_memory_bytes`.
 `rows_read`, `files_read` and `rows_written` are counted when operators end, so they are null: not known, not zero.
 A query that waits in the admission queue gets no `progress` event.
 

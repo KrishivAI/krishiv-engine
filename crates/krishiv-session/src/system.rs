@@ -707,6 +707,8 @@ pub(crate) struct QueryRow {
     /// Answered from the result cache, with no execution.
     pub(crate) result_cache_hit: bool,
     pub(crate) bytes_written: Option<i64>,
+    /// For the usage record; not a column of `system.query_history`.
+    pub(crate) bytes_by_location: Vec<krishiv_io::LocationBytes>,
     pub(crate) spill_bytes: Option<i64>,
     pub(crate) spill_files: Option<i64>,
     pub(crate) pipelines: Option<i64>,
@@ -824,7 +826,7 @@ pub(crate) struct Finished<'a> {
 }
 
 /// The query-wide counters of a finished query.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Totals {
     pub(crate) workload_class: &'static str,
     pub(crate) cpu_ns: i64,
@@ -842,6 +844,7 @@ pub(crate) struct Totals {
     /// Files the query's writers completed.
     pub(crate) files_written: i64,
     pub(crate) bytes_written: i64,
+    pub(crate) bytes_by_location: Vec<krishiv_io::LocationBytes>,
     pub(crate) spill_bytes: Option<i64>,
     pub(crate) spill_files: Option<i64>,
     pub(crate) pipelines: Option<i64>,
@@ -1012,6 +1015,7 @@ impl QueryLog {
             files_written: None,
             result_cache_hit: false,
             bytes_written: None,
+            bytes_by_location: Vec::new(),
             spill_bytes: None,
             spill_files: None,
             pipelines: None,

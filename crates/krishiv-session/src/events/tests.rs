@@ -47,6 +47,7 @@ fn usage(seq: u64) -> UsageRecord {
         rows_read: None,
         files_read: None,
         bytes_written: None,
+        bytes_by_location: Vec::new(),
         rows_written: None,
         files_written: None,
         spill_bytes: None,

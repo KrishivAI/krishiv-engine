@@ -323,3 +323,58 @@ fn a_progress_interval_of_zero_sends_none_and_one_below_a_second_is_refused() {
         .unwrap_err();
     assert!(refused.to_string().contains("at least 1s"), "{refused}");
 }
+
+#[test]
+fn a_usage_record_splits_the_bytes_by_storage_location() {
+    let (rt, sink) = runtime(&[]);
+    let s = session(&rt);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t");
+    let path = path.to_str().unwrap();
+    let run = |sql: String| {
+        let df = block_on(s.sql(&sql)).unwrap();
+        block_on(df.collect()).unwrap();
+    };
+    run(format!(
+        "CREATE TABLE t USING parquet LOCATION '{path}' AS SELECT id FROM range(0, 1000)"
+    ));
+    run("SELECT sum(id) FROM t".to_owned());
+    let until = Instant::now() + Duration::from_secs(20);
+    let finals = || -> Vec<UsageRecord> {
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match &e.kind {
+                QueryEventKind::Finished(f) => Some(f.usage.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let moved = || -> Vec<UsageRecord> {
+        finals()
+            .into_iter()
+            .filter(|r| !r.bytes_by_location.is_empty())
+            .collect()
+    };
+    while moved().len() < 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Statements that touched no store carry an empty list.
+    let records = moved();
+    assert_eq!(records.len(), 2, "{records:?}");
+    for r in &records {
+        let [entry] = r.bytes_by_location.as_slice() else {
+            panic!("one store: {r:?}");
+        };
+        assert_eq!(entry.location.as_deref(), Some("file://"));
+        assert_eq!((entry.cloud, entry.region.as_deref()), ("local", None));
+        let signed = |n: u64| i64::try_from(n).unwrap();
+        assert_eq!(Some(signed(entry.bytes_read)), r.bytes_scanned.or(Some(0)));
+        assert_eq!(Some(signed(entry.bytes_written)), r.bytes_written);
+        let json = r.to_json();
+        assert_eq!(json["bytes_by_location"][0]["cloud"], "local");
+    }
+    assert!(records[0].bytes_by_location[0].bytes_written > 0);
+    assert!(records[1].bytes_by_location[0].bytes_read > 0);
+}

@@ -555,7 +555,7 @@ impl QueryHistory {
                 .collect();
             row.hints = done.hints.as_deref().map(Arc::from);
             row.live = None;
-            if let Some(t) = done.totals {
+            if let Some(t) = &done.totals {
                 row.workload_class = Some(t.workload_class);
                 row.cpu_ns = Some(t.cpu_ns);
                 row.rows_produced = t.rows_produced;
@@ -563,6 +563,7 @@ impl QueryHistory {
                 row.rows_read = t.rows_read;
                 row.rows_written = Some(t.rows_written);
                 row.bytes_written = Some(t.bytes_written);
+                row.bytes_by_location.clone_from(&t.bytes_by_location);
                 row.files_read = t.files_read;
                 row.files_written = Some(t.files_written);
                 row.spill_bytes = t.spill_bytes;

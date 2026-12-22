@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use krishiv_exec::{LiveCounters, QueryContext};
+use krishiv_io::LocationBytes;
 
 use crate::history::QueryHistory;
 
@@ -20,6 +21,8 @@ pub(crate) struct LiveProbe {
     pub(crate) bytes_read: u64,
     pub(crate) bytes_written: u64,
     pub(crate) files_written: u64,
+    /// The query's per-location counts at its start.
+    pub(crate) locations: Vec<LocationBytes>,
     /// The query's operators are not recorded, so what only they would tell is left out.
     pub(crate) withheld: bool,
 }
@@ -31,13 +34,14 @@ impl fmt::Debug for LiveProbe {
 }
 
 /// One reading of a [`LiveProbe`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct LiveUsage {
     pub(crate) counters: LiveCounters,
     pub(crate) workload_class: Option<&'static str>,
     pub(crate) bytes_read: Option<u64>,
     pub(crate) bytes_written: u64,
     pub(crate) files_written: u64,
+    pub(crate) bytes_by_location: Vec<LocationBytes>,
     pub(crate) withheld: bool,
 }
 
@@ -54,6 +58,7 @@ impl LiveProbe {
                 .then(|| since(IoCounters::get(&own.bytes_read), self.bytes_read)),
             bytes_written: since(IoCounters::get(&own.bytes_written), self.bytes_written),
             files_written: since(IoCounters::get(&own.files_written), self.files_written),
+            bytes_by_location: by_location(&self.io, &self.locations, self.withheld),
             withheld: self.withheld,
         }
     }
@@ -102,4 +107,21 @@ impl Drop for Sampler {
             let _ = thread.join();
         }
     }
+}
+
+/// What `io` moved per storage location since the snapshot `base`, folded. With reads `withheld`
+/// (as `bytes_scanned` then is), read counts are zero and stores only read from are left out.
+pub(crate) fn by_location(
+    io: &krishiv_io::IoContext,
+    base: &[LocationBytes],
+    withheld: bool,
+) -> Vec<LocationBytes> {
+    let mut moved = LocationBytes::since(io.bytes_by_location(), base);
+    if withheld {
+        for entry in &mut moved {
+            entry.bytes_read = 0;
+        }
+        moved.retain(|e| e.bytes_written > 0);
+    }
+    LocationBytes::fold(moved)
 }
