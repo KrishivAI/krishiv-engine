@@ -400,7 +400,7 @@ async fn in_band_watermarks_reach_the_operators_as_they_advance() {
         vec![Stage::Stateful(Recorder::new(0, &log))],
         WatermarkFrom::InBand,
     );
-    let mut out = feed(&mut s, start(1, 11, 0)).await.unwrap();
+    let mut out = feed(&mut s, start(1, 11, i64::MIN)).await.unwrap();
     out.extend(feed(&mut s, watermark(5000)).await.unwrap());
     out.extend(feed(&mut s, watermark(3000)).await.unwrap());
     out.extend(feed(&mut s, watermark(8000)).await.unwrap());
@@ -689,4 +689,118 @@ async fn stateless_memory_is_reserved_as_credit_and_flush_falls_back() {
         .await
         .unwrap();
     assert_eq!(describe(&out), ["data[-1]", "barrier1"]);
+}
+
+/// A stateful barrier emit that needs `NEED` bytes (a window close bigger than its cache):
+/// `NeedMemory { bytes }` gets them in one round, and the retry's unused credit goes back to
+/// the pool once the retry asks for no more.
+struct Closer {
+    emits: Arc<Mutex<u32>>,
+}
+
+struct CloserState {
+    reservation: Reservation,
+}
+
+const NEED: usize = 4 << 20;
+
+impl StreamStateOp for Closer {
+    fn schema(&self) -> arrow_schema::SchemaRef {
+        schema()
+    }
+    fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
+        let reservation = ctx.exec.consumer().reservation();
+        Box::pin(async move { Ok(Box::new(CloserState { reservation }) as LocalState) })
+    }
+    fn prefetch<'a>(
+        &'a self,
+        _input: &'a Batch,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn process(
+        &self,
+        _input: u32,
+        batch: &Batch,
+        _local: &mut LocalState,
+    ) -> Result<OperatorOutput> {
+        Ok(OperatorOutput::NeedMoreInput(Some(batch.clone())))
+    }
+    fn emit<'a>(
+        &'a self,
+        trigger: &'a EmitTrigger,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<EmitStep>> {
+        Box::pin(async move {
+            let EmitTrigger::Barrier(_) = trigger else {
+                return Ok(EmitStep::Done(None));
+            };
+            let s = local.downcast_mut::<CloserState>().unwrap();
+            let mut emits = self.emits.lock().unwrap();
+            *emits += 1;
+            if *emits == 1 {
+                return Ok(EmitStep::NeedMemory { bytes: NEED });
+            }
+            // The retry uses a quarter of what it asked for.
+            s.reservation
+                .try_grow(NEED / 4)
+                .map_err(KrishivError::from)?;
+            Ok(EmitStep::Done(None))
+        })
+    }
+    fn spill<'a>(
+        &'a self,
+        _ctx: &'a StreamTaskContext,
+        _target: usize,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<usize>> {
+        Box::pin(async { Ok(0) })
+    }
+}
+
+#[tokio::test]
+async fn a_stateful_emit_gets_the_bytes_it_needs_at_once_and_returns_the_rest() {
+    let root: Arc<dyn MemoryPool> = pool(64 << 20);
+    let q = query(Arc::clone(&root));
+    let emits = Arc::new(Mutex::new(0));
+    let op = Arc::new(Closer {
+        emits: Arc::clone(&emits),
+    });
+    let mut s = BarrierStep::new(
+        vec![Stage::Stateful(op)],
+        WatermarkFrom::Record,
+        task(&q),
+        contexts(&q, Arc::default()),
+    )
+    .unwrap();
+    feed(&mut s, start(1, 0, 0)).await.unwrap();
+    let out = feed(&mut s, barrier(1, BarrierKind::EpochOnly))
+        .await
+        .unwrap();
+    assert_eq!(describe(&out), ["barrier1"]);
+    assert_eq!(*emits.lock().unwrap(), 2, "one NeedMemory, one retry");
+    let held = root.reserved();
+    assert!(
+        held < NEED,
+        "{held} bytes still held of the {NEED} reserved"
+    );
+}
+
+/// Question 7 of the 1a review: in band after a restore, the epoch's view carries the stored
+/// watermark, so the first advance keeps rows below it late, and a watermark at or below it
+/// moves nothing.
+#[tokio::test]
+async fn in_band_starts_from_the_epochs_watermark_after_a_restore() {
+    let log = Log::default();
+    let mut s = step(
+        vec![Stage::Stateful(Recorder::new(0, &log))],
+        WatermarkFrom::InBand,
+    );
+    feed(&mut s, start(4, 11, 7000)).await.unwrap();
+    feed(&mut s, watermark(6000)).await.unwrap();
+    feed(&mut s, watermark(9000)).await.unwrap();
+    let notes = log.lock().unwrap().clone();
+    assert!(notes.contains(&"0:wm7000/9000".to_owned()), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.contains("/6000")), "{notes:?}");
 }
