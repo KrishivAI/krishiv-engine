@@ -13,6 +13,8 @@ mod acceptance_catalog_ddl;
 #[expect(clippy::unwrap_used, clippy::panic, reason = "test support")]
 mod common;
 mod file_url;
+#[path = "lambda_builders.rs"]
+mod lambda_builders;
 mod literal_path;
 mod vector_support;
 
@@ -70,6 +72,10 @@ mod analysis_cancel;
 mod analyze;
 #[path = "analyzer_fold_cases.rs"]
 mod analyzer_fold_cases;
+#[path = "approx_top_k_goldens.rs"]
+mod approx_top_k_goldens;
+#[path = "approx_top_k_limits.rs"]
+mod approx_top_k_limits;
 #[path = "approx_window_goldens.rs"]
 mod approx_window_goldens;
 #[path = "array_edit_functions.rs"]

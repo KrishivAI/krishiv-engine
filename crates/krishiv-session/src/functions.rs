@@ -10,9 +10,11 @@ mod args;
 #[cfg(test)]
 mod conformance;
 mod generated;
+mod lambda;
 
 pub use args::{BoolOrColumn, IntOrColumn, NumberOrColumn};
 pub use generated::*;
+pub use lambda::*;
 
 /// The column named `name` (`a`, `t.a`, `` `a.b` ``, `*`, `t.*`).
 ///

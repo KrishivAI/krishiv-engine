@@ -226,7 +226,7 @@ impl ConnectService {
     /// The session `session_id` of `caller`, created if needed, its server-side id checked
     /// against the client's (the get-or-create RPCs of design P3-T011a §2.1). The client's
     /// `user_id` is recorded, never trusted (ADR 0046 §5).
-    fn session(
+    async fn session(
         &self,
         caller: &Authenticated,
         session_id: &str,
@@ -240,7 +240,8 @@ impl ConnectService {
             self.manager.get(caller, session_id, observed)
         } else {
             self.manager
-                .get_or_create_declared(caller, session_id, observed, user, client_type)
+                .open_declared(caller, session_id, observed, user, client_type)
+                .await
         }
         .map_err(|e| status_of(&e))?;
         // The latest RPC's user token, for the session's delegated catalogs (P3-T067 §3.3).
@@ -254,7 +255,7 @@ impl ConnectService {
 impl ConnectService {
     /// [`Self::session`] for the RPCs that start work (`ExecutePlan`, `AnalyzePlan`, `Config`):
     /// while draining, an unknown session id is `KRISHIV_SERVER_DRAINING` (design P3-T066 §5.1).
-    fn session_for_work(
+    async fn session_for_work(
         &self,
         caller: &Authenticated,
         session_id: &str,
@@ -276,6 +277,7 @@ impl ConnectService {
             });
         }
         self.session(caller, session_id, observed, user, client_type)
+            .await
     }
 }
 
@@ -295,13 +297,15 @@ impl SparkConnectService for ConnectService {
         let agent = user_agent(request.metadata());
         inbound.credential = Some((caller.method, caller.credential.clone()));
         let request = request.into_inner();
-        let entry = self.session_for_work(
-            &caller,
-            &request.session_id,
-            request.client_observed_server_side_session_id.as_deref(),
-            request.user_context.as_ref(),
-            request.client_type.as_deref(),
-        )?;
+        let entry = self
+            .session_for_work(
+                &caller,
+                &request.session_id,
+                request.client_observed_server_side_session_id.as_deref(),
+                request.user_context.as_ref(),
+                request.client_type.as_deref(),
+            )
+            .await?;
         observe(&entry, request.client_type.as_deref(), agent.as_deref());
         // An abandoned id is refused (Spark's `createExecuteHolder`, v4.3.0
         // lines 105-120); a live one is attached to by `execute_plan`.
@@ -331,13 +335,15 @@ impl SparkConnectService for ConnectService {
         let caller = self.caller(&request, Rpc::AnalyzePlan)?;
         let agent = user_agent(request.metadata());
         let request = request.into_inner();
-        let entry = self.session_for_work(
-            &caller,
-            &request.session_id,
-            request.client_observed_server_side_session_id.as_deref(),
-            request.user_context.as_ref(),
-            request.client_type.as_deref(),
-        )?;
+        let entry = self
+            .session_for_work(
+                &caller,
+                &request.session_id,
+                request.client_observed_server_side_session_id.as_deref(),
+                request.user_context.as_ref(),
+                request.client_type.as_deref(),
+            )
+            .await?;
         observe(&entry, request.client_type.as_deref(), agent.as_deref());
         let _gate = entry.shared().await;
         let options = krishiv_session::QueryOptions::new()
@@ -357,13 +363,15 @@ impl SparkConnectService for ConnectService {
         let caller = self.caller(&request, Rpc::Config)?;
         let agent = user_agent(request.metadata());
         let request = request.into_inner();
-        let entry = self.session_for_work(
-            &caller,
-            &request.session_id,
-            request.client_observed_server_side_session_id.as_deref(),
-            request.user_context.as_ref(),
-            request.client_type.as_deref(),
-        )?;
+        let entry = self
+            .session_for_work(
+                &caller,
+                &request.session_id,
+                request.client_observed_server_side_session_id.as_deref(),
+                request.user_context.as_ref(),
+                request.client_type.as_deref(),
+            )
+            .await?;
         observe(&entry, request.client_type.as_deref(), agent.as_deref());
         let _gate = entry.shared().await;
         config::config(&entry, &request)
@@ -393,13 +401,15 @@ impl SparkConnectService for ConnectService {
                 .into(),
             ));
         };
-        let entry = self.session(
-            &caller,
-            &first.session_id,
-            first.client_observed_server_side_session_id.as_deref(),
-            first.user_context.as_ref(),
-            first.client_type.as_deref(),
-        )?;
+        let entry = self
+            .session(
+                &caller,
+                &first.session_id,
+                first.client_observed_server_side_session_id.as_deref(),
+                first.user_context.as_ref(),
+                first.client_type.as_deref(),
+            )
+            .await?;
         observe(&entry, first.client_type.as_deref(), agent.as_deref());
         // Only the classes this handler applies are accepted: a class
         // `enforce` passes through (the write path, a side effect, an
@@ -429,13 +439,15 @@ impl SparkConnectService for ConnectService {
         let caller = self.caller(&request, Rpc::ArtifactStatus)?;
         let agent = user_agent(request.metadata());
         let request = request.into_inner();
-        let entry = self.session(
-            &caller,
-            &request.session_id,
-            request.client_observed_server_side_session_id.as_deref(),
-            request.user_context.as_ref(),
-            request.client_type.as_deref(),
-        )?;
+        let entry = self
+            .session(
+                &caller,
+                &request.session_id,
+                request.client_observed_server_side_session_id.as_deref(),
+                request.user_context.as_ref(),
+                request.client_type.as_deref(),
+            )
+            .await?;
         observe(&entry, request.client_type.as_deref(), agent.as_deref());
         Ok(Response::new(artifacts::artifact_status(&entry, &request)))
     }
@@ -449,13 +461,15 @@ impl SparkConnectService for ConnectService {
         let caller = self.caller(&request, Rpc::Interrupt)?;
         let agent = user_agent(request.metadata());
         let request = request.into_inner();
-        let entry = self.session(
-            &caller,
-            &request.session_id,
-            request.client_observed_server_side_session_id.as_deref(),
-            request.user_context.as_ref(),
-            request.client_type.as_deref(),
-        )?;
+        let entry = self
+            .session(
+                &caller,
+                &request.session_id,
+                request.client_observed_server_side_session_id.as_deref(),
+                request.user_context.as_ref(),
+                request.client_type.as_deref(),
+            )
+            .await?;
         observe(&entry, request.client_type.as_deref(), agent.as_deref());
         let response =
             interrupt::interrupt(&entry, &request).map_err(|e| entry.errors().status(&e))?;
@@ -621,13 +635,15 @@ impl SparkConnectService for ConnectService {
         let caller = self.caller(&request, Rpc::FetchErrorDetails)?;
         let agent = user_agent(request.metadata());
         let request = request.into_inner();
-        let entry = self.session(
-            &caller,
-            &request.session_id,
-            request.client_observed_server_side_session_id.as_deref(),
-            request.user_context.as_ref(),
-            request.client_type.as_deref(),
-        )?;
+        let entry = self
+            .session(
+                &caller,
+                &request.session_id,
+                request.client_observed_server_side_session_id.as_deref(),
+                request.user_context.as_ref(),
+                request.client_type.as_deref(),
+            )
+            .await?;
         observe(&entry, request.client_type.as_deref(), agent.as_deref());
         let response = entry
             .errors()

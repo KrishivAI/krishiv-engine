@@ -9,7 +9,7 @@ description: "Combines multiple sketches into a single sketch."
 Combines multiple sketches into a single sketch.
 `maxItemsTracked` An optional positive INTEGER literal with upper limit of 1000000. If maxItemsTracked is specified, it will be set for the combined sketch. If maxItemsTracked is not specified, the input sketches must have the same maxItemsTracked value, otherwise an error will be thrown. The output sketch will use the same value from the input sketches.
 
-**Applies to:** not available in Krishiv yet. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.4.0 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -21,7 +21,7 @@ approx_top_k_combine(state, maxItemsTracked)
 
 | | |
 |---|---|
-| Krishiv | Not implemented yet |
+| Krishiv | Implemented |
 | Group | `agg_funcs` |
 | Kind | aggregate (function) |
 | Added in Spark | 4.1.0 |
@@ -34,12 +34,13 @@ approx_top_k_combine(state, maxItemsTracked)
 ```sql
 -- approx_top_k_combine, example 1
 > SELECT approx_top_k_estimate(approx_top_k_combine(sketch, 10000), 5) FROM (SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (0), (0), (1), (1) AS tab(expr) UNION ALL SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (2), (3), (4), (4) AS tab(expr));
-Error: KRISHIV_UNSUPPORTED_FEATURE
+[{"item":0,"count":2},{"item":4,"count":2},{"item":1,"count":2},{"item":2,"count":1},{"item":3,"count":1}]
 ```
 
 ## Version history
 
 - Added in Spark 4.1.0.
+- Added in Krishiv 0.4.0.
 
 ## Related
 

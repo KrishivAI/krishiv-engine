@@ -42,10 +42,10 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`any_value`](any_value.md) | aggregate | yes | Returns some value of `expr` for a group of rows. |
 | [`approx_count_distinct`](approx_count_distinct.md) | aggregate | yes | Returns the estimated cardinality by HyperLogLog++. |
 | [`approx_percentile`](approx_percentile.md) | aggregate | yes | Returns the approximate `percentile` of the numeric or |
-| [`approx_top_k`](approx_top_k.md) | aggregate | not yet | Returns top k items with their frequency. |
-| [`approx_top_k_accumulate`](approx_top_k_accumulate.md) | aggregate | not yet | Accumulates items into a sketch. |
-| [`approx_top_k_combine`](approx_top_k_combine.md) | aggregate | not yet | Combines multiple sketches into a single sketch. |
-| [`approx_top_k_estimate`](approx_top_k_estimate.md) | aggregate | not yet | Returns top k items with their frequency. |
+| [`approx_top_k`](approx_top_k.md) | aggregate | yes | Returns top k items with their frequency. |
+| [`approx_top_k_accumulate`](approx_top_k_accumulate.md) | aggregate | yes | Accumulates items into a sketch. |
+| [`approx_top_k_combine`](approx_top_k_combine.md) | aggregate | yes | Combines multiple sketches into a single sketch. |
+| [`approx_top_k_estimate`](approx_top_k_estimate.md) | aggregate | yes | Returns top k items with their frequency. |
 | [`array`](array.md) | scalar | yes | Returns an array with the given elements. |
 | [`array_agg`](array_agg.md) | aggregate | yes | Collects and returns a list of non-unique elements. |
 | [`array_append`](array_append.md) | scalar | yes | Add the element at the end of the array passed as first |
@@ -585,4 +585,4 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`\|\|`](op-pipe-pipe.md) | scalar | yes | Returns the concatenation of `expr1` and `expr2`. |
 | [`~`](op-tilde.md) | scalar | yes | Returns the result of bitwise NOT of `expr`. |
 
-562 of 574 functions are implemented. The 12 that are not are listed in [functions not implemented yet](not-implemented.md).
+566 of 574 functions are implemented. The 8 that are not are listed in [functions not implemented yet](not-implemented.md).

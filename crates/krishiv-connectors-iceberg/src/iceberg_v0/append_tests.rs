@@ -138,6 +138,7 @@ pub(super) fn ids(write_id: &str) -> WriteIds<'_> {
         write_id,
         query_id: Some("q-1"),
         idempotency_key: None,
+        extra: &[],
     }
 }
 
@@ -371,6 +372,39 @@ fn v3_appends_assign_row_lineage() {
 /// null `assert-ref-snapshot-id`; `main` is unchanged. A tag is refused with
 /// Java's text (review 36a S2, N1).
 #[test]
+fn extra_entries_are_written_to_the_summary_after_the_ids() {
+    let env = env();
+    let t = create(&env, 2);
+    let m0 = t.metadata().clone();
+    let io = env.reg.file_io();
+    let a = file(&env, &m0, "a.parquet", 1, &[(1, "a")]);
+    let extra = [
+        ("krishiv.sink-id", "s-1".to_owned()),
+        ("krishiv.epoch", "7".to_owned()),
+    ];
+    let attempt = env.rt.block_on(async {
+        let mut new = write_new_manifests(&io, &m0, vec![a], 403, "uuid-403", &mut Vec::new())
+            .await
+            .unwrap();
+        let ids = WriteIds {
+            branch: "main",
+            write_id: "w-3",
+            query_id: Some("q-1"),
+            idempotency_key: None,
+            extra: &extra,
+        };
+        prepare_attempt(&io, &m0, &mut new, ids, now(&m0), MAX)
+            .await
+            .unwrap()
+    });
+    let p = &attempt.snapshot.summary().additional_properties;
+    assert_eq!(p[QUERY_ID_PROP], "q-1", "{p:?}");
+    assert_eq!(p["krishiv.sink-id"], "s-1", "{p:?}");
+    assert_eq!(p["krishiv.epoch"], "7", "{p:?}");
+    assert_eq!(p[WRITE_ID_PROP], "w-3", "{p:?}");
+}
+
+#[test]
 fn a_new_branch_starts_from_the_current_snapshot_and_tags_are_refused() {
     let env = env();
     let t = create(&env, 2);
@@ -391,6 +425,7 @@ fn a_new_branch_starts_from_the_current_snapshot_and_tags_are_refused() {
             write_id: "w-2",
             query_id: None,
             idempotency_key: None,
+            extra: &[],
         };
         prepare_attempt(&io, &m1, &mut new, ids, now(&m1), MAX)
             .await
@@ -448,6 +483,7 @@ fn a_new_branch_starts_from_the_current_snapshot_and_tags_are_refused() {
             write_id: "w-3",
             query_id: None,
             idempotency_key: None,
+            extra: &[],
         };
         prepare_attempt(&io, &tagged, &mut new, ids, now(&tagged), MAX)
             .await
@@ -598,4 +634,90 @@ pub(super) fn walk(dir: &std::path::Path) -> Vec<String> {
         }
     }
     out
+}
+
+/// Design `0.4-M3-lake-mvs.md` §2.5, r23 F1: an overwrite that replaces the schema stamps its
+/// snapshot with the schema it makes current (added, or an equal earlier one reused), so the MV
+/// check from that snapshot is clean, and a stale base's schema list refuses the request.
+#[test]
+fn a_schema_replacing_write_stamps_the_schema_it_sets() {
+    use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
+    use krishiv_exec::mv_table::{SinkMark, TableCheck};
+
+    let env = env();
+    let t = create(&env, 2);
+    let (m0, l0) = (
+        t.metadata().clone(),
+        t.metadata_location().unwrap().to_owned(),
+    );
+    let mut b = TableMetadataBuilder::new_from_metadata(m0, Some(l0));
+    for (k, v) in [
+        ("write.delete.mode", "merge-on-read"),
+        ("write.merge.mode", "merge-on-read"),
+    ] {
+        b = b
+            .set_properties([(k.to_owned(), v.to_owned())].into())
+            .unwrap();
+    }
+    let m0 = b.build().unwrap().metadata;
+    let original = m0.current_schema().as_ref().clone();
+    let mut wider = original.as_struct().fields().to_vec();
+    wider.push(NestedField::optional(4, "z", Type::Primitive(PrimitiveType::Long)).into());
+    let wider = Schema::builder().with_fields(wider).build().unwrap();
+    let io = env.reg.file_io();
+    let replace = |m: &TableMetadata, schema: &Schema, id: i64| {
+        env.rt.block_on(async {
+            let mut new = write_new_manifests(
+                &io,
+                m,
+                Vec::new(),
+                id,
+                &format!("uuid-{id}"),
+                &mut Vec::new(),
+            )
+            .await
+            .unwrap();
+            new.schema = Some(schema.clone());
+            prepare_attempt(&io, m, &mut new, ids(&format!("w{id}")), now(m), MAX)
+                .await
+                .unwrap()
+        })
+    };
+
+    let a1 = replace(&m0, &wider, 1);
+    let (m1, _) = commit(&env, &m0, "unused", &a1, 1);
+    assert_eq!(m1.current_schema_id(), original.schema_id() + 1);
+    assert_eq!(a1.snapshot.schema_id(), Some(m1.current_schema_id()));
+    assert!(m1.current_schema().as_struct().field_by_name("z").is_some());
+    let own = SinkMark::new("0b6a3c1e-7e1d-4b55-9e83-3a9d5b0f6c11", "mv_out").unwrap();
+    let uuid = m1.uuid().to_string();
+    assert!(matches!(
+        super::mv::check_metadata(&m1, "main", 1, &own, &uuid).unwrap(),
+        TableCheck::Clean { .. }
+    ));
+
+    // Back to the original schema: its id is reused, nothing is added.
+    let a2 = replace(&m1, &original, 2);
+    assert_eq!(a2.snapshot.schema_id(), Some(original.schema_id()));
+    assert!(
+        !a2.updates
+            .iter()
+            .any(|u| matches!(u, iceberg::TableUpdate::AddSchema { .. }))
+    );
+    let (m2, _) = commit(&env, &m1, "unused", &a2, 2);
+    assert_eq!(m2.current_schema_id(), original.schema_id());
+    assert_eq!(m2.schemas_iter().len(), 2);
+    assert!(matches!(
+        super::mv::check_metadata(&m2, "main", 2, &own, &uuid).unwrap(),
+        TableCheck::Clean { .. }
+    ));
+
+    // An attempt built on m0 is refused on m2 (the schema requirements hold it to its base).
+    let stale = replace(&m0, &wider, 3);
+    assert!(check(&m2, &stale).is_err());
+    assert!(
+        a2.requirements
+            .iter()
+            .any(|r| matches!(r, iceberg::TableRequirement::CurrentSchemaIdMatch { .. }))
+    );
 }
