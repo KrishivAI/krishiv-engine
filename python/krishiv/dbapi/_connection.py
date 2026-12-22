@@ -17,7 +17,7 @@ from krishiv.dbapi import _values
 from krishiv.dbapi._errors import InterfaceError, NotSupportedError, ProgrammingError
 
 #: The first word of a statement, past comments, blanks and parentheses.
-_FIRST_WORD = re.compile(r"(?:\s|\(|--[^\n]*(?:\n|\Z)|/\*.*?\*/)*([A-Za-z]+)", re.DOTALL)
+_FIRST_WORD = re.compile(r"(?:\s|\(|--[^\n]*(?:\n|\Z)|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*([A-Za-z]+)")
 _CHANGES_ROWS = ("DELETE", "UPDATE", "MERGE")
 
 

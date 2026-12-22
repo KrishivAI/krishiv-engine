@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 import krishiv.dbapi as dbapi
+from krishiv.dbapi import _connection
 
 pytest.importorskip("pyarrow")
 
@@ -121,6 +122,15 @@ def test_row_counts_and_commands_run_once(tmp_path: Any) -> None:
         assert _all(c, "SELECT current_catalog(), current_schema()") == [("spark_catalog", "default")]
     with pytest.raises(dbapi.ProgrammingError, match=r"no catalog|not found|NOT_FOUND"):
         dbapi.connect(catalog="no_such_catalog")
+
+
+@pytest.mark.parametrize(
+    ("statement", "word"),
+    [("/* a **/ -- b\n (delete FROM t)", "delete"), ("/**//* * */update t", "update"), ("/*" + "*" * 50_000, None)],
+)
+def test_first_word_is_past_comments(statement: str, word: str | None) -> None:
+    found = _connection._FIRST_WORD.match(statement)
+    assert (found and found[1]) == word
 
 
 def test_cancel_ends_only_that_cursors_statement(connection: Any) -> None:
