@@ -231,7 +231,7 @@ def check_ingest(cur, *, temporary: bool) -> None:
 
 
 def connect_spark(addr: str, token: str, ca: str | None):
-    from pyspark.sql import SparkSession  # the script's own uv env
+    from pyspark.sql import SparkSession  # ty: ignore[unresolved-import]  # the script's own uv env
 
     host, port = addr.rsplit(":", 1)
     if ca:
