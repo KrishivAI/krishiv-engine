@@ -322,6 +322,18 @@ async fn a_program_open_is_built_from_the_answer_and_is_never_cached() {
 async fn a_program_answer_that_does_not_fit_the_request_is_a_denial() {
     let agent = Some("agent-7");
     let many = vec!["g".to_owned(); MAX_ANSWERED_GROUPS + 1];
+    let named = |tenant: Option<&str>, group: &str| {
+        Ok(AccessCheckAnswer::Allowed {
+            principal: Some(AnsweredPrincipal {
+                name: "alice".to_owned(),
+                tenant: tenant.map(str::to_owned),
+                groups: vec!["analysts".to_owned(), group.to_owned()],
+                role: "user".to_owned(),
+            }),
+            actor: agent.map(str::to_owned),
+            grant: None,
+        })
+    };
     for (what, script) in [
         ("no principal", allowed()),
         ("another person", answer("bob", "user", vec![], agent)),
@@ -332,6 +344,16 @@ async fn a_program_answer_that_does_not_fit_the_request_is_a_denial() {
         ("no actor", answer("alice", "user", vec![], None)),
         ("another role", answer("alice", "admin", vec![], agent)),
         ("too many groups", answer("alice", "user", many, agent)),
+        ("an empty group", named(Some("acme"), "")),
+        (
+            "a group with a control character",
+            named(Some("acme"), "a\nb"),
+        ),
+        ("an empty tenant", named(Some(""), "analysts")),
+        (
+            "a tenant with an invisible character",
+            named(Some("ac\u{200b}me"), "analysts"),
+        ),
         ("a denial", denied()),
     ] {
         let g = gate(&Stub::new([script]));

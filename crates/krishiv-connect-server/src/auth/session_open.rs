@@ -16,8 +16,8 @@
 //! - **Program case** (`krishiv.auth.program.confirmedRoles`): the caller only *names* a person,
 //!   an actor and a token; the answer is what makes them a session's identity (tenant, groups,
 //!   role). Every open asks, nothing is kept and no call is shared. An answer without a
-//!   principal, or with another name, another actor, a role but `user` or more than
-//!   [`MAX_ANSWERED_GROUPS`] groups is a denial.
+//!   principal, or with another name, another actor, a role but `user`, more than
+//!   [`MAX_ANSWERED_GROUPS`] groups, or a tenant or group that is no usable name is a denial.
 //! - At most [`MAX_CHECKS_IN_FLIGHT`] calls run at once; one more is answered as `platformd`
 //!   away, never queued.
 //! - A denial is `KRISHIV_COMPUTE_RUN_REQUIRED` (42501); `platformd` away (any status but 200, a
@@ -35,7 +35,7 @@ use futures::future::{BoxFuture, FutureExt, WeakShared};
 use krishiv_common::error::{
     KrishivComputeAccessCheckUnavailable, KrishivComputeRunRequired, KrishivError,
 };
-use krishiv_session::auth::{Authenticated, Role};
+use krishiv_session::auth::{Authenticated, Role, is_name};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
@@ -434,6 +434,15 @@ impl SessionOpenGate {
         }
         if answered.groups.len() > MAX_ANSWERED_GROUPS {
             return refused("too_many_groups");
+        }
+        // The names the program sent passed this check at the door; the answer's are held to it too.
+        if !answered
+            .tenant
+            .iter()
+            .chain(&answered.groups)
+            .all(|n| is_name(n))
+        {
+            return refused("unusable_name");
         }
         let mut admitted = caller.clone();
         admitted.principal.tenant = answered.tenant;

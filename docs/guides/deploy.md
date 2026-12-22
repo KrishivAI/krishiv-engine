@@ -83,7 +83,11 @@ when the settings do not fit: a non-loopback address without an authentication m
 non-loopback address without TLS, or client certificates without TLS. On Unix, `SIGHUP` reloads the certificate, the
 key and the client CA file (`krishiv.auth.clientCa`); new connections get the new ones, open connections keep theirs,
 and if any file fails to load, all the old ones stay in use. To rotate the client CA, put the old and the new CA in the file, reload, renew the
-client certificates, then remove the old CA and reload again.
+client certificates, then remove the old CA and reload again. A reload does not close connections, so a client whose CA
+you removed keeps the connection it has; to end its access at once, restart the server.
+
+With client certificates on, the server resumes no TLS session, so every new connection makes a full handshake, and it
+does not tell clients which CAs it accepts: a client with several certificates must be told which one to use.
 
 Every refused request is counted on `/metrics`: `krishiv_auth_failed_total` (unauthenticated or throttled, by port and
 method) and `krishiv_auth_denied_total` (permission denied, by port and privilege). The `krishiv::auth` and
