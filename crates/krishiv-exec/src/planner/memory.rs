@@ -162,8 +162,9 @@ impl Planner<'_> {
     /// The estimated width of the columns `columns` of `planned`, planned
     /// from `plan`: each column's Spark type and the mean value length its
     /// attribute's estimate carries ([`krishiv_optimizer::AttrStats::avg_width`]).
-    /// A column the estimate does not know (a computed key) takes its typed
-    /// default.
+    /// A column the estimate does not know (a computed key, a dictionary
+    /// chunk without size statistics) takes its typed default, and the row is
+    /// then a lower bound: the real values may be longer.
     pub(super) fn columns_bytes(
         &self,
         plan: &LogicalPlan,
@@ -184,7 +185,9 @@ impl Planner<'_> {
                 Some((t, width))
             })
             .collect();
-        row_bytes_of(typed.iter().map(|(t, w)| (t, *w)))
+        let mut row = row_bytes_of(typed.iter().map(|(t, w)| (t, *w)));
+        row.lower_bound |= row.defaulted;
+        row
     }
 
     /// The estimated memory of a hash join's build (design 4.2): `build`,

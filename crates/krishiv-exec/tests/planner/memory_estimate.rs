@@ -108,6 +108,8 @@ fn a_build_without_statistics_has_a_default_basis() {
         Config::new(),
     );
     assert_eq!(m.basis, MemoryBasis::Default);
+    // `s` took its typed default length, so the real build may be larger.
+    assert!(m.lower_bound, "{m:?}");
 }
 
 #[test]
