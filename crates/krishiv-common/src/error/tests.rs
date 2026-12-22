@@ -223,6 +223,11 @@ fn json(text: &str) -> serde_json::Value {
 
 const DELTA_JSON: &str = include_str!("../../vendored/delta-error-classes.json");
 
+/// Whether `name` is a delta-spark class (`build.rs` `is_delta`).
+fn is_delta(name: &str) -> bool {
+    name.starts_with("DELTA_") || name.starts_with("WRONG_COLUMN_DEFAULTS_FOR_DELTA_")
+}
+
 /// P3-T021: the registry holds exactly the classes of the vendored Delta subset
 /// (delta-spark 4.4.1), each with that file's SQLSTATE and template (a sub-class
 /// joins its parent's text with a space, as for Spark's classes; a parent with
@@ -263,7 +268,7 @@ fn delta_classes_equal_the_vendored_subset() {
     }
     let got: Vec<&ErrorClass> = ErrorClass::ALL
         .iter()
-        .filter(|c| c.name().starts_with("DELTA_"))
+        .filter(|c| is_delta(c.name()))
         .collect();
     assert_eq!(got.len(), want.len());
     for (name, state, template) in &want {
@@ -441,7 +446,7 @@ fn spark_main_classes() -> impl Iterator<Item = &'static ErrorClass> {
     let kafka: BTreeSet<String> = kafka.as_object().expect("object").keys().cloned().collect();
     ErrorClass::ALL.iter().filter(move |c| {
         let top = c.name().split('.').next().unwrap_or_default();
-        !top.starts_with("KRISHIV_") && !top.starts_with("DELTA_") && !kafka.contains(top)
+        !top.starts_with("KRISHIV_") && !is_delta(top) && !kafka.contains(top)
     })
 }
 

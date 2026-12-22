@@ -8,7 +8,8 @@
 //! each release's own text is kept for `message_template_for`,
 //! `delta-error-classes.json` (the subset of delta-spark 4.4.1's
 //! `delta-error-classes.json` that Krishiv raises, each entry copied verbatim:
-//! `DELTA_`-prefixed, every one with a SQLSTATE),
+//! `DELTA_`-prefixed or `WRONG_COLUMN_DEFAULTS_FOR_DELTA_`-prefixed, every one
+//! with a SQLSTATE),
 //! `kafka-error-conditions.json` (the subset of Spark 4.2.1's Kafka connector
 //! `kafka-error-conditions.json` that Krishiv raises, copied verbatim, the
 //! same in 4.3.0: `KAFKA_`-prefixed, every one with a SQLSTATE) and
@@ -138,8 +139,14 @@ enum Source {
     Krishiv,
 }
 
+/// Whether `name` is a delta-spark class: `DELTA_`-prefixed, or one of delta-spark's
+/// `WRONG_COLUMN_DEFAULTS_FOR_DELTA_*` classes (column defaults, D5).
+fn is_delta(name: &str) -> bool {
+    name.starts_with("DELTA_") || name.starts_with("WRONG_COLUMN_DEFAULTS_FOR_DELTA_")
+}
+
 /// Parses one registry file. Krishiv classes must be `KRISHIV_`-prefixed and
-/// Delta classes `DELTA_`-prefixed, Kafka classes `KAFKA_`-prefixed (Spark's
+/// Delta classes [`is_delta`], Kafka classes `KAFKA_`-prefixed (Spark's
 /// own file has `KAFKA_` classes too, so the prefix is not exclusive), and all
 /// three carry a SQLSTATE; Spark classes may omit it, as in Spark.
 fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
@@ -151,8 +158,8 @@ fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
         if name.starts_with("KRISHIV_") != krishiv {
             return Err(format!("{name}: KRISHIV_ prefix must match the file it is in").into());
         }
-        if name.starts_with("DELTA_") != (source == Source::Delta) {
-            return Err(format!("{name}: DELTA_ prefix must match the file it is in").into());
+        if is_delta(name) != (source == Source::Delta) {
+            return Err(format!("{name}: a Delta class name must match the file it is in").into());
         }
         if source == Source::Kafka && !name.starts_with("KAFKA_") {
             return Err(format!("{name}: Kafka classes are KAFKA_-prefixed").into());

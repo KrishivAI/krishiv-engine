@@ -80,4 +80,14 @@ all the attempts of one commit.
 | `UPDATE`, or a `DELETE` that rewrites rows, on a table with the change data feed on | refused |
 | A whole-file `DELETE` (no condition, or partition columns only) on such a table | commits |
 
+## A materialized view over a Delta table that was altered
+
+A materialized view stored in a Delta table keeps the table's schema and four properties (deletion vectors on, change
+data feed off, append-only off, and the view's retention). If someone changes either by hand, the next full refresh
+**fails** with `KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR` and writes nothing. The error names the table root, the table id
+and the version. Krishiv does not put the schema back itself: a Delta log has no atomic check of the table's identity
+together with a commit on a path-only table, so a rewrite of the metadata could land in a table that replaced this one.
+Restore the schema and properties with `ALTER TABLE`, or drop the view's table and refresh again. Tables with
+coordinated commits or a catalog-managed commit are refused by Krishiv altogether.
+
 See [Iceberg and Delta tables, and catalogs](lakehouse-tables.md) for the rest of what a Delta table supports.

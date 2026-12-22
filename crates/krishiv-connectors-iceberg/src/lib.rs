@@ -15,6 +15,7 @@ pub mod pointer_store;
 pub mod rest_commit;
 
 pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
+pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::provider::IcebergTableProvider;
 pub use iceberg_v0::storage::StorageRegistration;
 pub use iceberg_v0::table::{IcebergMetadata, IcebergTable};

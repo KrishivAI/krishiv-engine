@@ -239,7 +239,7 @@ impl FlightSqlServer {
         metadata: &MetadataMap,
         caller: &Authenticated,
     ) -> Result<Response<ActionStream>, Status> {
-        let mut call = self.call_session(metadata, caller)?;
+        let mut call = self.call_session(metadata, caller).await?;
         let entry = std::sync::Arc::clone(&call.entry);
         let mut options: Vec<_> = request.session_options.into_iter().collect();
         options.sort_by(|a, b| a.0.cmp(&b.0));
@@ -281,7 +281,7 @@ impl FlightSqlServer {
         metadata: &MetadataMap,
         caller: &Authenticated,
     ) -> Result<Response<ActionStream>, Status> {
-        let call = self.call_session(metadata, caller)?;
+        let call = self.call_session(metadata, caller).await?;
         let entry = std::sync::Arc::clone(&call.entry);
         let _gate = entry.shared().await;
         let session = entry.session();
