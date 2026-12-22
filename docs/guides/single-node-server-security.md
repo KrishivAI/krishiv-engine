@@ -46,7 +46,8 @@ all of these hold:
 
 - **Signature:** a key from the issuer's key set signed it, with an algorithm listed in
   `krishiv.auth.oidc.algorithms`. The default is `RS256` only; the list may hold `RS256`, `RS384`, `RS512`, `ES256`
-  and `ES384`. Unsigned tokens and HMAC algorithms are never accepted, and a key inside the token itself is ignored.
+  and `ES384`. The key's type, and its own `alg` if it has one, must fit that algorithm. Unsigned tokens and HMAC
+  algorithms are never accepted, and a key inside the token itself is ignored.
 - **Issuer:** `iss` equals `krishiv.auth.oidc.issuer` exactly.
 - **Audience:** `aud` holds `krishiv.auth.oidc.audience`, or `krishiv:cmp:<id>` where `<id>` is the server's
   `krishiv.compute.id`.
@@ -54,11 +55,12 @@ all of these hold:
   `krishiv.auth.oidc.clockSkew` (default 1 minute, at most 5) allows for clocks that differ.
 - **Lifetime:** the time from `iat` to `exp` is at most `krishiv.auth.oidc.maxLifetime` (default and maximum 24 hours).
   Without `iat`, the time left until `exp` counts.
-- **Form:** the token is at most 16 KiB. Its header type, if present, is `JWT` or `at+jwt`, it has no `crit` header, and
-  no JSON member appears twice.
-
-The user name comes from the claim `krishiv.auth.oidc.principalClaim` (default `sub`) and the groups from
-`krishiv.auth.oidc.roleClaim` (default `groups`, a string or a list of strings).
+- **Form:** the token is at most 16 KiB. Its header type, if present, is `JWT` or `at+jwt` (in any letter case, with or
+  without `application/` in front), it has no `crit` header, and no JSON member appears twice.
+- **User name:** the claim `krishiv.auth.oidc.principalClaim` (default `sub`) is present, not empty, at most 256 bytes
+  long, and has no control characters or invisible format characters.
+- **Groups:** the claim `krishiv.auth.oidc.roleClaim` (default `groups`), if present, is a string or a list of at most
+  256 strings.
 
 ## Path confinement
 
