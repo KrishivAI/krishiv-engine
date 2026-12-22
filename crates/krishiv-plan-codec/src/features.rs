@@ -195,6 +195,8 @@ registry! {
     (stream_dedup_v1, StreamDedupV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamDedup` node: the first row of each key of an append-only stream, the keys kept in state (0.4 P4-T032)."),
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (stream_join_v1, StreamJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSymmetricJoin` node: the join of two append-only streams, each kept in state for the other (0.4 S13)."),
+    (stream_limit_v1, StreamLimitV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamLimit` node: the first rows of an append-only stream over the query's life, their count kept in state (0.4 P4-T034)."),
+    (stream_topn_v1, StreamTopnV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamTopN` node: the rows of each partition of a stream whose rank is at most a limit, kept in state (0.4 P4-T034)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
@@ -617,6 +619,8 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::StreamRecomputeGroups(_) => Some(Feature::IvmV1),
             PhysNode::StreamSymmetricJoin(_) => Some(Feature::StreamJoinV1),
             PhysNode::StreamDedup(_) => Some(Feature::StreamDedupV1),
+            PhysNode::StreamLimit(_) => Some(Feature::StreamLimitV1),
+            PhysNode::StreamTopN(_) => Some(Feature::StreamTopnV1),
             PhysNode::CollectMetrics { .. } => Some(Feature::Observe),
             PhysNode::PythonAggregate {
                 window: Some(_), ..
@@ -1040,6 +1044,8 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         | PhysNode::StreamDeltaJoin(_)
         | PhysNode::StreamSymmetricJoin(_)
         | PhysNode::StreamDedup(_)
+        | PhysNode::StreamLimit(_)
+        | PhysNode::StreamTopN(_)
         | PhysNode::StreamDistinct(_) => {}
         PhysNode::PythonMap { udf, .. }
         | PhysNode::PythonGroupMap { udf, .. }
@@ -1188,6 +1194,9 @@ fn types_of<'a>(node: &'a PhysNode) -> Vec<&'a DataType> {
     }
     if let PhysNode::StreamDedup(d) = node {
         out.extend(d.keys.iter().map(|k| &k.data_type));
+    }
+    if let PhysNode::StreamTopN(t) = node {
+        out.extend(t.partition_by.iter().map(|k| &k.data_type));
     }
     if let PhysNode::StreamSymmetricJoin(j) = node {
         out.extend(j.keys.iter().map(|k| &k.data_type));
@@ -1341,6 +1350,8 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::StreamIncAggregate(_)
         | PhysNode::StreamDistinct(_)
         | PhysNode::StreamDedup(_)
+        | PhysNode::StreamLimit(_)
+        | PhysNode::StreamTopN(_)
         | PhysNode::StreamRecomputeGroups(_) => {}
     }
     // Expressions share subtrees: each is visited once.

@@ -23,7 +23,8 @@ use krishiv_exec::physical::{
     DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
     StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
     StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange,
-    StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
+    StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan,
+    StreamTopNOutput, StreamTopNPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1140,6 +1141,51 @@ pub(crate) fn stream_dedup_unbounded() -> StreamDedupPlan {
     dedup
 }
 
+/// A stream limit.
+pub(crate) fn stream_limit() -> StreamLimitPlan {
+    StreamLimitPlan {
+        operator_id: OperatorId(8),
+        input: boxed(scan()),
+        limit: 5,
+    }
+}
+
+/// A stream top-N by `rank` over changes, per long column and window, whose end closes the partition.
+pub(crate) fn stream_topn() -> StreamTopNPlan {
+    let dedup = stream_dedup();
+    StreamTopNPlan {
+        operator_id: OperatorId(9),
+        input: dedup.input,
+        partition_by: dedup.keys,
+        order_by: vec![SortKey::desc(2), SortKey::asc(0)],
+        function: RankLike::Rank,
+        limit: 10,
+        retracts: true,
+        time: dedup.time,
+        output: StreamTopNOutput::Changelog,
+    }
+}
+
+/// A stream top-N in append mode, by `dense_rank`.
+pub(crate) fn stream_topn_append() -> StreamTopNPlan {
+    let mut topn = stream_topn();
+    topn.function = RankLike::DenseRank;
+    topn.retracts = false;
+    topn.output = StreamTopNOutput::Append;
+    topn
+}
+
+/// A stream top-N of the whole input: `ORDER BY … LIMIT 3` in complete mode.
+pub(crate) fn stream_topn_global() -> StreamTopNPlan {
+    let mut topn = stream_topn_append();
+    topn.function = RankLike::RowNumber;
+    topn.partition_by.clear();
+    topn.time = None;
+    topn.limit = 3;
+    topn.output = StreamTopNOutput::Complete;
+    topn
+}
+
 /// A three-input delta join (two change feeds and a table) on a two-column key, one key null-safe, with a residual.
 pub(crate) fn delta_join() -> StreamDeltaJoinPlan {
     let feed = |from| {
@@ -1745,6 +1791,16 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
         (
             "stream_dedup_unbounded",
             PhysNode::StreamDedup(stream_dedup_unbounded()),
+        ),
+        ("stream_limit", PhysNode::StreamLimit(stream_limit())),
+        ("stream_topn_changes", PhysNode::StreamTopN(stream_topn())),
+        (
+            "stream_topn_append",
+            PhysNode::StreamTopN(stream_topn_append()),
+        ),
+        (
+            "stream_topn_global",
+            PhysNode::StreamTopN(stream_topn_global()),
         ),
         (
             "stream_join_time",

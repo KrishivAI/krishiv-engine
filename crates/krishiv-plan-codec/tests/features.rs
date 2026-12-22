@@ -171,6 +171,8 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
+    assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
+    assert_eq!(message("stream_topn_append").features, ["stream_topn_v1"]);
     assert_eq!(
         message("stream_exchange_global").features,
         ["stream_exchange"]
@@ -872,12 +874,15 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
     );
     // A reader without `stream_exchange` refuses a stream plan's exchange
     // and its source (batch instantiation would refuse them anyway), and one
-    // without `stream_join_v1` a stream join, and without `stream_dedup_v1` a stream deduplication.
+    // without `stream_join_v1` a stream join, and without `stream_dedup_v1` a stream deduplication; the same for a
+    // stream limit and a stream top-N.
     for (name, feature) in [
         ("stream_exchange", "stream_exchange"),
         ("stream_exchange_source", "stream_exchange"),
         ("stream_join_window", "stream_join_v1"),
         ("stream_dedup_window", "stream_dedup_v1"),
+        ("stream_limit", "stream_limit_v1"),
+        ("stream_topn_changes", "stream_topn_v1"),
     ] {
         let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
         let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
@@ -3089,6 +3094,8 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                     | pb::node::Kind::StreamDeltaJoin(_)
                     | pb::node::Kind::StreamSymmetricJoin(_)
                     | pb::node::Kind::StreamDedup(_)
+                    | pb::node::Kind::StreamLimit(_)
+                    | pb::node::Kind::StreamTopN(_)
                     | pb::node::Kind::StreamIncAggregate(_)
                     | pb::node::Kind::StreamDistinct(_)
                     | pb::node::Kind::StreamRecomputeGroups(_)
@@ -3449,6 +3456,73 @@ fn malformed_stream_dedups_are_refused() {
         |d| d.operator_id = 0,
         "a stream operator with id 0",
     );
+}
+
+/// A stream top-N no operator can run is refused both ways, by the same rule, and a stream limit needs an operator id.
+#[test]
+fn malformed_stream_limits_and_top_ns_are_refused() {
+    use krishiv_exec::physical::{StreamTopNOutput, StreamTopNPlan};
+    type Wire = pb::StreamTopNNode;
+    let wire = |name: &str, change: fn(&mut Wire), expected: &str| {
+        let e = corrupted(name, |k| match k {
+            pb::node::Kind::StreamTopN(t) => change(t),
+            other => panic!("not a stream top-N: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |change: fn(&mut StreamTopNPlan), expected: &str| {
+        let mut t = inventory::stream_topn();
+        change(&mut t);
+        let e = encode(&plan_of(PhysNode::StreamTopN(t))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    let no_rows = "a stream top-N of no rows";
+    wire("stream_topn_global", |t| t.limit = 0, no_rows);
+    plan(|t| t.limit = 0, no_rows);
+
+    let no_order = "a stream top-N without an order";
+    wire("stream_topn_global", |t| t.order_by.clear(), no_order);
+    plan(|t| t.order_by.clear(), no_order);
+
+    let unbounded = "a stream top-N over input that takes rows back, without an event time";
+    wire("stream_topn_changes", |t| t.time = None, unbounded);
+    plan(|t| t.time = None, unbounded);
+
+    let never_closes = "a stream top-N in append mode without an event time";
+    wire("stream_topn_append", |t| t.time = None, never_closes);
+    plan(
+        |t| {
+            t.retracts = false;
+            t.time = None;
+            t.output = StreamTopNOutput::Append;
+        },
+        never_closes,
+    );
+
+    let outside = "a stream top-N whose event time is not a partition column";
+    wire("stream_topn_append", |t| t.partition_by.clear(), outside);
+    plan(|t| t.partition_by.truncate(1), outside);
+
+    let no_id = "a stream operator with id 0";
+    wire("stream_topn_append", |t| t.operator_id = 0, no_id);
+    let e = corrupted("stream_limit", |k| match k {
+        pb::node::Kind::StreamLimit(l) => l.operator_id = 0,
+        other => panic!("not a stream limit: {other:?}"),
+    });
+    assert_eq!(e, CodecError::Corrupt(no_id.to_owned()));
+
+    for change in [
+        (|t| t.output = 0) as fn(&mut Wire),
+        |t| t.output = 99,
+        |t| t.function = 0,
+    ] {
+        let e = corrupted("stream_topn_append", |k| match k {
+            pb::node::Kind::StreamTopN(t) => change(t),
+            other => panic!("not a stream top-N: {other:?}"),
+        });
+        assert!(matches!(e, CodecError::Corrupt(_)), "{e:?}");
+    }
 }
 
 /// A row-id scan never reaches a change feed: encoding refuses it, and so does decoding one written by hand.

@@ -229,6 +229,10 @@ message Node {
     StreamSymmetricJoinNode stream_symmetric_join = 43;
     // feature: stream_dedup_v1
     StreamDedupNode stream_dedup = 44;
+    // feature: stream_limit_v1
+    StreamLimitNode stream_limit = 45;
+    // feature: stream_topn_v1
+    StreamTopNNode stream_top_n = 46;
   }
 }
 
@@ -557,6 +561,47 @@ message StreamDedupNode {
   StreamDedupTime time = 4;
   // Present: `dropDuplicatesWithinWatermark` with this watermark delay (at least 0), which needs `time`.
   optional sint64 within_watermark_us = 5;
+}
+
+// feature: stream_limit_v1
+// `LIMIT n` of an append-only stream: the first rows to arrive over the query's life (0.4 P4-T034).
+message StreamLimitNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  uint64 limit = 3;
+}
+
+// feature: stream_topn_v1
+// What a stream top-N emits at a barrier.
+enum StreamTopNOutput {
+  STREAM_TOP_N_OUTPUT_UNSPECIFIED = 0;
+  // The changes since the last barrier, as weighted rows.
+  STREAM_TOP_N_OUTPUT_CHANGELOG = 1;
+  // Every partition's rows, whole.
+  STREAM_TOP_N_OUTPUT_COMPLETE = 2;
+  // A partition's rows once, when the watermark closes it.
+  STREAM_TOP_N_OUTPUT_APPEND = 3;
+}
+
+// feature: stream_topn_v1
+// The rows of each partition of a stream whose rank is at most `limit` (0.4 P4-T034).
+message StreamTopNNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  // Empty: the whole input is one partition.
+  repeated StreamDedupKey partition_by = 3;
+  // At least one.
+  repeated SortKey order_by = 4;
+  RankLikeFunction function = 5;
+  // At least 1.
+  uint64 limit = 6;
+  // The input may take rows back. Needs `time`.
+  bool retracts = 7;
+  // The partition column whose event time closes a partition. Absent: no partition closes.
+  StreamDedupTime time = 8;
+  StreamTopNOutput output = 9;
 }
 
 // feature: observe

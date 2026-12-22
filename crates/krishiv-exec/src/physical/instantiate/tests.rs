@@ -403,7 +403,7 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
         StreamDedupPlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
         StreamJoinBound, StreamJoinColumn, StreamJoinKey, StreamJoinRange, StreamJoinSide,
-        StreamJoinType, StreamSymmetricJoinPlan,
+        StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
     };
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
@@ -487,6 +487,28 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
             vec![0, 1, 2],
         ),
         (PhysNode::StreamSymmetricJoin(Box::new(join)), vec![0, 1]),
+        (
+            PhysNode::StreamLimit(StreamLimitPlan {
+                operator_id: OperatorId(1),
+                input: Box::new(feed(0)),
+                limit: 3,
+            }),
+            vec![0],
+        ),
+        (
+            PhysNode::StreamTopN(StreamTopNPlan {
+                operator_id: OperatorId(1),
+                input: Box::new(feed(0)),
+                partition_by: Vec::new(),
+                order_by: vec![crate::SortKey::asc(0)],
+                function: crate::window::RankLike::RowNumber,
+                limit: 3,
+                retracts: false,
+                time: None,
+                output: StreamTopNOutput::Complete,
+            }),
+            vec![0],
+        ),
         (
             PhysNode::StreamDedup(StreamDedupPlan {
                 operator_id: OperatorId(1),

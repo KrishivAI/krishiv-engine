@@ -744,6 +744,8 @@ impl Decoder {
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
+            Kind::StreamLimit(l) => self.stream_limit(l)?,
+            Kind::StreamTopN(t) => self.stream_top_n(t)?,
             Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
@@ -1165,7 +1167,7 @@ fn fetch_slot(s: &pb::FetchSlot) -> Result<FetchSlot> {
     })
 }
 
-fn sort_keys(v: &[pb::SortKey]) -> Result<Vec<SortKey>> {
+pub(crate) fn sort_keys(v: &[pb::SortKey]) -> Result<Vec<SortKey>> {
     v.iter()
         .map(|k| {
             Ok(SortKey {
@@ -1245,12 +1247,16 @@ fn group_limit(g: &pb::WindowGroupLimitNode) -> Result<GroupLimitPlan> {
     Ok(GroupLimitPlan {
         partition_by: usizes(&g.partition_by)?,
         order_by: sort_keys(&g.order_by)?,
-        function: enum_map!(pb::RankLikeFunction, g.function, "rank-like function", {
-            RowNumber => RankLike::RowNumber,
-            Rank => RankLike::Rank,
-            DenseRank => RankLike::DenseRank,
-        })?,
+        function: rank_like(g.function)?,
         limit: g.limit,
+    })
+}
+
+pub(crate) fn rank_like(function: i32) -> Result<RankLike> {
+    enum_map!(pb::RankLikeFunction, function, "rank-like function", {
+        RowNumber => RankLike::RowNumber,
+        Rank => RankLike::Rank,
+        DenseRank => RankLike::DenseRank,
     })
 }
 

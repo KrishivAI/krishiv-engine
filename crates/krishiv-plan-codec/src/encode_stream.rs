@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) of a stream join
-//! (`stream_join_v1`) and of a stream deduplication (`stream_dedup_v1`), kept out of `encode.rs`, which is near the file-size cap.
+//! (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit (`stream_limit_v1`) and a stream top-N
+//! (`stream_topn_v1`), kept out of `encode.rs`, which is near the file-size cap.
 
 use krishiv_exec::physical::{
-    OperatorId, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan, StreamDeltaJoinPlan,
-    StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
-    StreamJoinRange, StreamJoinSide, StreamJoinType, StreamSymmetricJoinPlan,
+    OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
+    StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
+    StreamJoinColumn, StreamJoinEnd, StreamJoinRange, StreamJoinSide, StreamJoinType,
+    StreamLimitPlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
 };
 
 use crate::decode_stream::batch_only_setting;
-use crate::encode::{Encoder, indexes, spark_type};
+use crate::encode::{Encoder, indexes, rank_like, sort_key, spark_type};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
+
+fn stream_time(time: StreamDedupTime) -> pb::StreamDedupTime {
+    pb::StreamDedupTime {
+        column: time.column as u64,
+        window: time.window,
+    }
+}
 
 /// A stateful operator's id on the wire. 0 is the serving-index slot, which the decoder refuses, so it is refused
 /// here too.
@@ -129,9 +138,21 @@ impl Encoder {
         if let Some(fault) = d.fault() {
             return Err(CodecError::Unsupported(fault.to_owned()));
         }
-        let keys = d
-            .keys
-            .iter()
+        Ok(pb::StreamDedupNode {
+            operator_id: operator_id(d.operator_id)?,
+            input: self.node_index(&d.input)?,
+            keys: self.stream_keys(&d.keys)?,
+            time: d.time.map(stream_time),
+            within_watermark_us: match d.kind {
+                StreamDedupKind::Keys => None,
+                StreamDedupKind::WithinWatermark { delay_us } => Some(delay_us),
+            },
+        })
+    }
+
+    /// The key columns of a stream deduplication, or the partition columns of a stream top-N.
+    fn stream_keys(&self, keys: &[StreamDedupKey]) -> Result<Vec<pb::StreamDedupKey>> {
+        keys.iter()
             .map(|k| {
                 Ok(pb::StreamDedupKey {
                     column: k.column as u64,
@@ -139,19 +160,38 @@ impl Encoder {
                     data_type: Some(spark_type(&k.data_type, &self.nested)?),
                 })
             })
-            .collect::<Result<_>>()?;
-        Ok(pb::StreamDedupNode {
-            operator_id: operator_id(d.operator_id)?,
-            input: self.node_index(&d.input)?,
-            keys,
-            time: d.time.map(|t| pb::StreamDedupTime {
-                column: t.column as u64,
-                window: t.window,
-            }),
-            within_watermark_us: match d.kind {
-                StreamDedupKind::Keys => None,
-                StreamDedupKind::WithinWatermark { delay_us } => Some(delay_us),
-            },
+            .collect()
+    }
+
+    /// A stream limit.
+    pub(crate) fn stream_limit(&mut self, l: &StreamLimitPlan) -> Result<pb::StreamLimitNode> {
+        Ok(pb::StreamLimitNode {
+            operator_id: operator_id(l.operator_id)?,
+            input: self.node_index(&l.input)?,
+            limit: l.limit,
+        })
+    }
+
+    /// A stream top-N. One the decoder would call corrupt ([`StreamTopNPlan::fault`]) is refused.
+    pub(crate) fn stream_top_n(&mut self, t: &StreamTopNPlan) -> Result<pb::StreamTopNNode> {
+        if let Some(fault) = t.fault() {
+            return Err(CodecError::Unsupported(fault.to_owned()));
+        }
+        Ok(pb::StreamTopNNode {
+            operator_id: operator_id(t.operator_id)?,
+            input: self.node_index(&t.input)?,
+            partition_by: self.stream_keys(&t.partition_by)?,
+            order_by: t.order_by.iter().map(sort_key).collect(),
+            function: rank_like(t.function).into(),
+            limit: t.limit,
+            retracts: t.retracts,
+            time: t.time.map(stream_time),
+            output: match t.output {
+                StreamTopNOutput::Changelog => pb::StreamTopNOutput::Changelog,
+                StreamTopNOutput::Complete => pb::StreamTopNOutput::Complete,
+                StreamTopNOutput::Append => pb::StreamTopNOutput::Append,
+            }
+            .into(),
         })
     }
 

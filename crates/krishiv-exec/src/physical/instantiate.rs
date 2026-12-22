@@ -1026,6 +1026,8 @@ impl Instantiation<'_> {
             | PhysNode::StreamDeltaJoin(_)
             | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamDedup(_)
+            | PhysNode::StreamLimit(_)
+            | PhysNode::StreamTopN(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Err(internal(
