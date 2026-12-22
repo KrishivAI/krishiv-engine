@@ -35,3 +35,9 @@ def test_a_ca_file_needs_tls_and_pyspark_takes_none() -> None:
 
 def test_schema_quoting() -> None:
     assert _quote("a.b`c") == "`a`.`b``c`"
+
+
+def test_the_spark_address_takes_a_token_without_tls_only_by_the_name_localhost() -> None:
+    assert "token=t" in Target(token="t").spark_connect_url
+    with pytest.raises(ValueError, match="only to `localhost`"):
+        _ = Target(host="127.0.0.1", token="t").spark_connect_url

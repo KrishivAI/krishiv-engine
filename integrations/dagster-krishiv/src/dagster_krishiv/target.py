@@ -53,5 +53,8 @@ class Target:
         """The Spark Connect address of the same server. It has no place for a CA file."""
         if self.ca_certificate:
             raise ValueError("krishiv: PySpark takes no `ca_certificate`; add the authority to the system's store")
+        if self.token and not self.tls and self.host.lower() != "localhost":
+            # PySpark sends a token without TLS only to this name; for an address it starts a TLS handshake.
+            raise ValueError("krishiv: PySpark sends a token without TLS only to `localhost`; use it or set `tls`")
         url = f"sc://{self._endpoint}/;use_ssl={'true' if self.tls else 'false'}"
         return f"{url};token={quote(self.token, safe='')}" if self.token else url
