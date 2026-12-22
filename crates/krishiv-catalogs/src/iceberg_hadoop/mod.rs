@@ -152,7 +152,7 @@ impl HadoopWarehouse {
         Ok(Root::Local(PathBuf::from(path)))
     }
 
-    /// Whether the warehouse is on a local file system (the only place a commit is made).
+    /// Whether the warehouse is on a local file system (the only kind this catalog reads).
     #[must_use]
     pub fn is_local(&self) -> bool {
         matches!(self.root, Root::Local(_))
@@ -310,7 +310,9 @@ impl HadoopWarehouse {
     }
 
     /// [`Self::is_table`] for a listing: `None` for an entry that leads out of the allowed folders, which is
-    /// logged and left out so one bad link does not hide the others (naming it is still refused).
+    /// logged and left out so one bad link does not hide the others (naming it is still refused). A folder
+    /// that cannot be opened or listed for another reason, such as its permissions, fails the listing: what it
+    /// holds is unknown, and leaving it out would show a part of the catalog as the whole of it.
     fn listed_as(
         &self,
         dir: &Dir,
@@ -318,8 +320,16 @@ impl HadoopWarehouse {
         name: &str,
         relation: &str,
     ) -> Result<Option<bool>, KrishivError> {
-        match self.is_table(dir, shown, name, relation) {
-            Ok(table) => Ok(Some(table)),
+        // The entry itself is opened and checked first: a link out need hold no `metadata/`.
+        let found = self
+            .open_dir(&dir.at.join(name), &shown.join(name), relation)
+            .and_then(|entry| {
+                entry
+                    .map(|_| self.is_table(dir, shown, name, relation))
+                    .transpose()
+            });
+        match found {
+            Ok(table) => Ok(table),
             Err(e) if e.error_class().name() == "KRISHIV_CATALOG_LOCATION_REFUSED" => {
                 tracing::warn!(target: "krishiv::catalog", catalog = %self.catalog, entry = %name,
                     "left out of a listing: it leads out of the allowed folders");
@@ -505,7 +515,11 @@ impl HadoopWarehouse {
             }
         }
         let mut followed = 0;
-        while Self::version_file(dir, version + 1).is_some() {
+        // A shared warehouse can name the last `u64` there is: nothing follows it.
+        while let Some(next) = version
+            .checked_add(1)
+            .filter(|&n| Self::version_file(dir, n).is_some())
+        {
             if followed == MAX_FOLLOWED {
                 return Err(failure(
                     &self.catalog,
@@ -513,7 +527,7 @@ impl HadoopWarehouse {
                     format!("its version hint is more than {MAX_FOLLOWED} versions behind"),
                 ));
             }
-            version += 1;
+            version = next;
             followed += 1;
         }
         Ok(Some(version))

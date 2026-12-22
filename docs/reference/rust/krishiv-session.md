@@ -5954,6 +5954,12 @@ pub use args::NumberOrColumn;
 pub use generated::*;
 ```
 
+#### Re-export `lambda::*`
+
+```rust
+pub use lambda::*;
+```
+
 ## Module `grants`
 
 The `grants` access-policy provider.

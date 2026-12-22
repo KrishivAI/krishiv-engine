@@ -134,6 +134,15 @@ fn a_table_is_at_the_version_its_hint_names_or_a_later_one() {
 }
 
 #[test]
+fn a_hint_at_the_last_version_number_is_followed_no_further() {
+    let (_d, root) = canonical_tempdir();
+    let meta = table(&root, &["db"], "t", 0, Some(&u64::MAX.to_string()));
+    std::fs::write(meta.join(format!("v{}.metadata.json", u64::MAX)), "{}").unwrap();
+    let current = open(&root).current(&ns(&["db"]), "t").unwrap().unwrap();
+    assert_eq!(current.version, u64::MAX);
+}
+
+#[test]
 fn a_hint_naming_a_missing_file_is_a_catalog_failure_and_no_versions_is_no_table() {
     let (_d, root) = canonical_tempdir();
     let meta = table(&root, &["db"], "t", 0, Some("4"));
@@ -215,6 +224,9 @@ fn a_listing_leaves_out_an_entry_outside_the_allowed_folders() {
     table(&root, &["db"], "t", 1, Some("1"));
     table(&outside, &[], "x", 1, Some("1"));
     std::os::unix::fs::symlink(outside.join("x"), root.join("db").join("x")).unwrap();
+    // Nor is a link to a folder that holds no table listed as a namespace.
+    std::fs::create_dir_all(outside.join("empty")).unwrap();
+    std::os::unix::fs::symlink(outside.join("empty"), root.join("db").join("empty")).unwrap();
     let policy = Arc::new(ServerLocations::new(vec![root.clone()]));
     let w = HadoopWarehouse::new("lake", root.to_str().unwrap(), policy).unwrap();
     assert_eq!(
