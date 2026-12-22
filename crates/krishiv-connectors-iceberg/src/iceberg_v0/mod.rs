@@ -20,10 +20,15 @@ pub(crate) mod filter;
 pub(crate) mod lazy;
 pub(crate) mod lineage;
 pub(crate) mod maintenance;
+mod manifest_avro;
 pub(crate) mod manifest_cache;
 pub(crate) mod merge;
 pub(crate) mod metadata_answer;
+pub(crate) mod metastore_commit;
 pub(crate) mod mor_sink;
+pub(crate) mod mv;
+pub(crate) mod mv_delta;
+pub(crate) mod mv_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
@@ -62,6 +67,8 @@ mod data_file_tests;
 #[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
+mod delete_where_tests;
+#[cfg(test)]
 mod dst_tests;
 #[cfg(test)]
 mod evolution_tests;
@@ -76,14 +83,28 @@ mod merge_tests;
 #[cfg(test)]
 mod metadata_answer_tests;
 #[cfg(test)]
+mod metastore_commit_tests;
+#[cfg(test)]
 mod mor_fault_tests;
 #[cfg(test)]
 mod mor_sink_tests;
 #[cfg(test)]
 mod mor_tests;
-// The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
-mod delete_where_tests;
+mod mv_delta_interop_tests;
+#[cfg(test)]
+mod mv_delta_tests;
+#[cfg(test)]
+mod mv_overwrite_tests;
+#[cfg(test)]
+mod mv_race_tests;
+#[cfg(test)]
+mod mv_schema_tests;
+#[cfg(test)]
+mod mv_sink_tests;
+#[cfg(test)]
+mod mv_tests;
+// The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
 #[cfg(unix)]
 mod oracle_tests;

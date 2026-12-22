@@ -118,7 +118,7 @@ The default is the full gate. `--fast` is the quick loop (no coverage, budgets o
   90% gate to the changed lines. Tests in dependent crates also cover lines in CI: if only those cover your lines, add
   `--coverage-dependents` (slower), or better, a test in the crate itself.
 - `policy` runs everything CI's policy job runs: SPDX, source guard, registry coverage, large files, DCO, the
-  AI-attribution ban (your commits; the PR title and body are checked in CI) and the PR size cap, plus `workflow-lint`.
+  AI-attribution ban (your commits; the PR title and body are checked in CI), plus `workflow-lint`.
 - Python: `python-quality` (ruff check, ruff format, ty) and `python-tests` (bench) run when their directories change;
   `python-wheel-tests` builds the extension with `maturin develop` into a throwaway venv and runs `python/tests` when
   `python/` changed or `krishiv-python` depends on a touched crate (needs `uv` and network).
@@ -216,9 +216,7 @@ CI fails on commits without a `Signed-off-by` line (`cargo xtask dco`).
 
 ## Pull requests
 
-- Keep a PR under 10,000 counted changed lines. Test code counts at half weight; lock files,
-  snapshots, goldens, test fixtures and vendored data are excluded. Group related work into one PR with one commit per task. A maintainer can apply the
-  `size-approved` label to allow a larger one.
+- There is no PR size cap and no size label. Group related work into one PR with one commit per task.
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages (`feat:`, `fix:`, `chore:`).
 - Fill in the [pull request template](.github/pull_request_template.md), including the tests you ran.
 - Source files start with an `SPDX-License-Identifier: Apache-2.0` header (`cargo xtask spdx`).

@@ -265,7 +265,8 @@ async fn memory_pool_defaults_for_scratch_and_spill_only() {
     assert_eq!(
         pool.available(),
         pool.limit().map(|l| l.saturating_sub(pool.reserved()))
-    );
+    ); // A pool that does not say how long a refused spill write waits gets the default.
+    assert_eq!(pool.spill_wait_timeout(), pool::DEFAULT_SPILL_WAIT_TIMEOUT);
 }
 
 #[test]

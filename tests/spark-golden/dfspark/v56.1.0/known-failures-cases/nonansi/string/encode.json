@@ -2,9 +2,6 @@
   "cases": {
     "dfs-encode-invalid-charset-bytes": [
       37
-    ],
-    "dfs-error-expected-none": [
-      31
     ]
   },
   "file": "nonansi/string/encode",

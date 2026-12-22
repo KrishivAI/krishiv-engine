@@ -669,3 +669,42 @@ fn the_declaration_is_checked_at_construction() {
     limits.max_depth = 127;
     assert!(limits.validate().is_ok());
 }
+
+/// Java's `IcebergToGlueConverter` keeps the columns of an Iceberg table's earlier schemas, marked
+/// `iceberg.field.current = false`: they are not the table's columns.
+#[test]
+fn columns_of_earlier_iceberg_schemas_are_left_out() {
+    let answer = r#"{"Table": {"Name": "orders", "DatabaseName": "sales", "TableType": "EXTERNAL_TABLE",
+        "StorageDescriptor": {"Columns": [
+            {"Name": "id", "Type": "bigint", "Parameters": {"iceberg.field.current": "true"}},
+            {"Name": "old", "Type": "string", "Parameters": {"iceberg.field.current": "false"}},
+            {"Name": "note", "Type": "string"}
+          ], "Location": "s3://bucket/sales/orders"},
+        "Parameters": {"table_type": "ICEBERG", "metadata_location": "s3://bucket/sales/orders/metadata/00001.metadata.json"}}}"#;
+    let server = serve(move |r| match action(r) {
+        "GetTable" => Reply::Json(200, answer.to_owned()),
+        _ => not_found(),
+    });
+    let t = load(&catalog_of(&server)).unwrap().unwrap();
+    let names: Vec<_> = t.meta.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "note"]);
+}
+
+/// Only an Iceberg table's columns are filtered by `iceberg.field.current`: a Parquet table keeps them all.
+#[test]
+fn the_iceberg_marker_on_a_column_of_another_table_is_ignored() {
+    let answer = r#"{"Table": {"Name": "orders", "DatabaseName": "sales", "TableType": "EXTERNAL_TABLE",
+        "StorageDescriptor": {"Columns": [
+            {"Name": "id", "Type": "bigint", "Parameters": {"iceberg.field.current": "true"}},
+            {"Name": "old", "Type": "string", "Parameters": {"iceberg.field.current": "false"}},
+            {"Name": "note", "Type": "string"}
+          ], "Location": "s3://bucket/sales/orders"},
+        "Parameters": {"spark.sql.sources.provider": "parquet"}}}"#;
+    let server = serve(move |r| match action(r) {
+        "GetTable" => Reply::Json(200, answer.to_owned()),
+        _ => not_found(),
+    });
+    let t = load(&catalog_of(&server)).unwrap().unwrap();
+    let names: Vec<_> = t.meta.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "old", "note"]);
+}
