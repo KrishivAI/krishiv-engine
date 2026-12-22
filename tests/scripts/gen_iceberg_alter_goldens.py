@@ -58,6 +58,28 @@ NESTED = (
 PARTED = f"CREATE TABLE {T} (id bigint, cat string, ts timestamp) USING iceberg PARTITIONED BY (cat, days(ts))"
 A = f"ALTER TABLE {T} "
 
+
+def props(**kv: str) -> str:
+    """``SET TBLPROPERTIES`` with ``__`` for a dot and ``_`` for a dash in the names."""
+    names = {k.replace("__", ".").replace("_", "-"): v for k, v in kv.items()}
+    return A + "SET TBLPROPERTIES (" + ", ".join(f"'{k}'='{v}'" for k, v in names.items()) + ")"
+
+
+MAPPING = props(
+    schema__name_mapping__default='[{"field-id":1,"names":["id"]},{"field-id":2,"names":["data","old"]},'
+    '{"field-id":3,"names":["n"]}]'
+)
+NESTED_MAPPING = props(
+    schema__name_mapping__default='[{"field-id":1,"names":["id"]},{"field-id":2,"names":["p"],"fields":'
+    '[{"field-id":6,"names":["x"]},{"field-id":7,"names":["y"]}]}]'
+)
+METRICS = props(write__metadata__metrics__column__data="full", write__metadata__metrics__column__n="none")
+BLOOM = props(
+    write__parquet__bloom_filter_enabled__column__data="true",
+    write__parquet__bloom_filter_fpp__column__data="0.05",
+    write__parquet__stats_enabled__column__data="false",
+)
+
 # (case id, setup, statements). Statements are written without ``ALTER TABLE t`` when they start with ``@``.
 CASES: list[tuple[str, list[str], list[str]]] = [
     # --- columns: add
@@ -201,6 +223,25 @@ CASES: list[tuple[str, list[str], list[str]]] = [
     ),
     ("props.bad-retry", [FLAT], ["@SET TBLPROPERTIES ('commit.retry.num-retries'='x')"]),
     ("props.bad-metrics", [FLAT], ["@SET TBLPROPERTIES ('write.metadata.metrics.column.nope'='full')"]),
+    # --- properties that name columns, under a schema change
+    ("mapping.add", [FLAT, MAPPING], ["@ADD COLUMN c1 int", "@ADD COLUMN s struct<a: int, b: array<string>>"]),
+    ("mapping.add-nested", [NESTED, NESTED_MAPPING], ["@ADD COLUMN p.z int", "@ADD COLUMN l.element.b int"]),
+    ("mapping.rename", [FLAT, MAPPING], ["@RENAME COLUMN data TO payload", "@RENAME COLUMN payload TO data"]),
+    ("mapping.rename-nested", [NESTED, NESTED_MAPPING], ["@RENAME COLUMN p.x TO w"]),
+    ("mapping.rename-unmapped", [FLAT, MAPPING], ["@RENAME COLUMN f TO g"]),
+    ("mapping.drop", [FLAT, MAPPING], ["@DROP COLUMN data", "@ADD COLUMN data string"]),
+    ("mapping.type", [FLAT, MAPPING], ["@ALTER COLUMN n TYPE bigint"]),
+    ("mapping.reuse-name", [FLAT, MAPPING], ["@ADD COLUMN old int"]),
+    ("mapping.bad", [FLAT, props(schema__name_mapping__default="nope")], ["@ADD COLUMN c1 int"]),
+    ("metrics.rename", [FLAT, METRICS], ["@RENAME COLUMN data TO payload"]),
+    ("metrics.drop", [FLAT, METRICS], ["@DROP COLUMN data"]),
+    (
+        "metrics.rename-parent",
+        [NESTED, A + "SET TBLPROPERTIES ('write.metadata.metrics.column.p.x'='full')"],
+        ["@RENAME COLUMN p TO q", "@DROP COLUMN q"],
+    ),
+    ("bloom.rename", [FLAT, BLOOM], ["@RENAME COLUMN data TO payload"]),
+    ("bloom.drop", [FLAT, BLOOM], ["@DROP COLUMN data"]),
     ("location.set", [FLAT], ["@SET LOCATION '/tmp/elsewhere'"]),
     # --- partition fields
     ("part.add", [FLAT], ["@ADD PARTITION FIELD data", "@ADD PARTITION FIELD data"]),
