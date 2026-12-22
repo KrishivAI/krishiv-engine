@@ -21,8 +21,8 @@ use arrow_schema::{Field, Schema, SchemaRef};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krafka::admin::{
-    AlterConsumerGroupOffsetsOptions, DescribeTopicsOptions, ListOffsetsOptions, OffsetSpec,
-    TopicPartition,
+    AlterConsumerGroupOffsetsOptions, DescribeTopicsOptions, ListConsumerGroupOffsetsOptions,
+    ListOffsetsOptions, OffsetSpec, TopicPartition,
 };
 use krafka::error::ErrorCode;
 use krafka::{Kafka, KrafkaError};
@@ -60,7 +60,7 @@ pub struct KafkaSource {
     kafka: OnceCell<Kafka>,
     /// Specific starting offsets were checked against the partitions, once per query start.
     specific_checked: OnceCell<()>,
-    /// A reader skipped records it could not fetch (`failOnDataLoss=false`).
+    /// Planning or a reader found data loss and went on (`failOnDataLoss=false`).
     lost: Arc<AtomicBool>,
     /// The offsets last committed to the group, so a commit never moves one back.
     committed: Mutex<BTreeMap<Tp, i64>>,
@@ -101,30 +101,105 @@ impl KafkaSource {
             .await
     }
 
+    /// Spark's `withRetries`: tries `fetch` up to `fetchOffset.numRetries` times with
+    /// `fetchOffset.retryIntervalMs` between, then returns the last error.
+    async fn with_retries<T, F>(&self, fetch: impl Fn() -> F) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        let mut attempt = 1;
+        loop {
+            match fetch().await {
+                Err(e) if attempt < self.options.offset_attempts => {
+                    tracing::warn!(attempt, error = %e, "Error in attempt to get Kafka offsets");
+                    attempt += 1;
+                    tokio::time::sleep(self.options.offset_retry_interval).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
     /// The partitions the strategy reads now, sorted.
     async fn partitions(&self) -> Result<Vec<Tp>> {
-        match &self.options.strategy {
-            Strategy::Assign(partitions) => Ok(partitions.clone()),
-            Strategy::Subscribe(topics) => {
-                let described = self
-                    .client()
-                    .await?
-                    .admin()
-                    .describe_topics(topics, DescribeTopicsOptions::default())
-                    .await
-                    .map_err(|e| client_error("describe the topics", &e))?;
-                let mut out = BTreeSet::new();
-                for (topic, description) in described {
-                    match description {
-                        Ok(d) => {
-                            out.extend(d.partitions.iter().map(|p| (topic.clone(), p.partition)));
-                        }
-                        Err(e) if unknown_partition(&e) => {}
-                        Err(e) => return Err(client_error("describe the topics", &e)),
-                    }
-                }
-                Ok(out.into_iter().collect())
+        self.with_retries(|| self.describe()).await
+    }
+
+    /// Spark's `ConsumerStrategy.retrieveAllPartitions`: a topic the cluster does not have is an
+    /// error for both strategies, internal topics are left out, and `assign` keeps those of its
+    /// partitions that exist.
+    async fn describe(&self) -> Result<Vec<Tp>> {
+        let (topics, assigned) = match &self.options.strategy {
+            Strategy::Subscribe(topics) => (topics.iter().cloned().collect(), None),
+            Strategy::Assign(partitions) => (
+                partitions.iter().map(|(topic, _)| topic.clone()).collect(),
+                Some(partitions),
+            ),
+        };
+        let topics: BTreeSet<String> = topics;
+        let described = self
+            .client()
+            .await?
+            .admin()
+            .describe_topics(&topics, DescribeTopicsOptions::default())
+            .await
+            .map_err(|e| client_error("describe the topics", &e))?;
+        let mut out = BTreeSet::new();
+        for (topic, description) in described {
+            let description = description
+                .map_err(|e| client_error(&format!("describe the topic {topic}"), &e))?;
+            if !description.is_internal {
+                let partitions = description.partitions.iter();
+                out.extend(partitions.map(|p| (topic.clone(), p.partition)));
             }
+        }
+        if let Some(assigned) = assigned {
+            out.retain(|tp| assigned.contains(tp));
+        }
+        Ok(out.into_iter().collect())
+    }
+
+    /// The partitions now, and the latest offset of those also in `from` (Spark's
+    /// `fetchLatestOffsets`). An offset below the known one is fetched again, as a broker with
+    /// stale metadata can answer it; the last answer stands.
+    async fn fetch_latest(
+        &self,
+        from: &BTreeMap<Tp, i64>,
+    ) -> Result<(BTreeSet<Tp>, BTreeMap<Tp, i64>)> {
+        let mut attempt = 1;
+        loop {
+            let (current, latest) = self
+                .with_retries(|| async {
+                    let current: BTreeSet<Tp> = self.describe().await?.into_iter().collect();
+                    let known = from.keys().filter(|tp| current.contains(*tp)).cloned();
+                    let mut latest = BTreeMap::new();
+                    for (tp, offset) in self.list(known, || OffsetSpec::Latest).await? {
+                        // Deleted since it was described: the next attempt sees it.
+                        let offset = offset.ok_or_else(|| {
+                            client_error("list the offsets", &format!("{} is gone", name(&tp)))
+                        })?;
+                        latest.insert(tp, offset);
+                    }
+                    Ok((current, latest))
+                })
+                .await?;
+            let incorrect: Vec<String> = latest
+                .iter()
+                .filter_map(|(tp, &offset)| {
+                    let known = *from.get(tp)?;
+                    (offset < known).then(|| format!("({}, {known}, {offset})", name(tp)))
+                })
+                .collect();
+            if incorrect.is_empty() || attempt >= self.options.offset_attempts {
+                return Ok((current, latest));
+            }
+            tracing::warn!(
+                "Found incorrect offsets in some partitions (partition, previous offset, fetched \
+                 offset): {}",
+                incorrect.join(", ")
+            );
+            attempt += 1;
+            tokio::time::sleep(self.options.offset_retry_interval).await;
         }
     }
 
@@ -169,9 +244,10 @@ impl KafkaSource {
         tracing::warn!(
             "{message}. Some data may have been lost because they are not available in Kafka any \
              more; either the data was aged out by Kafka or the topic may have been deleted before \
-             all the data in the topic was processed. If you don't want your streaming query to \
-             fail on such cases, set the source option \"failOnDataLoss\" to \"false\"."
+             all the data in the topic was processed. If you want your streaming query to fail on \
+             such cases, set the source option \"failOnDataLoss\" to \"true\"."
         );
+        self.lost.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -215,7 +291,9 @@ impl KafkaSource {
             LATEST => OffsetSpec::Latest,
             offset => return Ok(offset),
         };
-        let listed = self.list([tp.clone()], || spec).await?;
+        let listed = self
+            .with_retries(|| self.list([tp.clone()], || spec))
+            .await?;
         match listed.get(tp).copied().flatten() {
             Some(offset) => Ok(offset),
             None => {
@@ -234,7 +312,9 @@ impl KafkaSource {
     /// A partition that appeared after the query started reads from its earliest offset, which
     /// should be 0 (Spark's `KafkaMicroBatchStream`: new partitions).
     async fn added_partition(&self, tp: &Tp) -> Result<i64> {
-        let listed = self.list([tp.clone()], || OffsetSpec::Earliest).await?;
+        let listed = self
+            .with_retries(|| self.list([tp.clone()], || OffsetSpec::Earliest))
+            .await?;
         let Some(earliest) = listed.get(tp).copied().flatten() else {
             self.data_loss(
                 &format!(
@@ -270,7 +350,7 @@ impl KafkaSource {
         for (split, offset) in start {
             from.insert(parse_split(split)?, decode_offset(offset)?);
         }
-        let current: BTreeSet<Tp> = self.partitions().await?.into_iter().collect();
+        let (current, listed) = self.fetch_latest(&from).await?;
         let deleted: Vec<Tp> = from
             .keys()
             .filter(|tp| !current.contains(*tp))
@@ -296,13 +376,10 @@ impl KafkaSource {
             // Not failing: a deleted partition is dropped from the next offsets.
             from.retain(|tp, _| current.contains(tp));
         }
-        let listed = self
-            .list(from.keys().cloned(), || OffsetSpec::Latest)
-            .await?;
         let mut until = BTreeMap::new();
         for (tp, &begin) in &from {
-            let Some(latest) = listed.get(tp).copied().flatten() else {
-                continue;
+            let Some(&latest) = listed.get(tp) else {
+                return Err(internal("a Kafka partition has no latest offset"));
             };
             if latest < begin {
                 let name = name(tp);
@@ -380,10 +457,65 @@ impl KafkaSource {
         Ok(Box::new(reader))
     }
 
+    /// Learn what the group has committed for the partitions this source has not committed yet, so
+    /// that a restarted source never moves the group backwards.
+    async fn seed_committed(
+        &self,
+        group: &str,
+        offsets: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Result<()> {
+        let mut unknown = Vec::new();
+        {
+            let committed = self
+                .committed
+                .lock()
+                .map_err(|_| internal("Kafka commit lock poisoned"))?;
+            for split in offsets.keys() {
+                let tp = parse_split(split)?;
+                if !committed.contains_key(&tp) {
+                    unknown.push(TopicPartition::new(tp.0, tp.1));
+                }
+            }
+        }
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let listed = self
+            .client()
+            .await?
+            .admin()
+            .list_consumer_group_offsets(
+                group,
+                ListConsumerGroupOffsetsOptions::default().partitions(unknown),
+            )
+            .await
+            .map_err(|e| client_error("read the group's offsets", &e))?;
+        let mut found = Vec::new();
+        for (tp, answer) in listed {
+            let answer = answer.map_err(|e| client_error("read the group's offsets", &e))?;
+            if let Some(offset) = answer.offset {
+                found.push(((tp.topic.clone(), tp.partition), offset));
+            }
+        }
+        let mut committed = self
+            .committed
+            .lock()
+            .map_err(|_| internal("Kafka commit lock poisoned"))?;
+        for (tp, offset) in found {
+            let last = committed.entry(tp).or_insert(offset);
+            *last = offset.max(*last);
+        }
+        Ok(())
+    }
+
     async fn commit(&self, offsets: &BTreeMap<SplitId, SourceOffset>) -> Result<()> {
         let Some(group) = &self.options.group_id else {
             return Ok(());
         };
+        if let Err(e) = self.seed_committed(group, offsets).await {
+            tracing::warn!(error = %e, "Kafka source: reading the group's offsets failed; not committing");
+            return Ok(());
+        }
         let mut advance = Vec::new();
         {
             let committed = self
@@ -443,7 +575,7 @@ impl KafkaSource {
         Ok(())
     }
 
-    /// A reader skipped records it could not fetch, with `failOnDataLoss` off.
+    /// Records were lost so far: planning or a reader found data loss with `failOnDataLoss` off.
     #[must_use]
     pub fn data_lost(&self) -> bool {
         self.lost.load(Ordering::Relaxed)
@@ -464,7 +596,7 @@ impl StreamSource for KafkaSource {
     }
 
     fn may_lose(&self) -> bool {
-        self.data_lost()
+        !self.options.fail_on_data_loss
     }
 
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
@@ -628,29 +760,19 @@ pub(crate) fn rate_limit(
 }
 
 /// Spark's `KafkaOffsetRangeCalculator.getDividedPartition`: `[from, to)` in `ceil(size / max)`
-/// pieces of near-equal size.
+/// pieces, each the integer share of what is left (10 in 4 pieces: 2, 2, 3, 3).
 pub(crate) fn cut(from: i64, to: i64, max: i64) -> Vec<(i64, i64)> {
     let size = to - from;
     if max <= 0 || size <= max {
         return vec![(from, to)];
     }
     let parts = (size + max - 1) / max;
-    let mut out = Vec::new();
-    let mut begin = from;
-    for i in 1..=parts {
-        let end = if i == parts {
-            to
-        } else {
-            #[expect(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                reason = "Spark computes the split points in doubles"
-            )]
-            let step = (size as f64 * (i as f64 / parts as f64)) as i64;
-            from + step
-        };
-        out.push((begin, end));
-        begin = end;
+    let (mut out, mut begin, mut remaining) = (Vec::new(), from, size);
+    for part in 0..parts {
+        let step = remaining / (parts - part);
+        remaining -= step;
+        out.push((begin, begin + step));
+        begin += step;
     }
     out
 }
@@ -721,7 +843,7 @@ fn decode_unit(unit: &ReadUnit) -> Result<(i64, i64)> {
         .ok_or_else(|| internal("not a Kafka read unit"))
 }
 
-fn unknown_partition(e: &KrafkaError) -> bool {
+pub(crate) fn unknown_partition(e: &KrafkaError) -> bool {
     matches!(e, KrafkaError::UnknownTopic { .. })
         || matches!(e, KrafkaError::Broker { code, .. } if *code == ErrorCode::UnknownTopicOrPartition)
 }

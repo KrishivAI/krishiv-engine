@@ -78,6 +78,40 @@ fn options_are_case_insensitive_and_parsed() {
 }
 
 #[test]
+fn client_option_names_and_retries() {
+    let o = KafkaOptions::parse(&base(&[
+        ("KAFKA.GROUP.ID", "g"),
+        ("kafka.Isolation.Level", "READ_COMMITTED"),
+        ("fetchOffset.numRetries", "5"),
+        ("fetchOffset.retryIntervalMs", "20"),
+        ("kafkaConsumer.pollTimeoutMs", "700"),
+    ]))
+    .unwrap();
+    assert_eq!(o.group_id.as_deref(), Some("g"));
+    assert!(o.read_committed);
+    assert_eq!(o.offset_attempts, 5);
+    assert_eq!(o.offset_retry_interval.as_millis(), 20);
+    assert_eq!(o.poll_timeout.as_millis(), 700);
+    let e = err(&base(&[("kafkaConsumer.pollTimeoutMs", "x")]));
+    assert_eq!(reason(&e), "For input string: \"x\"");
+}
+
+#[test]
+fn option_names_of_any_text_are_accepted() {
+    // Byte 6 is inside a character of the first; the prefix alone is no client option.
+    KafkaOptions::parse(&base(&[
+        ("abcde\u{e9}x", "1"),
+        ("kafka.", "1"),
+        ("\u{e9}", ""),
+    ]))
+    .unwrap();
+    assert_eq!(client_option("abcde\u{e9}x"), None);
+    assert_eq!(client_option("Kafka.a"), Some("a"));
+    let e = invalid("abcde\u{e9}x", "shown", "r");
+    assert!(e.to_string().contains("shown"), "{e}");
+}
+
+#[test]
 fn assign_and_specific_offsets() {
     let o = KafkaOptions::parse(&opts(&[
         ("kafka.bootstrap.servers", "h"),

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::builder::{BinaryViewBuilder, StringViewBuilder};
 use arrow_array::{
@@ -32,7 +32,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::SourceOffset;
 
 use crate::options::{KafkaOptions, client_error};
-use crate::source::{Tp, encode_offset, headers_type, internal, name};
+use crate::source::{Tp, encode_offset, headers_type, internal, name, unknown_partition};
 
 /// How long one `next` waits for records before it reports the split idle.
 const POLL: Duration = Duration::from_millis(100);
@@ -51,6 +51,11 @@ pub(crate) struct KafkaReader {
     fail_on_data_loss: bool,
     group_id: Option<String>,
     lost: Arc<AtomicBool>,
+    /// `kafkaConsumer.pollTimeoutMs`.
+    poll_timeout: Duration,
+    /// How long the polls have waited since the position last moved. Only time spent polling
+    /// counts, not the time the task leaves the reader alone.
+    waited: Duration,
 }
 
 impl KafkaReader {
@@ -99,6 +104,8 @@ impl KafkaReader {
             fail_on_data_loss: options.fail_on_data_loss,
             group_id: options.group_id.clone(),
             lost,
+            poll_timeout: options.poll_timeout,
+            waited: Duration::ZERO,
         })
     }
 
@@ -106,10 +113,12 @@ impl KafkaReader {
         if self.position >= self.to {
             return Ok(SplitEvent::End);
         }
+        let (start, asked) = (self.position, Instant::now());
         let records = match self.consumer.poll(POLL).await {
             Ok(records) => records,
             Err(KrafkaError::NoOffset { .. }) => {
                 self.out_of_range().await?;
+                self.waited = Duration::ZERO;
                 return Ok(if self.position >= self.to {
                     SplitEvent::End
                 } else {
@@ -141,15 +150,23 @@ impl KafkaReader {
             self.position = record.offset + 1;
             kept.push(record);
         }
+        self.advance_to_consumer().await;
+        if self.position > start {
+            self.waited = Duration::ZERO;
+        } else {
+            self.waited += asked.elapsed();
+            if self.waited >= self.poll_timeout {
+                self.timed_out().await?;
+                self.waited = Duration::ZERO;
+            }
+        }
         if kept.is_empty() {
-            self.advance_to_consumer().await;
             return Ok(if self.position >= self.to {
                 SplitEvent::End
             } else {
                 SplitEvent::Idle
             });
         }
-        self.advance_to_consumer().await;
         Ok(SplitEvent::Data(Batch::new(self.batch(&kept)?)))
     }
 
@@ -159,6 +176,34 @@ impl KafkaReader {
         if let Some(next) = self.consumer.position(&self.tp.0, self.tp.1).await {
             self.position = self.position.max(next.min(self.to));
         }
+    }
+
+    /// The polls returned nothing for `kafkaConsumer.pollTimeoutMs`. As Spark, data loss when the
+    /// broker no longer has the position (the consumer reports nothing for a deleted topic), an
+    /// error otherwise. A split without an end that has read the whole log only waits.
+    async fn timed_out(&mut self) -> Result<()> {
+        let earliest = self.list_if_known(OffsetSpec::Earliest).await?;
+        let latest = self.list_if_known(OffsetSpec::Latest).await?;
+        let (Some(earliest), Some(latest)) = (earliest, latest) else {
+            self.lose(self.position, self.to)?;
+            self.position = self.to;
+            return Ok(());
+        };
+        if self.position == latest && self.to == i64::MAX {
+            return Ok(());
+        }
+        if self.position < earliest || self.position >= latest {
+            return self.out_of_range().await;
+        }
+        Err(client_error(
+            "poll",
+            &format!(
+                "cannot fetch the record at offset {} of {} in {} milliseconds",
+                self.position,
+                name(&self.tp),
+                self.poll_timeout.as_millis()
+            ),
+        ))
     }
 
     /// The broker no longer has the reader's position (Spark's `OffsetOutOfRangeException`).
@@ -219,6 +264,16 @@ impl KafkaReader {
     }
 
     async fn list(&self, spec: OffsetSpec) -> Result<i64> {
+        self.list_if_known(spec).await?.ok_or_else(|| {
+            client_error(
+                "list the offsets",
+                &format!("the partition {} does not exist", name(&self.tp)),
+            )
+        })
+    }
+
+    /// The offset, or `None` when the partition does not exist.
+    async fn list_if_known(&self, spec: OffsetSpec) -> Result<Option<i64>> {
         let tp = TopicPartition::new(self.tp.0.clone(), self.tp.1);
         let options = ListOffsetsOptions::default().read_committed(self.read_committed);
         let mut listed = self
@@ -228,7 +283,8 @@ impl KafkaReader {
             .await
             .map_err(|e| client_error("list the offsets", &e))?;
         match listed.remove(&tp) {
-            Some(Ok(offset)) => Ok(offset.offset),
+            Some(Ok(offset)) => Ok(Some(offset.offset)),
+            Some(Err(e)) if unknown_partition(&e) => Ok(None),
             Some(Err(e)) => Err(client_error("list the offsets", &e)),
             None => Err(client_error(
                 "list the offsets",

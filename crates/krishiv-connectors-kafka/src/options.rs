@@ -8,6 +8,7 @@
 //! `kafka.*` option is never shown: it may be a credential.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use krishiv_common::error::{
     KrishivError, KrishivInvalidFormatOptionValue, KrishivKafkaClientError,
@@ -58,6 +59,12 @@ pub(crate) struct KafkaOptions {
     pub(crate) group_id: Option<String>,
     /// `kafka.isolation.level` is `read_committed`.
     pub(crate) read_committed: bool,
+    /// `fetchOffset.numRetries`: how often Spark tries to describe the topics and list offsets.
+    pub(crate) offset_attempts: u32,
+    /// `fetchOffset.retryIntervalMs`: the wait between those attempts.
+    pub(crate) offset_retry_interval: Duration,
+    /// `kafkaConsumer.pollTimeoutMs`: how long a read may stay at one offset before it fails.
+    pub(crate) poll_timeout: Duration,
     /// The `kafka.*` options without their prefix, for the client.
     pub(crate) client: krafka::Properties,
 }
@@ -145,17 +152,20 @@ impl KafkaOptions {
         {
             return Err(unsupported("a Kafka maxOffsetsPerTrigger smaller than 1"));
         }
+        let offset_attempts = number(&get, "fetchOffset.numRetries")?.unwrap_or(3);
+        let offset_retry_interval = number(&get, "fetchOffset.retryIntervalMs")?.unwrap_or(1000);
+        let poll_timeout = number(&get, "kafkaConsumer.pollTimeoutMs")?.unwrap_or(120_000);
         let mut client = krafka::Properties::new();
         let mut group_id = None;
         let mut read_committed = false;
         for (key, value) in options {
-            if key.len() > 6 && key[..6].eq_ignore_ascii_case("kafka.") {
-                let name = &key[6..];
+            // Spark reads the options from a case-insensitive map, whose keys are lower case.
+            if let Some(name) = client_option(key).map(str::to_ascii_lowercase) {
                 if name == "group.id" {
                     group_id = Some(value.clone());
                 }
-                if name == "isolation.level" && value == "read_committed" {
-                    read_committed = true;
+                if name == "isolation.level" {
+                    read_committed = value.eq_ignore_ascii_case("read_committed");
                 }
                 client.insert(name, value.as_str());
             }
@@ -169,9 +179,22 @@ impl KafkaOptions {
             include_headers,
             group_id,
             read_committed,
+            offset_attempts: u32::try_from(offset_attempts).unwrap_or(u32::MAX).max(1),
+            offset_retry_interval: Duration::from_millis(offset_retry_interval),
+            poll_timeout: Duration::from_millis(poll_timeout),
             client,
         })
     }
+}
+
+/// An option that holds a count or milliseconds, never negative.
+fn number<'a>(get: &impl Fn(&str) -> Option<&'a str>, name: &str) -> Result<Option<u64>> {
+    get(name)
+        .map(|v| {
+            v.parse()
+                .map_err(|_| invalid(name, v, &format!("For input string: \"{v}\"")))
+        })
+        .transpose()
 }
 
 enum StrategyText<'a> {
@@ -262,6 +285,10 @@ fn check_general<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Option<i6
                 "minPartitions must be positive",
             ));
         }
+        tracing::warn!(
+            "The Kafka option minPartitions is ignored: a topic partition is one split. Use \
+             maxRecordsPerPartition to read it in smaller pieces."
+        );
     }
     let max_records = match get("maxRecordsPerPartition") {
         None => None,
@@ -436,9 +463,15 @@ fn assign_partitions(text: &str) -> Result<Vec<(String, i32)>> {
     Ok(partitions.into_iter().collect())
 }
 
+/// The client's name of a `kafka.*` option; `None` for every other option.
+fn client_option(option: &str) -> Option<&str> {
+    let (prefix, name) = (option.get(..6)?, option.get(6..)?);
+    (prefix.eq_ignore_ascii_case("kafka.") && !name.is_empty()).then_some(name)
+}
+
 /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` with Spark's message as the reason.
 pub(crate) fn invalid(option: &str, value: &str, reason: &str) -> KrishivError {
-    let value = if option.len() > 6 && option[..6].eq_ignore_ascii_case("kafka.") {
+    let value = if client_option(option).is_some() {
         REDACTED
     } else {
         value
