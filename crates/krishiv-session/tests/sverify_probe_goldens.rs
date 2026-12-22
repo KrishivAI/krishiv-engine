@@ -61,14 +61,6 @@ const FOLDED_ONLY: &[&str] = &[
 /// Cases that differ from Spark under both profiles (`<construct>|ansi=<bool>`) on both of its paths: each is
 /// a bug (the issue number) or a documented divergence. The list must match the real mismatches exactly.
 const GAPS: &[&str] = &[
-    // #1269: decimal(38) negate / subtract overflow, Spark raises WITHOUT_SUGGESTION in both ANSI modes.
-    "decimal-overflow-subtract|ansi=true",
-    "decimal-overflow-subtract|ansi=false",
-    "decimal-negate-max|ansi=true",
-    "decimal-negate-max|ansi=false",
-    // #1270: Spark's unary minus / abs on a 38-digit decimal keeps 34 digits.
-    "decimal-negate-34-digits|ansi=true",
-    "decimal-negate-34-digits|ansi=false",
     // #1271: last digit of variance / covar_samp / corr over decimals.
     "decimal-aggregates|ansi=true",
     "decimal-aggregates|ansi=false",
@@ -100,30 +92,6 @@ const GAPS_4_2: &[&str] = &[
 /// The approved outcome of every gap: a piece of the mismatch report that must stay in it, so a gap that turns
 /// into another failure (a new error class, other digits) fails the test and is looked at, not silently kept.
 const PINNED: &[(&str, &str)] = &[
-    (
-        "decimal-overflow-subtract|ansi=true",
-        "error class NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION, Spark NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
-    ),
-    (
-        "decimal-overflow-subtract|ansi=false",
-        "ran, Spark raised \"NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION\"",
-    ),
-    (
-        "decimal-negate-max|ansi=true",
-        "ran, Spark raised \"NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION\"",
-    ),
-    (
-        "decimal-negate-max|ansi=false",
-        "ran, Spark raised \"NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION\"",
-    ),
-    (
-        "decimal-negate-34-digits|ansi=true",
-        "got  [[String(\"-12345678901234567890123456789012345678\"), String(\"12345678901234567890123456789012345678\")",
-    ),
-    (
-        "decimal-negate-34-digits|ansi=false",
-        "got  [[String(\"-12345678901234567890123456789012345678\"), String(\"12345678901234567890123456789012345678\")",
-    ),
     (
         "decimal-aggregates|ansi=true",
         "String(\"0.5208333333333333\")",
