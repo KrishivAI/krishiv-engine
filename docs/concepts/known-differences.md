@@ -381,6 +381,12 @@ returns rows, Krishiv keeps it above and raises `CAST_INVALID_INPUT`. Results di
 conjunct after a nondeterministic one would have kept a raising expression from a row. Pinned by
 `distribute_by_goldens.rs` (`DIFFERENT`).
 
+## Chained Python UDFs
+
+In `g(f(x))`, Spark runs both Python UDFs in one worker and hands the object `f` returned to `g` as it is. Krishiv
+converts it to `f`'s declared return type first and `g` reads it back. A value that does not fit that type (a dict
+from a UDF declared `ArrayType`) reaches `g` in Spark and is an error in Krishiv.
+
 ## PySpark's `VariantVal`
 
 Krishiv's Python `VariantVal` (`krishiv.sql.variant`) decodes a value as Spark's JVM `Variant` and `VariantUtil` do, so
