@@ -153,3 +153,8 @@ New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, and write its
 - **CI gates are the police**: fmt, clippy, deny, machete, hack, layering, budgets, tests, python-quality (ruff, ty). Run them instead of
   re-reading code to check rules; don't hand-verify what a gate already enforces.
 - Read only what the task needs: the task entry, its ADRs, the crate CLAUDE.md files, then the code.
+- **Test depth** (owner 2026-12-22, `../krishiv-internal/ops/rules/lanes.md`): run the changed crate's tests once per
+  change; the full workspace suite once, at pre-push; no benchmarks unless the task asks; extra runs (repeat, fuzz,
+  soak, every Spark version) only for formats, migrations, commit/checkpoint protocols, `unsafe` and concurrency.
+- **Think independently**: check another agent's or reviewer's claim in the code, CI log or cited source before acting
+  on it. Assignments from the owner, coordinator or lead still stand.
