@@ -2,7 +2,7 @@
 //! A loopback S3 stand-in for tests (vended credentials, design P3-T067 §4.1): path-style objects in memory behind
 //! real HTTP/1.1 over TCP, a thread per connection, `Connection: close` on every answer. It takes `PUT` (with
 //! `If-None-Match: *`), `GET` (whole or one `Range`), ListObjectsV2 (`GET ?list-type=2`: `prefix`, `delimiter`,
-//! `start-after`, one page), `HEAD` and `DELETE`; anything else is a 501 the test sees.
+//! `start-after`, one page), `HEAD`, `DELETE` and DeleteObjects (`POST ?delete`); anything else is a 501 the test sees.
 //! It checks no signature: it records the SigV4 access key id (`Credential=<id>/`) of every request, so a test can
 //! say which credential each request was signed with. `deny` makes a key id get 403 `AccessDenied`, `expire` 403
 //! `ExpiredToken` (what S3 answers for a revoked or expired session credential; the store retries it once).
@@ -296,11 +296,35 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) {
             drop(st);
             answer(&mut stream, "204 No Content", &[], b"");
         }
+        "POST"
+            if r.target
+                .split_once('?')
+                .is_some_and(|(_, q)| q.starts_with("delete")) =>
+        {
+            let body = delete_objects(&mut st.objects, &object, &r.body);
+            drop(st);
+            let headers = [("Content-Type".to_owned(), "application/xml".to_owned())];
+            answer(&mut stream, "200 OK", &headers, body.as_bytes());
+        }
         _ => {
             drop(st);
             answer(&mut stream, "501 Not Implemented", &[], b"");
         }
     }
+}
+
+/// DeleteObjects: removes every `<Key>` of `request` from `bucket` and lists each as deleted. Keys with XML
+/// escapes are not decoded.
+fn delete_objects(objects: &mut BTreeMap<String, Vec<u8>>, bucket: &str, request: &[u8]) -> String {
+    let mut deleted = String::new();
+    for part in String::from_utf8_lossy(request).split("<Key>").skip(1) {
+        let Some((key, _)) = part.split_once("</Key>") else {
+            continue;
+        };
+        objects.remove(&format!("{bucket}/{key}"));
+        deleted.push_str(&format!("<Deleted><Key>{key}</Key></Deleted>"));
+    }
+    format!("<DeleteResult>{deleted}</DeleteResult>")
 }
 
 /// `%XX` decoding of a query value (`+` is not a space in S3's query).
