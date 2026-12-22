@@ -620,8 +620,20 @@ impl Encoder {
         // compares a `PythonUDF`'s pickled function).
         self.text(f.id.name());
         match &f.id {
-            crate::FunctionId::PythonUdf { version, .. } => {
+            crate::FunctionId::PythonUdf {
+                version,
+                eval_type,
+                thread_safe,
+                ..
+            } => {
                 self.num(u64::from(self.python_version(*version)));
+                // The fingerprint has no version to tell registrations apart, so it records
+                // how this one is called and planned.
+                if self.fingerprint {
+                    self.debug(eval_type);
+                    self.flag(*thread_safe);
+                    self.flag(f.deterministic);
+                }
             }
             // A native UDF's version is the implementation's own: part of its definition.
             crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
