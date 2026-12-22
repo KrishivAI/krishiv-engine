@@ -25,6 +25,26 @@ use crate::manifest::Manifest;
 use crate::source::ReadUnit;
 use crate::task::{AckKind, SourceControl};
 
+/// `$core.race($call, false)` (see [`LoopCore::race`]): its value, or `return $stop` on `Cancel`.
+macro_rules! raced {
+    ($core:expr, $call:expr, $stop:expr) => {
+        match $core.race($call, false).await? {
+            Some(value) => value,
+            None => return $stop,
+        }
+    };
+}
+pub(crate) use raced;
+
+/// The splits `ack` reports: a position or its end.
+fn reported(ack: &BarrierAck) -> BTreeSet<SourceSplit> {
+    ack.source_positions
+        .iter()
+        .map(|(split, _, _)| split.clone())
+        .chain(ack.ended_splits.iter().cloned())
+        .collect()
+}
+
 pub(crate) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
@@ -36,6 +56,31 @@ pub(crate) enum Generation {
     Previous,
     /// This generation's, when it ends.
     Own,
+}
+
+/// A split of an ended task that had not ended, moved to a live task (R15). Its position in the
+/// ended task's last ack stays in every cut and manifest until the new owner reports the split
+/// in an ack: the new owner opens its units after the barrier the request carried, so its ack
+/// of that epoch has no position for it.
+#[derive(Debug, Clone)]
+pub(crate) struct Handover {
+    /// The ended task.
+    pub(crate) from: TaskId,
+    /// The epoch of its `Ended` ack.
+    pub(crate) ended_in: EpochId,
+    /// The split's position for a cut file (the continuous loop's `combine_positions` of the
+    /// ack's units, else its newest cut); `None` until the loop resolved it.
+    pub(crate) at: Option<SourceOffset>,
+    /// The first epoch whose ack from another task reports the split (a position or its end):
+    /// from that epoch on the position is no longer carried.
+    pub(crate) taken_at: Option<EpochId>,
+}
+
+impl Handover {
+    /// Whether epoch `epoch`'s cut and manifest carry the ended task's position.
+    fn carried_in(&self, epoch: EpochId) -> bool {
+        self.ended_in < epoch && self.taken_at.is_none_or(|t| epoch < t)
+    }
 }
 
 /// What the `select` yielded.
@@ -66,6 +111,15 @@ pub(crate) struct LoopCore<'a> {
     /// Splits an ended task held that had not ended, with its last position of each, if it read
     /// one (R15): the loop gives them to a live task.
     pub(crate) orphaned: Vec<(SourceSplit, Vec<(ReadUnit, SourceOffset)>)>,
+    /// Per moved split, its handovers in the order they happened (R15).
+    pub(crate) handovers: BTreeMap<SourceSplit, Vec<Handover>>,
+    /// Every split ended through the newest aligned epoch, from the restored manifest on: each
+    /// manifest lists them all (S0 §5.5), and none is listed or read again.
+    pub(crate) ended_splits: BTreeSet<SourceSplit>,
+    /// Splits this generation's acks reported found (`new_splits`, R2), not yet in a record.
+    pub(crate) found: BTreeSet<SourceSplit>,
+    /// A `Cancel` was read by [`LoopCore::race`]: the caller's loop ends as cancelled.
+    pub(crate) cancelled: bool,
     pub(crate) close: CloseOutcome,
     /// A cancelled `foreachBatch` call that did not return within its grace (S0 §2.7): the
     /// attempt is not retried, and a new start waits for it.
@@ -98,6 +152,10 @@ impl<'a> LoopCore<'a> {
             dead_previous: BTreeSet::new(),
             stale_losses: 0,
             orphaned: Vec::new(),
+            handovers: BTreeMap::new(),
+            ended_splits: BTreeSet::new(),
+            found: BTreeSet::new(),
+            cancelled: false,
             close: CloseOutcome {
                 tried: false,
                 all_closed: None,
@@ -116,8 +174,13 @@ impl<'a> LoopCore<'a> {
             ),
             Generation::Own => (&self.config.tasks, &self.closed, &self.dead),
         };
+        let aligned = match which {
+            Generation::Previous => &[][..],
+            Generation::Own => &self.config.aligned_tasks[..],
+        };
         tasks
             .iter()
+            .chain(aligned)
             .any(|t| !closed.contains(t) && !dead.contains(t))
     }
 
@@ -206,36 +269,78 @@ impl<'a> LoopCore<'a> {
     }
 
     /// R16 (b): `epoch`'s manifest is durable; deletes the manifests that left retention, oldest
-    /// first, then releases the newest one deleted to every live source task.
-    pub(crate) async fn release(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
+    /// first, then releases the newest one deleted to every live source task. `None` on
+    /// `Cancel` (read while a delete or a send runs, R12); a manifest whose delete was cut short
+    /// goes back to the retention.
+    pub(crate) async fn release(&mut self, epoch: EpochId) -> Result<Option<()>, KrishivError> {
         let leaving = self.retention.durable(epoch);
         let mut back = Leaving::default();
+        let mut stop = None;
         for gone in leaving.unreadable {
-            if self.store.delete(&Manifest::path(gone)).await.is_err() {
+            if stop.is_some() {
                 back.unreadable.push(gone);
+                continue;
+            }
+            match self.delete(gone).await {
+                Ok(Some(true)) => {}
+                Ok(Some(false)) => back.unreadable.push(gone),
+                Ok(None) => {
+                    back.unreadable.push(gone);
+                    stop = Some(Ok(None));
+                }
+                Err(e) => {
+                    back.unreadable.push(gone);
+                    stop = Some(Err(e));
+                }
             }
         }
         let mut released = None;
         for gone in leaving.release {
-            if !back.release.is_empty() || self.store.delete(&Manifest::path(gone)).await.is_err() {
+            if stop.is_some() || !back.release.is_empty() {
                 back.release.push(gone);
-            } else {
-                released = Some(gone);
+                continue;
+            }
+            match self.delete(gone).await {
+                Ok(Some(true)) => released = Some(gone),
+                Ok(Some(false)) => back.release.push(gone),
+                Ok(None) => {
+                    back.release.push(gone);
+                    stop = Some(Ok(None));
+                }
+                Err(e) => {
+                    back.release.push(gone);
+                    stop = Some(Err(e));
+                }
             }
         }
         if !back.is_empty() {
             self.retention.retry(back);
         }
+        if let Some(stop) = stop {
+            return stop;
+        }
         let Some(through) = released else {
-            return Ok(());
+            return Ok(Some(()));
         };
+        let io = self.io;
         let tasks: Vec<TaskId> = self.assignment.tasks().collect();
         for task in tasks {
-            self.io
-                .send(task, SourceControl::Release { epoch: through })
-                .await?;
+            raced!(
+                self,
+                io.send(task, SourceControl::Release { epoch: through }),
+                Ok(None)
+            );
         }
-        Ok(())
+        Ok(Some(()))
+    }
+
+    /// Deletes `gone`'s manifest while reading events: whether it went, `None` on `Cancel`.
+    async fn delete(&mut self, gone: EpochId) -> Result<Option<bool>, KrishivError> {
+        let store = self.store;
+        let path = Manifest::path(gone);
+        let delete: BoxFuture<'_, Result<bool, KrishivError>> =
+            Box::pin(async move { Ok(store.delete(&path).await.is_ok()) });
+        self.race(delete, false).await
     }
 
     /// One turn of the `select` (R12): the next event or the next finished write.
@@ -303,23 +408,90 @@ impl<'a> LoopCore<'a> {
     }
 
     /// Checkpoint `epoch`'s manifest bytes: its acks and the ended tasks' carried ones (R15),
-    /// without the positions of splits a live task reads now.
+    /// and every split ended so far (S0 §5.5). An ended task's position of a split is carried
+    /// while no other task holds the split, and for a moved split until its new owner reports
+    /// it ([`Handover`]).
     pub(crate) fn manifest(&self, epoch: EpochId) -> Result<Vec<u8>, KrishivError> {
         let carried = self
             .tracker
-            .carried_acks(epoch, |split| self.assignment.owner(split).is_none());
+            .carried_acks(epoch, |task, split| self.carries(task, split, epoch));
         let acks: Vec<&BarrierAck> = self.tracker.acks(epoch).chain(&carried).collect();
-        self.io.writer().manifest(epoch, &acks)
+        self.io.writer().manifest(epoch, &acks, &self.ended_splits)
+    }
+
+    /// Whether `epoch`'s manifest carries ended task `task`'s position of `split`.
+    fn carries(&self, task: TaskId, split: &SourceSplit, epoch: EpochId) -> bool {
+        match self.handovers.get(split) {
+            Some(moves) => moves.iter().any(|h| h.from == task && h.carried_in(epoch)),
+            None => self.assignment.owner(split).is_none(),
+        }
+    }
+
+    /// The moved splits whose ended task's position `epoch`'s cut carries (R15), with that
+    /// position, for those the loop resolved.
+    pub(crate) fn carried_cut_positions(&self, epoch: EpochId) -> Vec<(SourceSplit, SourceOffset)> {
+        self.handovers
+            .iter()
+            .filter_map(|(split, moves)| {
+                moves
+                    .iter()
+                    .rev()
+                    .find(|h| h.carried_in(epoch))
+                    .and_then(|h| h.at.clone())
+                    .map(|at| (split.clone(), at))
+            })
+            .collect()
+    }
+
+    /// `epoch` aligned and its cut and manifest are built: its splits that ended join
+    /// [`LoopCore::ended_splits`] (call before the manifest), and handovers no later epoch
+    /// carries are dropped (call after).
+    pub(crate) fn note_ended(&mut self, epoch: EpochId) {
+        let ended: Vec<SourceSplit> = self
+            .tracker
+            .acks(epoch)
+            .flat_map(|ack| ack.ended_splits.iter().cloned())
+            .collect();
+        self.ended_splits.extend(ended);
+    }
+
+    /// Drops the handovers that no epoch after `epoch` carries.
+    pub(crate) fn prune_handovers(&mut self, epoch: EpochId) {
+        self.handovers.retain(|_, moves| {
+            moves.retain(|h| h.taken_at.is_none_or(|t| t > epoch));
+            !moves.is_empty()
+        });
+    }
+
+    /// A taken ack of another task than a handover's that reports the moved split ends its
+    /// carry from the ack's epoch on.
+    fn note_takeover(&mut self, task: TaskId, epoch: EpochId, reported: &BTreeSet<SourceSplit>) {
+        for split in reported {
+            for h in self.handovers.get_mut(split).into_iter().flatten() {
+                if h.from != task && h.ended_in < epoch {
+                    h.taken_at = Some(h.taken_at.map_or(epoch, |t| t.min(epoch)));
+                }
+            }
+        }
     }
 
     /// Handles an event; `Ok(false)` on `Cancel`.
     pub(crate) fn on_event(&mut self, event: CoordinatorEvent) -> Result<bool, KrishivError> {
+        if let CoordinatorEvent::Ack(ack) | CoordinatorEvent::Ended(ack) = &event
+            && ack.generation == self.config.generation
+        {
+            self.found.extend(ack.new_splits.iter().cloned());
+        }
         match event {
             CoordinatorEvent::Ack(ack) => {
-                let _outcome: AckOutcome = self.tracker.ack(ack, AckKind::Barrier)?;
+                let (task, epoch, reported) = (ack.task, ack.epoch, reported(&ack));
+                if let AckOutcome::Taken { .. } = self.tracker.ack(ack, AckKind::Barrier)? {
+                    self.note_takeover(task, epoch, &reported);
+                }
             }
             CoordinatorEvent::Ended(ack) => {
-                let (task, ended) = (ack.task, ack.ended_splits.clone());
+                let (task, epoch, reported) = (ack.task, ack.epoch, reported(&ack));
+                let ended = ack.ended_splits.clone();
                 let mut positions: BTreeMap<SourceSplit, Vec<(ReadUnit, SourceOffset)>> =
                     BTreeMap::new();
                 for (split, unit, at) in &ack.source_positions {
@@ -330,9 +502,19 @@ impl<'a> LoopCore<'a> {
                 }
                 // R15: only a taken end drops the task (another generation's is dropped).
                 if let AckOutcome::Taken { .. } = self.tracker.ack(ack, AckKind::Ended)? {
+                    self.note_takeover(task, epoch, &reported);
                     for split in self.assignment.remove_task(task) {
                         if !ended.contains(&split) {
                             let at = positions.remove(&split).unwrap_or_default();
+                            self.handovers
+                                .entry(split.clone())
+                                .or_default()
+                                .push(Handover {
+                                    from: task,
+                                    ended_in: epoch,
+                                    at: None,
+                                    taken_at: None,
+                                });
                             self.orphaned.push((split, at));
                         }
                     }
@@ -357,6 +539,37 @@ impl<'a> LoopCore<'a> {
             CoordinatorEvent::Cancel => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Runs `call` (a source call, a send, a delete, a sink commit) while reading events (R12),
+    /// so a lost task or a `Cancel` is seen before it returns. `Ok(None)` on `Cancel`; a failure
+    /// recorded first is returned. Either drops `call`, unless `finish` (a sink commit, which is
+    /// not cut short): it is then waited for and its outcome dropped. The write lane is not
+    /// polled here; its writes go on at the loop's next wait.
+    pub(crate) async fn race<T>(
+        &mut self,
+        call: BoxFuture<'_, Result<T, KrishivError>>,
+        finish: bool,
+    ) -> Result<Option<T>, KrishivError> {
+        let mut call = call;
+        let stop = loop {
+            // The call first: one that is ready returns, as it did without the race.
+            match select(&mut call, self.io.next_event()).await {
+                Either::Left((result, _)) => return result.map(Some),
+                Either::Right((event, _)) => match self.on_event(event) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.cancelled = true;
+                        break None;
+                    }
+                    Err(e) => break Some(e),
+                },
+            }
+        };
+        if finish {
+            let _dropped_outcome = call.await;
+        }
+        stop.map_or(Ok(None), Err)
     }
 
     /// Checks a finished write: only `Created` goes on (R13).

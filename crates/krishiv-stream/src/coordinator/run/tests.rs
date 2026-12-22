@@ -77,7 +77,12 @@ struct FakeWriter {
 }
 
 impl CheckpointWriter for FakeWriter {
-    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+    fn manifest(
+        &self,
+        epoch: EpochId,
+        acks: &[&BarrierAck],
+        _ended_splits: &BTreeSet<SourceSplit>,
+    ) -> Result<Vec<u8>, KrishivError> {
         Ok(format!("manifest {} of {} acks", epoch.0, acks.len()).into_bytes())
     }
 
@@ -97,6 +102,10 @@ struct FakeIo {
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<CoordinatorEvent>>,
     end: AtomicU8,
     lose: AtomicBool,
+    /// `latest_offset` never returns (a slow source).
+    hang_latest: AtomicBool,
+    /// Tasks past the sources that ack each epoch once task 0 got its `StartEpoch` (R4).
+    downstream: Mutex<Vec<TaskId>>,
     initial_calls: AtomicUsize,
     /// `startingOffsets = latest`: a split's start is the source's end when it is asked.
     latest_start: AtomicBool,
@@ -209,6 +218,8 @@ impl FakeIo {
             rx: tokio::sync::Mutex::new(rx),
             end: AtomicU8::new(end),
             lose: AtomicBool::new(false),
+            hang_latest: AtomicBool::new(false),
+            downstream: Mutex::new(Vec::new()),
             initial_calls: AtomicUsize::new(0),
             latest_start: AtomicBool::new(false),
             generation: AtomicU32::new(GEN),
@@ -251,6 +262,19 @@ impl CoordinatorIo for FakeIo {
                 })
             };
             let _sent = self.tx.send(event);
+            if task.partition == 0 {
+                for down in self
+                    .downstream
+                    .lock()
+                    .map(|d| d.clone())
+                    .unwrap_or_default()
+                {
+                    let _sent = self.tx.send(CoordinatorEvent::Ack(BarrierAck {
+                        generation: self.generation.load(Ordering::SeqCst),
+                        ..ack(context.epoch, down)
+                    }));
+                }
+            }
         }
         if let Ok(mut sent) = self.sent.lock() {
             sent.push((task, msg));
@@ -288,6 +312,9 @@ impl CoordinatorIo for FakeIo {
         _limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
         let end = self.end.load(Ordering::SeqCst);
+        if self.hang_latest.load(Ordering::SeqCst) {
+            return Box::pin(std::future::pending());
+        }
         Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), off(end))).collect()) })
     }
 
@@ -341,6 +368,7 @@ fn config(writer: WriterId) -> LoopConfig {
         writer,
         sources: vec![SourceId(0)],
         tasks: vec![task(0), task(1)],
+        aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
@@ -1383,4 +1411,112 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         panic!("a record without ends is refused");
     };
     assert!(message(&e).contains("no end offsets"), "{}", message(&e));
+}
+
+/// R8 after a retry in place: the resumed loop compares with the durable record's eviction
+/// value, so `OnWatermarkAdvance` runs no no-data epoch for a watermark it already evicted at.
+#[tokio::test]
+async fn a_resumed_loop_takes_the_last_eviction_value_from_the_durable_record() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    let mut records = stored_records(&store, 0);
+    records[0].context.watermark.for_eviction_us = 50;
+    let mut rule = NoDataRule::new(true, false);
+    rule.ran();
+    let advance = |us| {
+        [OperatorNoData {
+            policy: NoDataEpoch::OnWatermarkAdvance,
+            input_watermark_us: us,
+        }]
+    };
+    let resume = || Resume {
+        records: records.clone(),
+        durable: Some(EpochId(0)),
+        ..Resume::default()
+    };
+    let mut retry = loop_with_rule(&io, &store, rule.clone())
+        .resume(resume())
+        .unwrap_or_else(|e| panic!("{}", message(&e)));
+    assert_eq!(
+        retry.run_epoch(20, &advance(40)).await.ok(),
+        Some(EpochOutcome::NoData),
+        "40 is not above the evicted 50"
+    );
+    assert_eq!(
+        retry.run_epoch(20, &advance(60)).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+}
+
+/// A committed epoch's acks are not kept for the rest of the run.
+#[tokio::test]
+async fn committed_epochs_are_forgotten() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    io.end.store(7, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(20, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+    assert_eq!(run.core.tracker.phase(EpochId(0)), None);
+    assert_eq!(run.core.tracker.phase(EpochId(1)), None);
+}
+
+/// R12: a `Cancel` or a lost task is read while a source call runs, not after it returns.
+#[tokio::test]
+async fn events_are_read_while_a_source_call_runs() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    io.hang_latest.store(true, Ordering::SeqCst);
+    let mut run = new_loop(&io, &store);
+    let _sent = io.tx.send(CoordinatorEvent::Cancel);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Cancelled)
+    );
+    assert!(store.get(&record_path(EpochId(0))).is_none());
+
+    let mut run = new_loop(&io, &store);
+    let _sent = io.tx.send(lost(task(0)));
+    let failed = run.run_epoch(10, &[]).await;
+    assert!(failed.is_err_and(|e| message(&e).contains("worker lost")));
+}
+
+/// R4: an epoch waits for the acks of the tasks past the sources too.
+#[tokio::test(start_paused = true)]
+async fn an_epoch_waits_for_the_aligned_tasks_acks() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let cfg = LoopConfig {
+        aligned_tasks: vec![task(9)],
+        ..config(WriterId([7; 16]))
+    };
+    let mut run = new_loop_with(&io, &store, cfg.clone());
+    let waiting = tokio::time::timeout(Duration::from_secs(5), run.run_epoch(10, &[])).await;
+    assert!(waiting.is_err(), "no ack from task 9 yet");
+    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+
+    let store = MemoryCheckpointStore::new();
+    if let Ok(mut down) = io.downstream.lock() {
+        down.push(task(9));
+    }
+    let mut run = new_loop_with(&io, &store, cfg);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    assert_eq!(
+        store.get(&Manifest::path(EpochId(0))),
+        Some(b"manifest 0 of 3 acks".to_vec())
+    );
 }

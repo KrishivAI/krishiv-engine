@@ -24,7 +24,7 @@
 //! ([`EpochTracker::ended`]); its prepared txns go once, into the first checkpoint epoch from its
 //! epoch on ([`EpochTracker::carried_acks`]).
 //!
-//! The tracker does no I/O: the coordinator's loop (`coordinator.rs`) drives it.
+//! The tracker does no I/O: the coordinator's loops (`run.rs`, `continuous.rs`) drive it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -293,7 +293,8 @@ impl EpochTracker {
     /// Takes `ack` (`kind` says whether it followed a barrier or the task's `End`).
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` for a repeat that differs from the ack taken, an ack of an epoch not injected,
+    /// `INTERNAL_ERROR` for a repeat that differs from the ack taken, an ack of an epoch not injected
+    /// (but an `Ended` ack of an open epoch: the task ended in it before its barrier),
     /// from a task the epoch does not wait for, or from a task after its `Ended` ack.
     pub fn ack(&mut self, ack: BarrierAck, kind: AckKind) -> Result<AckOutcome, KrishivError> {
         if ack.generation != self.generation {
@@ -321,13 +322,17 @@ impl EpochTracker {
                 epoch.0
             )));
         }
-        if entry.phase != EpochPhase::Injected {
+        // A source task ends in the epoch it is in, also one whose barrier was not requested yet
+        // (continuous, between two barriers): that `Ended` ack is its ack of the open epoch, and
+        // the epoch's injection does not wait for it.
+        let open_end = kind == AckKind::Ended && entry.phase == EpochPhase::Open;
+        if entry.phase != EpochPhase::Injected && !open_end {
             return Err(internal(format!(
                 "task {task:?} acked epoch {} in phase {:?}",
                 epoch.0, entry.phase
             )));
         }
-        if !entry.waits_for.contains(&task) {
+        if !open_end && !entry.waits_for.contains(&task) {
             return Err(internal(format!(
                 "task {task:?} acked epoch {}, which does not wait for it",
                 epoch.0
@@ -509,21 +514,24 @@ impl EpochTracker {
     }
 
     /// The acks of tasks that ended before `epoch`, carried into `epoch`'s manifest (R15): their
-    /// positions (those `keep` holds; a split another task reads now is left out), watermarks and
+    /// positions (those `keep` holds for the task and split; a split another task reports now is left
+    /// out), watermarks and
     /// state. Their prepared txns are in only for the first checkpoint epoch from the end on, so
     /// they go once; a retried write gets the same acks. The epoch's own rows and the splits it
     /// found or ended are not repeated.
     pub fn carried_acks(
         &self,
         epoch: EpochId,
-        keep: impl Fn(&SourceSplit) -> bool,
+        keep: impl Fn(TaskId, &SourceSplit) -> bool,
     ) -> Vec<BarrierAck> {
         self.ended
             .values()
             .filter(|t| t.ack.epoch < epoch)
             .map(|t| {
                 let mut ack = t.ack.clone();
-                ack.source_positions.retain(|(split, _, _)| keep(split));
+                let task = ack.task;
+                ack.source_positions
+                    .retain(|(split, _, _)| keep(task, split));
                 if !self.holds_prepared(t, epoch) {
                     ack.prepared.clear();
                 }

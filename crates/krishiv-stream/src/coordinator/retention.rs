@@ -54,6 +54,10 @@ pub struct Retention {
     retry: Leaving,
 }
 
+/// `krishiv.stream.minEpochsToRetain`'s default (Spark's `minBatchesToRetain`): the loops'
+/// retention until the driver gives them the run's own.
+pub(crate) const DEFAULT_MIN_EPOCHS_TO_RETAIN: u32 = 100;
+
 /// `krishiv.stream.minEpochsToRetain` from a run's fixed confs (absent: 100, Spark's default).
 ///
 /// # Errors

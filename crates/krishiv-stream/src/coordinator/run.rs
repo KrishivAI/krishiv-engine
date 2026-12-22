@@ -44,9 +44,10 @@ use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, SourceId, SourceSplit, TaskId};
 
 use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
+use super::epoch::EpochPhase;
 use super::io::{CoordinatorIo, Offsets};
-use super::loop_core::{Generation, LoopCore, internal};
-use super::retention::Retention;
+use super::loop_core::{Generation, LoopCore, internal, raced};
+use super::retention::{DEFAULT_MIN_EPOCHS_TO_RETAIN, Retention};
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteKind};
@@ -56,9 +57,6 @@ use crate::marker::{encode_marker, marker_path};
 use crate::record::{encode_record, record_path};
 use crate::source::ReadLimit;
 use crate::task::{AckKind, SourceControl};
-
-/// `krishiv.stream.minEpochsToRetain`'s default (Spark's `minBatchesToRetain`).
-const DEFAULT_MIN_EPOCHS_TO_RETAIN: u32 = 100;
 
 /// What one call of [`EpochBatchedLoop::run_epoch`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +80,10 @@ pub struct LoopConfig {
     pub sources: Vec<SourceId>,
     /// The live source tasks (R3).
     pub tasks: Vec<TaskId>,
+    /// The tasks past the sources (operators and sinks, R4): every epoch waits for their acks
+    /// too, and the close waits for their `Closed` (R16 (a)). They get no control message: their
+    /// barriers come in band. `Release` to the tasks that hold state is DS-0's.
+    pub aligned_tasks: Vec<TaskId>,
     /// The sources' read limit (`maxOffsetsPerTrigger` and the like).
     pub limit: ReadLimit,
     /// The confs a record pins (R1).
@@ -134,7 +136,6 @@ pub struct EpochBatchedLoop<'a> {
     /// The newest record's end offsets (the next epoch's starts), and every start resolved (R2).
     previous_end: Option<Offsets>,
     resolved: Offsets,
-    ended_splits: BTreeSet<SourceSplit>,
     /// A restart's record of the next epoch, replayed as it is.
     replay: Option<EpochRecord>,
     last_eviction_us: i64,
@@ -153,8 +154,8 @@ impl std::fmt::Debug for EpochBatchedLoop<'_> {
 }
 
 impl<'a> EpochBatchedLoop<'a> {
-    /// A loop starting at `first` (epoch 0 for a new query), with `max_in_flight_checkpoints` as
-    /// R11's bound.
+    /// A loop starting at `first` (epoch 0 for a new query). One epoch runs at a time, so R11's
+    /// `maxInFlightCheckpoints` bound is 1.
     #[must_use]
     pub fn new(
         io: &'a dyn CoordinatorIo,
@@ -177,7 +178,6 @@ impl<'a> EpochBatchedLoop<'a> {
             next: first,
             previous_end: None,
             resolved: Offsets::new(),
-            ended_splits: BTreeSet::new(),
             replay: None,
             last_eviction_us: 0,
             open_in_group: 0,
@@ -206,6 +206,7 @@ impl<'a> EpochBatchedLoop<'a> {
         let mut resolved = Offsets::new();
         let mut previous_end = None;
         let mut replay = None;
+        let mut last_eviction_us = None;
         for record in records {
             let epoch = record.context.epoch;
             let Some(ends) = record.end_offsets.as_ref() else {
@@ -227,6 +228,8 @@ impl<'a> EpochBatchedLoop<'a> {
             }
             if Some(epoch) == resume.durable {
                 previous_end = Some(ends.clone());
+                // R8: the last record's eviction value, as the run before the failure had it.
+                last_eviction_us = Some(record.context.watermark.for_eviction_us);
             } else if epoch == next {
                 replay = Some(record);
             }
@@ -240,10 +243,11 @@ impl<'a> EpochBatchedLoop<'a> {
         for split in &resume.ended_splits {
             self.core.assignment.retire(split);
         }
-        self.ended_splits = resume.ended_splits;
+        self.core.ended_splits = resume.ended_splits;
         self.resolved = resolved;
         self.previous_end = previous_end;
         self.replay = replay;
+        self.last_eviction_us = last_eviction_us.unwrap_or(self.last_eviction_us);
         self.next = next;
         Ok(self)
     }
@@ -324,6 +328,8 @@ impl<'a> EpochBatchedLoop<'a> {
         // R15: an ended task's unfinished splits have no owner now; the next epoch's split list
         // gives each to a live task from the previous end.
         self.core.orphaned.clear();
+        // Splits the acks found are listed again with the next record (R2).
+        self.core.found.clear();
         let outcome = self.epoch(batch_timestamp_us, operators).await;
         match outcome {
             Err(_) => {
@@ -348,8 +354,8 @@ impl<'a> EpochBatchedLoop<'a> {
         let (record, written) = match self.replay.take() {
             Some(record) => (record, true),
             None => match self.cut(epoch, batch_timestamp_us, operators).await? {
-                Some(record) => (record, false),
-                None => return Ok(EpochOutcome::NoData),
+                Ok(record) => (record, false),
+                Err(stop) => return Ok(stop),
             },
         };
         let new_starts = record.start_offsets.clone();
@@ -363,7 +369,7 @@ impl<'a> EpochBatchedLoop<'a> {
         let starts = read_starts(
             &self.previous_end.clone().unwrap_or_default(),
             &self.resolved,
-            &self.ended_splits,
+            &self.core.ended_splits,
         );
         self.core.tracker.open(epoch, record.checkpoint)?;
         if !written {
@@ -387,8 +393,12 @@ impl<'a> EpochBatchedLoop<'a> {
             }
         }
         let context = Arc::new(record.context);
+        let io = self.core.io;
         let tasks: Vec<TaskId> = self.core.assignment.tasks().collect();
-        self.core.tracker.inject(epoch, tasks.iter().copied())?;
+        let aligned = self.core.config.aligned_tasks.iter().copied();
+        self.core
+            .tracker
+            .inject(epoch, tasks.iter().copied().chain(aligned))?;
         for task in &tasks {
             let mut units = Vec::new();
             let splits: Vec<SourceSplit> = self.core.assignment.splits_of(*task).cloned().collect();
@@ -401,27 +411,30 @@ impl<'a> EpochBatchedLoop<'a> {
                 if from == to {
                     continue;
                 }
-                for unit in self.core.io.read_units(&split, from, Some(to)).await? {
+                let read = raced!(
+                    self.core,
+                    io.read_units(&split, from, Some(to)),
+                    Ok(EpochOutcome::Cancelled)
+                );
+                for unit in read {
                     units.push((split.clone(), unit));
                 }
             }
-            self.core
-                .io
-                .send(
-                    *task,
-                    SourceControl::StartEpoch {
-                        context: Arc::clone(&context),
-                        units,
-                        kind: BarrierKind::Checkpoint,
-                    },
-                )
-                .await?;
+            let start = SourceControl::StartEpoch {
+                context: Arc::clone(&context),
+                units,
+                kind: BarrierKind::Checkpoint,
+            };
+            raced!(
+                self.core,
+                io.send(*task, start),
+                Ok(EpochOutcome::Cancelled)
+            );
         }
         // Acks, then R14's call, then `Aligned`.
         let Some(()) = self.core.wait_acks(epoch).await? else {
             return Ok(EpochOutcome::Cancelled);
         };
-        let io = self.core.io;
         if let Some(hook) = io.batch_sink() {
             let Some(()) = self.core.call_hook(hook, epoch).await? else {
                 return Ok(EpochOutcome::Cancelled);
@@ -441,10 +454,8 @@ impl<'a> EpochBatchedLoop<'a> {
                 .collect();
             self.watermarks.observe(&acks)?;
         }
-        for ack in self.core.tracker.acks(epoch) {
-            self.ended_splits.extend(ack.ended_splits.iter().cloned());
-        }
-        for split in &self.ended_splits {
+        self.core.note_ended(epoch);
+        for split in &self.core.ended_splits {
             self.core.assignment.retire(split);
         }
         self.last_eviction_us = view.for_eviction_us;
@@ -472,11 +483,15 @@ impl<'a> EpochBatchedLoop<'a> {
             return Ok(EpochOutcome::Cancelled);
         };
         self.core.tracker.durable(epoch)?;
+        self.core.prune_handovers(epoch);
         // `Committed` when the group closes.
         self.open_in_group += 1;
         if self.open_in_group >= self.core.config.commit_every.max(1) {
             self.open_in_group = 0;
-            self.core.io.writer().commit(epoch).await?;
+            // The sinks' commit is not cut short by an event (R12): it is waited for.
+            let Some(()) = self.core.race(io.writer().commit(epoch), true).await? else {
+                return Ok(EpochOutcome::Cancelled);
+            };
             // §5.3 step 4: `commits/<c>` once every sink returned, then `Committed`.
             let bytes = encode_marker(epoch, self.core.config.writer)
                 .map_err(|e| internal(format!("epoch {} commit marker: {e}", epoch.0)))?;
@@ -491,58 +506,70 @@ impl<'a> EpochBatchedLoop<'a> {
             };
             self.core.tracker.committed(epoch)?;
         }
-        self.core.release(epoch).await?;
+        let released = self.core.release(epoch).await?;
+        if self.core.tracker.phase(epoch) == Some(EpochPhase::Committed) {
+            // Every epoch up to `epoch` is committed: their acks are no longer kept.
+            self.core.tracker.forget_through(epoch)?;
+        }
         self.next = epoch
             .next()
             .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
+        if released.is_none() {
+            return Ok(EpochOutcome::Cancelled);
+        }
         Ok(EpochOutcome::Ran(epoch))
     }
 
-    /// Cuts epoch `epoch` (R2, R9, R8): the record to create, or `None` when no epoch runs.
+    /// Cuts epoch `epoch` (R2, R9, R8): the record to create, else `NoData` when no epoch runs
+    /// or `Cancelled` on a `Cancel` read while a source call ran (R12).
     async fn cut(
         &mut self,
         epoch: EpochId,
         batch_timestamp_us: i64,
         operators: &[OperatorNoData],
-    ) -> Result<Option<EpochRecord>, KrishivError> {
+    ) -> Result<Result<EpochRecord, EpochOutcome>, KrishivError> {
+        const CANCELLED: Result<Result<EpochRecord, EpochOutcome>, KrishivError> =
+            Ok(Err(EpochOutcome::Cancelled));
+        let io = self.core.io;
+        let sources = self.core.config.sources.clone();
         // R2: list, resolve each new split's start once.
         let mut listed = Vec::new();
-        for source in &self.core.config.sources {
-            listed.extend(self.core.io.splits(*source).await?);
+        for source in &sources {
+            listed.extend(raced!(self.core, io.splits(*source), CANCELLED));
         }
         let mut new_starts = Offsets::new();
         let at_start = self.previous_end.is_none();
-        for split in first_seen(&self.resolved, &self.ended_splits, listed) {
-            let start = self.core.io.initial_offset(&split, at_start).await?;
+        for split in first_seen(&self.resolved, &self.core.ended_splits, listed) {
+            let start = raced!(self.core, io.initial_offset(&split, at_start), CANCELLED);
             new_starts.insert(split, start);
         }
         let previous_end = self.previous_end.clone().unwrap_or_default();
         let mut all_starts = self.resolved.clone();
         all_starts.extend(new_starts.iter().map(|(s, o)| (s.clone(), o.clone())));
-        let starts = read_starts(&previous_end, &all_starts, &self.ended_splits);
+        let starts = read_starts(&previous_end, &all_starts, &self.core.ended_splits);
         // The cut, per source.
         let mut ends = Offsets::new();
-        for source in &self.core.config.sources {
+        let limit = self.core.config.limit.clone();
+        for source in &sources {
             let from: Offsets = starts
                 .iter()
                 .filter(|(s, _)| s.source == *source)
                 .map(|(s, o)| (s.clone(), o.clone()))
                 .collect();
-            ends.extend(
-                self.core
-                    .io
-                    .latest_offset(*source, &from, &self.core.config.limit)
-                    .await?,
-            );
+            ends.extend(raced!(
+                self.core,
+                io.latest_offset(*source, &from, &limit),
+                CANCELLED
+            ));
         }
         // R9 / R8.
         let first_epoch = self.previous_end.is_none() && epoch == EpochId::FIRST;
         let data = has_new_data(first_epoch, &new_starts, &starts, &ends);
         let wanted_no_data = !data && self.no_data.wants(operators, self.last_eviction_us);
         if !data && !wanted_no_data {
-            return Ok(None);
+            return Ok(Err(EpochOutcome::NoData));
         }
-        Ok(Some(EpochRecord {
+        Ok(Ok(EpochRecord {
             context: EpochContext {
                 epoch,
                 batch_timestamp_us,

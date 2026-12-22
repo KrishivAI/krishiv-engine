@@ -5,7 +5,7 @@
 //! [`CoordinatorIo::next_event`] and the write lane's in-flight write (R12), so a task loss is
 //! read even while a `foreachBatch` call runs (R14, S0 §2.7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -63,8 +63,9 @@ pub trait CoordinatorIo: Send + Sync {
     /// The next event; cancel safe (the loop drops it when the write arm wins).
     fn next_event(&self) -> BoxFuture<'_, CoordinatorEvent>;
 
-    /// A split's first offset: its earliest when `at_start` (`startingOffsets` earliest),
-    /// otherwise its latest, resolved once and recorded (R2).
+    /// The start of a split nobody has read yet, as the source's `initial_offset`:
+    /// `startingOffsets` when `at_start` (a split known at query start), earliest for a split
+    /// found later; resolved once and recorded (R2).
     ///
     /// # Errors
     /// The source's error.
@@ -146,11 +147,18 @@ pub trait BatchSinkHook: Send + Sync {
 /// object store, tests use a fake. The bytes go through the write lane (R12).
 pub trait CheckpointWriter: Send + Sync {
     /// The manifest bytes for epoch `epoch` from its acks (and the ended tasks' carried
-    /// acks, R15).
+    /// acks, R15), with `ended_splits`: every split that ended through `epoch`, also in an
+    /// `EpochOnly` epoch or before this run, since the manifest's `ended_splits` lives as long as
+    /// the checkpoint (S0 §5.5).
     ///
     /// # Errors
     /// An ack that cannot go into a manifest.
-    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError>;
+    fn manifest(
+        &self,
+        epoch: EpochId,
+        acks: &[&BarrierAck],
+        ended_splits: &BTreeSet<SourceSplit>,
+    ) -> Result<Vec<u8>, KrishivError>;
 
     /// Commits the sinks' prepared transactions up to `epoch` (§5.3); the commit marker is
     /// written after it.

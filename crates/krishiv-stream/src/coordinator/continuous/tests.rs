@@ -176,10 +176,20 @@ struct FakeWriter {
     commit_takes: Duration,
     /// Per manifest built: its epoch and, per ack, the task partition and its positions' splits.
     manifests: Mutex<Vec<(u64, Vec<ManifestAck>)>>,
+    /// Per manifest built, by epoch: the ended splits it was given (S0 §5.5).
+    ended: Mutex<BTreeMap<u64, BTreeSet<SourceSplit>>>,
 }
 
 impl CheckpointWriter for FakeWriter {
-    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+    fn manifest(
+        &self,
+        epoch: EpochId,
+        acks: &[&BarrierAck],
+        ended_splits: &BTreeSet<SourceSplit>,
+    ) -> Result<Vec<u8>, KrishivError> {
+        if let Ok(mut ended) = self.ended.lock() {
+            let _old = ended.insert(epoch.0, ended_splits.clone());
+        }
         if let Ok(mut manifests) = self.manifests.lock() {
             let tasks = acks
                 .iter()
@@ -268,6 +278,7 @@ impl FakeIo {
                 log: Arc::clone(log),
                 commit_takes: Duration::ZERO,
                 manifests: Mutex::new(Vec::new()),
+                ended: Mutex::new(BTreeMap::new()),
             },
             hook: None,
         }
@@ -297,15 +308,6 @@ impl CoordinatorIo for FakeIo {
         } = &msg
         {
             let _n = self.requests.fetch_add(1, Ordering::SeqCst);
-            if let (Ok(mut assigned), Ok(mut owned)) = (self.assigned.lock(), self.owned.lock()) {
-                for (s, _) in units {
-                    assigned.push((epoch.0, task.partition, s.clone()));
-                    let owned = owned.entry(task).or_default();
-                    if !owned.contains(s) {
-                        owned.push(s.clone());
-                    }
-                }
-            }
             note(
                 &self.log,
                 format!(
@@ -355,6 +357,16 @@ impl CoordinatorIo for FakeIo {
                     CoordinatorEvent::Ack(acked)
                 };
                 let _sent = self.tx.send(event);
+            }
+            // As the real task: `Barrier(epoch)` is cut first, the new units open after it.
+            if let (Ok(mut assigned), Ok(mut owned)) = (self.assigned.lock(), self.owned.lock()) {
+                for (s, _) in units {
+                    assigned.push((epoch.0, task.partition, s.clone()));
+                    let owned = owned.entry(task).or_default();
+                    if !owned.contains(s) {
+                        owned.push(s.clone());
+                    }
+                }
             }
         }
         Box::pin(async { Ok(()) })
@@ -441,6 +453,7 @@ fn config() -> LoopConfig {
         writer: WriterId([7; 16]),
         sources: vec![SourceId(0)],
         tasks: vec![task(0), task(1)],
+        aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
@@ -796,7 +809,7 @@ async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried(
         .map(|m| m.clone())
         .unwrap_or_default();
     let later: Vec<_> = manifests.iter().filter(|(e, _)| *e >= 2).collect();
-    assert!(!later.is_empty(), "{manifests:?}");
+    assert!(later.len() >= 2, "{manifests:?}");
     for (epoch, acks) in later {
         let tasks: Vec<u32> = acks.iter().map(|(t, _)| *t).collect();
         assert_eq!(
@@ -804,14 +817,121 @@ async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried(
             [0, 1],
             "e{epoch}: its ack and the ended task's carried one"
         );
-        let s1 = acks
+        let s1: Vec<u32> = acks
             .iter()
-            .flat_map(|(_, splits)| splits)
-            .filter(|s| **s == split(1))
-            .count();
-        assert!(s1 <= 1, "e{epoch}: s1 has one position at most: {acks:?}");
-        assert!(acks[1].1.is_empty(), "e{epoch}: s1 is read by task 0 now");
+            .filter(|(_, splits)| splits.contains(&split(1)))
+            .map(|(t, _)| *t)
+            .collect();
+        // R15: task 0 opens s1's unit after `Barrier(2)`, so e2 still carries task 1's position;
+        // from e3 on task 0 reports it.
+        let holder = if *epoch == 2 { 1 } else { 0 };
+        assert_eq!(
+            s1,
+            [holder],
+            "e{epoch}: s1 has exactly one position: {acks:?}"
+        );
     }
+    for (e, at) in [(2, off(2)), (3, off(4))] {
+        let bytes = store.inner.get(&cut_path(EpochId(e))).unwrap_or_default();
+        let cut = EpochCut::decode(EpochId(e), &bytes).map_or_else(|e| panic!("{e}"), |d| d.body);
+        assert_eq!(cut.positions.get(&split(1)), Some(&at), "cut {e}: {cut:?}");
+    }
+}
+
+/// S0 §5.5: a split that ends in an `EpochOnly` epoch is in every later manifest's ended splits.
+#[tokio::test(start_paused = true)]
+async fn a_split_ended_in_an_epoch_only_epoch_is_in_every_later_manifest() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    if let Ok(mut ends) = io.split_ends.lock() {
+        let _e0 = ends.insert(0, split(0));
+    }
+    let cadence = cadence(Duration::from_secs(3), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(7_500)).await;
+    assert!(
+        store.inner.get(&Manifest::path(EpochId(0))).is_none(),
+        "e0 is EpochOnly"
+    );
+    let bytes = store.inner.get(&cut_path(EpochId(0))).unwrap_or_default();
+    let cut = EpochCut::decode(EpochId(0), &bytes).map_or_else(|e| panic!("{e}"), |d| d.body);
+    assert_eq!(cut.ended, [split(0)].into(), "{cut:?}");
+    let ended = io
+        .writer
+        .ended
+        .lock()
+        .map(|e| e.clone())
+        .unwrap_or_default();
+    assert!(ended.len() >= 2, "{ended:?}");
+    for (epoch, splits) in &ended {
+        assert_eq!(splits, &BTreeSet::from([split(0)]), "manifest {epoch}");
+    }
+}
+
+/// S0 §5.5: a resumed loop's manifests keep the ended splits the restored manifest listed.
+#[tokio::test(start_paused = true)]
+async fn a_resumed_loop_keeps_the_restored_ended_splits_in_its_manifests() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence)
+        .resume(Resume {
+            ended_splits: [split(1)].into(),
+            ..Resume::default()
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(2_500)).await;
+    let ended = io
+        .writer
+        .ended
+        .lock()
+        .map(|e| e.clone())
+        .unwrap_or_default();
+    assert!(!ended.is_empty(), "{ended:?}");
+    for (epoch, splits) in &ended {
+        assert_eq!(splits, &BTreeSet::from([split(1)]), "manifest {epoch}");
+    }
+}
+
+/// A source task that ends between two barriers acks `End` for the open epoch it is in: the
+/// epoch is injected without waiting for it, and the query goes on.
+#[tokio::test(start_paused = true)]
+async fn an_end_in_an_open_epoch_is_its_ack_of_that_epoch() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    // e0 is open (its barrier is requested at the first tick): task 1 ends in it first.
+    let ended = ack(
+        EpochId(0),
+        task(1),
+        vec![(split(1), unit(&split(1), 0), off(1))],
+    );
+    let _sent = io.tx.send(CoordinatorEvent::Ended(ended));
+    run_for(&mut lp, Duration::from_millis(3_500)).await;
+    let lines = lines(&log);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("request 0 ") && l.ends_with(" to 0")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("request ") && l.ends_with(" to 1")),
+        "no request to the ended task: {lines:?}"
+    );
+    let bytes = store.inner.get(&cut_path(EpochId(0))).unwrap_or_default();
+    let cut = EpochCut::decode(EpochId(0), &bytes).map_or_else(|e| panic!("{e}"), |d| d.body);
+    assert_eq!(cut.positions.get(&split(1)), Some(&off(1)), "{cut:?}");
+    assert!(
+        store.inner.get(&cut_path(EpochId(2))).is_some(),
+        "{lines:?}"
+    );
 }
 
 /// What a restart reads back from `store`: every record and cut, the newest manifest's epoch,
