@@ -3,6 +3,9 @@
 //! `createDataFrame` registers, as a Spark 4.2.0 run has them.
 #![cfg(test)]
 
+use std::sync::Arc;
+
+use arrow_array::{ArrayRef, Int32Array, RecordBatch};
 use futures::executor::block_on;
 use krishiv_session::Session;
 
@@ -51,4 +54,22 @@ fn try_cast_to_a_nested_type_names_its_operand() {
     );
     let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["array(a)", "map(a, b)", "TRY_CAST(1 AS INT)"]);
+}
+
+#[test]
+fn an_ambiguous_column_names_no_arrow_table() {
+    let s = Session::new().unwrap();
+    let column: ArrayRef = Arc::new(Int32Array::from(vec![1]));
+    let batch = RecordBatch::try_from_iter([("dept_id", column)]).unwrap();
+    for name in ["__krishiv_arrow_0", "__krishiv_arrow_1"] {
+        s.register_batches(name, batch.schema(), vec![batch.clone()])
+            .unwrap();
+    }
+    let error = block_on(s.sql("SELECT dept_id FROM __krishiv_arrow_0, __krishiv_arrow_1"))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("AMBIGUOUS_REFERENCE"), "{error}");
+    assert!(error.contains("[`dept_id`, `dept_id`]"), "{error}");
+    assert!(!error.contains("__krishiv_arrow"), "{error}");
 }
