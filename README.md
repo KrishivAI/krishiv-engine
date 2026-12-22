@@ -30,7 +30,7 @@
 
 **Krishiv** is an Apache Spark™ alternative written in Rust: run the PySpark and Spark SQL you already write without
 the JVM, on a vectorized, Arrow-native engine. It runs in your own process or as a single-node server (`krishiv server`, Spark Connect), and on a cluster as the
-next releases land, with one engine for batch, streaming and always-fresh views.
+next releases land, with one engine for batch, streaming and always-fresh views (streaming and views are planned for 0.4).
 
 | | |
 |---|---|
@@ -239,9 +239,9 @@ Spark.
 | | Design goal | What it means for you |
 |---|---|---|
 | 🦀 | **Spark-compatible, no JVM** | Keep your PySpark and Spark SQL code; execution is Rust-native and vectorized. |
-| 🔁 | **One engine: batch, streaming, incremental** | The same SQL and the same semantics everywhere. A batch query is just a bounded stream. |
+| 🔁 | **One engine: batch, streaming, incremental** | Planned for 0.4: the same SQL and the same semantics everywhere. Batch is what works today. |
 | 📦 | **Embedded → single-node → distributed** | Start in-process with `pip install krishiv`, then scale out without rewriting your code. |
-| ⚡ | **Always-fresh materialized views** | Views update incrementally as data changes, and streaming state is directly queryable. |
+| ⚡ | **Always-fresh materialized views** | Planned for 0.4: views that update incrementally as data changes, with streaming state queryable. No interface can create a view yet. |
 | 🤖 | **Built for the agentic era** | A read-only MCP server for AI agents is in the source tree (`krishiv mcp`, the `mcp` feature of `krishiv-cli`); the wheels do not include it yet. Arrow-native interop with pandas, Polars and PyArrow. |
 | ✅ | **Open and correctness-first** | Apache-2.0. Tested against real Spark behaviour with golden fixtures and differential testing. |
 
@@ -257,8 +257,8 @@ flowchart LR
     end
     subgraph Engine["One Krishiv engine"]
         E1["Batch"]
-        E2["Streaming"]
-        E3["Incremental views"]
+        E2["Streaming (planned for 0.4)"]
+        E3["Incremental views (planned for 0.4)"]
     end
     subgraph Deploy["Run it anywhere"]
         D1["Embedded"]
