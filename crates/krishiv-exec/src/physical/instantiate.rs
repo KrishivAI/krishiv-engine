@@ -98,6 +98,8 @@ pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 mod compile;
 mod observe;
+mod stream_join;
+pub use stream_join::{StreamJoinPredicates, stream_join_predicates};
 
 pub(crate) use compile::{
     Values, compile_all, filter_op, generate_op, group_limit_op, nested_loop_join, one_row,

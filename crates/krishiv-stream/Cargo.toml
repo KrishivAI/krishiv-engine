@@ -39,4 +39,5 @@ uuid = { workspace = true, features = ["v4"] }
 arrow-array.workspace = true
 async-trait.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }
+krishiv-plan = { path = "../krishiv-plan" }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

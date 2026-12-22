@@ -18,7 +18,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `operator.rs` (+ `operator/tests.rs`): `StreamStateOp`, `PrefetchStep` (a batch may be processed in budgeted slices),
   `EmitTrigger`, `EmitStep` (S0 §3.2).
 - `join.rs` + `join/` (S13): `bounds.rs` (a side's state bound and probe range), `config.rs` (`stateBucketMs`),
-  `layout.rs` (state keys, buckets, `join_meta`), `overlay.rs` (writes held until the next checkpoint, read merged with
+  `layout.rs` (state keys, buckets, `join_meta`), `lower.rs` (`join_spec`: the plan node to a `SymmetricJoinSpec`), `overlay.rs` (writes held until the next checkpoint, read merged with
   the committed state),
   `symmetric.rs` (`SymmetricJoin`, the inner join of two streams bounded on both ends: probe in budgeted slices, store,
   evict whole buckets at every barrier, commit at a checkpoint) with `symmetric/input.rs` (a side's key, event time and
