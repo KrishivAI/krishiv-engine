@@ -29,7 +29,7 @@ def test_a_token_is_not_sent_in_the_clear() -> None:
 def test_a_ca_file_needs_tls_and_pyspark_takes_none() -> None:
     with pytest.raises(ValueError, match="needs `tls`"):
         Target(ca_certificate="/ca.pem")
-    with pytest.raises(ValueError, match="system's store"):
+    with pytest.raises(ValueError, match="GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"):
         _ = Target(tls=True, ca_certificate="/ca.pem").spark_connect_url
 
 
@@ -39,5 +39,6 @@ def test_schema_quoting() -> None:
 
 def test_the_spark_address_takes_a_token_without_tls_only_by_the_name_localhost() -> None:
     assert "token=t" in Target(token="t").spark_connect_url
-    with pytest.raises(ValueError, match="only to `localhost`"):
-        _ = Target(host="127.0.0.1", token="t").spark_connect_url
+    for host in ("127.0.0.1", "::1"):
+        with pytest.raises(ValueError, match="only to `localhost`"):
+            _ = Target(host=host, token="t").spark_connect_url

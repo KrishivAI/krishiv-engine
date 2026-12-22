@@ -50,7 +50,7 @@ def by_region(krishiv: KrishivResource) -> None:
 | `token` | The server's token, if it has one. Give it with `EnvVar`. |
 | `database` | The database that unqualified names use. |
 | `tls` | `True` to use TLS. A token is refused without it, except to this machine; a Spark session then needs the host name `localhost`. |
-| `ca_certificate` | A PEM file for a private CA. SQL only: the PySpark client reads the system's certificate store. |
+| `ca_certificate` | A PEM file for a private CA. SQL only: for PySpark, set `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` to the file before the process opens its first gRPC channel; gRPC does not read the system's certificate store. |
 
 ## Limits
 
