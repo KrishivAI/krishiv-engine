@@ -40,6 +40,7 @@ pub mod column_mapping;
 mod committer;
 pub mod conflict;
 pub(crate) mod metadata;
+pub(crate) mod prepared;
 pub(crate) mod protocol;
 pub(crate) mod replace;
 mod run;

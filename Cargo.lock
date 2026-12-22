@@ -3476,6 +3476,7 @@ dependencies = [
  "arrow-buffer 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-data 60.2.0",
+ "arrow-ipc 60.2.0",
  "arrow-json",
  "arrow-ord 60.2.0",
  "arrow-row",
