@@ -79,6 +79,11 @@ struct Inner {
     consumer: Option<Arc<HashMap<FilterId, usize>>>,
     /// The stage of each driver (by partition) while a consumer runs it.
     stages: HashMap<u32, SharedStage>,
+    /// Filters Spark plans as dynamic partition pruning (design
+    /// `0.4-VS1-variant-shredding.md` §4 item 2): under
+    /// [`RowLevel::Prefix`](krishiv_io::RowLevel::Prefix) only these prune
+    /// a scan's files, and only once published.
+    spark_dpp: Vec<FilterId>,
 }
 
 /// The runtime filters a planner pushes into one scan (see the module
@@ -114,6 +119,27 @@ impl RuntimeFilters {
     #[must_use]
     pub fn filters(&self) -> Vec<Arc<RuntimeFilter>> {
         self.lock().filters.clone()
+    }
+
+    /// Marks `id` as a filter Spark plans as dynamic partition pruning.
+    pub fn mark_spark_dpp(&self, id: FilterId) {
+        let mut inner = self.lock();
+        if !inner.spark_dpp.contains(&id) {
+            inner.spark_dpp.push(id);
+        }
+    }
+
+    /// Takes the mark off `id`: the scan does not wait for its publisher,
+    /// so under [`RowLevel::Prefix`](krishiv_io::RowLevel::Prefix) it is
+    /// treated as absent.
+    pub fn unmark_spark_dpp(&self, id: FilterId) {
+        self.lock().spark_dpp.retain(|f| *f != id);
+    }
+
+    /// Whether `id` is marked as Spark's dynamic partition pruning.
+    #[must_use]
+    pub fn is_spark_dpp(&self, id: FilterId) -> bool {
+        self.lock().spark_dpp.contains(&id)
     }
 
     /// The row stage's settings.

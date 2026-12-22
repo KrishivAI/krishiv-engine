@@ -182,10 +182,22 @@ name = "delta_gaps"
 required-features = ["delta"]
 
 [[test]]
+name = "delta_cdf_read"
+required-features = ["delta"]
+
+[[test]]
 name = "delta_ddl"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_defaults"
 required-features = ["delta"]
 
 # The S3 round trip needs the S3 builder and an emulator (`KRISHIV_TEST_S3_ENDPOINT`).
 [[test]]
 name = "s3_tpch"
 required-features = ["cloud"]
+
+[[test]]
+name = "dbt_spark_sql"
+required-features = ["delta"]

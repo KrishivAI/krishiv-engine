@@ -203,6 +203,11 @@ pub(crate) fn exception_classes(
         ),
         ("CONNECT_INVALID_PLAN.CANNOT_PARSE", SPARK_SQL_EXCEPTION),
         ("CONNECT_INVALID_PLAN.", INVALID_PLAN_INPUT),
+        // `InvalidInputErrors.invalidSchemaTypeNonStruct` (v4.3.0, line 161) is an `InvalidPlanInput`:
+        // the planner's refusal of a Python UDTF's non-struct return type, the only site that raises it in
+        // Krishiv (`krishiv-connect` `python_udtf`). Spark raises the class elsewhere as an
+        // `AnalysisException`; a Krishiv site of that kind needs its own carrier before it is added.
+        ("INVALID_SCHEMA_TYPE_NON_STRUCT", INVALID_PLAN_INPUT),
         // The Interrupt handler throws `SparkSQLException` (v4.3.0 lines 45-61).
         (
             "INVALID_PARAMETER_VALUE.INTERRUPT_TYPE_",
@@ -252,6 +257,12 @@ pub(crate) fn exception_classes(
         // `StorageLevel.fromString` throws a classless `IllegalArgumentException` (the class is
         // Krishiv's).
         ("KRISHIV_INVALID_STORAGE_LEVEL", ILLEGAL_ARGUMENT_EXCEPTION),
+        // `ConfigReader.substitute`'s `require` on a circular `${name}` reference (classless; the
+        // class is Krishiv's).
+        (
+            "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE",
+            ILLEGAL_ARGUMENT_EXCEPTION,
+        ),
         // Classes whose SQLSTATE does not say which exception Spark 4.3.0
         // throws, each seen on a Spark 4.3.0 server.
         ("INVALID_INTERVAL_FORMAT", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
@@ -264,8 +275,15 @@ pub(crate) fn exception_classes(
         ("MALFORMED_RECORD_IN_PARSING", SPARK_EXCEPTION),
         ("SCALAR_SUBQUERY_TOO_MANY_ROWS", SPARK_EXCEPTION),
         ("STAR_GROUP_BY_POS", ANALYSIS_EXCEPTION),
+        // The two refusals of a Python aggregate (0A000), seen on a Spark 4.2.0 Connect server.
+        ("INVALID_PANDAS_UDF_PLACEMENT", ANALYSIS_EXCEPTION),
+        (
+            "UNSUPPORTED_FEATURE.PANDAS_UDAF_IN_PIVOT",
+            ANALYSIS_EXCEPTION,
+        ),
         ("UNSUPPORTED_TIME_TYPE", ANALYSIS_EXCEPTION),
         ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", ANALYSIS_EXCEPTION),
+        ("WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE", ANALYSIS_EXCEPTION),
         // `StatFunctions.summary` throws a `SparkIllegalArgumentException`.
         ("UNRECOGNIZED_STATISTIC", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
         // Its `require` on the percentiles' range (the class is Krishiv's).
@@ -273,6 +291,8 @@ pub(crate) fn exception_classes(
             "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE",
             ILLEGAL_ARGUMENT_EXCEPTION,
         ),
+        // `StatFunctions.multipleApproxQuantiles`' `require`s (the class is Krishiv's).
+        ("KRISHIV_STATISTICS_REQUIREMENT", ILLEGAL_ARGUMENT_EXCEPTION),
         ("PARSE_", PARSE_EXCEPTION),
         ("UNSUPPORTED_DATATYPE", PARSE_EXCEPTION),
         ("INVALID_SQL_SYNTAX", PARSE_EXCEPTION),
@@ -365,9 +385,11 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
         ErrorClass::KrishivSessionLimit
         | ErrorClass::KrishivOperationLimit
         | ErrorClass::KrishivArtifactLimit => Code::ResourceExhausted,
-        ErrorClass::KrishivInsufficientPermissions | ErrorClass::KrishivAuthImpersonationDenied => {
-            Code::PermissionDenied
-        }
+        ErrorClass::KrishivInsufficientPermissions
+        | ErrorClass::KrishivAuthImpersonationDenied
+        | ErrorClass::KrishivComputeRunRequired => Code::PermissionDenied,
+        // MCP-E3: the platform's session-open check did not answer; the client may retry.
+        ErrorClass::KrishivComputeAccessCheckUnavailable => Code::Unavailable,
         _ => Code::Internal,
     };
     let message = abbreviate(&error.to_string(), MAX_MESSAGE);

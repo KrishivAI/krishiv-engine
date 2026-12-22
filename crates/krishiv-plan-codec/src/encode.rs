@@ -31,7 +31,6 @@ use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
-use crate::encode_sketch::count_min_expr;
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -194,7 +193,7 @@ fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
 }
 
 #[derive(Default)]
-struct Encoder {
+pub(crate) struct Encoder {
     /// Written nodes.
     table: Vec<pb::Node>,
     /// The index of each written node.
@@ -218,7 +217,7 @@ pub(crate) fn indexes(v: &[usize]) -> Vec<u64> {
 }
 
 impl Encoder {
-    fn node_index(&self, node: &PhysNode) -> Result<u32> {
+    pub(crate) fn node_index(&self, node: &PhysNode) -> Result<u32> {
         let at = self.nodes.get(&std::ptr::from_ref(node)).copied();
         at.ok_or_else(|| CodecError::Unsupported("a node written out of order".to_owned()))
             .and_then(index)
@@ -262,6 +261,13 @@ impl Encoder {
                 partitioning: Some(partitioning(p)),
                 schema: flagged_schema_bytes(schema, &self.nested),
             }),
+            PhysNode::StreamExchangeSource { edge, keys, schema } => {
+                Kind::StreamExchangeSource(pb::StreamExchangeSourceNode {
+                    edge: edge.0,
+                    keys: indexes(keys),
+                    schema: flagged_schema_bytes(schema, &self.nested),
+                })
+            }
             PhysNode::SharedRead { id, layout } => Kind::SharedRead(pb::SharedReadNode {
                 id: id.0,
                 layout: layout.iter().map(|a| a.0).collect(),
@@ -512,6 +518,13 @@ impl Encoder {
                 Kind::Aggregate(self.aggregate(input, aggregate)?)
             }
             PhysNode::HashJoin(join) => Kind::HashJoin(self.hash_join(join)?),
+            PhysNode::StreamDeltaScan(s) => Kind::StreamDeltaScan(self.stream_delta_scan(s)?),
+            PhysNode::StreamDeltaJoin(j) => Kind::StreamDeltaJoin(self.stream_delta_join(j)?),
+            PhysNode::StreamIncAggregate(a) => Kind::StreamIncAggregate(self.stream_aggregate(a)?),
+            PhysNode::StreamRecomputeGroups(a) => {
+                Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)
+            }
+            PhysNode::StreamDistinct(d) => Kind::StreamDistinct(self.stream_distinct(d)?),
             PhysNode::SortMergeJoin(join) => Kind::SortMergeJoin(self.merge_join(join)?),
             PhysNode::NestedLoopJoin(join) => Kind::NestedLoopJoin(self.nested_loop(join)?),
             PhysNode::Union { inputs } => Kind::Union(pb::UnionNode {
@@ -533,6 +546,12 @@ impl Encoder {
                 request,
             } => Kind::TableWrite(self.table_write(input, table, request)?),
             PhysNode::Exchange(exchange) => Kind::Exchange(self.exchange(exchange)?),
+            PhysNode::StreamExchange(e) => Kind::StreamExchange(pb::StreamExchangeNode {
+                edge: e.edge.0,
+                input: self.node_index(&e.input)?,
+                keys: indexes(&e.keys),
+                schema: flagged_schema_bytes(&e.schema, &self.nested),
+            }),
             PhysNode::Expand {
                 input,
                 layout: l,
@@ -594,7 +613,11 @@ impl Encoder {
         })
     }
 
-    fn aggregate(&self, input: &PhysNode, plan: &AggregatePlan) -> Result<pb::AggregateNode> {
+    pub(crate) fn aggregate(
+        &self,
+        input: &PhysNode,
+        plan: &AggregatePlan,
+    ) -> Result<pb::AggregateNode> {
         if plan
             .unsorted_map_keys_from
             .is_some_and(|k| k > plan.group_by.len())
@@ -622,7 +645,7 @@ impl Encoder {
         })
     }
 
-    fn residual(&mut self, residual: Option<&Residual>) -> Result<Option<pb::Residual>> {
+    pub(crate) fn residual(&mut self, residual: Option<&Residual>) -> Result<Option<pb::Residual>> {
         residual
             .map(|r| {
                 Ok(pb::Residual {
@@ -778,7 +801,13 @@ impl Encoder {
             source,
             output,
             version,
+            variant_requests,
         } = table;
+        if !variant_requests.is_empty() {
+            return Err(CodecError::Unsupported(
+                "variant extractions on a written table".to_owned(),
+            ));
+        }
         let options = |o: &std::collections::BTreeMap<String, String>| {
             o.iter()
                 .map(|(k, v)| map_entry(k, v))
@@ -844,7 +873,7 @@ impl Encoder {
         })
     }
 
-    fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
+    pub(crate) fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
         if node.decided.is_some() {
             return Err(CodecError::Unsupported(
                 "a Python data source in a distributed plan".to_owned(),
@@ -854,6 +883,7 @@ impl Encoder {
             source,
             output,
             version,
+            variant_requests,
         } = &node.scan;
         let filter = node
             .filter
@@ -883,6 +913,10 @@ impl Encoder {
                 .collect(),
             row_stage: Some(row_stage(&node.row_stage)),
             row_id: node.row_id,
+            variant_requests: variant_requests
+                .iter()
+                .map(|r| crate::encode_variant::variant_request(r, &self.nested))
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -1462,11 +1496,12 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         | AggregateFunction::KllMergeAgg { .. }
         | AggregateFunction::TupleSketchAgg { .. }
         | AggregateFunction::TupleUnionAgg { .. }
-        | AggregateFunction::TupleIntersectionAgg { .. } => {
+        | AggregateFunction::TupleIntersectionAgg { .. }
+        | AggregateFunction::CountMinSketch { .. }
+        | AggregateFunction::ApproxTopK { .. }
+        | AggregateFunction::ApproxTopKAccumulate { .. }
+        | AggregateFunction::ApproxTopKCombine { .. } => {
             return Ok(crate::encode_sketch::sketch_expr(a, nested));
-        }
-        AggregateFunction::CountMinSketch { depth, width, seed } => {
-            return Ok(count_min_expr(*depth, *width, *seed, a, nested));
         }
         AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
         AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),
@@ -1727,7 +1762,7 @@ pub(crate) fn arrow_bytes(t: &arrow_schema::DataType, nested: &Cell<bool>) -> Ve
 }
 
 /// `t`; `nested` is set when it is an array, map or struct.
-fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
+pub(crate) fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
     use pb::data_type::Kind;
     if t.is_nested() {
         nested.set(true);

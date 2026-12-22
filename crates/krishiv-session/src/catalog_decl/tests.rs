@@ -644,7 +644,7 @@ fn glue_endpoint_checked_when_set() {
         ("krishiv.catalog.g.type", "glue"),
         (
             "krishiv.catalog.g.option.endpoint",
-            "http://169.254.169.254",
+            "https://169.254.169.254",
         ),
     ];
     assert!(parse(&pairs, DeclMode::Server).is_ok());
@@ -654,7 +654,7 @@ fn glue_endpoint_checked_when_set() {
     // A private on-premises endpoint is exempt by name for the Glue client.
     let pairs = [
         ("krishiv.catalog.g.type", "glue"),
-        ("krishiv.catalog.g.option.endpoint", "http://10.0.0.7:4566"),
+        ("krishiv.catalog.g.option.endpoint", "https://10.0.0.7:4566"),
     ];
     let decls = checked(&pairs).unwrap();
     assert_eq!(
@@ -662,7 +662,7 @@ fn glue_endpoint_checked_when_set() {
             .options
             .get("endpoint")
             .map(String::as_str),
-        Some("http://10.0.0.7:4566")
+        Some("https://10.0.0.7:4566")
     );
 }
 
@@ -1103,4 +1103,24 @@ fn sql_catalogs_parse_from_every_spelling() {
         );
         assert!(e.to_string().contains(key), "{pairs:?}: {e}");
     }
+}
+
+#[test]
+fn option_write_is_a_unity_option_and_no_memory_option() {
+    let unity = [
+        ("krishiv.catalog.lake.type", "unity"),
+        ("krishiv.catalog.lake.uri", "https://uc.example.com"),
+        ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ("krishiv.catalog.lake.option.write", "true"),
+    ];
+    let d = parse(&unity, DeclMode::Embedded).unwrap();
+    assert_eq!(d.catalogs[0].kind, CatalogType::Unity);
+    let e = err(
+        &[
+            ("krishiv.catalog.lake.type", "memory"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        DeclMode::Embedded,
+    );
+    assert!(e.contains("krishiv.catalog.lake.option.write"), "{e}");
 }

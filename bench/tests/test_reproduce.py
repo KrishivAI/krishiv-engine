@@ -1008,3 +1008,27 @@ def test_polars_2_2_runs_what_older_polars_refused(sql: str, rows: int):
 
     t = pl.DataFrame({"a": [1, 2], "b": ["x", "y"]}).lazy()
     assert pl.SQLContext(t=t).execute(sql).collect().height == rows
+
+
+def test_write_record_replaces_the_file_whole_and_leaves_no_temp(tmp_path: Path):
+    import json
+
+    f = tmp_path / "r.json"
+    reproduce._write_record(f, {"complete": False, "queries": {"q01": {}}})
+    reproduce._write_record(f, {"complete": True, "queries": {"q01": {}, "q02": {}}})
+    assert json.loads(f.read_text()) == {"complete": True, "queries": {"q01": {}, "q02": {}}}
+    assert [p.name for p in tmp_path.iterdir()] == ["r.json"]
+
+
+def test_quixote_engine_runs_and_checksums(tiny):
+    pytest.importorskip("quixote")
+    eng = make_engine("quixote", threads=2, memory_limit="1g")
+    eng.setup(tiny)
+    try:
+        q = Query("q", "select g, count(*) c from t group by g order by g", "tiny")
+        assert eng.run(q) == [(0, 334), (1, 333), (2, 333)]
+        assert eng.timed_run(q)[0] == 3
+        assert eng.result_checksum() is not None
+        assert eng.config()["primary_key_declared"] is False
+    finally:
+        eng.teardown()

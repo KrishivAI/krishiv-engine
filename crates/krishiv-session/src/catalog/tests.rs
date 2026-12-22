@@ -854,6 +854,7 @@ fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
     use krishiv_plan::{AttrId, BoundColumn};
 
     let scan = Scan {
+        variant_requests: Vec::new(),
         source,
         output: vec![BoundColumn {
             id: AttrId(1),
@@ -1109,7 +1110,9 @@ fn task_specs_refuse_a_disk_cached_scan_and_accept_a_memory_one() {
         assert_eq!(rt.block_on(cached.count()).unwrap(), 3);
         let derived = cached.filter(crate::functions::col("id").gt(crate::functions::lit(1)));
         let analysis = rt.block_on(derived.analysis()).unwrap();
-        let (physical, fill) = rt.block_on(derived.physical_cached(&analysis)).unwrap();
+        let (physical, fill) = rt
+            .block_on(derived.physical_cached(&analysis, true))
+            .unwrap();
         let specs = analysis.env.catalog.task_specs(&physical, 1, 1);
         if on_disk {
             let error = specs.unwrap_err();
@@ -1479,4 +1482,108 @@ fn a_recursive_query_reads_each_footer_once() {
     let read = misses() - before;
     assert!((4..=5).contains(&read), "{read} footer reads for 4 files");
     assert_eq!(session.state.io.pinned_metadata_bytes(), 0);
+}
+
+/// A provider whose drop reads the catalog, as the drop of a Python source's closure releases the guard of
+/// another source (`release_source`, which takes the map's lock).
+#[derive(Debug)]
+struct ReadsCatalogOnDrop(Arc<SessionCatalog>);
+
+impl krishiv_exec::planner::TableProvider for ReadsCatalogOnDrop {
+    fn scan(&self) -> krishiv_exec::Result<Arc<dyn krishiv_exec::ScanPushdown>> {
+        krishiv_exec::planner::MemoryTable::new(Arc::new(Schema::empty()), Vec::new()).scan()
+    }
+}
+
+impl Drop for ReadsCatalogOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.names();
+    }
+}
+
+#[test]
+fn a_replaced_entry_is_dropped_after_the_map_lock_is_released() {
+    let session = Session::new().unwrap();
+    let catalog = Arc::clone(&session.state.catalog);
+    let entry = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
+        columns: Vec::new(),
+        table: Arc::new(ReadsCatalogOnDrop(Arc::clone(catalog))),
+    };
+    let plain = || TempTable::Provider {
+        columns: Vec::new(),
+        table: Arc::new(krishiv_exec::planner::MemoryTable::new(
+            Arc::new(Schema::empty()),
+            Vec::new(),
+        )),
+    };
+    catalog.put("v", entry(&catalog), false);
+    // The replaced entry's drop takes the lock again: held across it, this call never returns.
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = {
+        let catalog = Arc::clone(&catalog);
+        std::thread::spawn(move || {
+            catalog.put("v", plain(), false);
+            catalog.put("w", entry(&catalog), false);
+            assert!(catalog.drop_table("w", false));
+            let _ = done.send(());
+        })
+    };
+    finished
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("replacing and dropping views must not wait on the map's own lock");
+    worker.join().unwrap();
+}
+
+/// A provider whose drop is a `release_source`, which locks the catalog's `sources`.
+#[derive(Debug)]
+struct ReleasesSourceOnDrop(Arc<SessionCatalog>);
+
+impl krishiv_exec::planner::TableProvider for ReleasesSourceOnDrop {
+    fn scan(&self) -> krishiv_exec::Result<Arc<dyn krishiv_exec::ScanPushdown>> {
+        krishiv_exec::planner::MemoryTable::new(Arc::new(Schema::empty()), Vec::new()).scan()
+    }
+}
+
+impl Drop for ReleasesSourceOnDrop {
+    fn drop(&mut self) {
+        self.0.release_source("other");
+    }
+}
+
+#[test]
+fn an_entry_displaced_by_a_source_hold_or_release_is_dropped_after_the_sources_lock() {
+    let session = Session::new().unwrap();
+    let catalog = Arc::clone(&session.state.catalog);
+    let releasing = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
+        columns: Vec::new(),
+        table: Arc::new(ReleasesSourceOnDrop(Arc::clone(catalog))),
+    };
+    let plain = || TempTable::Provider {
+        columns: Vec::new(),
+        table: Arc::new(krishiv_exec::planner::MemoryTable::new(
+            Arc::new(Schema::empty()),
+            Vec::new(),
+        )),
+    };
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = {
+        let catalog = Arc::clone(&catalog);
+        std::thread::spawn(move || {
+            // A hold displaces an entry whose drop releases another source.
+            catalog.hold_source("other", plain());
+            catalog.put("s", releasing(&catalog), false);
+            catalog.hold_source("s", plain());
+            // The last release removes an entry whose drop releases another source.
+            catalog.hold_source("other", plain());
+            catalog.release_source("s");
+            catalog.put("t", releasing(&catalog), false);
+            catalog.hold_source("t", releasing(&catalog));
+            catalog.release_source("t");
+            let _ = done.send(());
+        })
+    };
+    finished
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("a drop that releases a source must not wait on the sources lock");
+    worker.join().unwrap();
 }

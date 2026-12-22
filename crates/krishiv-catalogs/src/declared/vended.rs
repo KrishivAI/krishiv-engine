@@ -20,6 +20,10 @@
 //!   store refused that credential (`CredentialCache::invalidate`), so it fetches a new answer instead of serving it
 //!   again (§4.3, the forced refresh after a 403).
 //!   Refresh endpoints and signer URLs a catalog sends are never followed (they are not even kept).
+//! - **Writes.** [`VendedOp::ReadWrite`] asks for a write credential before the first file is opened, whatever the
+//!   `loadTable` answer vended (a Krishiv catalog vends a read one there), and every refresh asks for one again, so a
+//!   rewrite longer than a credential's life goes on. A catalog without `loadCredentials` answers with the table
+//!   reloaded: its credentials are what the caller's grants give. A write never uses a read's answer.
 //! - **Scopes.** One store scope per vended prefix: a full URL or bucket prefix is its own scope; a bare scheme prefix
 //!   becomes the buckets of the table's location and metadata location in that family; with no `storage-credentials`,
 //!   the table location. [`VendedPaths`] refuses any location outside those scopes
@@ -51,16 +55,13 @@ use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient};
 use crate::location::{LocationRule, refused};
 
 /// What a vended credential is asked for: part of the cache key, so an answer for a read never serves a write (design
-/// 0.4-unity §4.2). Iceberg REST answers are always [`VendedOp::Read`].
+/// 0.4-unity §4.2). An Iceberg REST catalog is asked for [`VendedOp::ReadWrite`] by `loadCredentials` with
+/// `X-Krishiv-Access: write`; its `loadTable` answer is a read's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum VendedOp {
     /// Scans.
     Read,
-    /// Writes (Unity `READ_WRITE`, UC-6 and UC-7).
-    #[cfg_attr(
-        not(all(test, feature = "unity-session")),
-        expect(dead_code, reason = "Unity writes (UC-6) ask for it")
-    )]
+    /// Writes: an Iceberg procedure's reads, files and deletes; Unity's `READ_WRITE` (UC-6 and UC-7).
     ReadWrite,
 }
 
@@ -398,7 +399,9 @@ impl VendedCache {
     /// `REFRESH TABLE` dropped answers since `drops` was read (the answer is returned for this use only, so no later
     /// query reads credentials the refresh discarded). A newer entry `serves` rejects (an answer for an earlier table
     /// of this name) is replaced, so later opens do not refetch until it expires (review 32eba71b4 nit). Any
-    /// `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not cached.
+    /// `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not cached. A query still
+    /// running on the earlier table of this name can likewise replace the newer table's answer here; that costs the
+    /// newer table's next open one refetch (`serves` refuses the answer it finds), and no read is given a wrong one.
     pub(crate) fn publish(
         &self,
         key: Key,
@@ -503,6 +506,8 @@ pub(crate) struct Refetch {
     pub(crate) catalog: String,
     pub(crate) relation: String,
     pub(crate) location: String,
+    /// What the credentials are for; the same operation as the cache key's.
+    pub(crate) op: VendedOp,
 }
 
 impl std::fmt::Debug for Refetch {
@@ -540,14 +545,24 @@ impl VendedFetch for Refetch {
             ns,
             t,
         )? {
+            // A table that asks for signing now is refused, as at its first load (§4.5).
+            Some(table) if super::table::asks_for_signing(&table) => {
+                Err(super::unsupported(format!(
+                    "Iceberg REST remote signing for the table {}",
+                    self.relation
+                )))
+            }
             // A refresh's answer: `publish` checks the drops it read.
             Some(table) => Ok(VendedAnswer::of_table(&table, 0, clock.now())),
             None => Err(refused_for(self, LocationRule::NoVendedCredential)),
         };
-        match self
-            .client
-            .load_credentials_for(&self.caller, &mut token, ns, t)
-        {
+        match self.client.load_credentials_for(
+            &self.caller,
+            &mut token,
+            ns,
+            t,
+            self.op == VendedOp::ReadWrite,
+        ) {
             Ok(Some(credentials)) => {
                 let mut answer = VendedAnswer::at(
                     credentials,
@@ -562,6 +577,12 @@ impl VendedFetch for Refetch {
             Err(e) if e.error_class() == ErrorClass::KrishivUnsupportedFeature => reload(token),
             Err(e) => Err(e),
         }
+    }
+
+    /// A read's held answer is replaced by each `loadTable` answer; a write's is not, so one fetched for an earlier
+    /// table of this name, elsewhere, is fetched again instead of refusing this table's files until it expires.
+    fn serves(&self, answer: &VendedAnswer) -> bool {
+        self.op == VendedOp::Read || answer.location() == self.location
     }
 }
 
@@ -832,7 +853,7 @@ pub(crate) struct VendedRead {
 
 impl VendedRead {
     /// The path locator of a vended read of `relation` (module docs): `own` is the answer the table load gave, if
-    /// any (Iceberg's `loadTable`; Unity has none, so its first answer is fetched here, at the first open, never at
+    /// any (Iceberg's `loadTable`, for a write only the bearer of the first request: module docs; Unity has none, so its first answer is fetched here, at the first open, never at
     /// a load or `DESCRIBE`). `None` when the answer holds no credential and names no object store (Unity's `file:`
     /// answer); the caller decides what that means.
     pub(crate) async fn paths(
@@ -863,10 +884,22 @@ impl VendedRead {
         };
         // The answer the load gave, kept unless the cache holds a newer one for this identity or a `REFRESH TABLE`
         // came since its request; either way this query reads with it when the cache holds nothing.
-        if let Some(a) = &own {
-            table.offer(Arc::clone(a));
-        }
-        let answer = table.answer(own.as_ref()).await?;
+        let (own, answer) = match own {
+            Some(load) if self.key.4 == VendedOp::ReadWrite => {
+                let answer = match table.held() {
+                    Some(a) => a,
+                    None => table.refreshed(Some(&load)).await?,
+                };
+                (Some(Arc::clone(&answer)), answer)
+            }
+            own => {
+                if let Some(a) = &own {
+                    table.offer(Arc::clone(a));
+                }
+                let answer = table.answer(own.as_ref()).await?;
+                (own, answer)
+            }
+        };
         if answer.is_empty() {
             return Ok(None);
         }

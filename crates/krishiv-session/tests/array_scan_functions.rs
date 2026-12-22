@@ -106,6 +106,35 @@ const ROWS: &[(&str, &str)] = &[
         "array_remove(array(double('nan'), 1.0D, 0.0D, double('-0.0')), 0.0D)",
         "[NaN, 1.0]",
     ),
+    (
+        "abs(cast('-55555555555555555555555555555555565' as decimal(38,0)))",
+        "55555555555555555555555555555555560",
+    ),
+    (
+        "abs(cast('55555555555555555555555555555555565' as decimal(38,0)))",
+        "55555555555555555555555555555555565",
+    ),
+    (
+        "abs(cast('-55555555555555555555555555555555565.5' as decimal(38,1)))",
+        "55555555555555555555555555555555570.0",
+    ),
+    (
+        "-cast('-12345678901234567890123456789012' as decimal(38,0))",
+        "12345678901234567890123456789012",
+    ),
+    // Spark 4.2.0 and 4.3.0: the ANSI intervals order as numbers (a year-month collect is refused by Connect only).
+    (
+        "cast(greatest(interval '1' day, interval '2' day, interval '36' hour) as string)",
+        "INTERVAL '2 00' DAY TO HOUR",
+    ),
+    (
+        "cast(least(interval '1' day, interval '2' day, cast(null as interval day)) as string)",
+        "INTERVAL '1' DAY",
+    ),
+    (
+        "cast(least(interval '1' month, interval '2' month) as string)",
+        "INTERVAL '1' MONTH",
+    ),
     ("array_repeat(1, 3)", "[1, 1, 1]"),
     ("array_repeat('a', 0)", "[]"),
     ("array_repeat(1, -1)", "[]"),
@@ -129,6 +158,29 @@ fn rows_follow_spark() {
 }
 
 const ERRORS: &[(&str, &str)] = &[
+    // Spark 4.2.0 and 4.3.0: a negation over 34 digits goes through a 34-digit `BigDecimal` and the
+    // rounded value must fit the type (the same with ANSI off).
+    (
+        "abs(cast('-99999999999999999999999999999999999999' as decimal(38,0)))",
+        "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+    ),
+    (
+        "abs(cast('-9999999999999999999999999999.9999999999' as decimal(38,10)))",
+        "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+    ),
+    (
+        "-cast('99999999999999999999999999999999999998' as decimal(38,0))",
+        "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+    ),
+    // Spark 4.2.0 and 4.3.0: `greatest`/`least` order their arguments, a map does not.
+    (
+        "greatest(map(1,2), map(1,3))",
+        "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+    ),
+    (
+        "least(map(1,2), map(1,3))",
+        "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+    ),
     ("array_max(1)", "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"),
     (
         "array_max(array(map(1,2)))",
@@ -188,6 +240,33 @@ fn errors_follow_spark() {
             Err(e) => e,
         };
         assert_eq!(err.error_class().name(), *class, "{sql}: {err}");
+    }
+}
+
+/// Spark 4.2.0 and 4.3.0 fold a call of constants at analysis: a bad constant charset fails over
+/// no rows, and a column argument (or a null one) does not.
+#[test]
+fn constant_charset_fails_over_no_rows() {
+    let s = Session::new().unwrap();
+    for sql in [
+        "SELECT encode('a', 'bogus') FROM range(0)",
+        "SELECT decode(X'61', 'bogus') FROM range(0)",
+    ] {
+        let err = match block_on(s.sql(sql)) {
+            Ok(df) => block_on(df.collect()).expect_err(sql),
+            Err(e) => e,
+        };
+        assert_eq!(
+            err.error_class().name(),
+            "INVALID_PARAMETER_VALUE.CHARSET",
+            "{sql}: {err}"
+        );
+    }
+    for sql in [
+        "SELECT encode(cast(id as string), 'bogus') FROM range(0)",
+        "SELECT encode('a', null) FROM range(0)",
+    ] {
+        assert!(run(&s, sql).unwrap().is_empty(), "{sql}");
     }
 }
 

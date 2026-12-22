@@ -24,6 +24,17 @@ pub enum FunctionKind {
 }
 
 impl FunctionKind {
+    /// The kind's name as data (`"Scalar"`, `"Aggregate"`, `"Window"`, `"Generator"`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Scalar => "Scalar",
+            Self::Aggregate => "Aggregate",
+            Self::Window => "Window",
+            Self::Generator => "Generator",
+        }
+    }
+
     /// A stable code per kind, for canonical encodings.
     #[must_use]
     pub const fn code(self) -> u8 {
@@ -178,6 +189,7 @@ pub struct CallTypes<'a> {
     concat_binary_as_string: bool,
     profile: SparkProfile,
     nanos_types: bool,
+    allow_hash_on_map: bool,
 }
 
 impl fmt::Debug for CallTypes<'_> {
@@ -211,6 +223,7 @@ impl<'a> CallTypes<'a> {
             concat_binary_as_string: false,
             profile: SparkProfile::V4_3,
             nanos_types: false,
+            allow_hash_on_map: false,
         }
     }
 
@@ -318,6 +331,20 @@ impl<'a> CallTypes<'a> {
     #[must_use]
     pub const fn concat_binary_as_string(&self) -> bool {
         self.concat_binary_as_string
+    }
+
+    /// With `spark.sql.legacy.allowHashOnMapType` (default off): `hash` and
+    /// `xxhash64` accept an argument holding a map.
+    #[must_use]
+    pub const fn with_allow_hash_on_map(mut self, on: bool) -> Self {
+        self.allow_hash_on_map = on;
+        self
+    }
+
+    /// `spark.sql.legacy.allowHashOnMapType`.
+    #[must_use]
+    pub const fn allow_hash_on_map(&self) -> bool {
+        self.allow_hash_on_map
     }
 
     /// `spark.sql.caseSensitive`.

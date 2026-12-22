@@ -228,10 +228,12 @@ impl Session {
             self.refuse_replace_into_view(&name, &env)?;
         }
         let (table, delta_name) = match (target, &declared) {
-            (_, Some(d)) => (d.entry().1, None),
+            (_, Some(d)) => (self.with_declared_defaults(d, &env).await?, None),
             (Some(target), None) => target,
             (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
+        // A Delta table's defaults are the log's now, not the entry's copy (and a table by path has none).
+        let table = self.with_logged_defaults(table, &env).await?;
         if replace {
             if c.replace_where.is_some() {
                 // Spark 4.3.0 runs REPLACE WHERE on DSv2 tables only; a Parquet or Hive table (every table
@@ -291,8 +293,25 @@ impl Session {
                 );
             }
         }
+        let defaulted = {
+            let listed_names: Vec<String> = c
+                .columns
+                .iter()
+                .filter_map(|n| match n {
+                    ColumnName::Ident(i) => Some(i.value.clone()),
+                    _ => None,
+                })
+                .collect();
+            let data_columns: Vec<StoreColumn> = table
+                .columns
+                .iter()
+                .filter(|col| !statics.iter().any(|(k, _)| *k == col.name))
+                .cloned()
+                .collect();
+            self.fill_default_keywords(&c.query, &listed_names, &data_columns)?
+        };
         let plan = krishiv_sql::lower_identified(
-            &c.query,
+            defaulted.as_ref().unwrap_or(&c.query),
             self.next_source_id(),
             self.parser_options().case_sensitive,
             ids,
@@ -349,6 +368,12 @@ impl Session {
             ..
         } = *target;
         let env = self.query_env();
+        // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
+        // included), not the entry's copy.
+        let table = &match target.declared {
+            Some(declared) => self.with_declared_defaults(declared, &env).await?,
+            None => self.with_logged_defaults(Arc::clone(table), &env).await?,
+        };
         let analysis = source.analyzed_in(self.query_env()).await?;
         #[cfg(feature = "delta")]
         let delta = is_delta_table(table);
@@ -1386,7 +1411,12 @@ impl Session {
         writer.overwrite_dynamic = decided.map(|r| r.is_none());
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();
-        Box::pin(writer.save_reporting(&location, pre.take())).await
+        Box::pin(crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            writer.save_reporting(&location, pre.take()),
+        ))
+        .await
     }
 
     /// The checks [`Self::write_table_rows`] makes before it writes, without writing.
@@ -1398,9 +1428,13 @@ impl Session {
         key: Option<&str>,
     ) -> Result<(), KrishivError> {
         let mode = if overwrite { "overwrite" } else { "append" };
-        table_writer(table, df, mode, key)?
-            .check_save(&table.location.display().to_string())
-            .await
+        let location = table.location.display().to_string();
+        Box::pin(crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            table_writer(table, df, mode, key)?.check_save(&location),
+        ))
+        .await
     }
 }
 
@@ -1530,4 +1564,32 @@ fn datasource_class(provider: &str) -> String {
 /// The table's name as Spark prints it in `_LEGACY_ERROR_TEMP` parameters (`unquotedString`).
 fn spark_name(name: &TableName) -> String {
     format!("spark_catalog.{}.{}", name.namespace, name.name)
+}
+
+/// The writer of `df` into `table` with `mode` and the write's own idempotency `key` (never the stored options'); into a bucketed table each row goes to its bucket's file.
+fn table_writer(
+    table: &CatalogTable,
+    df: &DataFrame,
+    mode: &str,
+    key: Option<&str>,
+) -> Result<crate::dataframe::DataFrameWriter, KrishivError> {
+    let mut writer = df.write().format(&table.provider).mode(mode);
+    if let Some(bucket) = &table.layout.bucket {
+        writer = writer.for_table_bucket(bucket);
+    }
+    if table.is_partitioned() {
+        writer = writer.partition_by(&table.layout.partition_columns);
+    }
+    for (k, v) in &table.options {
+        // A key stored before this rule would deduplicate every later write.
+        if k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION) {
+            continue;
+        }
+        writer = writer.option(k, v);
+    }
+    if let Some(key) = key {
+        writer = writer.option(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION, key);
+    }
+    // Stored when an admin (or a `Manage` holder) created or altered the table: not asked again.
+    Ok(writer.options_are_the_tables())
 }

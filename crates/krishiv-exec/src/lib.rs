@@ -94,6 +94,7 @@ mod loops;
 mod map_keys;
 mod metrics;
 mod morsel;
+pub mod mv_table;
 mod numbering;
 mod operator;
 mod operators;
@@ -115,6 +116,7 @@ pub(crate) mod shared;
 mod sync;
 pub mod testing;
 pub mod values;
+mod views;
 pub mod window;
 
 pub use cancel::CancellationToken;

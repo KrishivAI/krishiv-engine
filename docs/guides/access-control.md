@@ -66,6 +66,58 @@ Registering a function (`CREATE FUNCTION`, a Python UDF) is refused in a read-on
 still be called. Flight SQL's `GetSqlInfo` reports `FLIGHT_SQL_SERVER_READ_ONLY = true` to such a caller, so a driver
 can tell before it sends a write.
 
+## A compute the platform runs
+
+When the Krishiv platform runs this server as one of its computes, it sets `krishiv.platform.accessCheck.url` (with
+`krishiv.platform.accessCheck.tokenFile`, the compute's member token, and `krishiv.compute.id`). The server then asks
+the platform before it opens any new Spark Connect, Flight SQL or statement-API session, a `CloneSession` copy or a
+console editor session, whatever credential the caller presented: the session opens only when the platform answers that the caller holds `RUN` on this compute.
+Requests on a session that is already open are not asked again.
+
+| What the client sees | Why |
+| --- | --- |
+| `PERMISSION_DENIED`, `KRISHIV_COMPUTE_RUN_REQUIRED` (42501) | The platform refused: the caller has no `RUN` on the compute, or its token is no longer live. The reason is in the server's `krishiv::audit` log, not in the error. |
+| `UNAVAILABLE`, `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` (08004) | The platform did not answer within 2 seconds, or answered something the server cannot read. Retry. |
+
+The SQL statement API answers the first with HTTP `403` and the second with `503`, each with the same error class in
+its body.
+
+An allowed answer is kept for 30 seconds per caller, so a client that opens several sessions in a row, or a caller
+whose allowed answer is still kept while the platform is briefly away, is not refused. A refusal is never kept. A
+server its owner registered with the platform, rather than one the platform runs, has no such setting and asks nothing.
+
+The platform is told only the caller's name and tenant, not how this server proved them. On a compute the platform
+runs, do not configure impersonation (`krishiv.auth.principals.<name>.privileges = impersonate`), local users or
+`Basic` sign-in until a later release sends the sign-in method along: the platform would answer for an end user it
+did not authenticate.
+
+The platform renews the member token and the platform's CA file (`krishiv.platform.accessCheck.caFile`) in place: the
+token file is read for every check, and the CA file is read again when it changes (a file that no longer reads keeps
+the last good roots, with a warning in the log). A `401` or `403` from the platform is logged as this compute's member
+token refused, apart from a platform that did not answer; clients see `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` in
+both cases.
+
+## No-paths sessions
+
+A caller that needs to write, but must not reach a file or run code, sends the gRPC header `x-krishiv-no-paths: true` on
+every request. The server then gives it a session that runs `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`,
+`CREATE TABLE`, `CREATE TABLE AS` and `DROP TABLE` under the caller's own grants, so nothing is widened, and that refuses:
+
+- every read or write by path (`parquet.`/p``, a glob, `file:` paths, `LOCATION`, `INSERT OVERWRITE DIRECTORY`, DataFrame
+  `load` and `save`, `ADD FILE`), also a path inside the directory of the table the statement writes;
+- a write to an external table, whose files are at a path outside the warehouse (reading it follows the grants);
+- client code (Python UDFs, artifacts);
+- the privileges `MONITOR` and `OPERATE`, whatever the caller's role: `system.queries`, `system.sessions` and
+  `system.operators` hold the caller's own rows only;
+- every change of the session itself, such as `SET`, temporary views and variables, `CACHE TABLE`; the one exception is
+  `USE`, which moves only the session's own current catalog and namespace.
+
+A refusal is `KRISHIV_SESSION_MODE_NOT_ALLOWED` and names the mode: "This session runs in no-paths mode, which does not
+allow a read or write by path". A statement the caller's grants refuse is still `KRISHIV_INSUFFICIENT_PERMISSIONS`. The value
+must be exactly `true`, as for read-only. If a request sends both headers, the session is read-only. Every response to a
+request whose header was applied carries `x-krishiv-no-paths: applied`; a server that does not support the header
+ignores it, so a client must check for `applied` and discard the answer when it is missing.
+
 ## Grants in a library session
 
 A Rust program that embeds the `krishiv-session` crate can enforce grants itself. Give the session builder the same
@@ -74,6 +126,7 @@ statements below need such a session. There is no Python or server setting for i
 
 ### Grant and revoke
 
+<!-- no-run: needs krishiv.access.provider configured -->
 ```sql
 GRANT SELECT ON TABLE sales.orders TO user:ana;
 GRANT MODIFY ON sales.orders TO user:bob;
@@ -85,6 +138,7 @@ REVOKE SELECT ON TABLE sales.orders FROM user:ana;
 
 A principal is `user:<name>`, `group:<name>` or `role:<name>`. Roles group privileges:
 
+<!-- no-run: needs krishiv.access.provider configured -->
 ```sql
 CREATE ROLE analysts;
 GRANT SELECT ON TABLE sales.orders TO role:analysts;
@@ -103,6 +157,7 @@ effective grants, so an empty result is not an audit that nobody else has access
 A view runs with its **invoker's** rights by default. `SQL SECURITY DEFINER` makes it run with its definer's rights, so
 a view can expose some columns or rows of a table its readers cannot read:
 
+<!-- no-run: needs krishiv.access.provider configured -->
 ```sql
 CREATE OR REPLACE VIEW sales.my_orders SQL SECURITY DEFINER AS
 SELECT id, total FROM sales.orders WHERE owner = 'ana';

@@ -52,7 +52,7 @@ use object_store::local::LocalFileSystem;
 use crate::admission::{AdmissionController, QueryRequest};
 use crate::cache::RelationCache;
 use crate::catalog::{FileScans, QueryCatalog, QueryCatalogs, SessionCatalog, TempTable};
-use crate::catalog::{is_global_key, is_reserved_view_name, reserved_temp_view_name};
+use crate::catalog::{is_global_key, is_unwritable_view_name, reserved_temp_view_name};
 use crate::column::Column;
 use crate::conf::{self, ConfStore, RuntimeConf};
 use crate::dataframe::{DataFrame, DataFrameReader};
@@ -64,10 +64,12 @@ use crate::variables::SessionVariables;
 
 mod context;
 mod lifecycle;
+mod mode;
 mod procedure_inputs;
 mod traits;
 #[cfg(feature = "unstable-ir")]
 pub use lifecycle::{SqlOutcome, SqlQuery};
+pub(crate) use mode::SessionMode;
 #[cfg(test)]
 mod run_task;
 
@@ -115,6 +117,9 @@ pub struct Session {
     pub(crate) query_start: Option<i64>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
+    /// The queries this handle runs open declared tables as write targets: only the handle a
+    /// table rewrite reads through (`CALL ... rewrite_data_files`).
+    pub(crate) write_open: bool,
     /// The statement's request tags ([`crate::QueryOptions::tags`]).
     pub(crate) request_tags: Arc<[Arc<str>]>,
     /// The trace of the request that started the statement ([`crate::QueryOptions::inbound_trace`]):
@@ -141,8 +146,10 @@ pub(crate) struct SessionState {
     /// Decides when each query may start (E5); the default admits at once.
     pub(crate) admission: Arc<dyn AdmissionController>,
     pub(crate) policy: Arc<dyn AccessPolicy>,
-    /// Whether the session only reads (ON-E1): `policy` is a [`crate::ReadOnlyPolicy`] ([`Session::is_read_only`]).
-    pub(crate) read_only: bool,
+    /// How the session is restricted (read-only, no-paths): `policy` is a [`crate::ReadOnlyPolicy`] of that kind.
+    pub(crate) mode: SessionMode,
+    /// A no-paths session's managed table directories.
+    pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -418,7 +425,8 @@ impl SessionBuilder {
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,
-            read_only: false,
+            mode: SessionMode::Full,
+            managed: None,
         };
         let session = Session::on_runtime(runtime, config, parts);
         if let Some(source) = self.source.as_deref() {
@@ -437,7 +445,8 @@ struct SessionParts {
     grants: Option<Arc<crate::grants::GrantsPolicy>>,
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
-    read_only: bool,
+    mode: SessionMode,
+    managed: Option<Arc<crate::grants::ManagedDirs>>,
 }
 
 impl Session {
@@ -806,7 +815,7 @@ impl Session {
     /// for constructs the IR lacks.
     pub fn expr(&self, text: &str) -> Result<Column, KrishivError> {
         let lowered = krishiv_sql::parse_and_lower_named_expression(
-            &self.substituted(text),
+            &self.substituted(text)?,
             &self.parser_options(),
             SourceId(0),
         )
@@ -870,7 +879,7 @@ impl Session {
         &self,
         udf: impl krishiv_udf_sdk::ScalarUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
-        if self.state.read_only {
+        if self.state.mode.restricted() {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
         let udf: Arc<dyn krishiv_udf_sdk::ScalarUdf> = Arc::new(udf);
@@ -888,7 +897,7 @@ impl Session {
         &self,
         udaf: impl krishiv_udf_sdk::AggregateUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
-        if self.state.read_only {
+        if self.state.mode.restricted() {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
         let udaf: Arc<dyn krishiv_udf_sdk::AggregateUdf> = Arc::new(udaf);
@@ -923,11 +932,11 @@ impl Session {
     pub fn drop_temp_view(&self, name: &str) -> bool {
         // ON-E1: a read-only session drops nothing. There is no error to give, so the refusal is
         // audited and the answer is `false` (servers refuse the call before it reaches here).
-        if self.state.read_only {
+        if self.state.mode.restricted() {
             let _refused = self.refuse_read_only(krishiv_sql::StatementClass::Ddl);
             return false;
         }
-        if is_global_key(name) {
+        if is_global_key(name) || crate::python_sources::is_python_source_name(name) {
             return false;
         }
         let case_sensitive = self.query_env().analysis.conf.case_sensitive;
@@ -1253,15 +1262,16 @@ impl Session {
             relations: Arc::clone(&self.state.relations),
             memory: Arc::clone(&self.state.memory),
         };
-        let declared =
-            self.declared_catalogs()
-                .for_query(crate::catalog_registry::ScanInputs::new(
-                    io.clone(),
-                    declared_paths,
-                    Arc::clone(&config),
-                    scans.slots,
-                    self.declared_stores(&config),
-                ));
+        let declared = self.declared_catalogs().for_query(
+            crate::catalog_registry::ScanInputs::new(
+                io.clone(),
+                declared_paths,
+                Arc::clone(&config),
+                scans.slots,
+                self.declared_stores(&config),
+            ),
+            self.write_open,
+        );
         let catalog = Arc::new(QueryCatalog::new(
             Arc::clone(&self.state.catalog),
             Arc::clone(&self.state.cache),
@@ -1445,6 +1455,8 @@ impl Session {
             .check_store_options(&*env.analysis.policy, &env.config, std::iter::empty())
             .await;
         crate::access::audit_read(self, env, r)?;
+        #[cfg(feature = "delta")]
+        let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
@@ -1482,6 +1494,10 @@ impl Session {
                 stored_body: false,
             }),
         )?;
+        #[cfg(feature = "delta")]
+        let feed_conflict = (env.catalog.delta.feed_reads)
+            .record(&expansion.plan, env.analysis.conf.case_sensitive)
+            .err();
         let mut inlined = std::mem::take(&mut expansion.views);
         // What a definer view being created pins (review r10 M10).
         env.sql_functions.note_views(&expansion.reached);
@@ -1497,6 +1513,13 @@ impl Session {
             }
             let e = self.view_text_failure(&views, env, e).await;
             return crate::access::audit_read(self, env, Err(e));
+        }
+        // A change-feed conflict can name a table in a view's text: raised only now.
+        #[cfg(feature = "delta")]
+        if let Some(e) = feed_conflict {
+            return self
+                .feed_conflict_failure(env, &views, !expansion.definers.is_empty(), e)
+                .await;
         }
         // `SQL SECURITY DEFINER` views (P3-T062 §2.4): the reader may read the view (asked above);
         // its text is read with its definer's rights, and the reader's analysis skips what it reads.
@@ -1705,53 +1728,6 @@ impl Session {
             .run_on_query_logged(physical, worker, env, detailed, None)
             .await?;
         Ok((crate::run_site::resolve_sites(stream, env), query))
-    }
-
-    /// The tags a query started now carries: the session's, then the statement's request tags as
-    /// `(tag, "")` pairs (a key appears once; design P3-T064 §4.3).
-    pub(crate) fn effective_tags(&self) -> Vec<(String, String)> {
-        let mut tags = self.state.queries.tags_now();
-        crate::action::merge_request_tags(&mut tags, &self.request_tags);
-        tags
-    }
-
-    /// [`Self::tagging`] with the tags row `log_id` was recorded with, so a `set_tag` while the
-    /// query waited for admission does not change what cancel by tag sees.
-    pub(crate) fn tagging_of_row(&self, log_id: &str) -> crate::action::Tagging {
-        let mut tagging = self.tagging();
-        if let Some(tags) = self.state.queries.row_tags(log_id) {
-            tagging.tags = tags.into();
-        }
-        tagging
-    }
-
-    /// The trace a statement started now belongs to: its request's
-    /// ([`crate::QueryOptions::inbound_trace`]) when it has one, else the session's.
-    pub(crate) fn trace_now(&self) -> Option<crate::trace_context::RemoteParent> {
-        match &self.inbound_trace {
-            Some(t) => t.as_deref().cloned(),
-            None => self.state.queries.trace(),
-        }
-    }
-
-    /// Stamps the history row `id` with what this statement adds to it: its request tags and, when
-    /// it has its own trace, the trace id.
-    pub(crate) fn stamp_row(&self, id: &str) {
-        self.state.queries.add_request_tags(id, &self.request_tags);
-        if self.inbound_trace.is_some() {
-            self.state
-                .queries
-                .set_row_trace(id, self.trace_now().map(|t| t.trace_id));
-        }
-    }
-
-    /// The principal and tags of a statement started now, for cancel by tag.
-    pub(crate) fn tagging(&self) -> crate::action::Tagging {
-        crate::action::Tagging {
-            owner: Arc::from(crate::sessions::owner_key(&self.state.principal).as_str()),
-            tags: self.effective_tags().into(),
-            request_tags: Arc::clone(&self.request_tags),
-        }
     }
 
     /// As [`Self::run_on_query`], also returning the id of the `system.queries` row this execution
@@ -1992,6 +1968,7 @@ mod definer;
 
 mod ran;
 mod search_path;
+mod tagging;
 pub(crate) use ran::{
     Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement,
     command_statement, evaluation_failed,

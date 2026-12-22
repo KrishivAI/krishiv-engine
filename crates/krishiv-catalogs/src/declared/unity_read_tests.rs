@@ -14,6 +14,7 @@ use krishiv_session::catalog_registry::CatalogSetup;
 use krishiv_session::{EngineRuntime, Session};
 
 use super::UnityFactory;
+use super::delta_test_tables::{PLAIN, write_log, write_rows};
 use super::read_tests::{pairs, rows};
 use super::tests::path;
 use crate::http_test_server::{Reply, Server, serve};
@@ -22,54 +23,6 @@ fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivE
     block_on(async { s.sql(sql).await?.collect().await })
 }
 
-/// Two rows of Parquet under `dir`; the file's name.
-pub(super) fn write_rows(dir: &Path) -> String {
-    let s = Session::builder().build().unwrap();
-    block_on(async {
-        s.sql("SELECT * FROM VALUES (CAST(1 AS BIGINT), 'a'), (CAST(2 AS BIGINT), 'b') AS v(id, name)")
-            .await?
-            .write()
-            .parquet(dir.to_str().unwrap())
-            .await
-    })
-    .unwrap();
-    std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .find(|n| n.ends_with(".parquet"))
-        .unwrap()
-}
-
-/// Commit 0 over `file`, with `protocol` (a JSON object) and the table `configuration`.
-pub(super) fn write_log(dir: &Path, file: &str, protocol: &str, configuration: &str) {
-    let size = std::fs::metadata(dir.join(file)).unwrap().len();
-    let field = |name: &str, ty: &str| {
-        format!(r#"{{"name":"{name}","type":"{ty}","nullable":true,"metadata":{{}}}}"#)
-    };
-    let schema = format!(
-        r#"{{"type":"struct","fields":[{},{}]}}"#,
-        field("id", "long"),
-        field("name", "string")
-    );
-    let commit = [
-        // First, as in-commit timestamps require.
-        r#"{"commitInfo":{"timestamp":1,"inCommitTimestamp":1,"operation":"WRITE"}}"#.to_owned(),
-        format!(r#"{{"protocol":{protocol}}}"#),
-        format!(
-            r#"{{"metaData":{{"id":"m","format":{{"provider":"parquet","options":{{}}}},"schemaString":{},"partitionColumns":[],"configuration":{configuration}}}}}"#,
-            serde_json::Value::String(schema)
-        ),
-        format!(
-            r#"{{"add":{{"path":"{file}","partitionValues":{{}},"size":{size},"modificationTime":0,"dataChange":true}}}}"#
-        ),
-    ]
-    .join("\n");
-    std::fs::create_dir_all(dir.join("_delta_log")).unwrap();
-    std::fs::write(dir.join("_delta_log/00000000000000000000.json"), commit).unwrap();
-}
-
-pub(super) const PLAIN: &str = r#"{"minReaderVersion":1,"minWriterVersion":2}"#;
-
 fn column(name: &str, ty: &str, position: u32, partition: Option<u32>) -> String {
     let partition = partition.map_or(String::new(), |p| format!(r#", "partition_index": {p}"#));
     format!(
@@ -77,7 +30,7 @@ fn column(name: &str, ty: &str, position: u32, partition: Option<u32>) -> String
     )
 }
 
-fn id_name() -> String {
+pub(super) fn id_name() -> String {
     format!(
         "{}, {}",
         column("id", "bigint", 0, None),
@@ -86,7 +39,7 @@ fn id_name() -> String {
 }
 
 /// A session over a server whose `db.t` is a `format` table at `location` with `columns`.
-fn session(format: &str, location: &str, columns: &str) -> (Server, Session) {
+pub(super) fn session(format: &str, location: &str, columns: &str) -> (Server, Session) {
     let table = format!(
         r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "EXTERNAL",
             "data_source_format": "{format}", "storage_location": "{location}", "columns": [{columns}]}}"#
@@ -108,7 +61,7 @@ fn session(format: &str, location: &str, columns: &str) -> (Server, Session) {
     (server, session)
 }
 
-fn url(dir: &Path) -> String {
+pub(super) fn url(dir: &Path) -> String {
     krishiv_exec::files::file_url(dir)
 }
 

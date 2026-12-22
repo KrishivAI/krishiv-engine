@@ -9,9 +9,9 @@
 //!
 //! | Reader feature | P3 read |
 //! |---|---|
-//! | `columnMapping`, `deletionVectors`, `timestampNtz`, `typeWidening`, `typeWidening-preview`, `v2Checkpoint`, `vacuumProtocolCheck`, `variantType`, `variantType-preview` | yes |
+//! | `columnMapping`, `deletionVectors`, `timestampNtz`, `typeWidening`, `typeWidening-preview`, `v2Checkpoint`, `vacuumProtocolCheck`, `variantType`, `variantType-preview`, `variantShredding`, `variantShredding-preview` | yes (`variantShredding`: the Parquet reader rebuilds a shredded column's `{metadata, value}`, whatever `delta.enableVariantShredding` says) |
 //! | `catalogManaged`, `catalogOwned-preview` | refused: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
-//! | `variantShredding`, `variantShredding-preview`, `geospatial`, anything else | refused: `DELTA_UNSUPPORTED_FEATURES_FOR_READ` |
+//! | `geospatial`, anything else | refused: `DELTA_UNSUPPORTED_FEATURES_FOR_READ` |
 //!
 //! A `coordinatedCommits-preview` writer feature or any `delta.coordinatedCommits.*`
 //! configuration, and requested row-tracking columns, are refused as
@@ -62,6 +62,8 @@ pub const READABLE: &[&str] = &[
     "vacuumProtocolCheck",
     "variantType",
     "variantType-preview",
+    "variantShredding",
+    "variantShredding-preview",
 ];
 
 /// The features that make a table catalog-managed.
@@ -210,7 +212,7 @@ fn invalid_reader_version(table: &str, version: &str) -> KrishivError {
     .into()
 }
 
-fn table_operation(table: &str, operation: &str) -> KrishivError {
+pub(crate) fn table_operation(table: &str, operation: &str) -> KrishivError {
     UnsupportedFeatureTableOperation {
         table_name: table.to_owned(),
         operation: operation.to_owned(),
@@ -230,6 +232,9 @@ fn unsupported_for_read(table: &str, features: &[&str]) -> KrishivError {
 /// Writer features Krishiv's writes honour (section 4.2's "yes" rows; `invariants` only while
 /// none is in use).
 pub const WRITABLE: &[&str] = &[
+    // Column defaults (D5, DF-7): the session fills every omitted column with its
+    // `CURRENT_DEFAULT` before the write, so the files hold every column.
+    "allowColumnDefaults",
     "appendOnly",
     "changeDataFeed",
     "columnMapping",
@@ -430,7 +435,16 @@ fn has_variant(schema: &StructType) -> bool {
 /// The writer protocol versions Krishiv writes (`<supportedWriters>` of a write refusal).
 pub const WRITABLE_WRITERS: &str = "[1, 2, 7]";
 
-fn unsupported_for_write(table: &str, features: &[&str]) -> KrishivError {
+/// `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` naming `features`, the writer features a statement
+/// would give the table `table`: the refusal by name of DDL whose table Krishiv could not write
+/// afterwards (CHECK constraints, generated and identity columns; design note
+/// 0.4-delta-actions section 3.3).
+#[must_use]
+pub fn refuse_for_write(table: &str, features: &[&str]) -> KrishivError {
+    unsupported_for_write(table, features)
+}
+
+pub(crate) fn unsupported_for_write(table: &str, features: &[&str]) -> KrishivError {
     DeltaUnsupportedFeaturesForWrite {
         table_name_or_path: table.to_owned(),
         delta_version: delta_version(),

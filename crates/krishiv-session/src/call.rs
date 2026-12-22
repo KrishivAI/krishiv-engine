@@ -31,7 +31,7 @@ fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
-fn quote_all(parts: &[String]) -> String {
+pub(crate) fn quote_all(parts: &[String]) -> String {
     parts.iter().map(|p| quote(p)).collect::<Vec<_>>().join(".")
 }
 
@@ -128,23 +128,33 @@ impl Session {
             catalog.clone(),
             Some(std::sync::Arc::clone(&self.state.memory)),
         );
-        let target = loaded
+        let privilege = if loaded.modifies_table() {
+            Some(krishiv_plan::analyzer::Privilege::Modify)
+        } else if loaded.reads_table() {
+            Some(krishiv_plan::analyzer::Privilege::Select)
+        } else {
+            None
+        };
+        let named = loaded
             .table(&args)
-            .filter(|_| loaded.modifies_table())
+            .filter(|_| privilege.is_some())
             // An empty name is the procedure's own argument error (it opens nothing).
             .filter(|t| !t.is_empty())
             .map(|t| table_ident(&catalog, &t))
             .transpose()?;
         // `CALL` itself needs `MANAGE` on the cluster (checked before dispatch); a procedure that
-        // changes a table also needs the write privilege on it, asked before it opens the table.
-        if let Some(id) = &target {
+        // changes a table also needs the write privilege on it, and one that tells about a table
+        // the read privilege, asked before it opens the table.
+        if let (Some(id), Some(privilege)) = (&named, privilege) {
             self.authorize_privilege(
                 &krishiv_plan::analyzer::Securable::Table(id.clone()),
-                krishiv_plan::analyzer::Privilege::Modify,
+                privilege,
                 krishiv_sql::StatementClass::Admin,
             )
             .await?;
         }
+        // The table whose cached state the call makes stale.
+        let target = named.filter(|_| loaded.modifies_table());
         let result = if loaded.name() == "rewrite_data_files"
             && let Some(id) = &target
         {
@@ -156,7 +166,7 @@ impl Session {
             let rewrite = rewrite_args(&args);
             match loaded.call(&ctx, args).await {
                 Ok(_) => {
-                    self.run_rewrite_data_files(&quote_all(&quoted), &rewrite)
+                    self.run_rewrite_data_files(&quote_all(&quoted), &quoted.join("."), &rewrite)
                         .await
                 }
                 Err(e) => Err(e),
@@ -745,7 +755,7 @@ fn rearrange(
 /// `e` naming the catalog `catalog` when it is a catalog's refusal of procedures: Spark's
 /// `missingCatalogProceduresAbilityError(plugin)` names `plugin.name` (v4.3.0
 /// `QueryCompilationErrors.scala`), which a catalog's own default refusal cannot know.
-fn names_plugin(e: KrishivError, catalog: &str) -> KrishivError {
+pub(crate) fn names_plugin(e: KrishivError, catalog: &str) -> KrishivError {
     if e.error_class() == krishiv_common::error::ErrorClass::MissingCatalogAbilityProcedures {
         return MissingCatalogAbilityProcedures {
             plugin: catalog.to_owned(),

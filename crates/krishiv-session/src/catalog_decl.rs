@@ -22,11 +22,17 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
 //!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+//! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
+//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+//! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
+//! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
+//! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
+//! krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!
@@ -148,10 +154,25 @@ impl CatalogType {
     fn options(self) -> &'static [&'static str] {
         match self {
             Self::IcebergRest => &["prefix", "write", "actAsUser"],
-            Self::Hive => &["requestTimeout"],
-            Self::Glue => &["region", "endpoint", "catalogId"],
+            Self::Hive => &[
+                "requestTimeout",
+                "write",
+                "lock-enabled",
+                "engine.hive.enabled",
+            ],
+            Self::Glue => &[
+                "region",
+                "endpoint",
+                "catalogId",
+                "accessKeyId",
+                "secretAccessKey",
+                "sessionToken",
+                "write",
+                "glue.skip-archive",
+            ],
+            Self::Unity => &["write"],
             Self::Sqlite => &["catalogName"],
-            Self::Unity | Self::Memory => &[],
+            Self::Memory => &[],
         }
     }
 
@@ -1015,6 +1036,30 @@ fn decl(
                 k,
                 &shown_uri(u),
                 "an http:// catalog uri needs allowInsecure = true in server mode",
+            ));
+        }
+        if lower.starts_with("http://") && allow_insecure {
+            warnings.push(format!(
+                "catalog `{name}` is reached over plain http (allowInsecure)"
+            ));
+        }
+    }
+    // A Glue endpoint carries the request signature and the session token: the same transport rule
+    // as a catalog uri.
+    if kind == CatalogType::Glue
+        && let Some(endpoint) = options.get("endpoint")
+    {
+        let k =
+            get("option.endpoint").map_or_else(|| key_of("option.endpoint"), |(k, _)| k.to_owned());
+        let lower = endpoint.to_ascii_lowercase();
+        if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+            return Err(invalid(&k, &shown_uri(endpoint), "expected an http(s) URL"));
+        }
+        if lower.starts_with("http://") && mode == DeclMode::Server && !allow_insecure {
+            return Err(invalid(
+                &k,
+                &shown_uri(endpoint),
+                "an http:// Glue endpoint needs allowInsecure = true in server mode",
             ));
         }
         if lower.starts_with("http://") && allow_insecure {

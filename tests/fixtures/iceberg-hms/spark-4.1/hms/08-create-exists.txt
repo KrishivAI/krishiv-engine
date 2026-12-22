@@ -1,0 +1,2 @@
+AnalysisException: [TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `db1`.`t` because it already exists.
+Choose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects. SQLSTATE: 42P07

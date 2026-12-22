@@ -52,6 +52,7 @@ mod relation;
 mod sample;
 mod script;
 mod spans;
+mod temporal;
 mod transform;
 mod types;
 
@@ -94,8 +95,8 @@ use crate::ast::{
     PartitionFieldKind, PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind,
     SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind,
     SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind, TableElement,
-    TableFactor, TableFactorKind, TableOption, TemporalClause, TemporalFault, Truncate, Update,
-    UpdateAssignment, WindowRef, WindowSpec, With,
+    TableFactor, TableFactorKind, TableOption, TemporalClause, Truncate, Update, UpdateAssignment,
+    WindowRef, WindowSpec, With,
 };
 use crate::error::{self, ParseError};
 use crate::lexer::tokenize;
@@ -827,7 +828,9 @@ impl Checker<'_> {
             }
             AlterTableAction::SetLocation(_)
             | AlterTableAction::SetComment(_)
-            | AlterTableAction::RecoverPartitions => Ok(()),
+            | AlterTableAction::RecoverPartitions
+            | AlterTableAction::CreateRef(_)
+            | AlterTableAction::DropRef { .. } => Ok(()),
         }
     }
 
@@ -1415,7 +1418,7 @@ impl Checker<'_> {
         for hint in &s.hints {
             hint.params.iter().try_for_each(|e| self.expr(e))?;
         }
-        Ok(())
+        self.lookup_hints(s)
     }
 
     fn select_items(&self, items: &[SelectItem]) -> R {
@@ -1476,7 +1479,7 @@ impl Checker<'_> {
                 return Err(at(UnsupportedFeatureLateralJoinUsing {}, j.span));
             }
         }
-        self.factor(&j.right)?;
+        self.join_right(j)?;
         match &j.constraint {
             JoinConstraint::On(e) => self.expr(e),
             _ => Ok(()),
@@ -1496,28 +1499,7 @@ impl Checker<'_> {
         options: &[TableOption],
     ) -> R {
         if let Some(t) = temporal {
-            self.expr(&t.value)?;
-            match &t.fault {
-                Some(TemporalFault::AtSyntaxDisabled(span)) => {
-                    return Err(error::time_travel_at_syntax(*span));
-                }
-                Some(TemporalFault::InvalidAtTimestamp(digits, span)) => {
-                    return Err(error::invalid_time_travel_timestamp_format(
-                        digits.clone(),
-                        *span,
-                    ));
-                }
-                Some(TemporalFault::Multiple(span)) => {
-                    let mut e = error::multiple_time_travel_spec(*span);
-                    if !self.opts.spark_4_3 {
-                        e.error = e
-                            .error
-                            .in_release(krishiv_common::error::SparkRelease::V4_2);
-                    }
-                    return Err(e);
-                }
-                None => {}
-            }
+            self.temporal_clause(t)?;
         }
         self.property_keys(options)?;
         let missing = misvalued_keys(options, true);

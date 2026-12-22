@@ -237,7 +237,7 @@ impl DataFrameWriter {
                     let a = df.action_analysis().await?;
                     geo_gate::check(&a.analyzed.output, &target.format)?;
                     // A write reads the cache like any other action.
-                    let (physical, fill) = df.physical_cached(&a).await?;
+                    let (physical, fill) = df.physical_cached(&a, false).await?;
                     let _lease = fill.into_lease();
                     // `coalesce(1)` / `repartition(1)`: one task writes, so one file.
                     let physical = if a.analyzed.single_partition {
@@ -527,6 +527,26 @@ impl DataFrameWriter {
     /// As [`Self::save`].
     pub async fn json(self, path: &str) -> Result<(), KrishivError> {
         self.format("json").save(path).await
+    }
+
+    /// Writes the rows as XML files under `path` (PySpark's `write.xml`;
+    /// options `rowTag`, `rootTag`, `declaration`, `nullValue`, ...).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// let out = dir.path().join("t");
+    /// futures::executor::block_on(s.table("t").write().option("rowTag", "row").xml(out.to_str().unwrap()))?;
+    /// assert!(out.is_dir());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::save`].
+    pub async fn xml(self, path: &str) -> Result<(), KrishivError> {
+        self.format("xml").save(path).await
     }
 }
 

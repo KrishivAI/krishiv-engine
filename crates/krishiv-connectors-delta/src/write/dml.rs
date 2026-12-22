@@ -602,6 +602,26 @@ pub(crate) struct RowLevelPlan {
 }
 
 impl RowLevelPlan {
+    /// The plan of an MV sink's incremental MERGE (design `0.4-M3-lake-mvs.md` §2.4): the rows
+    /// were found by the sink, marked in deletion vectors, the counts and clauses in `merge`.
+    pub(crate) fn mv_merge(merge: super::merge::MergeInfo, scan_ms: u64) -> Self {
+        Self {
+            op: RowLevelOperation::Merge,
+            user_metadata: None,
+            touched: HashSet::new(),
+            whole_files: None,
+            read_predicate: None,
+            condition: None,
+            affected: 0,
+            scan_ms,
+            refuse_rows: None,
+            merge: Some(merge),
+            merge_on_read: true,
+            update_writes_dvs: false,
+            outcome: Arc::new(Mutex::new(None)),
+        }
+    }
+
     /// The commit was deduplicated (E34: an earlier attempt of the statement made the change): the
     /// result row reports 0 rows, not this attempt's scan count, which describes a change that was
     /// not made now.
@@ -668,7 +688,7 @@ struct Removed {
 
 /// The commit of a row-level change, or `None` when it changes nothing.
 #[expect(clippy::too_many_arguments, reason = "the parts of one staged change")]
-pub(super) async fn stage(
+pub(crate) async fn stage(
     engine: &DeltaEngine,
     started: Instant,
     table: &DeltaTable,
@@ -892,6 +912,8 @@ pub(super) async fn stage(
             dv_descriptors,
             read_set,
             user_metadata: plan.user_metadata.clone(),
+            sink: None,
+            actions: crate::commit::actions::TableActions::default(),
         }));
     }
     let mut metrics: Vec<(String, u64)> = Vec::new();
@@ -1008,7 +1030,9 @@ pub(super) async fn stage(
         dv_updates,
         dv_descriptors,
         read_set,
+        actions: crate::commit::actions::TableActions::default(),
         user_metadata: plan.user_metadata.clone(),
+        sink: None,
     }))
 }
 

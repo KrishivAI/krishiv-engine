@@ -461,6 +461,26 @@ fn an_anti_join_moves_into_the_tree_ordering_forms() {
     assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
 }
 
+/// A disjunction over a right join's inputs implies more on the input ordering
+/// builds than on the one it stood on: a fixed point (props seed 8099053376257679818).
+#[test]
+fn a_disjunction_implied_on_a_grown_join_input_is_a_fixed_point() {
+    let sql = "SELECT * FROM (SELECT x1.b AS c0 FROM t AS x1 CROSS JOIN t AS x2 \
+         RIGHT JOIN u AS x3 ON x2.a = x3.a AND x1.b IS NOT NULL \
+         LEFT SEMI JOIN u AS x4 ON x2.c = x4.a AND x2.b > 'x' \
+         WHERE ((x1.c <=> -1 AND x3.d <=> 'z') OR (x3.a = -1 AND coalesce(x2.b, 'x') = 'y'))) \
+         ORDER BY c0 LIMIT 3";
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
@@ -498,5 +518,74 @@ fn generated_queries_share_scans() {
     assert!(
         fired >= 2,
         "only {fired} of 64 generated queries share a scan"
+    );
+}
+
+/// Seed 4271510047996207406 of the proptest above (CI run 50078292139): a `LEFT SEMI` join on a
+/// `RIGHT JOIN`'s key under the `count(*)` aggregate was added again on every optimization.
+#[test]
+fn a_semi_join_on_a_right_join_key_is_added_once() {
+    let seed = 4_271_510_047_996_207_406u64;
+    let sql = Gen::new(seed).top();
+    assert_eq!(
+        sql,
+        "SELECT x4.c1 AS c0, x3.a + 1 AS c1, x4.c0 AS c2 FROM (SELECT x2.c AS c0 FROM t AS x2 \
+         WHERE ((x2.c IN (-2, 1) AND x2.b <> 'x') OR (x2.b IN ('y', 'y') AND x2.a IS NULL))) AS x1 \
+         RIGHT JOIN t AS x3 ON x1.c0 = x3.a LEFT JOIN (SELECT x5.a AS c0, count(*) AS c1 FROM u \
+         AS x5 LEFT JOIN u AS x6 ON x5.a = x6.a AND NOT (x6.a <= 2) GROUP BY x5.a) AS x4 ON \
+         x1.c0 = x4.c0 AND (x3.c <> 2 OR x4.c0 <> -2)"
+    );
+    let plan = support::resolve(&sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+    let db = data::small(seed);
+    assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
+}
+
+/// Optimizes `sql` twice over large tables, the rule on: the second changes nothing, and the
+/// plan returns the rows of the unoptimized one.
+fn assert_fixed_point(sql: &str) {
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+    let db = data::small(7);
+    assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
+}
+
+/// Proptest seed 3559652235376588788 (#1165 CI run 47798889094): ordering left `c1 = c2` above
+/// the full join's side, the tidy after it pushed it in as `a = a + 1`, and a second
+/// optimization, estimating that, put the inner join's inputs the other way round. Fixed by the
+/// last ordering round's look past the tidy (#1135).
+#[test]
+fn a_filter_tidied_into_an_outer_join_side_keeps_the_join_order() {
+    assert_fixed_point(
+        "SELECT x1.c1 AS c0, x4.a + 1 AS c1, x1.c1 + 1 AS c2 FROM \
+         (SELECT x3.a AS c0, x3.a + 1 AS c1 FROM u AS x2 FULL JOIN t AS x3 ON x2.a = x3.c) AS x1 \
+         JOIN u AS x4 ON x1.c0 = x4.a WHERE x4.a = x1.c1",
+    );
+}
+
+/// Proptest seed 3657672289515156444 (#1122 CI run 46826901188, 12-02): a left join of an
+/// aggregate and a computed projection, under another aggregate.
+#[test]
+fn a_left_join_of_an_aggregate_and_a_computed_column_is_a_fixed_point() {
+    assert_fixed_point(
+        "SELECT x1.c0 AS c0 FROM (SELECT x4.c1 AS c0, count(*) AS c1 FROM \
+         (SELECT x3.b AS c0, count(*) AS c1 FROM t AS x3 WHERE x3.a IS NULL GROUP BY x3.b) AS x2 \
+         LEFT JOIN (SELECT x5.c AS c0, x5.c + 1 AS c1 FROM t AS x5) AS x4 \
+         ON x2.c1 = x4.c1 AND (x2.c1 <= x2.c1 AND x4.c0 = x2.c1) \
+         WHERE (x2.c0 <> x2.c0 AND x2.c1 <> x4.c0) GROUP BY x4.c1) AS x1 WHERE x1.c0 <= x1.c0",
     );
 }

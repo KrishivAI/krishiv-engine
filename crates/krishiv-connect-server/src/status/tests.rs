@@ -104,6 +104,10 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
     use super::exception_classes;
     let first = |c: ErrorClass| exception_classes(c, &[])[0];
     assert_eq!(
+        first(ErrorClass::WindowFunctionNotAllowedInClause),
+        "org.apache.spark.sql.AnalysisException"
+    );
+    assert_eq!(
         first(ErrorClass::InvalidCursorDisconnected),
         "org.apache.spark.SparkSQLException"
     );
@@ -113,6 +117,12 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
     );
     assert_eq!(
         first(ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSet),
+        "org.apache.spark.sql.connect.common.InvalidPlanInput"
+    );
+    // A Python UDTF's non-struct return type: the planner's `InvalidPlanInput`, not the 42K09
+    // `AnalysisException` the SQLSTATE would give.
+    assert_eq!(
+        first(ErrorClass::InvalidSchemaTypeNonStruct),
         "org.apache.spark.sql.connect.common.InvalidPlanInput"
     );
     assert_eq!(
@@ -229,6 +239,11 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
     );
     assert_eq!(
         exception_classes(ErrorClass::KrishivInvalidOperationTag, &[])[1],
+        "java.lang.IllegalArgumentException"
+    );
+    // A circular `${name}` reference is `ConfigReader.substitute`'s `require`.
+    assert_eq!(
+        first(ErrorClass::KrishivSubstitutionCircularReference),
         "java.lang.IllegalArgumentException"
     );
     assert_eq!(

@@ -31,7 +31,7 @@ use super::*;
 use crate::engine::pool::LogPool;
 use crate::engine::{DeltaLimits, KrishivEngineData};
 
-pub(super) fn fixtures() -> PathBuf {
+pub(crate) fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/delta-4.4.1")
 }
 
@@ -49,19 +49,24 @@ pub(super) fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// A table copied to a temporary root, with the engine, runtimes and pools to read it.
-pub(super) struct Env {
+pub(crate) struct Env {
     _tmp: tempfile::TempDir,
-    pub(super) dir: PathBuf,
+    pub(crate) dir: PathBuf,
     rt: tokio::runtime::Runtime,
     query_pool: Arc<dyn MemoryPool>,
-    pub(super) engine: DeltaEngine,
+    pub(crate) engine: DeltaEngine,
 }
 
 impl Env {
     /// The oracle table `name`.
-    pub(super) fn fixture(name: &str) -> Self {
+    pub(crate) fn fixture(name: &str) -> Self {
+        Self::fixture_in(&fixtures(), name)
+    }
+
+    /// The oracle table `name` of the fixture set `root` (another delta-spark release's).
+    pub(crate) fn fixture_in(root: &Path, name: &str) -> Self {
         let env = Self::empty();
-        copy_dir(&fixtures().join(name), &env.dir);
+        copy_dir(&root.join(name), &env.dir);
         env
     }
 
@@ -118,7 +123,7 @@ impl Env {
     }
 
     /// Runs `f` on the engine's runtime.
-    pub(super) fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
+    pub(crate) fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
         self.rt.block_on(f)
     }
 
@@ -128,7 +133,7 @@ impl Env {
     }
 
     /// Every batch `source` returns, or the first error.
-    pub(super) fn try_run(
+    pub(crate) fn try_run(
         &self,
         source: Arc<dyn Source>,
     ) -> Result<Vec<RecordBatch>, KrishivError> {
@@ -161,7 +166,7 @@ impl Env {
     }
 
     /// Every batch `source` returns, run by the deterministic executor with two drivers.
-    pub(super) fn run(&self, source: Arc<dyn Source>) -> Vec<RecordBatch> {
+    pub(crate) fn run(&self, source: Arc<dyn Source>) -> Vec<RecordBatch> {
         let ct = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -336,6 +341,9 @@ const READABLE_TABLES: &[&str] = &[
     "partitioned",
     "timestamp-ntz",
     "variant",
+    "variant-shredded",
+    "variant-shredded-ga",
+    "variant-shredded-off",
     "vacuum-protocol-check",
     "v1-checkpoint",
     "v2-checkpoint",
@@ -354,6 +362,59 @@ fn spark_rows(name: &str) -> Option<(Vec<String>, Vec<Vec<Value>>)> {
     Some((fields, rows))
 }
 
+/// The type skeleton of a variant: each value's kind (a decimal with its scale; any integer
+/// width as `int`), objects by key, arrays by position. JSON text alone would not tell a decimal
+/// from a double or a date from a string.
+fn variant_kinds(v: &krishiv_types::variant::VariantRef<'_>) -> Value {
+    use krishiv_types::variant::VariantKind as K;
+    match v.kind() {
+        K::Object => Value::Object(
+            (0..v.len().unwrap())
+                .map(|i| {
+                    let key = v.field_key_at(i).unwrap().to_owned();
+                    (key, variant_kinds(&v.field_at(i).unwrap()))
+                })
+                .collect(),
+        ),
+        K::Array => Value::Array(
+            (0..v.len().unwrap())
+                .map(|i| variant_kinds(&v.get_index(i).unwrap()))
+                .collect(),
+        ),
+        K::Int8 | K::Int16 | K::Int32 | K::Int64 => json!("int"),
+        K::Decimal { scale, .. } => json!(format!("decimal scale {scale}")),
+        other => json!(format!("{other:?}")),
+    }
+}
+
+/// `rows` with each `{"variant": {metadata, value}}` (hex) replaced by its JSON text and kinds.
+fn variants_as_json(rows: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
+    let hex = |v: &Value| -> Vec<u8> {
+        let s = v.as_str().unwrap();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let zone = krishiv_kernels::datetime::ZoneRef::Fixed(krishiv_kernels::datetime::FixedOffset(0));
+    rows.into_iter()
+        .map(|r| {
+            r.into_iter()
+                .map(|c| match c.get("variant") {
+                    Some(v) => {
+                        let (m, b) = (hex(&v["metadata"]), hex(&v["value"]));
+                        let v = krishiv_types::variant::VariantRef::new(&m, &b).unwrap();
+                        let mut text = String::new();
+                        krishiv_kernels::variant::write_json(&v, &zone, &mut text).unwrap();
+                        json!({ "variant_json": text, "kinds": variant_kinds(&v) })
+                    }
+                    None => c,
+                })
+                .collect()
+        })
+        .collect()
+}
+
 #[test]
 fn every_readable_table_matches_spark() {
     for name in READABLE_TABLES {
@@ -368,7 +429,18 @@ fn every_readable_table_matches_spark() {
             Some((fields, want)) => {
                 let names: Vec<&String> = schema.fields().iter().map(|f| f.name()).collect();
                 assert_eq!(names, fields.iter().collect::<Vec<_>>(), "{name}: columns");
-                assert_eq!(got, want, "{name}");
+                if matches!(*name, "variant-shredded" | "variant-shredded-ga") {
+                    // The Parquet reader rebuilds a shredded value with a fresh dictionary and
+                    // integers at their smallest width, equal to Spark's by `to_json` and by
+                    // `variant_kinds`, not by bytes (krishiv-io `parquet/variant.rs`).
+                    assert_eq!(
+                        variants_as_json(got.clone()),
+                        variants_as_json(want),
+                        "{name}"
+                    );
+                } else {
+                    assert_eq!(got, want, "{name}");
+                }
             }
             None => {
                 // PR-08a's tables: ids only.
@@ -544,15 +616,50 @@ fn a_projection_reads_partition_and_data_columns_in_its_order() {
     );
 }
 
+/// The table delta-spark 4.4.1 makes for `delta.enableVariantShredding` (`variantShredding-preview`
+/// in both feature lists), once refused, now opens; its shredded rows are read in
+/// `READABLE_TABLES` (`variant-shredded*`).
 #[test]
-fn delta_unsupported_features_refused_on_oracle_tables() {
+fn a_variant_shredding_table_opens() {
     let env = Env::fixture("variant-shredding");
-    let e = env.open().unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::DeltaUnsupportedFeaturesForRead);
+    env.open().unwrap();
+}
+
+fn footers_of(e: &Value, file: &str) -> String {
+    e["footer_schemas"][file].as_str().unwrap().to_owned()
+}
+
+/// The shredded oracle file really is shredded (a `typed_value` group), so the oracle comparison
+/// above reads through the Parquet reader's shredded path.
+#[test]
+fn the_shredded_oracle_table_has_a_shredded_file() {
+    let e = expected("variant-shredded");
+    let footers = e["footer_schemas"].as_object().unwrap();
     assert!(
-        e.message().contains("variantShredding-preview"),
-        "{}",
-        e.message()
+        footers
+            .values()
+            .any(|f| f.as_str().unwrap().contains("typed_value"))
+    );
+    let ga = expected("variant-shredded-ga");
+    let footers = ga["footer_schemas"].as_object().unwrap();
+    assert!(
+        footers
+            .values()
+            .any(|f| f.as_str().unwrap().contains("typed_value"))
+    );
+    // The rows that leave the shape (a string `a`, a missing `b`, another scale of `c.d`) sit
+    // in the shredded file, so the shredded read path rebuilds them.
+    let files = e["file_of_id"].as_object().unwrap();
+    for id in ["200", "201"] {
+        let f = files[id].as_str().unwrap();
+        assert!(footers_of(&e, f).contains("typed_value"), "{id}");
+    }
+    let off = expected("variant-shredded-off");
+    let footers = off["footer_schemas"].as_object().unwrap();
+    assert!(
+        footers
+            .values()
+            .all(|f| !f.as_str().unwrap().contains("typed_value"))
     );
 }
 

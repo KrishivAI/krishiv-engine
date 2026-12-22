@@ -8,7 +8,7 @@
 //! each release's own text is kept for `message_template_for`,
 //! `delta-error-classes.json` (the subset of delta-spark 4.4.1's
 //! `delta-error-classes.json` that Krishiv raises, each entry copied verbatim:
-//! `DELTA_`-prefixed, every one with a SQLSTATE) and
+//! `DELTA_`-prefixed or `WRONG_COLUMN_DEFAULTS_FOR_DELTA_`-prefixed, every one with a SQLSTATE) and
 //! `krishiv-error-classes.json` (`KRISHIV_`-prefixed classes only), plus
 //! `error-extra-parameters.json`: the parameters Spark passes with a class
 //! although its message names none of them, each with the one value Spark
@@ -126,8 +126,14 @@ enum Source {
     Krishiv,
 }
 
+/// Whether `name` is a delta-spark class: `DELTA_`-prefixed, or one of delta-spark's
+/// `WRONG_COLUMN_DEFAULTS_FOR_DELTA_*` classes (column defaults, D5).
+fn is_delta(name: &str) -> bool {
+    name.starts_with("DELTA_") || name.starts_with("WRONG_COLUMN_DEFAULTS_FOR_DELTA_")
+}
+
 /// Parses one registry file. Krishiv classes must be `KRISHIV_`-prefixed and
-/// Delta classes `DELTA_`-prefixed, and both carry a SQLSTATE; Spark classes
+/// Delta classes [`is_delta`], and both carry a SQLSTATE; Spark classes
 /// may omit it, as in Spark.
 fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
     let krishiv = source == Source::Krishiv;
@@ -138,8 +144,8 @@ fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
         if name.starts_with("KRISHIV_") != krishiv {
             return Err(format!("{name}: KRISHIV_ prefix must match the file it is in").into());
         }
-        if name.starts_with("DELTA_") != (source == Source::Delta) {
-            return Err(format!("{name}: DELTA_ prefix must match the file it is in").into());
+        if is_delta(name) != (source == Source::Delta) {
+            return Err(format!("{name}: a Delta class name must match the file it is in").into());
         }
         let sql_state = match info.get("sqlState") {
             None if source == Source::Spark => None,
@@ -402,7 +408,7 @@ type Accessor = (
 /// release the class is not in. A Krishiv or Delta class exists in every release.
 fn per_release(l: &Leaf, value: fn(&(String, Vec<String>)) -> String) -> String {
     let arm = |r: &Option<(String, Vec<String>)>| {
-        if l.name.starts_with("KRISHIV_") || l.name.starts_with("DELTA_") {
+        if l.name.starts_with("KRISHIV_") || is_delta(&l.name) {
             format!("Some({})", value(&(l.template.clone(), l.params.clone())))
         } else {
             r.as_ref()

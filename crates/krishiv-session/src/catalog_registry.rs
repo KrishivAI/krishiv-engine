@@ -43,8 +43,9 @@ use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
-    BoxFuture, Catalog, CatalogSoftDelete, DroppedKind, DroppedObject, NameForm, Securable,
-    TableIdent, TableMeta,
+    BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
+    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, TableChange,
+    TableIdent, TableInfo, TableMeta,
 };
 
 use crate::auth::{InboundCredential, Method};
@@ -286,6 +287,19 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         self: Arc<Self>,
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>>;
+
+    /// The table's provider as the target of a write (Spark's `loadTable(ident, writePrivileges)`):
+    /// a catalog that grants storage access per operation asks for write access here, never in
+    /// [`open`](Self::open), whose provider may then refuse writes. The default opens it as a scan does.
+    ///
+    /// # Errors
+    /// As [`open`](Self::open), and a refusal to write the table.
+    fn open_for_write(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
+        self.open(inputs)
+    }
 }
 
 /// What [`CallerCatalog::load_declared`] found: the analyzer's metadata and, when the catalog
@@ -328,8 +342,51 @@ pub trait CallerSoftDelete: Send + Sync {
     ) -> BoxFuture<'a, Result<(), KrishivError>>;
 }
 
+/// The write half of a declared catalog (UC-8), with the caller of each call: the part of
+/// [`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
+/// declared catalog refuses them by name.
+pub trait CallerWrite: Send + Sync {
+    /// As [`CatalogWrite::create_namespace`], for `caller`.
+    fn create_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        info: NamespaceInfo,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// As [`CatalogWrite::drop_namespace`], for `caller`.
+    fn drop_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        cascade: bool,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// As [`CatalogWrite::create_table`], for `caller`.
+    fn create_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+
+    /// As [`CatalogWrite::drop_table`], for `caller`.
+    fn drop_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        purge: bool,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+}
+
 /// A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
 pub trait CallerCatalog: fmt::Debug + Send + Sync {
+    /// The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+    /// The default is read-only.
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        None
+    }
+
     /// The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
     fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
         None
@@ -364,6 +421,22 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
                 .await?
                 .map(|meta| LoadedDeclared::new(meta, None)))
         })
+    }
+
+    /// [`Self::load_declared`] inside a query, with what the query's scans read with (`None` outside
+    /// one: a listing, a `spark.catalog` lookup). A catalog whose table schema lives in a file the
+    /// catalog only names (an Iceberg table of a metastore) reads it here with `inputs`, so the
+    /// analyzer gets the file's columns. The default ignores `inputs`.
+    fn load_declared_with<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        version: Option<TableVersion>,
+        form: NameForm,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
+        let _ = inputs;
+        self.load_declared(caller, id, version, form)
     }
 
     /// The procedure `name` (lower-case) of the catalog's `system` namespace for `caller`
@@ -821,6 +894,23 @@ pub(crate) struct QueryInputs {
     pub(crate) inputs: ScanInputs,
     /// Server mode: catalog-supplied locations are confined (ADR 0046 §3a).
     pub(crate) confine: bool,
+    /// The query's tables are opened as write targets ([`DeclaredTable::open_for_write`]).
+    pub(crate) write: bool,
+}
+
+impl QueryInputs {
+    /// The inputs a read of the declared table `name` gets: in server mode with its path
+    /// placement confined by the server's roots and prefixes.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for a confinement setting that does not parse.
+    pub(crate) fn scan_inputs(&self, name: &[String]) -> Result<ScanInputs, KrishivError> {
+        if self.confine {
+            crate::catalog::confined_inputs(self.inputs.clone(), name)
+        } else {
+            Ok(self.inputs.clone())
+        }
+    }
 }
 
 impl fmt::Debug for DeclaredLoads {
@@ -906,7 +996,19 @@ impl Catalog for DeclaredCatalog {
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             let catalog = self.0.catalog()?;
-            let Some(loaded) = catalog.load_declared(&self.1, id, version, form).await? else {
+            let inputs = match self.2.inputs() {
+                Some(query) => {
+                    let mut name = vec![self.0.decl.name.clone()];
+                    name.extend(id.namespace.iter().cloned());
+                    name.push(id.name.clone());
+                    Some(query.scan_inputs(&name)?)
+                }
+                None => None,
+            };
+            let Some(loaded) = catalog
+                .load_declared_with(&self.1, id, version, form, inputs)
+                .await?
+            else {
                 return Ok(None);
             };
             if let Some(table) = loaded.table {
@@ -917,10 +1019,127 @@ impl Catalog for DeclaredCatalog {
         })
     }
 
+    fn capabilities(&self) -> CatalogCapabilities {
+        let mut capabilities = CatalogCapabilities::default();
+        if self.writer().is_some() {
+            capabilities.namespaces = true;
+            capabilities.writes = true;
+        }
+        capabilities
+    }
+
+    fn as_write(&self) -> Option<&dyn CatalogWrite> {
+        // A build that fails is not "no write half": the forwarding call raises the real failure
+        // (a secret that does not resolve) instead of a refusal naming `option.write`.
+        match self.0.catalog() {
+            Ok(c) => c.as_write().is_some().then_some(self),
+            Err(_) => Some(self),
+        }
+    }
+
     fn as_soft_delete(&self) -> Option<&dyn CatalogSoftDelete> {
         // Whether the built catalog keeps dropped objects is known once it is built, which a
         // lookup must not do: the calls below refuse when it does not.
         Some(self)
+    }
+}
+
+impl DeclaredCatalog {
+    /// The built catalog when it has a write half. Building connects to nothing; a build that fails
+    /// is no write half here, and the call that follows raises the failure.
+    fn writer(&self) -> Option<Arc<dyn CallerCatalog>> {
+        self.0.catalog().ok().filter(|c| c.as_write().is_some())
+    }
+
+    fn refuse(&self, operation: &str) -> KrishivError {
+        krishiv_common::error::UnsupportedFeatureCatalogOperation {
+            catalog_name: format!("`{}`", self.0.decl.name),
+            operation: operation.to_owned(),
+        }
+        .into()
+    }
+}
+
+impl CatalogWrite for DeclaredCatalog {
+    fn create_namespace<'a>(
+        &'a self,
+        namespace: &'a [String],
+        info: NamespaceInfo,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("CREATE SCHEMA"));
+            };
+            w.create_namespace(&self.1, namespace, info).await
+        })
+    }
+
+    fn alter_namespace<'a>(
+        &'a self,
+        _namespace: &'a [String],
+        _changes: &'a [NamespaceChange],
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move { Err(self.refuse("ALTER SCHEMA")) })
+    }
+
+    fn drop_namespace<'a>(
+        &'a self,
+        namespace: &'a [String],
+        cascade: bool,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("DROP SCHEMA"));
+            };
+            w.drop_namespace(&self.1, namespace, cascade).await
+        })
+    }
+
+    fn create_table<'a>(
+        &'a self,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("CREATE TABLE"));
+            };
+            w.create_table(&self.1, info, mode).await
+        })
+    }
+
+    fn alter_table<'a>(
+        &'a self,
+        _id: &'a TableIdent,
+        _expected: TableVersion,
+        _changes: &'a [TableChange],
+    ) -> BoxFuture<'a, Result<TableMeta, KrishivError>> {
+        Box::pin(async move { Err(self.refuse("ALTER TABLE")) })
+    }
+
+    fn drop_table<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        purge: bool,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("DROP TABLE"));
+            };
+            w.drop_table(&self.1, id, purge).await
+        })
+    }
+
+    fn rename_table<'a>(
+        &'a self,
+        _from: &'a TableIdent,
+        _to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move { Err(self.refuse("ALTER TABLE .. RENAME")) })
     }
 }
 
@@ -1282,9 +1501,13 @@ impl DeclaredView {
     }
 
     /// This view for one query reading with `inputs`.
-    pub(crate) fn for_query(mut self, inputs: ScanInputs) -> Self {
+    pub(crate) fn for_query(mut self, inputs: ScanInputs, write: bool) -> Self {
         let confine = self.registry.mode() == DeclMode::Server;
-        self.loads = Arc::new(DeclaredLoads::new(QueryInputs { inputs, confine }));
+        self.loads = Arc::new(DeclaredLoads::new(QueryInputs {
+            inputs,
+            confine,
+            write,
+        }));
         self
     }
 

@@ -186,7 +186,7 @@ const CANCEL_CHECK_ROWS: usize = 1024;
 
 /// Buffer slack a held batch may carry over its rows' bytes before
 /// [`owned_rows`] copies it.
-const SLICE_SLACK_BYTES: usize = 16 << 10;
+pub(crate) const SLICE_SLACK_BYTES: usize = 16 << 10;
 
 /// `batch`, or a copy of its rows when its buffers are far larger than they
 /// are ([`data_bytes`]): a small slice of a large batch (a scan's morsel of

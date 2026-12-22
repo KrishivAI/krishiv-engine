@@ -15,6 +15,7 @@ use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
 use super::commit::{CommitClock, CommitTable};
+use super::metastore_commit::MetastoreCommit;
 use super::rest_commit::RestCommitTable;
 use super::scan;
 use super::storage::{Registered, StorageRegistration, from_iceberg};
@@ -23,6 +24,7 @@ use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
     ManifestFilter, PruneOptions, ScanPlan, TableSnapshot, VersionSpec, WriterMetrics,
 };
+use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
 use krishiv_common::config::{
     CATALOG_MAX_METADATA_BYTES, Config, ConfigValue, ICEBERG_MANIFEST_CACHE_BYTES,
@@ -57,6 +59,26 @@ impl fmt::Debug for IcebergMetadata {
     }
 }
 
+/// The newest table format this build reads (iceberg-rust parses 1 to 3).
+const NEWEST_FORMAT: i64 = 3;
+
+/// `UNSUPPORTED_FEATURE` for a metadata document of a format version newer than [`NEWEST_FORMAT`] (Spark 4.2 with
+/// Iceberg 1.12 can create a v4 table), naming the version; any other document passes.
+fn refuse_newer_format(doc: &serde_json::Value) -> Result<(), KrishivError> {
+    match doc
+        .get("format-version")
+        .and_then(serde_json::Value::as_i64)
+    {
+        Some(v) if v > NEWEST_FORMAT => Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "Iceberg table format version {v} (this build reads versions 1 to {NEWEST_FORMAT})"
+            ),
+        }
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 impl IcebergMetadata {
     /// The metadata document `value` (Iceberg's table metadata JSON, format 1 to 3).
     ///
@@ -64,6 +86,7 @@ impl IcebergMetadata {
     /// `INTERNAL_ERROR` naming iceberg-rust's message for a document it cannot
     /// parse or that breaks the spec.
     pub fn from_json(value: serde_json::Value) -> Result<Self, KrishivError> {
+        refuse_newer_format(&value)?;
         serde_json::from_value::<TableMetadata>(value)
             .map(|m| Self(Arc::new(m)))
             .map_err(|e| {
@@ -170,9 +193,19 @@ impl IcebergTable {
             .map_err(from_iceberg)?
             .size;
         scan::check_size("metadata file", metadata_location, size, max_metadata_bytes)?;
-        let metadata = TableMetadata::read_from(&file_io, metadata_location)
-            .await
-            .map_err(from_iceberg)?;
+        let metadata = match TableMetadata::read_from(&file_io, metadata_location).await {
+            Ok(m) => m,
+            Err(e) => {
+                // The spec makes a reader refuse a format version it does not know, and says which.
+                if let Ok(input) = file_io.new_input(metadata_location)
+                    && let Ok(bytes) = input.read().await
+                    && let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                {
+                    refuse_newer_format(&doc)?;
+                }
+                return Err(from_iceberg(e));
+            }
+        };
         let ident = TableIdent::from_strs([namespace, name]).map_err(from_iceberg)?;
         Self::build(
             storage,
@@ -261,6 +294,49 @@ impl IcebergTable {
         self
     }
 
+    /// The same table (storage, limits, committer, clock) over `metadata`, a newer load of it
+    /// (the MV sink's incremental MERGE plans the head it resolves against, `mv_delta.rs`).
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the storage's I/O runtime is gone or iceberg-rust refuses the
+    /// table.
+    pub(crate) fn at_metadata(&self, metadata: TableMetadata) -> Result<Self, KrishivError> {
+        let handle = self
+            .registered
+            .io
+            .scheduler()
+            .runtime()
+            .cloned()
+            .ok_or_else(|| {
+                KrishivError::from(krishiv_common::error::InternalError {
+                    message: "iceberg-rust needs the I/O scheduler's runtime; this scheduler has \
+                              none"
+                        .to_owned(),
+                })
+            })?;
+        let runtime = {
+            let _entered = handle.enter();
+            iceberg::Runtime::try_current().map_err(from_iceberg)?
+        };
+        let mut builder = Table::builder()
+            .metadata(metadata)
+            .identifier(self.table.identifier().clone())
+            .file_io(self.table.file_io().clone())
+            .runtime(runtime)
+            .readonly(true);
+        if let Some(location) = self.table.metadata_location() {
+            builder = builder.metadata_location(location);
+        }
+        Ok(Self {
+            table: builder.build().map_err(from_iceberg)?,
+            registered: self.registered.clone(),
+            max_metadata_bytes: self.max_metadata_bytes,
+            manifest_cache_bytes: self.manifest_cache_bytes,
+            committer: self.committer.clone(),
+            clock: self.clock.clone(),
+        })
+    }
+
     /// The same table with maintenance procedures reading `clock`.
     #[cfg(test)]
     pub(crate) fn with_clock(mut self, clock: Arc<dyn CommitClock>) -> Self {
@@ -278,6 +354,21 @@ impl IcebergTable {
     pub fn with_rest_commit(self, transport: Arc<dyn RestCommitTransport>) -> Self {
         let ident = self.table.identifier().clone();
         self.with_committer(Arc::new(RestCommitTable::new(transport, ident)))
+    }
+
+    /// The same table committing through a metastore catalog's pointer (`store`,
+    /// [`crate::pointer_store`]; design note `0.4-hms-glue.md` §3): each commit reads the
+    /// metadata file the pointer names, writes the next one itself and asks the store to move
+    /// the pointer, so providers opened over it write as over [`Self::with_rest_commit`].
+    #[must_use]
+    pub fn with_pointer_store(self, store: Arc<dyn PointerStore>) -> Self {
+        let commit = MetastoreCommit::new(
+            store,
+            self.table.file_io().clone(),
+            self.registered.clone(),
+            self.max_metadata_bytes,
+        );
+        self.with_committer(Arc::new(commit))
     }
 
     /// What a maintenance procedure commits and deletes through: the catalog's commit endpoint,

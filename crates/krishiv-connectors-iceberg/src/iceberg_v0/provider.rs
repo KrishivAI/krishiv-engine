@@ -39,7 +39,8 @@ use krishiv_common::config::{
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
-    RowLevelOperation, RowLevelTable, TableCapabilities, TableProvider, WriteMode, WriteRequest,
+    MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
+    TableProvider, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -263,6 +264,52 @@ impl IcebergTableProvider {
         Ok(Arc::new(scan))
     }
 
+    /// The provider of `snapshot`'s files read under `snapshot`'s schema fields, which may be
+    /// another snapshot's (the changelog reads both sides of a range under one schema).
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(super) async fn open_snapshot(
+        table: &IcebergTable,
+        snapshot: TableSnapshot,
+        config: &Config,
+    ) -> Result<Self, KrishivError> {
+        let (plan, index) = table.plan_files(&snapshot).await?;
+        Self::from_plan(table, snapshot, plan, index, config, 1)
+    }
+
+    /// The scan of the one data file at the Iceberg path `path`, its deletes applied.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a file the snapshot does not hold.
+    pub(super) fn file_scan_of(&self, path: &str) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        self.files_scan_of(&[path])
+    }
+
+    /// One scan of the data files at the Iceberg paths `paths`, their deletes applied.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a file the snapshot does not hold.
+    pub(super) fn files_scan_of(
+        &self,
+        paths: &[&str],
+    ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        let mut ordinals = paths
+            .iter()
+            .map(|path| {
+                let file = (self.scan.env.locate)(path)?;
+                self.scan
+                    .ordinals
+                    .get(&file_key(&file))
+                    .copied()
+                    .ok_or_else(|| internal(format!("the snapshot holds no data file {path}")))
+            })
+            .collect::<Result<Vec<_>, KrishivError>>()?;
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        Ok(Arc::new(self.scan.restricted(&ordinals)))
+    }
+
     /// The snapshot's entries of `files` (values of `_krishiv_row_file`), in
     /// plan order, each with the deletes that apply to it.
     ///
@@ -285,20 +332,37 @@ impl IcebergTableProvider {
 
     /// Every live data file of the pinned snapshot as a `rewrite_data_files` candidate, with the
     /// `_krishiv_row_file` value that restricts a [`Self::row_level_scan`] to it. `default_spec`
-    /// is the table's default partition spec id.
+    /// is the table's default partition spec id. With a `filter`, only the files whose partition
+    /// and metrics may hold a row it keeps (Java's `scan.filter`).
     ///
     /// # Errors
     /// The delete assignment's errors.
     pub(super) fn rewrite_candidates(
         &self,
         default_spec: i32,
+        filter: Option<&PushdownExpr>,
     ) -> Result<Vec<(super::maintenance::rewrite_plan::CandidateFile, Vec<u8>)>, KrishivError> {
         use crate::plan::PartitionValue;
         let mut out = Vec::with_capacity(self.scan.entries.len());
+        let pruner = filter.map(|expr| {
+            Pruner::new(
+                expr,
+                &self.scan.snapshot.fields,
+                &self.scan.snapshot.partition_specs,
+                PruneOptions::default(),
+            )
+            .with_metrics(&self.scan.metrics)
+        });
         for (e, f) in self.scan.entries.iter().zip(self.scan.files.iter()) {
+            if pruner.as_ref().is_some_and(|p| !p.file_may_match(&e.file)) {
+                continue;
+            }
             let d = self.scan.index.for_data_file(e)?;
-            let file_scoped =
-                |x: &Arc<crate::plan::DeleteFileEntry>| x.entry.file.referenced_data_file.is_some();
+            // Java's `ContentFileUtil.isFileScoped`: named explicitly or by equal path bounds
+            // (how Spark's and Krishiv's v2 position delete files name theirs).
+            let file_scoped = |x: &Arc<crate::plan::DeleteFileEntry>| {
+                crate::plan::deletes::referenced_data_file(x).is_some()
+            };
             let dv = d.deletion_vector.iter();
             let scoped: u64 = dv
                 .chain(d.position_deletes.iter().filter(|x| file_scoped(x)))
@@ -356,7 +420,14 @@ impl IcebergTableProvider {
         (self.scan.env.io.clone(), Arc::clone(&self.scan.env.locate))
     }
 
-    /// The write target (a committer and the current version).
+    /// This provider committing to `target` (the MV sink's incremental MERGE: the snapshot its
+    /// ref's head names, with the metadata loaded for the commit, `mv_delta.rs`).
+    pub(super) fn with_write_target(mut self, target: Arc<WriteTarget>) -> Self {
+        self.write = Some(target);
+        self
+    }
+
+    /// Where an append or a row-level change of this provider commits, when it is a write target.
     pub(super) fn write_target(&self) -> Option<&Arc<WriteTarget>> {
         self.write.as_ref()
     }
@@ -471,6 +542,33 @@ impl TableProvider for IcebergTableProvider {
         Some(super::stats::scan_units(&self.scan.entries))
     }
 
+    /// Every data file is Parquet, whose row groups declare their rows. With
+    /// a delete file the scan keeps a column, as it does when a file needs the
+    /// mixed-spec check.
+    fn reads_rows_without_columns(&self) -> bool {
+        let s = &self.scan;
+        s.index.is_empty() && !s.entries.iter().any(|e| s.env.needs_mixed_check(e))
+    }
+
+    /// From the manifests (`metadata_answer.rs`), unless the snapshot has a
+    /// delete file or a scan may skip files.
+    fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
+        let s = &self.scan;
+        let options = &s.parts.scan_options;
+        if options.ignore_corrupt_files || options.ignore_missing_files || !s.index.is_empty() {
+            return None;
+        }
+        super::metadata_answer::Manifests {
+            entries: &s.entries,
+            files: &s.files,
+            fields: &s.snapshot.fields,
+            partitions: &s.parts.constant_columns,
+            constants: &s.parts.constants,
+            mixed: &s.env.mixed,
+        }
+        .answer(question)
+    }
+
     /// `BATCH_WRITE`, `TRUNCATE`, `OVERWRITE_BY_FILTER` and
     /// `OVERWRITE_DYNAMIC` (as Iceberg's `SparkTable`) when the table has a
     /// committer and the provider reads its current state; else none.
@@ -576,7 +674,12 @@ impl fmt::Debug for IcebergScan {
 
 /// A file's key in [`IcebergScan::ordinals`].
 fn file_key(f: &FileRef) -> (String, String) {
-    (f.store.key().to_owned(), f.path.as_ref().to_owned())
+    // The store's location, not its registry key: a key with a `#` suffix (a credential scope's
+    // nonce) differs between two opens of one table, and a rewrite plans on one and reads on the
+    // next.
+    let key = f.store.key();
+    let location = key.split_once('#').map_or(key, |(location, _)| location);
+    (location.to_owned(), f.path.as_ref().to_owned())
 }
 
 impl IcebergScan {

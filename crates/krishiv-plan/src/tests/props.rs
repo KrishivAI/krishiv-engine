@@ -504,6 +504,7 @@ impl Gen<'_> {
                 },
             },
             2 => PlanNode::Scan(Scan {
+                variant_requests: Vec::new(),
                 source: self.source(),
                 output: self.many(0, 2, Gen::bound),
                 version: self.flag().then(|| TableVersion(i64::from(self.pick(9)))),
@@ -1440,10 +1441,26 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             source,
             output,
             version,
+            variant_requests,
         }) => {
             site!(
                 w,
                 *version = Some(TableVersion(version.map_or(0, |v| v.0 + 1)))
+            );
+            site!(
+                w,
+                variant_requests.push(krishiv_io::VariantRequest {
+                    column: krishiv_io::ColumnPath(vec!["v".to_owned()]),
+                    // A field with every part set off its default, so an encoding that
+                    // drops the path, type, error mode or zone is caught by the hash.
+                    fields: vec![krishiv_io::VariantField {
+                        kind: krishiv_io::VariantFieldKind::Value,
+                        path: "$.a".to_owned(),
+                        data_type: DataType::Long,
+                        fail_on_error: true,
+                        time_zone: "UTC".to_owned(),
+                    }],
+                })
             );
             site!(
                 w,

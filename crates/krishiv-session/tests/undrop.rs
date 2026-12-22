@@ -339,6 +339,13 @@ fn routing_follows_the_catalog_resolution_of_the_access_check() {
     // the namespace it was dropped from, which the statement was not authorized for.
     let e = refusal(&s, "UNDROP TABLE WITH ID 'nope'");
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    // So is a listed id when a bare `USE bin` left no current namespace: entered from another
+    // catalog, as `USE` of the current one keeps its namespace (Spark's `setCurrentCatalog`).
+    block_on(s.sql("USE spark_catalog.default")).unwrap();
+    block_on(s.sql("USE bin")).unwrap();
+    let e = refusal(&s, "UNDROP TABLE WITH ID 'd9'");
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    block_on(s.sql("USE bin.default")).unwrap();
     block_on(s.sql("UNDROP TABLE WITH ID 'd9'")).unwrap();
     assert!(kept(&bin, DroppedKind::Table, &[], Some("d9")));
     block_on(s.sql("UNDROP CATALOG x")).unwrap();

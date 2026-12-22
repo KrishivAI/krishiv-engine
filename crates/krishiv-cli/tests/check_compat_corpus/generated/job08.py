@@ -2,6 +2,6 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = spark.sql("SELECT bit_length(a) FROM t8")
-df = df.select(F.bit_count("a"), F.col("b"))
-df = df.select(F.python_worker_logs("a"), F.col("b"))
+df = df.select(F.schema_of_avro("a"), F.col("b"))
+df = df.select(F.last("a"), F.col("b"))
+df = spark.sql("SELECT from_xml(a) FROM t8")

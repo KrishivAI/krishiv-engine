@@ -24,6 +24,8 @@
 //!   `DELTA_REPLACE_WHERE_MISMATCH`, `DELTA_PATH_EXISTS`,
 //!   `DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION`;
 //! - DDL (`alter`): `DELTA_OPERATION_NOT_ALLOWED`, `DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES`;
+//! - schema changes through the action writer (`commit::actions`): `DELTA_UNSUPPORTED_RENAME_COLUMN`,
+//!   `DELTA_UNSUPPORTED_DROP_COLUMN` (a rename or drop on a table without column mapping);
 //! - time travel: `DELTA_VERSION_NOT_FOUND`, `DELTA_TIMESTAMP_EARLIER_THAN_COMMIT_RETENTION`,
 //!   `DELTA_TIMESTAMP_GREATER_THAN_COMMIT`, `DELTA_TIMESTAMP_INVALID`;
 //! - conflicts: `DELTA_CONCURRENT_APPEND`, `DELTA_CONCURRENT_DELETE_READ`,
@@ -58,10 +60,12 @@
 #![forbid(unsafe_code)]
 
 pub mod alter;
+pub mod cdf;
 pub mod commit;
 pub mod engine;
 pub mod error;
 pub mod features;
+pub mod mv;
 pub mod table;
 pub mod vacuum;
 pub mod write;

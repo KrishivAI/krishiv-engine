@@ -140,6 +140,7 @@ mod dag;
 mod display;
 mod encode;
 mod expr;
+mod fingerprint;
 pub mod function;
 pub mod ivm;
 mod literal;
@@ -167,6 +168,12 @@ pub const NEAREST_BY_ID_COLUMN: &str = "__nearest_qid__";
 /// text). The analyzer binds it as the bare name and asks the catalog for temporary entries only. The
 /// session writes it during view expansion and refuses a read that already holds it.
 pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
+
+/// The namespace a catalog names a temporary table in, in an analyzed plan, when a stored table
+/// has the same name: the two would otherwise be one name to a scan and to the relation cache.
+/// SQL does not spell it, and the session refuses a read that already holds it: a temporary table
+/// resolves for an unqualified name only.
+pub const SHADOWING_TEMPORARY_NAMESPACE: &str = "\u{1}krishiv_shadowing";
 
 /// The first part of a four-part table name `[this, catalog, format, path]`: a temporary view's text
 /// wrote `format.path`, and the session put the view's catalog before it. The analyzer binds the
@@ -203,6 +210,7 @@ pub use expr::{
     SortOrder, Star, SubqueryKind, TableArgSpec, TypedLiteralKind, WindowExpr, WindowFrame,
     WindowSpec, WindowSpecRef,
 };
+pub use fingerprint::{FINGERPRINT_VERSION, PlanFingerprint, key_fingerprint, plan_fingerprint};
 pub use function::{
     Builtin, FunctionId, FunctionKind, PythonEvalType, PythonUdfKind, PythonUdfRef, QuantifiedLike,
 };
@@ -217,6 +225,9 @@ pub use select_generators::{select_with_generators, with_column_generator};
 pub const UNNEST_FUNCTION: &str = "__krishiv_unnest";
 /// As [`UNNEST_FUNCTION`], for `UNNEST(arrays) WITH ORDINALITY`.
 pub const UNNEST_ORDINALITY_FUNCTION: &str = "__krishiv_unnest_ordinality";
+/// The name prefix of the temporary table behind a local Arrow DataFrame (Python's
+/// `createDataFrame`). Its columns take no qualifier, so no message names the table.
+pub const ARROW_TABLE_PREFIX: &str = "__krishiv_arrow_";
 /// The qualifier prefix of the columns a select-list generator adds: an
 /// unqualified `*` skips them (the generator's own star reads them).
 pub const GENERATE_QUALIFIER_PREFIX: &str = "__krishiv_generate_";

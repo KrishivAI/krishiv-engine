@@ -93,15 +93,23 @@ mod observation;
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
+/// The renderer behind [`DataFrame::show`], for Spark Connect's `show_string` and `html_string`.
+#[cfg(feature = "unstable-ir")]
+#[doc(hidden)]
+pub mod show {
+    pub use crate::dataframe::show::{ShowOptions, render};
+}
 mod partition_advice;
 mod partition_keys;
 mod partitions;
+pub mod pipelines;
 mod plan_round_trip;
 mod profile;
 mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod python_sources;
 mod python_udfs;
 mod query_fold;
 mod recursion;
@@ -177,6 +185,7 @@ pub use krishiv_udf_sdk::{
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
 pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
+pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::PersistedFunctions;
 pub use python_udfs::{

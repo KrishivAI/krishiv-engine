@@ -71,7 +71,8 @@ impl SessionManager {
     /// `KRISHIV_SESSION_LIMIT` past a session cap;
     /// `INVALID_HANDLE.SESSION_CLOSED` when the source is released meanwhile
     /// or the server shuts down; `KRISHIV_ARTIFACT_LIMIT` when its artifacts
-    /// do not fit the clone's or the server's quota.
+    /// do not fit the clone's or the server's quota; with a session-open gate set, the gate's
+    /// `KRISHIV_COMPUTE_RUN_REQUIRED` or `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE`.
     pub async fn clone_session(
         &self,
         store: &Arc<ArtifactStore>,
@@ -89,6 +90,12 @@ impl SessionManager {
         // Checked before anything is built, and again when it is inserted.
         Self::check_clone_locked(&mut self.lock(), &key, &self.limits)
             .map_err(|e| audit_foreign(caller, "session", Surface::Connect, e))?;
+        // MCP-E3 (review of r-next, finding 2): a clone is a new session, so the platform's
+        // session-open check is asked for it as for any create (an allowed answer kept for the
+        // caller makes it no call).
+        if let Some(gate) = &self.open_gate {
+            gate.admit(caller, target).await?;
+        }
         let source_closed = || -> KrishivError {
             InvalidHandleSessionClosed {
                 handle: source.session().id().to_owned(),
@@ -102,6 +109,8 @@ impl SessionManager {
             // future key change let it reach a writable source.
             let session = if caller.read_only && !session.is_read_only() {
                 session.new_read_only_session_with_profile(session.spark_profile())
+            } else if caller.no_paths && !session.is_restricted() {
+                session.new_no_paths_session_with_profile(session.spark_profile())
             } else {
                 session
             };

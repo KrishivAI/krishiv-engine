@@ -68,13 +68,23 @@ impl QueryProfile {
             plural(m.workers),
         );
         let mem = &m.memory;
-        if mem.peak_reserved > 0 || mem.limit.is_some() {
-            let _ = writeln!(
+        let scan = mem.scan_unreserved_peak > 0 || mem.scan_revoked > 0;
+        if mem.peak_reserved > 0 || mem.limit.is_some() || scan {
+            let _ = write!(
                 out,
                 "memory: peak reserved {}, limit {}",
                 p.bytes(mem.peak_reserved),
                 mem.limit.map_or_else(|| "none".to_owned(), |l| p.bytes(l))
             );
+            if scan {
+                let _ = write!(
+                    out,
+                    ", scan decode unreserved peak {}, revoked {}",
+                    p.bytes(mem.scan_unreserved_peak),
+                    p.bytes(mem.scan_revoked)
+                );
+            }
+            out.push('\n');
         }
         if let Some(share) = m.hash_probe_share() {
             let _ = writeln!(
@@ -263,9 +273,10 @@ impl Printer<'_> {
         }
         if m.spills > 0 {
             parts.push(format!(
-                "spilled {}x {}",
+                "spilled {}x {} in {}",
                 m.spills,
-                self.bytes(m.spilled_bytes)
+                self.bytes(m.spilled_bytes),
+                self.time(m.spill_time)
             ));
         }
         if m.spill_files > 0 {
