@@ -74,9 +74,6 @@ const GAPS: &[&str] = &[
     "decimal-aggregates|ansi=false",
     "var-types|ansi=true",
     "var-types|ansi=false",
-    // #1273: try_to_timestamp ignores spark.sql.timestampType=TIMESTAMP_NTZ.
-    "try-variants|ansi=true",
-    "try-variants|ansi=false",
     // #1274: TRY_CAST(array) column name (ANSI off); `try_divide(1, 0) + (1 div 0)` (ANSI on).
     "try-still-raises|ansi=true",
     "try-still-raises|ansi=false",
@@ -143,14 +140,6 @@ const PINNED: &[(&str, &str)] = &[
     (
         "var-types|ansi=false",
         "String(\"1.083333333333333\"), String(\"0.9285714285714284\")",
-    ),
-    (
-        "try-variants|ansi=true",
-        "try_to_timestamp(nope):timestamp:true",
-    ),
-    (
-        "try-variants|ansi=false",
-        "try_to_timestamp(nope):timestamp:true",
     ),
     ("try-still-raises|ansi=true", "failed with DIVIDE_BY_ZERO"),
     (
