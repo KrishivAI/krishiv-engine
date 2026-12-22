@@ -49,7 +49,7 @@ next releases land, with one engine for batch, streaming and always-fresh views.
 **Python** (3.11+, or free-threaded 3.14t):
 
 ```bash
-pip install "krishiv[pyarrow]"
+pip install krishiv
 ```
 
 **Rust:**
@@ -77,7 +77,7 @@ when the release has it; the checksum is verified before anything is installed).
 curl -fsSL https://krishiv.ai/install.sh | sh
 ```
 
-Install with the `pyarrow` extra: `collect()` returns a list of `Row` objects, `toArrow()` a PyArrow `Table`, and `show()` prints and returns `None`. Wheels cover Linux x86_64
+Install the package: `collect()` returns a list of `Row` objects, `toArrow()` a PyArrow `Table`, and `show()` prints and returns `None`. Wheels cover Linux x86_64
 and aarch64 (manylinux and musllinux x86_64) and macOS arm64. For an x86-64 CPU without AVX2 use
 `pip install krishiv-compat` ([Supported CPUs](#supported-cpus)).
 
@@ -162,10 +162,10 @@ The embedded core runs in your process: no server, no JVM. Needs Python 3.11 or 
 
 <!-- quickstart:begin (CI runs every block below from a clean venv against the built wheel: .github/scripts/quickstart-test.sh) -->
 
-Install, with pyarrow for the Arrow results:
+Install the package (pyarrow comes with it, for the Arrow results):
 
 ```bash
-pip install "krishiv[pyarrow]"
+pip install krishiv
 ```
 
 A first query:

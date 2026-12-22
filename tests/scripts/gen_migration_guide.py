@@ -54,14 +54,17 @@ def render() -> str:
         "",
         "Krishiv needs Python 3.11 or newer, the floor of the Spark 4.3 Python client; "
         "the examples here run on 3.11 to 3.14.",
+        "Remove every `import pyspark` and `from pyspark...` import: the examples import `krishiv` and "
+        "`krishiv.sql` instead. An error that names `pyspark` means the code still imports PySpark; "
+        "the error comes from that package, not from Krishiv.",
         "",
         "## Step 1: install and switch the session",
         "",
         "```bash",
-        'pip install "krishiv[pyarrow]"',
+        "pip install krishiv",
         "```",
         "",
-        "`collect()` and `toArrow()` return Arrow data, so the `pyarrow` extra is needed for them.",
+        "`collect()` and `toArrow()` return Arrow data; pyarrow is installed with the package.",
         "",
         "```python",
         "import krishiv",
