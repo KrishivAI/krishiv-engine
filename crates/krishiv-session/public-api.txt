@@ -2033,6 +2033,22 @@ impl core::fmt::Debug for krishiv_session::pipeline_graph::GraphTableKind
 pub fn krishiv_session::pipeline_graph::GraphTableKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for krishiv_session::pipeline_graph::GraphTableKind
 impl core::marker::StructuralPartialEq for krishiv_session::pipeline_graph::GraphTableKind
+pub enum krishiv_session::pipeline_graph::RunSelection
+pub krishiv_session::pipeline_graph::RunSelection::Datasets
+pub krishiv_session::pipeline_graph::RunSelection::Datasets::full_refresh: alloc::collections::btree::set::BTreeSet<krishiv_session::pipeline_graph::GraphName>
+pub krishiv_session::pipeline_graph::RunSelection::Datasets::refresh: alloc::collections::btree::set::BTreeSet<krishiv_session::pipeline_graph::GraphName>
+pub krishiv_session::pipeline_graph::RunSelection::FullRefresh
+pub krishiv_session::pipeline_graph::RunSelection::Refresh
+impl krishiv_session::pipeline_graph::RunSelection
+pub fn krishiv_session::pipeline_graph::RunSelection::new(bool, &[alloc::string::String], &[alloc::string::String], &krishiv_session::pipeline_graph::NameScope, &krishiv_sql::ParserOptions) -> core::result::Result<Self, krishiv_common::error::KrishivError>
+impl core::clone::Clone for krishiv_session::pipeline_graph::RunSelection
+pub fn krishiv_session::pipeline_graph::RunSelection::clone(&self) -> krishiv_session::pipeline_graph::RunSelection
+impl core::cmp::Eq for krishiv_session::pipeline_graph::RunSelection
+impl core::cmp::PartialEq for krishiv_session::pipeline_graph::RunSelection
+pub fn krishiv_session::pipeline_graph::RunSelection::eq(&self, &krishiv_session::pipeline_graph::RunSelection) -> bool
+impl core::fmt::Debug for krishiv_session::pipeline_graph::RunSelection
+pub fn krishiv_session::pipeline_graph::RunSelection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::pipeline_graph::RunSelection
 pub struct krishiv_session::pipeline_graph::GraphFlow
 pub krishiv_session::pipeline_graph::GraphFlow::location: krishiv_session::pipeline_graph::SourceLocation
 pub krishiv_session::pipeline_graph::GraphFlow::name: krishiv_session::pipeline_graph::GraphName
@@ -2139,6 +2155,12 @@ impl core::clone::Clone for krishiv_session::pipeline_graph::PipelineGraphBuilde
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::clone(&self) -> krishiv_session::pipeline_graph::PipelineGraphBuilder
 impl core::fmt::Debug for krishiv_session::pipeline_graph::PipelineGraphBuilder
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::pipeline_graph::PipelineStart
+impl krishiv_session::pipeline_graph::PipelineStart
+pub async fn krishiv_session::pipeline_graph::PipelineStart::execute(self, &krishiv_session::Session, &mut (dyn core::ops::function::FnMut(krishiv_session::pipelines::RunEvent) + core::marker::Send)) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub fn krishiv_session::pipeline_graph::PipelineStart::new(&krishiv_session::Session, &krishiv_session::pipeline_graph::RegisteredGraph, alloc::string::String, krishiv_session::pipeline_graph::RunSelection, bool) -> core::result::Result<Self, krishiv_common::error::KrishivError>
+impl core::fmt::Debug for krishiv_session::pipeline_graph::PipelineStart
+pub fn krishiv_session::pipeline_graph::PipelineStart::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::pipeline_graph::RegisteredGraph
 pub krishiv_session::pipeline_graph::RegisteredGraph::flows: alloc::vec::Vec<krishiv_session::pipeline_graph::GraphFlow>
 pub krishiv_session::pipeline_graph::RegisteredGraph::sinks: alloc::vec::Vec<krishiv_session::pipeline_graph::GraphSink>

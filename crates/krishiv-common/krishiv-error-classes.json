@@ -489,6 +489,18 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_PIPELINE_SELECTION_INVALID" : {
+    "message" : [
+      "The datasets selected for this pipeline run are not valid: <message>"
+    ],
+    "sqlState" : "42K03"
+  },
+  "KRISHIV_PIPELINE_STORAGE_REQUIRED" : {
+    "message" : [
+      "Storage must be specified to start a run. Set \"storage\" in the pipeline specification file to a directory that the server can write."
+    ],
+    "sqlState" : "42K03"
+  },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
       "The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smaller or a well-formed artifact (zip, jar, tar, tar.gz or tgz archives), or raise the server's artifact limit."

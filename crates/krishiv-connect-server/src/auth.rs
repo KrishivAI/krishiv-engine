@@ -700,7 +700,8 @@ pub fn check_command(command: &pb::Command) -> Check {
             Check::Unsupported("create_resource_profile_command")
         }
         CommandType::ExecuteExternalCommand(_) => Check::Unsupported("execute_external_command"),
-        // Defining a graph only changes the session; running one is not supported yet.
+        // Defining a graph only changes the session; running one writes its datasets, whose own
+        // privileges the deploy and the run check.
         CommandType::PipelineCommand(c) => match &c.command_type {
             Some(
                 PipelineCommandType::CreateDataflowGraph(_)
@@ -709,6 +710,7 @@ pub fn check_command(command: &pb::Command) -> Check {
                 | PipelineCommandType::DefineFlow(_)
                 | PipelineCommandType::DefineSqlGraphElements(_),
             ) => Check::OwnSession,
+            Some(PipelineCommandType::StartRun(_)) => Check::SideEffect,
             _ => Check::Unsupported("pipeline_command"),
         },
         CommandType::WriteStreamOperationStart(_)

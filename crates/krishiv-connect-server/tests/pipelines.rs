@@ -268,6 +268,17 @@ fn error_class(status: &tonic::Status) -> String {
         .unwrap_or_default()
 }
 
+/// The Java classes PySpark picks its exception from.
+fn error_classes(status: &tonic::Status) -> String {
+    let rpc = RpcStatus::decode(status.details()).expect("google.rpc.Status");
+    ErrorInfo::decode(rpc.details[0].value.as_slice())
+        .expect("ErrorInfo")
+        .metadata
+        .get("classes")
+        .cloned()
+        .unwrap_or_default()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outputs_and_flows_answer_their_resolved_names() {
     use pb::OutputType::{MaterializedView, Sink, Table, TemporaryView};
@@ -439,13 +450,95 @@ async fn spark_sql_in_a_query_function_is_answered_without_analysis() {
     assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
 }
 
+const VIEW: &str = "CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a";
+
+/// A run of `graph` with a storage root, changed by `change`.
+fn run_of(graph: &str, change: impl FnOnce(&mut wire::StartRun)) -> CommandType {
+    let mut start = wire::StartRun {
+        dataflow_graph_id: Some(graph.to_owned()),
+        storage: Some("file:///tmp/krishiv-pipelines-test".to_owned()),
+        ..Default::default()
+    };
+    change(&mut start);
+    CommandType::StartRun(Box::new(start))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn starting_a_run_is_still_refused() {
+async fn a_run_needs_an_absolute_storage_root() {
     let run = start().await;
     let g = create(&run).await;
-    let status = pipeline(&run, start_run(&g)).await.expect_err("start_run");
+    pipeline(&run, sql(&g, VIEW)).await.expect("sql");
     assert_eq!(
-        error_class(&status),
-        "CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED"
+        refused(&run, start_run(&g)).await,
+        "KRISHIV_PIPELINE_STORAGE_REQUIRED"
+    );
+    let relative = run_of(&g, |r| r.storage = Some("some/dir".to_owned()));
+    assert_eq!(
+        refused(&run, relative).await,
+        "PIPELINE_STORAGE_ROOT_INVALID"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_refuses_a_contradictory_selection() {
+    let run = start().await;
+    let g = create(&run).await;
+    pipeline(&run, sql(&g, VIEW)).await.expect("sql");
+    let all_and_one = run_of(&g, |r| {
+        r.full_refresh_all = Some(true);
+        r.refresh_selection = vec!["mv".to_owned()];
+    });
+    let both_lists = run_of(&g, |r| {
+        r.full_refresh_selection = vec!["mv".to_owned()];
+        r.refresh_selection = vec!["mv".to_owned()];
+    });
+    for refusal in [all_and_one, both_lists] {
+        assert_eq!(
+            refused(&run, refusal).await,
+            "KRISHIV_PIPELINE_SELECTION_INVALID"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_needs_datasets_and_their_flows() {
+    let run = start().await;
+    let g = create(&run).await;
+    assert_eq!(
+        refused(&run, run_of(&g, |_| ())).await,
+        "RUN_EMPTY_PIPELINE"
+    );
+    pipeline(&run, output(&g, "t", pb::OutputType::Table))
+        .await
+        .expect("output");
+    assert_eq!(
+        refused(&run, run_of(&g, |_| ())).await,
+        "PIPELINE_DATASET_WITHOUT_FLOW"
+    );
+}
+
+/// A refused start leaves the graph startable; a started graph is not started again, dry run or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_graph_is_started_once() {
+    let run = start().await;
+    let g = create(&run).await;
+    pipeline(&run, sql(&g, VIEW)).await.expect("sql");
+    refused(&run, start_run(&g)).await;
+    // The checks pass and the operation reaches the deploy, which P4b-M4 has not finished.
+    assert_eq!(
+        refused(&run, run_of(&g, |r| r.dry = Some(true))).await,
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    let again = pipeline(&run, run_of(&g, |_| ()))
+        .await
+        .expect_err("started already");
+    assert_eq!(
+        error_class(&again),
+        "SPARK_CONNECT_ILLEGAL_STATE.EXECUTION_STATE_EXECUTE_HOLDER_ALREADY_EXISTS_GRAPH"
+    );
+    assert!(
+        error_classes(&again).starts_with(r#"["org.apache.spark.SparkIllegalStateException""#),
+        "{}",
+        error_classes(&again)
     );
 }

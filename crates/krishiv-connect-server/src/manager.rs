@@ -38,8 +38,8 @@
 //! exclusively around the copy (`clone`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use krishiv_common::PrincipalKind;
@@ -210,7 +210,7 @@ pub struct SessionEntry {
     cached_frames: Mutex<HashMap<String, DataFrame>>,
     /// The dataflow graphs the client is defining (`pipeline_command`, Spark's
     /// `DataflowGraphRegistry`): id to graph, ended by `drop_dataflow_graph` or with the session.
-    pipelines: Mutex<HashMap<String, Arc<Mutex<PipelineGraphBuilder>>>>,
+    pipelines: Mutex<HashMap<String, Arc<HeldGraph>>>,
     /// The relations of `Catalog.createTable` the session ran (by `plan_id`): a client sends the
     /// relation again with every action, and the table is created once per relation.
     created_tables: tokio::sync::Mutex<crate::execute::catalog_call::CreatedTables>,
@@ -252,6 +252,40 @@ impl Drop for ArgumentViews<'_> {
     }
 }
 
+/// A dataflow graph the session holds.
+pub(crate) struct HeldGraph {
+    builder: Mutex<PipelineGraphBuilder>,
+    started: AtomicBool,
+}
+
+impl std::fmt::Debug for HeldGraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldGraph")
+            .field("started", &self.started)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HeldGraph {
+    fn new(builder: PipelineGraphBuilder) -> Self {
+        Self {
+            builder: Mutex::new(builder),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    /// The graph's definition, locked.
+    pub(crate) fn builder(&self) -> MutexGuard<'_, PipelineGraphBuilder> {
+        self.builder.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Marks the graph as started for as long as it is held; `false` when it already was. Spark runs
+    /// a graph at most once.
+    pub(crate) fn start(&self) -> bool {
+        !self.started.swap(true, Ordering::AcqRel)
+    }
+}
+
 impl SessionEntry {
     /// The `Catalog.createTable` relations this session ran.
     pub(crate) fn created_tables(
@@ -289,15 +323,15 @@ impl SessionEntry {
     }
 
     /// Holds the dataflow graph `graph` under `id`.
-    pub(crate) fn add_pipeline(&self, id: String, graph: Arc<Mutex<PipelineGraphBuilder>>) {
+    pub(crate) fn add_pipeline(&self, id: String, graph: PipelineGraphBuilder) {
         self.pipelines
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, graph);
+            .insert(id, Arc::new(HeldGraph::new(graph)));
     }
 
     /// The dataflow graph held under `id`.
-    pub(crate) fn pipeline(&self, id: &str) -> Option<Arc<Mutex<PipelineGraphBuilder>>> {
+    pub(crate) fn pipeline(&self, id: &str) -> Option<Arc<HeldGraph>> {
         self.pipelines
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

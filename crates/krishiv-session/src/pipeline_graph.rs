@@ -20,11 +20,15 @@ use krishiv_common::names::quote_parts;
 use krishiv_sql::{ParserOptions, parse_multipart_identifier};
 use krishiv_types::StructType;
 
+mod deploy;
 mod nodes;
+mod selection;
 mod sql;
 #[cfg(test)]
 mod tests;
 
+pub use deploy::PipelineStart;
+pub use selection::RunSelection;
 pub use sql::register_sql;
 
 /// The parts of a dataset or flow name as a client writes it (`` `a b`.c ``).

@@ -557,7 +557,7 @@ pub async fn execute_plan(
                     ))
                 }
                 Executed::Checkpointed(id) => Ok(Prepared::Checkpoint(id)),
-                Executed::Pipeline(result) => Ok(Prepared::Pipeline(result)),
+                Executed::Pipeline(answer) => Ok(Prepared::Pipeline(answer)),
                 // A command that ran (`register_function`): no response but the end.
                 Executed::Command => Ok(Prepared::Done),
             }
@@ -578,7 +578,7 @@ pub async fn execute_plan(
                 (Work::Command(Box::new(answer)), registered)
             }
             (Prepared::Checkpoint(id), registered) => (Work::Checkpoint(id), registered),
-            (Prepared::Pipeline(result), registered) => (Work::Pipeline(result), registered),
+            (Prepared::Pipeline(answer), registered) => (Work::Pipeline(answer), registered),
             (Prepared::Text(html, text), registered) => {
                 let schema = show_string::answer_schema(html);
                 let work = Work::Text(Box::new(Shown {
@@ -664,7 +664,7 @@ enum Prepared {
     /// A `sql_command`: the relation it answers.
     Command(sql_command::Answer),
     /// A `pipeline_command` that ran: the result it answers, when it has one.
-    Pipeline(Option<pb::pipeline_command_result::ResultType>),
+    Pipeline(pipeline_command::Answer),
     /// A command that ran (`register_function`): no response but the end.
     Done,
     /// A `checkpoint_command`: the id the result frame is held under.
@@ -781,7 +781,7 @@ enum Executed {
     /// A `checkpoint_command` that ran: the id its result is held under.
     Checkpointed(String),
     /// A `pipeline_command` that ran: the result it answers, when it has one.
-    Pipeline(Option<pb::pipeline_command_result::ResultType>),
+    Pipeline(pipeline_command::Answer),
     /// A command that ran (`register_function`, `remove_cached_remote_relation_command`).
     Command,
 }
@@ -861,8 +861,8 @@ async fn execution_plan(
             crate::auth::enforce(&check, session).await?;
             if let Some(wire) = pipeline {
                 let seen = udfs.seen();
-                let result = pipeline_command::run(entry, run, wire, input, seen, refusal).await?;
-                return Ok(Executed::Pipeline(result));
+                let answer = pipeline_command::run(entry, run, wire, input, seen, refusal).await?;
+                return Ok(Executed::Pipeline(answer));
             }
             match run? {
                 RunCommand::RegisterPythonUdf(udf) => {
@@ -1609,7 +1609,7 @@ enum Work {
     /// A `sql_command`: the `sql_command_result` relation it answers.
     Command(Box<sql_command::Answer>),
     /// A `pipeline_command`: the result it answers, when it has one.
-    Pipeline(Option<pb::pipeline_command_result::ResultType>),
+    Pipeline(pipeline_command::Answer),
     /// A `checkpoint_command`: the id its result is held under.
     Checkpoint(String),
     /// A `show_string` / `html_string`: one batch of one string row.
@@ -1653,7 +1653,7 @@ impl Work {
             }
             Self::Command(answer) => sql_command::produce(sender, *answer).await,
             Self::Checkpoint(id) => cache_command::produce(sender, id).await,
-            Self::Pipeline(result) => pipeline_command::produce(sender, result).await,
+            Self::Pipeline(answer) => pipeline_command::produce(sender, answer).await,
             Self::Text(shown) => {
                 // A show action sends no observed metrics (Spark's show_string answers one text row and an
                 // empty `Metrics`): the show frame is built without an `ObservedSink`, unlike `produce`.

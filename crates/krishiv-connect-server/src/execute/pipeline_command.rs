@@ -5,19 +5,24 @@
 //!
 //! Each define command only registers: nothing is analyzed, written or run. As in Spark the graph
 //! is looked up before the rest of the command is read, except the refusal of a flow's `once`.
-//! `start_run` looks its graph up and is refused until the deploy and run path lands (P4-T044).
+//! `start_run` checks the graph and the request ([`PipelineStart`]) before it answers; the deploy and
+//! the run are the operation's own work, so their events stream as they happen and an interrupt or a
+//! release drops them.
 //!
 //! The answers are one `pipeline_command_result` for a created graph, an output and a flow, and
-//! nothing but the end of the stream for a dropped graph and a SQL file.
+//! nothing but the end of the stream for a dropped graph and a SQL file. A run answers one
+//! `pipeline_event_result` per event.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use krishiv_common::error::{
-    DataflowGraphNotFound, KrishivError, MultipartFlowNameNotSupported,
+    DataflowGraphNotFound, KrishivError, KrishivPipelineStorageRequired,
+    MultipartFlowNameNotSupported,
+    SparkConnectIllegalStateExecutionStateExecuteHolderAlreadyExistsGraph,
     TempViewNameTooManyNameParts,
 };
 use krishiv_connect::pipelines::{
-    CreateGraph, DefineFlow, DefineOutput, OutputKind, PipelineCommand,
+    CreateGraph, DefineFlow, DefineOutput, OutputKind, PipelineCommand, StartRun,
 };
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
@@ -27,14 +32,17 @@ use krishiv_connect::proto::v4_3::pipeline_command_result::{
     CreateDataflowGraphResult, DefineFlowResult, DefineOutputResult, ResultType,
 };
 use krishiv_connect::translate::Command as RunCommand;
+use krishiv_session::Session;
 use krishiv_session::pipeline_graph::{
     FlowQuery, GraphFlow, GraphName, GraphSink, GraphTable, GraphTableKind, GraphView, NameScope,
-    PipelineGraphBuilder, SourceLocation, parse_name, register_sql,
+    PipelineGraphBuilder, PipelineStart, RunSelection, SourceLocation, parse_name, register_sql,
 };
+use krishiv_session::pipelines::RunEvent;
 use prost::Message;
+use tokio::sync::mpsc;
 
 use super::{Sender, Stop, complete, deep};
-use crate::manager::SessionEntry;
+use crate::manager::{HeldGraph, SessionEntry};
 use crate::operation::{random_uuid, replay::uuid_text};
 
 /// The type of the extension `spark.sql()` carries when a flow's query function calls it.
@@ -126,13 +134,15 @@ pub(super) fn in_query_function(request: &pb::ExecutePlanRequest) -> bool {
     })
 }
 
-/// Runs a pipeline command: the result it answers, when it has one. `run` is the decoded command
+/// Runs a pipeline command up to its answer; a `start_run` is only checked here. `run` is the decoded command
 /// and `input` its flow's relation, each with the error that waited for the graph's lookup;
-/// `client_code` says the relation holds Python functions; `refusal` answers `start_run`.
+/// `client_code` says the relation holds Python functions; `refusal` answers a
+/// command this server does not run.
 ///
 /// # Errors
 /// `DATAFLOW_GRAPH_NOT_FOUND`; the decoder's and the translation's errors; an unknown catalog or
-/// database of a new graph; the errors of names and of SQL files.
+/// database of a new graph; the errors of names and of SQL files; those of
+/// [`start_run`].
 pub(super) async fn run(
     entry: &SessionEntry,
     run: Result<RunCommand, KrishivError>,
@@ -140,7 +150,7 @@ pub(super) async fn run(
     input: Option<Result<krishiv_plan::Plan, KrishivError>>,
     client_code: bool,
     refusal: KrishivError,
-) -> Result<Option<ResultType>, KrishivError> {
+) -> Result<Answer, KrishivError> {
     if wire.once {
         run?;
         return Err(refusal);
@@ -156,12 +166,12 @@ pub(super) async fn run(
     let (run, graph) = match (run, graph) {
         (Ok(RunCommand::Pipeline(PipelineCommand::DropGraph { graph_id })), _) => {
             entry.remove_pipeline(&graph_id);
-            return Ok(None);
+            return Ok(Answer::Result(None));
         }
         (run, None) => {
             return match run? {
                 RunCommand::Pipeline(PipelineCommand::CreateGraph(c)) => {
-                    create(entry, c).await.map(Some)
+                    Ok(Answer::Result(Some(create(entry, c).await?)))
                 }
                 _ => Err(refusal),
             };
@@ -178,13 +188,13 @@ pub(super) async fn run(
         }
     }
     let session = entry.session();
-    let mut builder = graph.lock().unwrap_or_else(PoisonError::into_inner);
-    match command {
+    let mut builder = graph.builder();
+    let result = match command {
         PipelineCommand::DefineOutput(output) => {
             let name = define_output(&mut builder, output, wire.location, session)?;
-            Ok(Some(ResultType::DefineOutputResult(DefineOutputResult {
+            Some(ResultType::DefineOutputResult(DefineOutputResult {
                 resolved_identifier: Some(resolved(&name)),
-            })))
+            }))
         }
         PipelineCommand::DefineFlow(flow) => {
             let query = FlowQuery::Connect {
@@ -192,9 +202,9 @@ pub(super) async fn run(
                 spark_version: session.spark_profile().line().to_owned(),
             };
             let name = define_flow(&mut builder, flow, query, wire.location, session)?;
-            Ok(Some(ResultType::DefineFlowResult(DefineFlowResult {
+            Some(ResultType::DefineFlowResult(DefineFlowResult {
                 resolved_identifier: Some(resolved(&name)),
-            })))
+            }))
         }
         PipelineCommand::DefineSql(sql) => {
             register_sql(
@@ -203,10 +213,46 @@ pub(super) async fn run(
                 &sql.text,
                 &session.parser_options(),
             )?;
-            Ok(None)
+            None
         }
-        _ => Err(refusal),
+        PipelineCommand::StartRun(run) => {
+            let start = start_run(session, &graph, &builder, run)?;
+            return Ok(Answer::Run(Box::new(CheckedRun {
+                session: session.clone(),
+                start,
+            })));
+        }
+        _ => return Err(refusal),
+    };
+    Ok(Answer::Result(result))
+}
+
+/// Checks a `start_run` and marks its graph as started. A refused start leaves the graph as it was, so
+/// the client can define what is missing and start it again.
+fn start_run(
+    session: &Session,
+    graph: &HeldGraph,
+    builder: &PipelineGraphBuilder,
+    run: StartRun,
+) -> Result<PipelineStart, KrishivError> {
+    let storage = run.storage.ok_or(KrishivPipelineStorageRequired {})?;
+    let selection = RunSelection::new(
+        run.full_refresh_all,
+        &run.refresh_selection,
+        &run.full_refresh_selection,
+        builder.scope(),
+        &session.parser_options(),
+    )?;
+    let start = PipelineStart::new(session, &builder.finish()?, storage, selection, run.dry)?;
+    if !graph.start() {
+        return Err(
+            SparkConnectIllegalStateExecutionStateExecuteHolderAlreadyExistsGraph {
+                graph_id: run.graph_id,
+            }
+            .into(),
+        );
     }
+    Ok(start)
 }
 
 /// `createDataflowGraph`: the graph's catalog and database become the session's current ones, as
@@ -231,7 +277,7 @@ async fn create(entry: &SessionEntry, graph: CreateGraph) -> Result<ResultType, 
         .await?;
     let id = uuid_text(random_uuid()?);
     let builder = PipelineGraphBuilder::new(scope, graph.sql_conf.into_iter().collect());
-    entry.add_pipeline(id.clone(), Arc::new(Mutex::new(builder)));
+    entry.add_pipeline(id.clone(), builder);
     Ok(ResultType::CreateDataflowGraphResult(
         CreateDataflowGraphResult {
             dataflow_graph_id: Some(id),
@@ -350,17 +396,67 @@ fn resolved(name: &GraphName) -> pb::ResolvedIdentifier {
     }
 }
 
-/// Streams the command's result, when it has one, and ends the operation (`Work::Pipeline`).
-pub(super) async fn produce(sender: &Sender, result: Option<ResultType>) -> Result<(), Stop> {
+/// What a pipeline command answers.
+pub(super) enum Answer {
+    /// The command is done; the result it answers, when it has one.
+    Result(Option<ResultType>),
+    /// A checked run, still to be deployed and run.
+    Run(Box<CheckedRun>),
+}
+
+/// A run whose graph and request passed their checks, and the session it runs in.
+pub(super) struct CheckedRun {
+    session: Session,
+    start: PipelineStart,
+}
+
+/// The responses of a pipeline command.
+pub(super) async fn produce(sender: &Sender, answer: Answer) -> Result<(), Stop> {
     sender.admit().await?;
-    if let Some(result) = result {
-        sender
-            .send(sender.response(Some(ResponseType::PipelineCommandResult(
-                pb::PipelineCommandResult {
-                    result_type: Some(result),
-                },
-            ))))
-            .await?;
+    match answer {
+        Answer::Result(None) => {}
+        Answer::Result(Some(result)) => {
+            let result = pb::PipelineCommandResult {
+                result_type: Some(result),
+            };
+            sender
+                .send(sender.response(Some(ResponseType::PipelineCommandResult(result))))
+                .await?;
+        }
+        Answer::Run(run) => run_events(sender, *run).await?,
     }
     complete(sender).await
+}
+
+/// Runs `start`, sending each event as it comes. The events of a run that fails are sent before its
+/// error.
+async fn run_events(sender: &Sender, run: CheckedRun) -> Result<(), Stop> {
+    let CheckedRun { session, start } = run;
+    // A run reports a few events per flow, so the queue behind a slow client stays small.
+    let (events, mut received) = mpsc::unbounded_channel();
+    let run = async move {
+        let mut report = |event: RunEvent| {
+            // The receiver outlives the run.
+            let _ = events.send((SystemTime::now(), event.message));
+        };
+        start.execute(&session, &mut report).await
+    };
+    let send = async {
+        while let Some((time, message)) = received.recv().await {
+            let event = pb::PipelineEventResult {
+                event: Some(pb::PipelineEvent {
+                    timestamp: Some(time.into()),
+                    message: Some(message),
+                }),
+            };
+            sender
+                .send(sender.response(Some(ResponseType::PipelineEventResult(event))))
+                .await?;
+        }
+        Ok::<(), Stop>(())
+    };
+    // The run drops its end of the queue when it is done, which ends `send`; a client that is gone
+    // ends both.
+    let (ran, ()) = tokio::try_join!(async { Ok(run.await) }, send)?;
+    ran.map_err(Stop::from)
 }
