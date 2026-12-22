@@ -7,13 +7,13 @@ Usage (inside the pinned apache/spark image, see the README next to the output; 
   env -u SPARK_HOME uv run --no-project --python 3.12 --with 'pyspark==4.2.0' \
       tests/scripts/gen_streaming_join_goldens.py --version 4.2.0
 
-Inputs are JSON file source directories, left `(lk, lt, lv)` and right `(rk, rt, rv)`. Scripted runs work as in
-the S5 watermark goldens: a step writes at most one file per side, then the query runs once with
-`trigger(availableNow=True)` from the same checkpoint. Per batch that ran the generator records the progress
-(input rows, event-time block, per stateful operator rows total, updated, removed and dropped by the watermark),
-the rows the batch emitted (sorted), and after each step the join node of the executed plan, which prints the
-state watermark predicates Spark derived for each side. Checkpoint paths, run ids and expression ids are scrubbed
-from the plan text. Event times are seconds after 2026-01-01 00:00:00 UTC; session and process time zone UTC.
+Inputs are JSON file source directories, left `(lk, lt, lv)` and right `(rk, rt, rv)`. Scripted runs work as in the S5
+watermark goldens: a step writes at most one file per side, then the query runs once with `trigger(availableNow=True)`
+from the same checkpoint. Per batch that ran the generator records the progress (input rows, event-time block, per
+stateful operator rows total, updated, removed and dropped by the watermark), the rows the batch emitted (sorted), per
+run the output schema, and after each step the join node of the executed plan, which prints the state watermark
+predicates Spark derived for each side. Checkpoint paths, run ids and expression ids are scrubbed from the plan text.
+Event times are seconds after 2026-01-01 00:00:00 UTC; session and process time zone UTC.
 """
 
 from __future__ import annotations
@@ -105,6 +105,19 @@ def cell(v) -> str | None:
 def rows_of(df) -> list:
     rows = [[cell(v) for v in r] for r in df.collect()]
     return sorted(rows, key=lambda r: [x or "" for x in r])
+
+
+def schema_of(df) -> list[dict]:
+    """The output columns: name, `simpleString` type and nullability."""
+    return [{"name": f.name, "type": f.dataType.simpleString(), "nullable": f.nullable} for f in df.schema.fields]
+
+
+def one_schema(planned: list[dict], batches: list[list[dict]]) -> list[dict]:
+    """The schema of the query, which every batch it emitted must have, a batch without rows too."""
+    for got in batches:
+        if got != planned:
+            raise SystemExit(f"a batch has the schema {got}, the query {planned}")
+    return planned
 
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -405,8 +418,10 @@ def run_scripted(spark, F, run, work: pathlib.Path) -> dict:
         d.mkdir(parents=True)
     ckpt = str(work / run["id"] / "ckpt")
     emitted: dict[int, list] = {}
+    schemas: list[list[dict]] = []
 
     def on_batch(df, batch_id):
+        schemas.append(schema_of(df))
         emitted[batch_id] = rows_of(df)
 
     conf = run.get("conf", {})
@@ -414,10 +429,12 @@ def run_scripted(spark, F, run, work: pathlib.Path) -> dict:
         spark.conf.set(key, value)
     try:
         steps_out = []
+        schema: list[dict] = []
         for n, step in enumerate(run["steps"]):
             write_step(dirs, step, n)
             sources = [spark.readStream.schema(SCHEMAS[i]).json(str(d)) for i, d in enumerate(dirs)]
             df = build(F, sources, run)
+            schema = schema_of(df)
             q = (
                 df.writeStream.foreachBatch(on_batch)
                 .outputMode(run.get("mode", "append"))
@@ -431,7 +448,7 @@ def run_scripted(spark, F, run, work: pathlib.Path) -> dict:
                 if p["batchId"] in emitted and all(b["batchId"] != p["batchId"] for b in batches):
                     batches.append({**progress_entry(p), "emitted": emitted[p["batchId"]]})
             steps_out.append({"input": step, "batches": batches, "join_plan": join_plan_lines(q, work)})
-        return {"kind": "steps", "steps": steps_out}
+        return {"kind": "steps", "schema": one_schema(schema, schemas), "steps": steps_out}
     except Exception as exc:
         return error_of(exc)
     finally:
@@ -533,18 +550,16 @@ def static_refresh(spark, F, work: pathlib.Path) -> dict:
     ldir.mkdir(parents=True)
     (sdir / "part-0.json").write_text(json.dumps(R("a", 15, "v1")) + "\n")
     emitted: dict[int, list] = {}
+    schemas: list[list[dict]] = []
 
     def on_batch(df, batch_id):
+        schemas.append(schema_of(df))
         emitted[batch_id] = rows_of(df)
 
     static = spark.read.schema(SCHEMA_R).json(str(sdir))
     stream = spark.readStream.schema(SCHEMA_L).json(str(ldir))
-    q = (
-        stream.join(static, F.expr("lk = rk"), "left_outer")
-        .writeStream.foreachBatch(on_batch)
-        .option("checkpointLocation", str(work / "refresh" / "ckpt"))
-        .start()
-    )
+    joined = stream.join(static, F.expr("lk = rk"), "left_outer")
+    q = joined.writeStream.foreachBatch(on_batch).option("checkpointLocation", str(work / "refresh" / "ckpt")).start()
 
     def change_static_add_b():
         (sdir / "part-1.json").write_text(json.dumps(R("b", 15, "v1")) + "\n")
@@ -564,12 +579,13 @@ def static_refresh(spark, F, work: pathlib.Path) -> dict:
         for n, (label, change, rows) in enumerate(actions):
             if change is not None:
                 change()
-            write_step([ldir], [rows], n)
+            # Before the input is written: the running query may take it at once.
             before = set(emitted)
+            write_step([ldir], [rows], n)
             q.processAllAvailable()
             new_ids = sorted(set(emitted) - before)
             steps.append({"action": label, "batches": [{"batchId": b, "emitted": emitted[b]} for b in new_ids]})
-        return {"kind": "steps", "steps": steps}
+        return {"kind": "steps", "schema": one_schema(schema_of(joined), schemas), "steps": steps}
     except Exception as exc:
         return error_of(exc)
     finally:

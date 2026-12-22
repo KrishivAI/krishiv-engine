@@ -96,9 +96,9 @@ pub struct JoinCounters {
 pub struct SideCounters {
     /// Rows at or below the late-event watermark, dropped (Spark's `numRowsDroppedByWatermark`).
     pub late_rows: u64,
-    /// Rows put into this side's state (Spark's `numRowsUpdated`). Spark reads a batch's left side first, so it never
-    /// stores a right row that the batch's own state watermark has already passed; such a row is not counted here
-    /// either, though it is held until the barrier in case its match arrives later in the epoch.
+    /// Rows put into this side's state (Spark's `numRowsUpdated`). A right row that the batch's own state watermark has
+    /// already passed is not counted, as Spark does not store it. A left semi join does not store it either; the other
+    /// joins hold it until the barrier, because its match may arrive later in the epoch.
     pub stored_rows: u64,
     /// Reads of the other side's state for this side's rows. One bucket takes several when the budget splits it.
     pub scans: u64,
@@ -137,6 +137,10 @@ struct SideState {
     stored: HashMap<KeyGroup, u32>,
 }
 
+/// What a read of the other side's state counts against a slice's budget beyond the bytes it reads, so a row whose
+/// buckets are all empty takes several slices too.
+const SCAN_BYTES: usize = 256;
+
 /// How far the current batch got.
 struct Cursor {
     side: JoinSide,
@@ -149,7 +153,8 @@ struct Cursor {
     scan: Option<(Bytes, Bytes, i64)>,
     /// The pairs to join next.
     pinned: Vec<Pinned>,
-    pinned_bytes: usize,
+    /// What the slice's reads cost so far, against its budget: the bytes read, and [`SCAN_BYTES`] for each read.
+    work: usize,
     /// Which rows had a match in an earlier slice.
     matched: Vec<bool>,
     /// Rows of the batch to return without a match.
@@ -236,9 +241,17 @@ impl SymmetricJoin {
                     }
                 }
             }
-            (SideBound::Interval { lower, upper }, SideBound::Interval { .. })
-                if spec.left.time.is_some() && spec.right.time.is_some() =>
-            {
+            (SideBound::Interval { lower, upper }, SideBound::Interval { .. }) => {
+                // A probe reads rows that a barrier evicted but left in their bucket, and trusts that only a late row
+                // could match them. So both sides must have a watermark, without which Spark derives no such bound.
+                if ![&spec.left, &spec.right]
+                    .iter()
+                    .all(|side| side.time.as_ref().is_some_and(|time| time.late))
+                {
+                    return Err(internal(
+                        "a stream join over a time interval needs a watermark on both sides",
+                    ));
+                }
                 let interval = upper.offset_us.saturating_sub(lower.offset_us);
                 width(spec.bucket_us, Buckets::for_interval(interval))?
             }
@@ -493,7 +506,7 @@ impl SymmetricJoin {
                     buckets: None,
                     scan: None,
                     pinned: Vec::new(),
-                    pinned_bytes: 0,
+                    work: 0,
                 }
             }
         };
@@ -510,6 +523,8 @@ impl SymmetricJoin {
     ) -> Result<PrefetchStep> {
         let other = index(cursor.side.other());
         let late_us = task.watermark.for_late_events_us;
+        let unstored = self.unstored_us(task, cursor.side);
+        let epoch = task.epoch.map(|epoch| epoch.0);
         loop {
             if cursor.scan.is_none() {
                 cursor.scan = self.next_scan(cursor, &task.sides[other], late_us)?;
@@ -517,7 +532,7 @@ impl SymmetricJoin {
             let Some((from, to, bucket)) = cursor.scan.clone() else {
                 return Ok(PrefetchStep::Ready);
             };
-            if !cursor.pinned.is_empty() && cursor.pinned_bytes >= budget {
+            if cursor.work >= budget.max(1) {
                 return Ok(PrefetchStep::More);
             }
             let row = cursor
@@ -525,6 +540,8 @@ impl SymmetricJoin {
                 .get(cursor.at)
                 .ok_or_else(|| internal("a stream join scans for no row"))?;
             let (group, at) = (row.group, cursor.at);
+            // Such a row matches the other side's rows of earlier epochs only: see `unstored_us`.
+            let passed = unstored.is_some_and(|expired| row.event_us <= expired);
             let chunk = {
                 let state = &task.sides[other];
                 let evicted = state
@@ -536,7 +553,7 @@ impl SymmetricJoin {
                     to: &to,
                     committed_from: if evicted { &to } else { &from },
                 };
-                let left = budget.saturating_sub(cursor.pinned_bytes);
+                let left = budget.saturating_sub(cursor.work);
                 state
                     .overlay
                     .read(state.handle.as_ref(), LAST_COMMIT, span, left)
@@ -544,12 +561,15 @@ impl SymmetricJoin {
             let chunk = chunk.await?;
             let counters = &mut task.counters.sides[index(cursor.side)];
             counters.scans += 1;
+            cursor.work = cursor.work.saturating_add(chunk.read + SCAN_BYTES);
             let mut entries = chunk.entries.into_iter().peekable();
             while let Some((key, value)) = entries.next() {
                 counters.probed_rows += 1;
-                cursor.pinned_bytes += key.len() + value.len();
                 // A read never parts a row from the marker behind it.
                 let marker = entries.next_if(|(next, _)| next.starts_with(&key));
+                if passed && RowKey::decode(&key).is_none_or(|row| Some(row.epoch) == epoch) {
+                    continue;
+                }
                 cursor.pinned.push(Pinned {
                     at,
                     key,
@@ -677,13 +697,14 @@ impl SymmetricJoin {
     }
 
     /// The batch's kept rows as entries of their own side, those with a match (`matched`) of a preserved side with
-    /// their marker.
+    /// their marker, but for the rows at or below `unstored`.
     fn entries(
         &self,
         batch: &RecordBatch,
         cursor: &Cursor,
         matched: &[bool],
         epoch: EpochId,
+        unstored: Option<i64>,
         state: &SideState,
     ) -> Result<NewEntries> {
         let marks = preserves(self.spec.join_type, cursor.side);
@@ -691,7 +712,9 @@ impl SymmetricJoin {
         let mut stored = state.stored.clone();
         let mut entries = Vec::with_capacity(cursor.rows.len());
         for (row, &matched) in cursor.rows.iter().zip(matched) {
-            if matched && self.returned_at_match(cursor.side) {
+            if matched && self.returned_at_match(cursor.side)
+                || unstored.is_some_and(|expired| row.event_us <= expired)
+            {
                 continue;
             }
             let meta = state
@@ -728,6 +751,18 @@ impl SymmetricJoin {
         let watermark = task.watermark.for_eviction_us;
         // Nothing is older than the first watermark.
         state_watermark(&self.spec.bounds, side, watermark).filter(|_| watermark != i64::MIN)
+    }
+
+    /// The event time at or below which a row of `side` is not stored at all, only joined to the other side's rows of
+    /// earlier epochs: Spark's left semi join reads its right side first, drops the right rows its own state watermark
+    /// passed, and then reads the left side, which never sees them. Here either side may come first, so such a right
+    /// row must not match this epoch's left rows either.
+    fn unstored_us(&self, task: &JoinTask, side: JoinSide) -> Option<i64> {
+        if self.spec.join_type == StreamJoinType::LeftSemi && side == JoinSide::Right {
+            self.expired_us(task, side)
+        } else {
+            None
+        }
     }
 
     /// Drops the rows the watermark passed: whole buckets, without reading them.
@@ -827,6 +862,29 @@ impl JoinTask {
         self.sides.iter().map(|s| s.overlay.held_bytes()).sum()
     }
 
+    /// Reserves what the overlays grow by when `keys` are deleted or marked on `side` and `added` bytes of new entries
+    /// are stored. A write takes the place of an earlier one at its key, so only the difference is asked for: a full
+    /// pool does not stop a change that frees memory.
+    ///
+    /// # Errors
+    /// The bytes that are missing.
+    fn reserve<'a>(
+        &mut self,
+        side: JoinSide,
+        keys: impl Iterator<Item = &'a Bytes>,
+        added: usize,
+    ) -> std::result::Result<(), usize> {
+        let overlay = &self.sides[index(side)].overlay;
+        let (mut added, mut freed) = (added, 0);
+        for key in keys {
+            added += Overlay::entry_bytes(key, &Bytes::new());
+            freed += overlay.replaced_bytes(key);
+        }
+        let held = (self.held() + added).saturating_sub(freed);
+        let missing = held.saturating_sub(self.memory.size());
+        self.memory.try_grow(missing).map_err(|_| missing)
+    }
+
     /// Gives back what the overlays no longer hold.
     fn settle_memory(&mut self) {
         let spare = self.memory.size().saturating_sub(self.held());
@@ -883,7 +941,8 @@ impl StreamStateOp for SymmetricJoin {
         let mut rejected = 0;
         if last {
             let state = &task.sides[own];
-            entries = self.entries(batch.data(), cursor, &matched, epoch, state)?;
+            let unstored = self.unstored_us(task, side);
+            entries = self.entries(batch.data(), cursor, &matched, epoch, unstored, state)?;
             rejected = cursor.rejected.len();
             if rejected > 0 {
                 let unmatched = self.unmatched(batch.data(), side, &cursor.rejected)?;
@@ -897,11 +956,8 @@ impl StreamStateOp for SymmetricJoin {
             }
         }
         let (entries, stored) = entries;
-        let changes = joined.other.keys();
-        let changes = changes.map(|key| Overlay::entry_bytes(key, &Bytes::new()));
-        let bytes = entries.iter().map(|(k, v)| Overlay::entry_bytes(k, v));
-        let bytes: usize = bytes.chain(changes).sum();
-        if task.memory.try_grow(bytes).is_err() {
+        let added = entries.iter().map(|(k, v)| Overlay::entry_bytes(k, v));
+        if let Err(bytes) = task.reserve(side.other(), joined.other.keys(), added.sum()) {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }
         let other = &mut task.sides[index(side.other())];
@@ -938,7 +994,7 @@ impl StreamStateOp for SymmetricJoin {
             }
         } else if let Some(cursor) = &mut task.cursor {
             cursor.pinned.clear();
-            cursor.pinned_bytes = 0;
+            cursor.work = 0;
             if self.returned_at_match(side) && matched.get(cursor.at) == Some(&true) {
                 // The row under way is returned: it reads no further.
                 cursor.scan = None;
@@ -947,6 +1003,7 @@ impl StreamStateOp for SymmetricJoin {
             }
             cursor.matched = matched;
         }
+        task.settle_memory();
         Ok(OperatorOutput::NeedMoreInput(output.map(Batch::new)))
     }
 

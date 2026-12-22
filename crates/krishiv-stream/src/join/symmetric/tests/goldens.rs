@@ -204,6 +204,29 @@ fn spec(golden: &Value, bucket_us: Option<i64>) -> SymmetricJoinSpec {
         "interval_gt_lt" => (-5, 15, true),
         "interval_ge_le" => (0, 60, false),
         "interval_arith_both" => (-5, 10, true),
+        // The key-first conditions: a side without a bound of its own keeps its rows for ever.
+        "equi_only" | "non_time_residual" => return unbounded(spec, [None, None]),
+        "interval_cast_long" => {
+            let left = SideBound::Interval {
+                lower: TimeEnd::inclusive(-5 * S),
+                upper: TimeEnd::inclusive(15 * S),
+            };
+            return unbounded(spec, [Some(left), None]);
+        }
+        "lower_only" => {
+            let left = SideBound::Interval {
+                lower: TimeEnd::strict(-8 * S),
+                upper: TimeEnd::inclusive(i64::MAX),
+            };
+            return unbounded(spec, [Some(left), None]);
+        }
+        "upper_only" => {
+            let right = SideBound::Interval {
+                lower: TimeEnd::strict(-8 * S),
+                upper: TimeEnd::inclusive(i64::MAX),
+            };
+            return unbounded(spec, [None, Some(right)]);
+        }
         other => panic!("no bounds are written down for {other}"),
     };
     let end = |seconds: i64| match strict {
@@ -219,6 +242,23 @@ fn spec(golden: &Value, bucket_us: Option<i64>) -> SymmetricJoinSpec {
         right: bound(-upper, -lower),
     };
     spec
+}
+
+/// `spec` with these state bounds, where a side may have none.
+fn unbounded(mut spec: SymmetricJoinSpec, bounds: [Option<SideBound>; 2]) -> SymmetricJoinSpec {
+    let [left, right] = bounds.map(|bound| bound.unwrap_or(SideBound::None));
+    spec.bounds = JoinStateBounds { left, right };
+    spec
+}
+
+/// The key-first conditions are refused, not run with state that nothing evicts.
+fn assert_refused(golden: &Value, how: Replay) {
+    let refused = error(SymmetricJoin::new(spec(golden, how.bucket_us)));
+    assert!(
+        refused.contains("not supported yet"),
+        "{}: {refused}",
+        golden["id"]
+    );
 }
 
 fn join_type(golden: &Value) -> StreamJoinType {
@@ -266,20 +306,6 @@ async fn push(run: &mut Run, side: JoinSide, batch: &Batch, window: bool) -> Vec
 fn counts(run: &mut Run) -> (u64, [u64; 2]) {
     let [left, right] = [Left, Right].map(|side| run.counted(side));
     (left.0 + right.0, [left.1, right.1])
-}
-
-/// The one row this join returns and Spark does not, in the left semi runs whose bound passes on-time rows.
-///
-/// Both rows of `c` arrive on time in one batch whose end evicts them. Spark reads a left semi join's right side first
-/// and does not store a right row that the same batch evicts, so the left row finds nothing. Its inner join, and the
-/// same query over a table, return the pair.
-fn kept_match(id: &str, step: &Value, nth: usize) -> Option<(Text, Text)> {
-    if nth != 0 || !id.starts_with("left_semi-held-back-") {
-        return None;
-    }
-    let mut left = input(step, Left, false).into_iter();
-    let row = left.find(|row| row.0.as_deref() == Some("c"))?;
-    Some((row, Text::default()))
 }
 
 /// How many right rows of a step matched a left row of the same step and are evicted at its end, where the join key is
@@ -352,10 +378,7 @@ async fn replay(golden: &Value, how: Replay) {
             let [spark] = list(&batch["stateOperators"]) else {
                 panic!("{at}: one stateful operator");
             };
-            let mut expected = emitted(batch, window);
-            let kept = kept_match(id, step, nth);
-            // A left semi row is not stored once it has matched; Spark stores that row and evicts it in the same batch.
-            let unstored = u64::from(kept.is_some());
+            let expected = emitted(batch, window);
             // Spark reads the left side first, so it knows which of the right rows this batch evicts have matched and
             // does not store them. Read first, a preserved right side must hold them until the left rows arrive.
             let held_for_match = if nth == 0 && how.right_first && preserved[1] {
@@ -363,7 +386,6 @@ async fn replay(golden: &Value, how: Replay) {
             } else {
                 0
             };
-            expected.extend(kept);
             assert_eq!(sorted(rows), sorted(expected), "{at}: rows");
             let now = counts(&mut run);
             let late = now.0 - earlier.0;
@@ -373,7 +395,7 @@ async fn replay(golden: &Value, how: Replay) {
             // Spark reads a left semi join's right side first, and a left row that finds its match at once is not stored.
             if !semi || how.right_first {
                 let updated = number(&spark["numRowsUpdated"]);
-                let stored = stored[0] + stored[1] + unstored;
+                let stored = stored[0] + stored[1];
                 assert_eq!(stored, updated + held_for_match, "{at}: stored");
             }
             let total = [run.stored(Left).await, run.stored(Right).await].map(|n| n as u64);
@@ -389,7 +411,7 @@ async fn replay(golden: &Value, how: Replay) {
                     .sum();
                 if !semi || how.right_first {
                     let spark = number(&spark["numRowsRemoved"]);
-                    assert_eq!(removed + unstored, spark, "{at}: evicted");
+                    assert_eq!(removed, spark, "{at}: evicted");
                 }
             } else {
                 assert!(
@@ -414,6 +436,7 @@ async fn replay_all_unmatched(how: Replay) {
             continue;
         }
         if KEY_FIRST.contains(&condition) {
+            assert_refused(run, how);
             skipped.push(run["id"].as_str().expect("an id"));
             continue;
         }
@@ -432,6 +455,7 @@ async fn replay_all(how: Replay) {
     for run in list(&golden["runs"]).iter().filter(|r| r["how"] == "inner") {
         let condition = run["cond"].as_str().expect("a condition");
         if KEY_FIRST.contains(&condition) {
+            assert_refused(run, how);
             skipped.push(condition);
             continue;
         }
