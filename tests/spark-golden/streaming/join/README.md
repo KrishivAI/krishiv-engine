@@ -98,7 +98,18 @@ Per-batch behaviour (goldens 4-6, `runs`):
     while the first join's output keeps both `lt` and `rt` (`STREAM_FAILED`, "More than one event time columns",
     `chain-join-join`) and runs when one is dropped (`chain-join-join-one-time`).
 
+Old rows on `lt = rt` when only one side has a watermark (runs `*-old-rows-wm-{left,right}`), and rows that arrive at the
+watermark that evicts them (`*-held-back-wm-{both,left,right}`; their `wm` key names the sides with a watermark):
+19. **A row of the side without a watermark finds no row that an earlier batch evicted**: Spark evicts row by row, at
+    exactly the key predicate. Krishiv evicts whole buckets, so it skips the evicted rows that are still in a kept bucket.
+20. A row that arrives already below its state predicate still matches the rows of its own batch and those not yet
+    evicted, but is not stored, unless it is an unmatched row of a right or full outer join's right side.
+21. **Krishiv differs in one case, on purpose** (`left_semi-held-back-*`, left row `c`). Left semi reads the right side
+    first; as rule 20 does not store its expiring row, the left row that arrives in the same batch finds no match, though
+    it would in Spark's own inner join and in a batch query. Krishiv returns `c`. The replay expects exactly that one
+    extra row, and fails on any other difference.
+
 Stream-static (golden 7, `static_refresh`):
-19. **A file added to the static path after the query started is not seen** (step 2: `b` still null-extended); a
+22. **A file added to the static path after the query started is not seen** (step 2: `b` still null-extended); a
     file rewritten in place **is** read with its new content (step 3: `v2`). The file listing is fixed at the start;
     the contents are read every batch.

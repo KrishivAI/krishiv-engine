@@ -200,6 +200,47 @@ STEPS_INTERVAL = [
     [[L("e", 300)], [R("e", 300)]],
 ]
 
+
+def steps_old_rows(wm: str) -> list:
+    """Rows at a time the state watermark has passed, on the side that has no watermark and so no late rows."""
+    w, o = (L, R) if wm == "left" else (R, L)
+
+    def step(watermarked, other):
+        return [watermarked, other] if wm == "left" else [other, watermarked]
+
+    return [
+        # epoch 0: the watermark becomes 14; "a" (15) and "live" (24) wait on the watermarked side.
+        step([w("a", 15), w("live", 24)], [o("q", 16)]),
+        # epoch 1: the watermark becomes 17, which evicts "a" and "q".
+        step([w("w", 27)], []),
+        # epoch 2: "a" is not late here, as its side has no watermark, but its partner is gone; "live" has one.
+        step([w("q", 16)], [o("a", 15), o("live", 24)]),
+        step([w("far", 300)], [o("far", 300)]),
+    ]
+
+
+def steps_held_back(wm: str) -> list:
+    """Without no-data batches: a batch whose late rows go by an older watermark than its eviction does."""
+    w, o = (R, L) if wm == "right" else (L, R)
+
+    def step(watermarked, other):
+        return [other, watermarked] if wm == "right" else [watermarked, other]
+
+    ahead = [o("w", 27)] if wm == "both" else []
+    start = [o("live", 24)] if wm == "both" else []
+    return [
+        step([w("a", 15), w("live", 24)], [o("q", 16), *start]),
+        step([w("w", 27)], ahead),
+        # epoch 2: rows are late up to 14 and state is evicted up to 17. "c" is a pair in between that arrives here,
+        # "a" and "q" are the partners of stored rows in between, and "x" and "y" have no partner.
+        step([w("c", 15), w("q", 16), w("x", 16)], [o("c", 15), o("a", 15), o("y", 17)]),
+        # epoch 3: the partners of "x" and "y", when both are gone (and are late on a side with a watermark).
+        step([w("y", 17), w("far", 300)], [o("x", 16), o("far", 300)]),
+        step([w("z", 400)], [o("z", 400)]),
+        step([w("z", 500)], [o("z", 500)]),
+    ]
+
+
 STEPS_NULLS = [
     # NULL `=` keys and a NULL event time on each side, plus one ordinary match.
     [[L(None, 15), L("a", 15), L("nt", None)], [R(None, 15), R("a", 16), R("nt", None)]],
@@ -285,6 +326,25 @@ for wm in ("left", "right"):
         RUNS.append(
             {"id": f"{how}-equal_time-wm-{wm}", "how": how, "cond": "equal_time", "wm": wm, "steps": STEPS_INTERVAL}
         )
+# The same key where a row of the side without a watermark is below the state watermark, and where rows arrive between
+# the late watermark and the state watermark of their batch.
+NO_DATA_BATCHES_OFF = {"spark.sql.streaming.noDataMicroBatches.enabled": "false"}
+for how in ("inner", "left_semi", "left_outer", "right_outer", "full_outer"):
+    for wm in ("left", "right"):
+        RUNS.append(
+            {"id": f"{how}-old-rows-wm-{wm}", "how": how, "cond": "equal_time", "wm": wm, "steps": steps_old_rows(wm)}
+        )
+    for wm in ("both", "left", "right"):
+        RUNS.append(
+            {
+                "id": f"{how}-held-back-wm-{wm}",
+                "how": how,
+                "cond": "equal_time",
+                "wm": wm,
+                "conf": NO_DATA_BATCHES_OFF,
+                "steps": steps_held_back(wm),
+            }
+        )
 # NULL event times where the condition has no time conjunct on that side, or the event time is the join key
 # (golden 15's limits, design S13 D3 step 1 and D4): equi-only and `lv <> rv` inner joins with watermarks, and a left
 # outer join on `lt = rt` and on a window key.
@@ -349,6 +409,9 @@ def run_scripted(spark, F, run, work: pathlib.Path) -> dict:
     def on_batch(df, batch_id):
         emitted[batch_id] = rows_of(df)
 
+    conf = run.get("conf", {})
+    for key, value in conf.items():
+        spark.conf.set(key, value)
     try:
         steps_out = []
         for n, step in enumerate(run["steps"]):
@@ -371,6 +434,9 @@ def run_scripted(spark, F, run, work: pathlib.Path) -> dict:
         return {"kind": "steps", "steps": steps_out}
     except Exception as exc:
         return error_of(exc)
+    finally:
+        for key in conf:
+            spark.conf.unset(key)
 
 
 # ---- support matrix (goldens 1-2) ---------------------------------------------------------------------------

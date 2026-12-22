@@ -102,6 +102,8 @@ struct Row {
     key: Option<i64>,
     /// Microseconds; the end of the window for [`On::Window`].
     time: Option<i64>,
+    /// At or below the watermark for late rows, of a side that has no watermark: it is not dropped, and finds nothing.
+    old: bool,
     /// Ids are given in arrival order, over both inputs.
     id: i64,
 }
@@ -117,6 +119,8 @@ struct Epoch {
 struct Schedule {
     on: On,
     join_type: StreamJoinType,
+    /// Whether each side has a watermark; one is enough to bound a join on the event time.
+    watermarked: [bool; 2],
     /// `l.id % 7 <> 0`.
     left_predicate: bool,
     /// `r.id % 5 <> 0`.
@@ -143,6 +147,10 @@ impl Schedule {
             true,
             on != On::RawTime || join_type != StreamJoinType::FullOuter,
         ];
+        let watermarked = match on {
+            On::Interval => [true, true],
+            On::Window | On::RawTime => rng.pick(&[[true, true], [true, false], [false, true]]),
+        };
         let mut epochs = Vec::new();
         let (mut late, mut evict, mut id) = (NO_WATERMARK, NO_WATERMARK, 1);
         for n in 0..8 {
@@ -156,9 +164,13 @@ impl Schedule {
                     .map(|_| {
                         id += 1;
                         let null = null_times[input] && rng.chance(4);
+                        let back = !watermarked[input] && rng.chance(30);
+                        let after = late.max(START) - if back { 30 * S } else { 0 };
+                        let time = (!null).then(|| time(on, after, rng));
                         Row {
                             key: key(rng),
-                            time: (!null).then(|| time(on, late.max(START), rng)),
+                            time,
+                            old: time.is_some_and(|time| time <= late),
                             id,
                         }
                     })
@@ -186,6 +198,7 @@ impl Schedule {
         Self {
             on,
             join_type,
+            watermarked,
             left_predicate: rng.chance(50),
             right_predicate: rng.chance(50),
             residual: rng.chance(50),
@@ -213,7 +226,7 @@ impl Schedule {
 
     fn plan(&self) -> StreamSymmetricJoinPlan {
         let window = self.on == On::Window;
-        let [left, right] = preserved(self.join_type).map(|keep_null| StreamJoinSide {
+        let [left, right] = [0, 1].map(|side| StreamJoinSide {
             input: Box::new(PhysNode::Range(RangeNode {
                 start: 0,
                 end: 1,
@@ -224,9 +237,9 @@ impl Schedule {
             time: Some(StreamJoinTime {
                 column: 1,
                 window,
-                late: true,
+                late: self.watermarked[side],
                 // `window(t)` filters out NULL times (golden `left_outer-window_key-null-time`).
-                keep_null: keep_null && !window,
+                keep_null: preserved(self.join_type)[side] && !window,
             }),
             predicate: None,
         });
@@ -310,7 +323,9 @@ impl Schedule {
             // A side without rows still has its columns.
             let mut values = "(0L, 0L, 0L)".to_owned();
             for row in self.rows(side) {
-                let [k, t] = [row.key, row.time].map(|v| v.map_or_else(null, |v| format!("{v}L")));
+                // A key of its own, so that an old row matches nothing.
+                let key = if row.old { Some(1_000 + row.id) } else { row.key };
+                let [k, t] = [key, row.time].map(|v| v.map_or_else(null, |v| format!("{v}L")));
                 write!(values, ", ({k}, {t}, {}L)", row.id).unwrap();
             }
             format!(
@@ -677,6 +692,7 @@ fn missing(of: &[(i64, i64)], other: &[(i64, i64)]) -> Vec<(i64, i64)> {
 async fn batch_equals_stream(on: On, join_type: StreamJoinType) {
     let (mut left_first, mut right_first, mut restored) = (0, 0, 0);
     let mut extended = [0, 0];
+    let mut old = [0, 0];
     for seed in 0..SEEDS {
         let mut rng = Rng(seed);
         let schedule = Schedule::new(on, join_type, &mut rng);
@@ -695,6 +711,9 @@ async fn batch_equals_stream(on: On, join_type: StreamJoinType) {
             missing(&returned, &expected),
         );
         restored += restores;
+        for (side, old) in old.iter_mut().enumerate() {
+            *old += schedule.rows(side).filter(|row| row.old).count();
+        }
         for (l, r) in returned {
             match (l, r) {
                 (_, NONE) => extended[0] += 1,
@@ -705,6 +724,11 @@ async fn batch_equals_stream(on: On, join_type: StreamJoinType) {
         }
     }
     assert!(restored > 0, "{on:?} {join_type:?}: no restore");
+    assert_eq!(
+        old.map(|n| n > 0),
+        [on != On::Interval; 2],
+        "{on:?} {join_type:?}: old rows"
+    );
     if join_type == StreamJoinType::LeftSemi {
         assert!(extended[0] > 0, "{on:?}: no left row matched");
         return;

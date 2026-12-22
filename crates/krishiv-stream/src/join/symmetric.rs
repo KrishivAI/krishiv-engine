@@ -404,6 +404,7 @@ impl SymmetricJoin {
         &self,
         cursor: &mut Cursor,
         other: &SideState,
+        late_us: i64,
     ) -> Result<Option<(Bytes, Bytes, i64)>> {
         while let Some(row) = cursor.rows.get(cursor.at) {
             let bound = self.spec.bounds.side(cursor.side.other());
@@ -426,6 +427,13 @@ impl SymmetricJoin {
                 .meta
                 .get(&row.group)
                 .ok_or_else(|| internal(format!("{:?} is not this task's", row.group)))?;
+            // Rows that match by key share one time. At or below both bounds the other side's rows of that time were
+            // evicted by an earlier barrier, though the bucket the bound fell into still holds them, and this epoch
+            // stored no pair: one of the two sides has a watermark, so its rows of that time are late.
+            if by_key && row.event_us <= meta.evicted_us.min(late_us) {
+                cursor.at += 1;
+                continue;
+            }
             let buckets = cursor.buckets.get_or_insert_with(|| {
                 if by_key {
                     Box::new(std::iter::once(bucket_of(meta.buckets, row.event_us)))
@@ -501,9 +509,10 @@ impl SymmetricJoin {
         task: &mut JoinTask,
     ) -> Result<PrefetchStep> {
         let other = index(cursor.side.other());
+        let late_us = task.watermark.for_late_events_us;
         loop {
             if cursor.scan.is_none() {
-                cursor.scan = self.next_scan(cursor, &task.sides[other])?;
+                cursor.scan = self.next_scan(cursor, &task.sides[other], late_us)?;
             }
             let Some((from, to, bucket)) = cursor.scan.clone() else {
                 return Ok(PrefetchStep::Ready);

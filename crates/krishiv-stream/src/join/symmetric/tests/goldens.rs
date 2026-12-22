@@ -188,7 +188,8 @@ fn spec(golden: &Value, bucket_us: Option<i64>) -> SymmetricJoinSpec {
         side.schema = schema(window);
         side.keys[0].data_type = DataType::String;
         side.keys[0].null_safe = condition == "null_safe_key";
-        side.time.as_mut().expect("a time").late = declared.is_none_or(|d| d == name);
+        side.time.as_mut().expect("a time").late =
+            declared.is_none_or(|d| d == name || d == "both");
     }
     if condition == "one_sided_pred" {
         spec.left.predicate = Some(Arc::new(FnPredicate(|b: &RecordBatch| {
@@ -267,6 +268,37 @@ fn counts(run: &mut Run) -> (u64, [u64; 2]) {
     (left.0 + right.0, [left.1, right.1])
 }
 
+/// The one row this join returns and Spark does not, in the left semi runs whose bound passes on-time rows.
+///
+/// Both rows of `c` arrive on time in one batch whose end evicts them. Spark reads a left semi join's right side first
+/// and does not store a right row that the same batch evicts, so the left row finds nothing. Its inner join, and the
+/// same query over a table, return the pair.
+fn kept_match(id: &str, step: &Value, nth: usize) -> Option<(Text, Text)> {
+    if nth != 0 || !id.starts_with("left_semi-held-back-") {
+        return None;
+    }
+    let mut left = input(step, Left, false).into_iter();
+    let row = left.find(|row| row.0.as_deref() == Some("c"))?;
+    Some((row, Text::default()))
+}
+
+/// How many right rows of a step matched a left row of the same step and are evicted at its end, where the join key is
+/// the event time.
+fn evicted_pairs(step: &Value, condition: &str, rows: &[(Text, Text)], watermark: i64) -> u64 {
+    if condition != "equal_time" {
+        return 0;
+    }
+    let left = input(step, Left, false);
+    let right = input(step, Right, false).into_iter();
+    let evicted = right.filter(|right| {
+        right.1.is_some_and(|time| time <= watermark)
+            && rows
+                .iter()
+                .any(|row| row.1 == *right && left.contains(&row.0))
+    });
+    evicted.count() as u64
+}
+
 async fn replay(golden: &Value, how: Replay) {
     let id = golden["id"].as_str().expect("an id");
     let condition = golden["cond"].as_str().expect("a condition");
@@ -320,7 +352,19 @@ async fn replay(golden: &Value, how: Replay) {
             let [spark] = list(&batch["stateOperators"]) else {
                 panic!("{at}: one stateful operator");
             };
-            assert_eq!(sorted(rows), emitted(batch, window), "{at}: rows");
+            let mut expected = emitted(batch, window);
+            let kept = kept_match(id, step, nth);
+            // A left semi row is not stored once it has matched; Spark stores that row and evicts it in the same batch.
+            let unstored = u64::from(kept.is_some());
+            // Spark reads the left side first, so it knows which of the right rows this batch evicts have matched and
+            // does not store them. Read first, a preserved right side must hold them until the left rows arrive.
+            let held_for_match = if nth == 0 && how.right_first && preserved[1] {
+                evicted_pairs(step, condition, &expected, watermark)
+            } else {
+                0
+            };
+            expected.extend(kept);
+            assert_eq!(sorted(rows), sorted(expected), "{at}: rows");
             let now = counts(&mut run);
             let late = now.0 - earlier.0;
             let stored = [0, 1].map(|side| now.1[side] - earlier.1[side]);
@@ -329,7 +373,8 @@ async fn replay(golden: &Value, how: Replay) {
             // Spark reads a left semi join's right side first, and a left row that finds its match at once is not stored.
             if !semi || how.right_first {
                 let updated = number(&spark["numRowsUpdated"]);
-                assert_eq!(stored[0] + stored[1], updated, "{at}: stored");
+                let stored = stored[0] + stored[1] + unstored;
+                assert_eq!(stored, updated + held_for_match, "{at}: stored");
             }
             let total = [run.stored(Left).await, run.stored(Right).await].map(|n| n as u64);
             let expected = number(&spark["numRowsTotal"]);
@@ -344,7 +389,7 @@ async fn replay(golden: &Value, how: Replay) {
                     .sum();
                 if !semi || how.right_first {
                     let spark = number(&spark["numRowsRemoved"]);
-                    assert_eq!(removed, spark, "{at}: evicted");
+                    assert_eq!(removed + unstored, spark, "{at}: evicted");
                 }
             } else {
                 assert!(
@@ -377,7 +422,7 @@ async fn replay_all_unmatched(how: Replay) {
     }
     skipped.sort_unstable();
     assert_eq!(skipped, KEY_FIRST_UNMATCHED);
-    assert_eq!(replayed, 25);
+    assert_eq!(replayed, 45);
 }
 
 /// Replays every inner run of a bucket-first condition; the key-first ones are skipped by name.
@@ -396,7 +441,7 @@ async fn replay_all(how: Replay) {
     skipped.sort_unstable();
     skipped.dedup();
     assert_eq!(skipped, KEY_FIRST);
-    assert_eq!(replayed, 18);
+    assert_eq!(replayed, 23);
 }
 
 const EXACT: Replay = Replay {
@@ -432,6 +477,19 @@ async fn the_inner_join_matches_spark_with_default_buckets() {
     .await;
 }
 
+/// A bucket of a minute holds rows on both sides of nearly every bound.
+#[tokio::test]
+async fn the_inner_join_matches_spark_with_wide_buckets() {
+    for checkpoint_every in [1, 3] {
+        replay_all(Replay {
+            bucket_us: Some(60 * S),
+            checkpoint_every,
+            ..EXACT
+        })
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn outer_and_semi_joins_match_spark_batch_by_batch() {
     replay_all_unmatched(EXACT).await;
@@ -456,4 +514,16 @@ async fn outer_and_semi_joins_match_spark_with_default_buckets() {
         ..EXACT
     })
     .await;
+}
+
+#[tokio::test]
+async fn outer_and_semi_joins_match_spark_with_wide_buckets() {
+    for checkpoint_every in [1, 3] {
+        replay_all_unmatched(Replay {
+            bucket_us: Some(60 * S),
+            checkpoint_every,
+            ..EXACT
+        })
+        .await;
+    }
 }

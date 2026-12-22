@@ -504,6 +504,32 @@ async fn a_watermarked_key_is_evicted_at_the_watermark() {
     }
 }
 
+/// Spark evicts row by row; a bucket wider than the step of the watermark still holds rows that are evicted.
+#[tokio::test]
+async fn an_old_row_of_a_side_without_a_watermark_finds_no_evicted_row() {
+    for (window, checkpoint) in [(false, false), (false, true), (true, false), (true, true)] {
+        let rows = if window { window_batch } else { batch };
+        let mut spec = time_key(&Arc::new(MemoryBackend::new()), window);
+        spec.bucket_us = Some(60 * S);
+        spec.right.time.as_mut().expect("a time").late = false;
+        let mut run = Run::new(spec).await;
+        run.begin(NO_WATERMARK).await;
+        let left = rows(&[row(1, 10, 10), row(1, 20, 11), row(1, 21, 12)]);
+        run.push(Left, &left).await;
+        run.begin(20).await;
+        run.barrier(if checkpoint {
+            BarrierKind::Checkpoint
+        } else {
+            BarrierKind::EpochOnly
+        })
+        .await;
+        run.begin(20).await;
+        let right = rows(&[row(1, 10, 20), row(1, 20, 21), row(1, 21, 22)]);
+        assert_eq!(run.push(Right, &right).await, [(12, 22)]);
+        assert_eq!(run.counted(Right).0, 0, "no row of this side is late");
+    }
+}
+
 #[tokio::test]
 async fn every_barrier_evicts_and_a_checkpoint_empties_the_overlay() {
     let mut run = Run::new(interval(&Arc::new(MemoryBackend::new()))).await;
