@@ -10,7 +10,7 @@ Intersects two binary representations of
 Datasketches ThetaSketch objects from two input columns using a
 ThetaSketch Intersect object.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -41,7 +41,7 @@ theta_intersection(first, second)
 ## Version history
 
 - Added in Spark 4.1.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

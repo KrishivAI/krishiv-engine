@@ -2,7 +2,11 @@
   "cases": {
     "sql-commands": [
       13,
-      19
+      15,
+      17,
+      18,
+      19,
+      20
     ]
   },
   "file": "show-tables",

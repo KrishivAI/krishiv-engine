@@ -54,6 +54,10 @@ pub struct FaultStats {
     pub tail_gets: u64,
     /// PUTs (single-part).
     pub puts: u64,
+    /// Recursive listings (`list`), failed ones included.
+    pub lists: u64,
+    /// Listings of one directory level (`list_with_delimiter`).
+    pub level_lists: u64,
     /// Multipart uploads started, completed and aborted.
     pub uploads_started: u64,
     /// Multipart uploads completed.
@@ -77,6 +81,20 @@ struct FaultState {
     list_latency: Duration,
     stats: FaultStats,
     get_threads: Vec<Option<String>>,
+    get_log: Vec<GetRecord>,
+    markers: Vec<Path>,
+    empty_dirs: Vec<Path>,
+}
+
+/// One GET a [`FaultStore`] received ([`FaultStore::take_get_log`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GetRecord {
+    /// The object's path.
+    pub path: Path,
+    /// The range asked for (`None`: the whole object).
+    pub range: Option<GetRange>,
+    /// A HEAD (`GetOptions::head`): metadata only.
+    pub head: bool,
 }
 
 /// Wraps a store with injected faults and request accounting.
@@ -163,6 +181,23 @@ impl FaultStore {
         std::mem::take(&mut lock(&self.state).get_threads)
     }
 
+    /// Every GET (and HEAD) so far, in order, and forgets them.
+    pub fn take_get_log(&self) -> Vec<GetRecord> {
+        std::mem::take(&mut lock(&self.state).get_log)
+    }
+
+    /// The object `path` stands for a directory (`dir/` in a bucket): listings name it, and
+    /// asking for `path` itself finds nothing.
+    pub fn set_directory_marker(&self, path: Path) {
+        lock(&self.state).markers.push(path);
+    }
+
+    /// `path` is an empty directory of a store with real directories (Azure Data Lake Storage
+    /// Gen2): the listing of its parent names it, its own listing is empty.
+    pub fn set_empty_directory(&self, path: Path) {
+        lock(&self.state).empty_dirs.push(path);
+    }
+
     fn check_scheduled(&self, scheduled: bool) {
         if !scheduled {
             lock(&self.state).stats.unscheduled += 1;
@@ -220,9 +255,20 @@ impl ObjectStore for FaultStore {
             st.stats.gets += 1;
             st.get_threads
                 .push(std::thread::current().name().map(str::to_owned));
+            st.get_log.push(GetRecord {
+                path: location.clone(),
+                range: options.range.clone(),
+                head: options.head,
+            });
             if st.fail_gets > 0 {
                 st.fail_gets -= 1;
                 return Err(transient(st.retry_after));
+            }
+            if st.markers.contains(location) {
+                return Err(object_store::Error::NotFound {
+                    path: location.to_string(),
+                    source: "a directory marker".into(),
+                });
             }
             st.latency
         };
@@ -277,6 +323,7 @@ impl ObjectStore for FaultStore {
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
         let (fail, latency) = {
             let mut st = lock(&self.state);
+            st.stats.lists += 1;
             let fail = st.fail_lists > 0;
             st.fail_lists = st.fail_lists.saturating_sub(1);
             (fail, st.list_latency)
@@ -300,7 +347,19 @@ impl ObjectStore for FaultStore {
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> StoreResult<ListResult> {
-        self.inner.list_with_delimiter(prefix).await
+        let empty_dirs = {
+            let mut st = lock(&self.state);
+            st.stats.level_lists += 1;
+            st.empty_dirs.clone()
+        };
+        let mut listed = self.inner.list_with_delimiter(prefix).await?;
+        let parent = prefix.map_or("", |p| p.as_ref());
+        listed.common_prefixes.extend(
+            empty_dirs
+                .into_iter()
+                .filter(|d| d.as_ref().rsplit_once('/').map_or("", |(up, _)| up) == parent),
+        );
+        Ok(listed)
     }
 
     async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> StoreResult<()> {

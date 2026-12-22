@@ -57,8 +57,12 @@ thread_local! {
 /// The SQL conf keys Spark's Python worker reads for these eval types
 /// (PySpark 4.2.0 `worker.py:113-184`, `RunnerConf`); the wrappers apply
 /// Spark's defaults to the unset ones.
-const RUNNER_KEYS: [&str; 8] = [
+const RUNNER_KEYS: [&str; 10] = [
     "spark.sql.legacy.execution.pandas.groupedMap.assignColumnsByName",
+    // The legacy pandas paths of an Arrow UDF (ported) and an Arrow UDTF (refused, `NOT_IMPLEMENTED`),
+    // acceptance SV-5.
+    "spark.sql.legacy.execution.pythonUDF.pandas.conversion.enabled",
+    "spark.sql.legacy.execution.pythonUDTF.pandas.conversion.enabled",
     "spark.sql.execution.arrow.useLargeVarTypes",
     "spark.sql.execution.pandas.convertToArrowArraySafely",
     "spark.sql.execution.pythonUDF.pandas.intToDecimalCoercionEnabled",
@@ -377,7 +381,7 @@ fn invoke(
     registered: &Registered,
     args: &RecordBatch,
     declared: &DataType,
-    call: &Call,
+    call: &Arc<Call>,
 ) -> Result<ArrayRef, KrishivError> {
     // Imported once per process (design P2-T059 §6.3 profile): an import per
     // call takes the `sys.modules` lock, which pool threads contend on. A

@@ -39,6 +39,9 @@ _TEMPLATES = {
     "FIELD_STRUCT_LENGTH_MISMATCH_WITH_NAME": (
         "<field_name>: Length of object (<object_length>) does not match with length of fields (<field_length>)."
     ),
+    "VALUE_NOT_PLAIN_COLUMN_REFERENCE": (
+        "Value `<val>` in `<field_name>` should be a plain column reference such as `df.col` or `col('column')`."
+    ),
     "VALUE_OUT_OF_BOUNDS": (
         "Value for `<arg_name>` must be between <lower_bound> and <upper_bound> (inclusive), got <actual>"
     ),
@@ -79,6 +82,7 @@ _TEMPLATES = {
         "Length mismatch: Expected axis has <expected_length> elements, new values have <actual_length> elements."
     ),
     "CANNOT_INFER_EMPTY_SCHEMA": "Can not infer schema from an empty dataset.",
+    "INVALID_NDARRAY_DIMENSION": "NumPy array input should be of <dimensions> dimensions.",
     "CANNOT_DETERMINE_TYPE": "Some of types cannot be determined after inferring.",
     "CANNOT_MERGE_TYPE": "Can not merge type `<data_type1>` and `<data_type2>`.",
     "INVALID_WHEN_USAGE": (
@@ -110,12 +114,14 @@ _TEMPLATES = {
     "CANNOT_BE_NONE": "Argument `<arg_name>` cannot be None.",
     "WRONG_NUM_COLUMNS": "Function `<func_name>` should take at least <num_cols> columns.",
     "UNSUPPORTED_DATA_TYPE": "Unsupported DataType `<data_type>`.",
+    "UNSUPPORTED_DATA_TYPE_FOR_ARROW": "Single data type <data_type> is not supported with Arrow.",
     "UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION": "<data_type> is not supported in conversion to Arrow.",
     "DIFFERENT_ROWS": "<error_msg>",
     "DIFFERENT_SCHEMA": "Schemas do not match.\n--- actual\n+++ expected\n<error_msg>",
     "DIFFERENT_PANDAS_DATAFRAME": (
         "DataFrames are not almost equal:\nLeft:\n<left>\n<left_dtype>\nRight:\n<right>\n<right_dtype>"
     ),
+    "INVALID_TYPE": "Argument `<arg_name>` should not be a <arg_type>.",
     "INVALID_TYPE_DF_EQUALITY_ARG": ("Expected type <expected_type> for `<arg_name>` but got type <actual_type>."),
     # Python UDFs (P2-T059 unit 2c).
     "PACKAGE_NOT_INSTALLED": "<package_name> >= <minimum_version> must be installed; however, it was not found.",
@@ -163,6 +169,7 @@ _TEMPLATES = {
     "PYTHON_DATA_SOURCE_ERROR": "Failed to <action> Python data source <type>: <msg>",
     "NO_ACTIVE_SESSION": "No active Spark session found. Please create a new Spark session before running the code.",
     "PYTHON_EXCEPTION": "<msg>: <traceback>",
+    "COLUMN_IN_LIST": "`<func_name>` does not allow a Column in a list.",
     "KRISHIV_PYTHON_DATA_SOURCE_LIMIT": (
         "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read "
         "path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow "
@@ -503,6 +510,13 @@ class SparkRuntimeException(PySparkException):
     pass
 
 
+class PythonException(PySparkException):
+    """A Python UDF, UDTF or data source task failed (``PYTHON_EXCEPTION``, SQLSTATE 38000).
+
+    The message carries the Python traceback. As in PySpark, it is a ``PySparkException`` and not a
+    ``SparkRuntimeException``."""
+
+
 class SparkUpgradeException(PySparkException):
     pass
 
@@ -578,15 +592,29 @@ def _render(error_class: str, parameters: dict[str, Any]) -> str:
 
 # Classes (by prefix) with their own Spark exception type, before the SQLSTATE rules.
 _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
-    ("CAST_INVALID_INPUT", NumberFormatException),
+    # PySpark 4.2.0 raises a failed Python worker as `pyspark.errors.PythonException`.
+    ("PYTHON_EXCEPTION", PythonException),
     ("INCONSISTENT_BEHAVIOR_CROSS_VERSION", SparkUpgradeException),
     ("INVALID_ARRAY_INDEX", ArrayIndexOutOfBoundsException),
+    # `QueryExecutionErrors.invalidRegexGroupIndexError`.
+    ("INVALID_PARAMETER_VALUE.REGEX_GROUP_INDEX", SparkRuntimeException),
     ("INVALID_PARAMETER_VALUE", IllegalArgumentException),
+    # `ConfigHelpers`: a rejected value of a registered config key (22022) is an
+    # `SparkIllegalArgumentException`, which PySpark raises as `IllegalArgumentException`.
+    ("INVALID_CONF_VALUE.", IllegalArgumentException),
+    # Classes whose SQLSTATE does not say which exception Spark 4.3.0 raises.
+    ("INVALID_INTERVAL_FORMAT", IllegalArgumentException),
+    ("INVALID_TIMEZONE", DateTimeException),
+    ("STAR_GROUP_BY_POS", AnalysisException),
+    ("UNSUPPORTED_TIME_TYPE", AnalysisException),
+    ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", AnalysisException),
     # Spark's legacy analysis errors (`_LEGACY_ERROR_TEMP_1xxx`) are `AnalysisException`s.
     ("_LEGACY_ERROR_TEMP_1", AnalysisException),
     ("PARSE_", ParseException),
     # Spark raises it from `QueryCompilationErrors` for every `action`/`type` pair.
     ("PYTHON_DATA_SOURCE_ERROR", AnalysisException),
+    # `CANNOT_MODIFY_CONFIG` and `CANNOT_MODIFY_STATIC_CONFIG` (46110) come from `QueryCompilationErrors`.
+    ("CANNOT_MODIFY_", AnalysisException),
     ("UNSUPPORTED_DATATYPE", ParseException),
     ("INVALID_SQL_SYNTAX", ParseException),
     # Spark's unnamed errors: 0xxx come from `QueryParsingErrors`, 1xxx from `QueryCompilationErrors`.
@@ -606,7 +634,21 @@ _BY_SQL_STATE: dict[str, type[PySparkException]] = {
 }
 
 
-def _class_for(error_class: str, sql_state: str | None) -> type[PySparkException]:
+def _cast_input_class(target: str) -> type[PySparkException]:
+    """``CAST_INVALID_INPUT``'s exception, which Spark picks by the target type."""
+    target = target.strip('"')
+    if target == "BOOLEAN":
+        return SparkRuntimeException
+    if target.startswith(("DATE", "TIME")):
+        return DateTimeException
+    return NumberFormatException
+
+
+def _class_for(
+    error_class: str, sql_state: str | None, parameters: dict[str, str] | None = None
+) -> type[PySparkException]:
+    if error_class == "CAST_INVALID_INPUT":
+        return _cast_input_class((parameters or {}).get("targetType", ""))
     for prefix, cls in _BY_PREFIX:
         if error_class.startswith(prefix):
             return cls
@@ -627,7 +669,7 @@ def _from_native(
 ) -> PySparkException:
     """The exception for an engine error (called by ``krishiv._native``); ``rendered`` is
     the message followed by the SQL span that raised the error, when the query text is known."""
-    return _class_for(error_class, sql_state)(
+    return _class_for(error_class, sql_state, parameters)(
         message,
         errorClass=error_class,
         messageParameters=parameters,

@@ -2,475 +2,475 @@
  {
   "file": "job00.py",
   "line": 5,
+  "name": "legacy_fn_14",
+  "status": "unknown"
+ },
+ {
+  "file": "job00.py",
+  "line": 6,
   "name": "schema_of_avro",
   "status": "not yet"
  },
  {
   "file": "job00.py",
   "line": 7,
-  "name": "legacy_fn_0",
+  "name": "legacy_fn_33",
   "status": "unknown"
  },
  {
-  "file": "job01.py",
-  "line": 5,
-  "name": "xpath_int",
+  "file": "job00.py",
+  "line": 8,
+  "name": "collations",
   "status": "not yet"
  },
  {
   "file": "job01.py",
   "line": 6,
-  "name": "legacy_fn_7",
+  "name": "legacy_fn_2",
   "status": "unknown"
  },
  {
   "file": "job01.py",
-  "line": 8,
-  "name": "tuple_difference_theta_double",
-  "status": "not yet"
- },
- {
-  "file": "job02.py",
-  "line": 5,
-  "name": "xpath_number",
-  "status": "not yet"
- },
- {
-  "file": "job02.py",
-  "line": 10,
-  "name": "try_reflect",
-  "status": "not yet"
- },
- {
-  "file": "job03.py",
-  "line": 8,
-  "name": "legacy_fn_20",
-  "status": "unknown"
- },
- {
-  "file": "job04.py",
-  "line": 9,
-  "name": "tuple_difference_double",
-  "status": "not yet"
- },
- {
-  "file": "job05.py",
-  "line": 5,
-  "name": "kll_sketch_agg_bigint",
-  "status": "not yet"
- },
- {
-  "file": "job05.py",
-  "line": 6,
-  "name": "legacy_fn_9",
-  "status": "unknown"
- },
- {
-  "file": "job05.py",
   "line": 7,
   "name": "reflect",
   "status": "not yet"
  },
  {
-  "file": "job06.py",
-  "line": 7,
-  "name": "kll_sketch_get_rank_double",
+  "file": "job02.py",
+  "line": 5,
+  "name": "java_method",
   "status": "not yet"
  },
  {
-  "file": "job07.py",
+  "file": "job03.py",
   "line": 8,
-  "name": "count_min_sketch",
+  "name": "try_reflect",
   "status": "not yet"
  },
  {
-  "file": "job07.py",
+  "file": "job03.py",
   "line": 9,
-  "name": "legacy_fn_35",
-  "status": "unknown"
+  "name": "schema_of_avro",
+  "status": "not yet"
  },
  {
-  "file": "job08.py",
+  "file": "job04.py",
+  "line": 5,
+  "name": "java_method",
+  "status": "not yet"
+ },
+ {
+  "file": "job04.py",
   "line": 6,
-  "name": "approx_top_k_estimate",
-  "status": "not yet"
- },
- {
-  "file": "job08.py",
-  "line": 7,
-  "name": "kll_sketch_merge_double",
-  "status": "not yet"
- },
- {
-  "file": "job09.py",
-  "line": 5,
-  "name": "legacy_fn_34",
+  "name": "legacy_fn_9",
   "status": "unknown"
  },
  {
-  "file": "job09.py",
+  "file": "job04.py",
   "line": 7,
-  "name": "tuple_intersection_agg_integer",
+  "name": "reflect",
   "status": "not yet"
  },
  {
-  "file": "job10.py",
+  "file": "job04.py",
+  "line": 9,
+  "name": "reflect",
+  "status": "not yet"
+ },
+ {
+  "file": "job05.py",
   "line": 5,
-  "name": "count_min_sketch",
+  "name": "collations",
   "status": "not yet"
  },
  {
-  "file": "job10.py",
+  "file": "job05.py",
   "line": 6,
-  "name": "tuple_sketch_agg_integer",
-  "status": "not yet"
- },
- {
-  "file": "job10.py",
-  "line": 7,
-  "name": "legacy_fn_0",
-  "status": "unknown"
- },
- {
-  "file": "job10.py",
-  "line": 8,
-  "name": "tuple_union_agg_integer",
-  "status": "not yet"
- },
- {
-  "file": "job11.py",
-  "line": 5,
-  "name": "tuple_intersection_integer",
-  "status": "not yet"
- },
- {
-  "file": "job12.py",
-  "line": 6,
-  "name": "legacy_fn_29",
-  "status": "unknown"
- },
- {
-  "file": "job12.py",
-  "line": 7,
-  "name": "legacy_fn_33",
-  "status": "unknown"
- },
- {
-  "file": "job13.py",
-  "line": 5,
-  "name": "legacy_fn_35",
-  "status": "unknown"
- },
- {
-  "file": "job13.py",
-  "line": 6,
-  "name": "legacy_fn_22",
-  "status": "unknown"
- },
- {
-  "file": "job13.py",
-  "line": 8,
-  "name": "tuple_sketch_estimate_integer",
-  "status": "not yet"
- },
- {
-  "file": "job14.py",
-  "line": 5,
-  "name": "approx_top_k",
-  "status": "not yet"
- },
- {
-  "file": "job14.py",
-  "line": 7,
   "name": "python_worker_logs",
   "status": "not yet"
  },
  {
-  "file": "job15.py",
-  "line": 5,
-  "name": "tuple_sketch_summary_integer",
+  "file": "job06.py",
+  "line": 6,
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
-  "file": "job15.py",
+  "file": "job06.py",
+  "line": 7,
+  "name": "try_reflect",
+  "status": "not yet"
+ },
+ {
+  "file": "job06.py",
+  "line": 8,
+  "name": "schema_of_avro",
+  "status": "not yet"
+ },
+ {
+  "file": "job06.py",
+  "line": 10,
+  "name": "legacy_fn_28",
+  "status": "unknown"
+ },
+ {
+  "file": "job07.py",
+  "line": 7,
+  "name": "reflect",
+  "status": "not yet"
+ },
+ {
+  "file": "job08.py",
+  "line": 5,
+  "name": "schema_of_avro",
+  "status": "not yet"
+ },
+ {
+  "file": "job09.py",
+  "line": 5,
+  "name": "python_worker_logs",
+  "status": "not yet"
+ },
+ {
+  "file": "job09.py",
   "line": 6,
+  "name": "legacy_fn_15",
+  "status": "unknown"
+ },
+ {
+  "file": "job10.py",
+  "line": 5,
+  "name": "legacy_fn_2",
+  "status": "unknown"
+ },
+ {
+  "file": "job10.py",
+  "line": 7,
+  "name": "schema_of_variant_agg",
+  "status": "not yet"
+ },
+ {
+  "file": "job11.py",
+  "line": 7,
+  "name": "legacy_fn_10",
+  "status": "unknown"
+ },
+ {
+  "file": "job11.py",
+  "line": 8,
+  "name": "schema_of_variant_agg",
+  "status": "not yet"
+ },
+ {
+  "file": "job11.py",
+  "line": 10,
+  "name": "collations",
+  "status": "not yet"
+ },
+ {
+  "file": "job12.py",
+  "line": 6,
+  "name": "legacy_fn_3",
+  "status": "unknown"
+ },
+ {
+  "file": "job13.py",
+  "line": 5,
   "name": "sentences",
   "status": "not yet"
  },
  {
-  "file": "job15.py",
+  "file": "job13.py",
+  "line": 6,
+  "name": "schema_of_avro",
+  "status": "not yet"
+ },
+ {
+  "file": "job13.py",
   "line": 9,
   "name": "legacy_fn_22",
   "status": "unknown"
  },
  {
-  "file": "job16.py",
+  "file": "job14.py",
   "line": 5,
   "name": "legacy_fn_24",
   "status": "unknown"
  },
  {
-  "file": "job16.py",
+  "file": "job14.py",
   "line": 7,
-  "name": "tuple_sketch_summary_double",
+  "name": "sentences",
   "status": "not yet"
  },
  {
-  "file": "job16.py",
+  "file": "job14.py",
   "line": 8,
   "name": "legacy_fn_21",
   "status": "unknown"
  },
  {
-  "file": "job16.py",
+  "file": "job14.py",
   "line": 9,
-  "name": "tuple_intersection_theta_integer",
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {
-  "file": "job16.py",
+  "file": "job14.py",
   "line": 10,
-  "name": "kll_sketch_get_n_double",
+  "name": "java_method",
   "status": "not yet"
  },
  {
-  "file": "job17.py",
+  "file": "job15.py",
   "line": 6,
-  "name": "tuple_intersection_integer",
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {
-  "file": "job17.py",
+  "file": "job15.py",
   "line": 7,
   "name": "legacy_fn_37",
   "status": "unknown"
  },
  {
-  "file": "job17.py",
+  "file": "job15.py",
   "line": 10,
-  "name": "kll_sketch_get_n_bigint",
+  "name": "java_method",
+  "status": "not yet"
+ },
+ {
+  "file": "job16.py",
+  "line": 5,
+  "name": "python_worker_logs",
+  "status": "not yet"
+ },
+ {
+  "file": "job16.py",
+  "line": 7,
+  "name": "java_method",
+  "status": "not yet"
+ },
+ {
+  "file": "job17.py",
+  "line": 5,
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
   "file": "job18.py",
   "line": 5,
-  "name": "xpath_string",
+  "name": "legacy_fn_32",
+  "status": "unknown"
+ },
+ {
+  "file": "job18.py",
+  "line": 6,
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
   "file": "job18.py",
   "line": 7,
-  "name": "kll_sketch_agg_bigint",
+  "name": "legacy_fn_12",
+  "status": "unknown"
+ },
+ {
+  "file": "job18.py",
+  "line": 8,
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
   "file": "job19.py",
   "line": 5,
-  "name": "tuple_difference_theta_integer",
-  "status": "not yet"
- },
- {
-  "file": "job20.py",
-  "line": 5,
-  "name": "try_reflect",
-  "status": "not yet"
- },
- {
-  "file": "job20.py",
-  "line": 6,
-  "name": "legacy_fn_12",
-  "status": "unknown"
- },
- {
-  "file": "job20.py",
-  "line": 7,
-  "name": "tuple_difference_theta_double",
-  "status": "not yet"
- },
- {
-  "file": "job21.py",
-  "line": 5,
   "name": "legacy_fn_35",
   "status": "unknown"
  },
  {
-  "file": "job21.py",
+  "file": "job19.py",
   "line": 6,
   "name": "legacy_fn_12",
   "status": "unknown"
  },
  {
+  "file": "job20.py",
+  "line": 8,
+  "name": "reflect",
+  "status": "not yet"
+ },
+ {
+  "file": "job21.py",
+  "line": 5,
+  "name": "schema_of_avro",
+  "status": "not yet"
+ },
+ {
+  "file": "job21.py",
+  "line": 7,
+  "name": "schema_of_avro",
+  "status": "not yet"
+ },
+ {
+  "file": "job21.py",
+  "line": 9,
+  "name": "sentences",
+  "status": "not yet"
+ },
+ {
   "file": "job22.py",
   "line": 5,
-  "name": "tuple_difference_integer",
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
   "file": "job22.py",
   "line": 7,
-  "name": "legacy_fn_24",
-  "status": "unknown"
- },
- {
-  "file": "job23.py",
-  "line": 5,
-  "name": "kll_sketch_to_string_double",
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
-  "file": "job25.py",
-  "line": 6,
-  "name": "tuple_difference_theta_integer",
-  "status": "not yet"
- },
- {
-  "file": "job25.py",
-  "line": 8,
+  "file": "job22.py",
+  "line": 9,
   "name": "legacy_fn_4",
   "status": "unknown"
  },
  {
-  "file": "job26.py",
-  "line": 8,
-  "name": "approx_top_k_estimate",
+  "file": "job23.py",
+  "line": 7,
+  "name": "python_worker_logs",
   "status": "not yet"
  },
  {
-  "file": "job27.py",
-  "line": 7,
-  "name": "legacy_fn_33",
-  "status": "unknown"
+  "file": "job24.py",
+  "line": 6,
+  "name": "try_reflect",
+  "status": "not yet"
  },
  {
-  "file": "job28.py",
-  "line": 5,
+  "file": "job24.py",
+  "line": 7,
   "name": "legacy_fn_25",
   "status": "unknown"
  },
  {
-  "file": "job28.py",
-  "line": 8,
-  "name": "count_min_sketch",
+  "file": "job25.py",
+  "line": 5,
+  "name": "legacy_fn_11",
+  "status": "unknown"
+ },
+ {
+  "file": "job25.py",
+  "line": 7,
+  "name": "try_reflect",
   "status": "not yet"
  },
  {
-  "file": "job29.py",
+  "file": "job26.py",
   "line": 6,
-  "name": "xpath",
-  "status": "not yet"
+  "name": "legacy_fn_28",
+  "status": "unknown"
  },
  {
-  "file": "job29.py",
-  "line": 9,
-  "name": "tuple_union_theta_double",
-  "status": "not yet"
- },
- {
-  "file": "job29.py",
-  "line": 10,
+  "file": "job26.py",
+  "line": 7,
   "name": "legacy_fn_12",
   "status": "unknown"
  },
  {
-  "file": "q00.sql",
+  "file": "job26.py",
+  "line": 9,
+  "name": "collations",
+  "status": "not yet"
+ },
+ {
+  "file": "job28.py",
+  "line": 6,
+  "name": "collations",
+  "status": "not yet"
+ },
+ {
+  "file": "job28.py",
+  "line": 8,
+  "name": "python_worker_logs",
+  "status": "not yet"
+ },
+ {
+  "file": "job29.py",
+  "line": 5,
+  "name": "schema_of_avro",
+  "status": "not yet"
+ },
+ {
+  "file": "job29.py",
+  "line": 6,
+  "name": "legacy_fn_33",
+  "status": "unknown"
+ },
+ {
+  "file": "q01.sql",
   "line": 3,
-  "name": "kll_sketch_agg_double",
-  "status": "not yet"
- },
- {
-  "file": "q00.sql",
-  "line": 4,
-  "name": "tuple_sketch_agg_double",
-  "status": "not yet"
- },
- {
-  "file": "q01.sql",
-  "line": 4,
-  "name": "tuple_sketch_agg_double",
-  "status": "not yet"
- },
- {
-  "file": "q01.sql",
-  "line": 7,
-  "name": "kll_sketch_to_string_bigint",
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {
   "file": "q02.sql",
   "line": 2,
-  "name": "legacy_fn_14",
+  "name": "legacy_fn_34",
   "status": "unknown"
  },
  {
   "file": "q02.sql",
-  "line": 4,
-  "name": "kll_sketch_to_string_bigint",
-  "status": "not yet"
- },
- {
-  "file": "q02.sql",
-  "line": 5,
-  "name": "tuple_union_double",
-  "status": "not yet"
- },
- {
-  "file": "q02.sql",
-  "line": 7,
-  "name": "tuple_union_agg_double",
-  "status": "not yet"
- },
- {
-  "file": "q03.sql",
-  "line": 2,
-  "name": "tuple_intersection_agg_integer",
+  "line": 6,
+  "name": "reflect",
   "status": "not yet"
  },
  {
   "file": "q03.sql",
   "line": 3,
-  "name": "xpath_double",
+  "name": "sentences",
   "status": "not yet"
  },
  {
   "file": "q03.sql",
-  "line": 5,
-  "name": "legacy_fn_6",
+  "line": 4,
+  "name": "legacy_fn_30",
   "status": "unknown"
+ },
+ {
+  "file": "q03.sql",
+  "line": 5,
+  "name": "schema_of_avro",
+  "status": "not yet"
  },
  {
   "file": "q03.sql",
   "line": 6,
-  "name": "tuple_sketch_estimate_integer",
+  "name": "try_reflect",
   "status": "not yet"
  },
  {
-  "file": "q03.sql",
-  "line": 7,
+  "file": "q04.sql",
+  "line": 2,
   "name": "legacy_fn_16",
   "status": "unknown"
  },
  {
   "file": "q04.sql",
-  "line": 2,
-  "name": "kll_merge_agg_double",
-  "status": "not yet"
+  "line": 4,
+  "name": "legacy_fn_35",
+  "status": "unknown"
  },
  {
   "file": "q04.sql",
-  "line": 3,
-  "name": "kll_sketch_get_rank_double",
+  "line": 6,
+  "name": "sentences",
   "status": "not yet"
- },
- {
-  "file": "q05.sql",
-  "line": 3,
-  "name": "legacy_fn_13",
-  "status": "unknown"
  },
  {
   "file": "q05.sql",
   "line": 4,
-  "name": "approx_top_k_accumulate",
+  "name": "collations",
   "status": "not yet"
  },
  {
@@ -480,118 +480,106 @@
   "status": "unknown"
  },
  {
-  "file": "q06.sql",
-  "line": 2,
-  "name": "legacy_fn_35",
+  "file": "q05.sql",
+  "line": 7,
+  "name": "legacy_fn_8",
   "status": "unknown"
  },
  {
   "file": "q06.sql",
-  "line": 5,
+  "line": 3,
   "name": "legacy_fn_3",
   "status": "unknown"
  },
  {
   "file": "q06.sql",
-  "line": 6,
-  "name": "tuple_intersection_agg_integer",
+  "line": 4,
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
-  "file": "q07.sql",
-  "line": 2,
-  "name": "legacy_fn_32",
+  "file": "q06.sql",
+  "line": 6,
+  "name": "legacy_fn_2",
   "status": "unknown"
  },
  {
-  "file": "q07.sql",
-  "line": 3,
-  "name": "kll_sketch_get_rank_bigint",
+  "file": "q06.sql",
+  "line": 7,
+  "name": "collations",
   "status": "not yet"
  },
  {
   "file": "q08.sql",
   "line": 3,
-  "name": "sentences",
-  "status": "not yet"
+  "name": "legacy_fn_24",
+  "status": "unknown"
  },
  {
-  "file": "q09.sql",
-  "line": 2,
+  "file": "q08.sql",
+  "line": 4,
   "name": "legacy_fn_12",
   "status": "unknown"
  },
  {
   "file": "q09.sql",
-  "line": 4,
-  "name": "legacy_fn_15",
-  "status": "unknown"
+  "line": 3,
+  "name": "schema_of_avro",
+  "status": "not yet"
  },
  {
   "file": "q09.sql",
   "line": 5,
-  "name": "legacy_fn_14",
-  "status": "unknown"
+  "name": "collations",
+  "status": "not yet"
  },
  {
   "file": "q09.sql",
   "line": 6,
-  "name": "legacy_fn_0",
-  "status": "unknown"
- },
- {
-  "file": "q09.sql",
-  "line": 7,
-  "name": "sentences",
-  "status": "not yet"
- },
- {
-  "file": "q10.sql",
-  "line": 3,
-  "name": "kll_merge_agg_bigint",
-  "status": "not yet"
- },
- {
-  "file": "q10.sql",
-  "line": 4,
   "name": "legacy_fn_26",
   "status": "unknown"
  },
  {
+  "file": "q10.sql",
+  "line": 2,
+  "name": "python_worker_logs",
+  "status": "not yet"
+ },
+ {
+  "file": "q10.sql",
+  "line": 6,
+  "name": "sentences",
+  "status": "not yet"
+ },
+ {
+  "file": "q11.sql",
+  "line": 3,
+  "name": "sentences",
+  "status": "not yet"
+ },
+ {
   "file": "q11.sql",
   "line": 4,
-  "name": "legacy_fn_20",
-  "status": "unknown"
+  "name": "java_method",
+  "status": "not yet"
  },
  {
   "file": "q12.sql",
-  "line": 5,
-  "name": "legacy_fn_20",
-  "status": "unknown"
- },
- {
-  "file": "q12.sql",
-  "line": 7,
-  "name": "legacy_fn_28",
-  "status": "unknown"
- },
- {
-  "file": "q13.sql",
-  "line": 2,
-  "name": "tuple_union_theta_integer",
+  "line": 3,
+  "name": "try_reflect",
   "status": "not yet"
  },
  {
   "file": "q13.sql",
-  "line": 4,
-  "name": "tuple_intersection_theta_integer",
-  "status": "not yet"
- },
- {
-  "file": "q14.sql",
   "line": 3,
   "name": "legacy_fn_29",
   "status": "unknown"
+ },
+ {
+  "file": "q13.sql",
+  "line": 5,
+  "name": "collations",
+  "status": "not yet"
  },
  {
   "file": "q14.sql",
@@ -600,189 +588,201 @@
   "status": "not yet"
  },
  {
-  "file": "q15.sql",
-  "line": 2,
-  "name": "kll_sketch_get_n_bigint",
+  "file": "q14.sql",
+  "line": 5,
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {
-  "file": "q15.sql",
+  "file": "q16.sql",
   "line": 3,
-  "name": "tuple_intersection_double",
+  "name": "java_method",
   "status": "not yet"
  },
  {
-  "file": "q15.sql",
+  "file": "q16.sql",
   "line": 4,
-  "name": "legacy_fn_0",
-  "status": "unknown"
- },
- {
-  "file": "q17.sql",
-  "line": 2,
-  "name": "kll_merge_agg_float",
+  "name": "java_method",
   "status": "not yet"
  },
  {
-  "file": "q17.sql",
-  "line": 3,
-  "name": "kll_merge_agg_float",
-  "status": "not yet"
- },
- {
-  "file": "q17.sql",
-  "line": 4,
+  "file": "q16.sql",
+  "line": 5,
   "name": "legacy_fn_6",
   "status": "unknown"
  },
  {
-  "file": "q18.sql",
-  "line": 4,
+  "file": "q16.sql",
+  "line": 6,
+  "name": "reflect",
+  "status": "not yet"
+ },
+ {
+  "file": "q17.sql",
+  "line": 3,
   "name": "legacy_fn_23",
   "status": "unknown"
  },
  {
-  "file": "q18.sql",
-  "line": 5,
-  "name": "tuple_intersection_double",
-  "status": "not yet"
- },
- {
-  "file": "q19.sql",
-  "line": 3,
-  "name": "tuple_intersection_theta_integer",
-  "status": "not yet"
- },
- {
-  "file": "q19.sql",
+  "file": "q17.sql",
   "line": 4,
+  "name": "schema_of_variant_agg",
+  "status": "not yet"
+ },
+ {
+  "file": "q17.sql",
+  "line": 5,
+  "name": "schema_of_avro",
+  "status": "not yet"
+ },
+ {
+  "file": "q18.sql",
+  "line": 2,
+  "name": "schema_of_variant_agg",
+  "status": "not yet"
+ },
+ {
+  "file": "q18.sql",
+  "line": 3,
   "name": "legacy_fn_26",
   "status": "unknown"
  },
  {
-  "file": "q20.sql",
-  "line": 4,
-  "name": "legacy_fn_39",
-  "status": "unknown"
- },
- {
-  "file": "q20.sql",
-  "line": 5,
-  "name": "tuple_sketch_agg_double",
-  "status": "not yet"
- },
- {
-  "file": "q21.sql",
+  "file": "q19.sql",
   "line": 2,
-  "name": "tuple_union_theta_double",
-  "status": "not yet"
- },
- {
-  "file": "q21.sql",
-  "line": 4,
-  "name": "kll_sketch_to_string_double",
-  "status": "not yet"
- },
- {
-  "file": "q21.sql",
-  "line": 5,
-  "name": "legacy_fn_25",
+  "name": "legacy_fn_7",
   "status": "unknown"
  },
  {
-  "file": "q22.sql",
+  "file": "q19.sql",
   "line": 3,
-  "name": "kll_merge_agg_bigint",
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {
-  "file": "q22.sql",
-  "line": 7,
-  "name": "kll_sketch_to_string_float",
+  "file": "q19.sql",
+  "line": 5,
+  "name": "try_reflect",
   "status": "not yet"
  },
  {
-  "file": "q23.sql",
+  "file": "q20.sql",
   "line": 2,
   "name": "reflect",
   "status": "not yet"
  },
  {
-  "file": "q23.sql",
+  "file": "q20.sql",
   "line": 3,
+  "name": "legacy_fn_25",
+  "status": "unknown"
+ },
+ {
+  "file": "q20.sql",
+  "line": 5,
+  "name": "collations",
+  "status": "not yet"
+ },
+ {
+  "file": "q21.sql",
+  "line": 2,
+  "name": "reflect",
+  "status": "not yet"
+ },
+ {
+  "file": "q21.sql",
+  "line": 4,
   "name": "legacy_fn_13",
   "status": "unknown"
  },
  {
-  "file": "q24.sql",
+  "file": "q22.sql",
   "line": 2,
-  "name": "tuple_union_double",
+  "name": "sentences",
+  "status": "not yet"
+ },
+ {
+  "file": "q22.sql",
+  "line": 3,
+  "name": "collations",
+  "status": "not yet"
+ },
+ {
+  "file": "q23.sql",
+  "line": 2,
+  "name": "schema_of_avro",
+  "status": "not yet"
+ },
+ {
+  "file": "q23.sql",
+  "line": 4,
+  "name": "collations",
+  "status": "not yet"
+ },
+ {
+  "file": "q23.sql",
+  "line": 7,
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {
   "file": "q24.sql",
-  "line": 3,
-  "name": "approx_top_k_accumulate",
+  "line": 2,
+  "name": "python_worker_logs",
   "status": "not yet"
  },
  {
   "file": "q25.sql",
-  "line": 6,
-  "name": "legacy_fn_11",
-  "status": "unknown"
+  "line": 3,
+  "name": "sentences",
+  "status": "not yet"
+ },
+ {
+  "file": "q25.sql",
+  "line": 4,
+  "name": "schema_of_variant_agg",
+  "status": "not yet"
  },
  {
   "file": "q26.sql",
   "line": 3,
-  "name": "legacy_fn_20",
-  "status": "unknown"
+  "name": "collations",
+  "status": "not yet"
  },
  {
   "file": "q26.sql",
   "line": 4,
-  "name": "legacy_fn_34",
-  "status": "unknown"
+  "name": "java_method",
+  "status": "not yet"
  },
  {
   "file": "q27.sql",
   "line": 2,
-  "name": "legacy_fn_1",
-  "status": "unknown"
+  "name": "collations",
+  "status": "not yet"
  },
  {
   "file": "q27.sql",
-  "line": 6,
-  "name": "tuple_union_double",
+  "line": 3,
+  "name": "python_worker_logs",
   "status": "not yet"
  },
  {
   "file": "q28.sql",
   "line": 2,
-  "name": "tuple_intersection_double",
-  "status": "not yet"
+  "name": "legacy_fn_15",
+  "status": "unknown"
  },
  {
   "file": "q28.sql",
   "line": 5,
-  "name": "kll_sketch_agg_bigint",
-  "status": "not yet"
+  "name": "legacy_fn_0",
+  "status": "unknown"
  },
  {
   "file": "q29.sql",
-  "line": 2,
-  "name": "kll_sketch_agg_bigint",
-  "status": "not yet"
- },
- {
-  "file": "q29.sql",
-  "line": 3,
-  "name": "approx_top_k_accumulate",
-  "status": "not yet"
- },
- {
-  "file": "q29.sql",
-  "line": 4,
-  "name": "kll_sketch_get_quantile_bigint",
-  "status": "not yet"
+  "line": 6,
+  "name": "legacy_fn_7",
+  "status": "unknown"
  }
 ]

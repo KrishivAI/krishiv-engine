@@ -2883,62 +2883,98 @@
   "inferSchema=None": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "inferSchema=true": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "inferSchema=false": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "enforceSchema=None": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "enforceSchema=true": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "enforceSchema=false": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "columnPruning=None": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "columnPruning=true": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "columnPruning=false": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "multiLine=None": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "multiLine=true": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   },
   "multiLine=false": {
    "from_csv": "{\"a\":1,\"b\":\"x\"}",
    "to_csv": "1,x",
-   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>"
+   "schema_of_csv": "STRUCT<_c0: INT, _c1: STRING>",
+   "from_csv_nl": "{\"a\":1,\"b\":\"x\\ny\"}",
+   "to_csv_nl": "1,\"x\ny\"",
+   "schema_of_csv_nl": "STRUCT<_c0: INT, _c1: STRING>"
   }
  },
  "json_values": {

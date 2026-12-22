@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, NetPort, PathBeneath,
-    PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
+    PathFd, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetStatus, Scope,
 };
 
 use crate::{Network, SandboxError, SandboxSpec};
@@ -34,8 +34,10 @@ fn read_only() -> BitFlags<AccessFs> {
     AccessFs::ReadFile | AccessFs::ReadDir
 }
 
-/// Builds the ruleset and restricts the calling thread (and every program it executes) to it.
-pub(crate) fn restrict(spec: &SandboxSpec) -> Result<(), SandboxError> {
+/// Builds the ruleset for `spec`, without enforcing it ([`enforce`]). Run it before the rlimits are lowered:
+/// it reads the interpreter's ELF header and allocates, and under a low `RLIMIT_AS` an allocation here can
+/// fail (QA3-19: the loader's execute rule went missing, so `execve` gave `EACCES` at random).
+pub(crate) fn prepare(spec: &SandboxSpec) -> Result<RulesetCreated, SandboxError> {
     let mut ruleset = Ruleset::default()
         .handle_access(AccessFs::from_all(TARGET))
         .map_err(|e| failed("ruleset", e))?
@@ -48,7 +50,12 @@ pub(crate) fn restrict(spec: &SandboxSpec) -> Result<(), SandboxError> {
 
     // Executables: required, so a missing interpreter or loader fails here and not as a vague exec error.
     let mut executables = vec![spec.interpreter.clone()];
-    executables.extend(elf_loader(&spec.interpreter));
+    executables.extend(elf_loader(&spec.interpreter).map_err(|e| {
+        SandboxError::unavailable(format!(
+            "finding the ELF loader of {} failed: {e}",
+            spec.interpreter.display()
+        ))
+    })?);
     for path in &executables {
         let fd =
             PathFd::new(path).map_err(|e| failed(&format!("opening {}", path.display()), e))?;
@@ -96,7 +103,11 @@ pub(crate) fn restrict(spec: &SandboxSpec) -> Result<(), SandboxError> {
                 .map_err(|e| failed("TCP connect rule", e))?;
         }
     }
+    Ok(ruleset)
+}
 
+/// Restricts the calling thread (and every program it executes) to a ruleset from [`prepare`].
+pub(crate) fn enforce(ruleset: RulesetCreated) -> Result<(), SandboxError> {
     let status = ruleset
         .restrict_self()
         .map_err(|e| failed("restrict_self", e))?;
@@ -109,28 +120,46 @@ pub(crate) fn restrict(spec: &SandboxSpec) -> Result<(), SandboxError> {
 }
 
 /// The program interpreter (`PT_INTERP`) of an ELF64 executable, if it names one. A static or non-ELF
-/// interpreter has none.
-pub(crate) fn elf_loader(executable: &Path) -> Option<PathBuf> {
+/// interpreter has none (`Ok(None)`). A file that cannot be read, or a `PT_INTERP` that names no path, is an
+/// error: the loader then gets no execute rule, and `execve` would fail with a bare `EACCES` (QA3-19).
+pub(crate) fn elf_loader(executable: &Path) -> std::io::Result<Option<PathBuf>> {
     use std::io::Read;
     use std::os::unix::fs::FileExt;
     // The ELF header and the program headers sit at the start of the file; the first 64 KiB holds them
     // without reading a whole interpreter. The `PT_INTERP` string usually follows them (0x318 on today's
     // toolchains) but need not: python-build-standalone's interpreters (what `uv` installs) place it past
     // 100 KiB, so it is read at its own offset.
-    let file = std::fs::File::open(executable).ok()?;
+    let bad = |what: &str| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("its PT_INTERP {what}"),
+        )
+    };
+    let file = std::fs::File::open(executable)?;
     let mut head = Vec::new();
-    (&file).take(HEAD_BYTES).read_to_end(&mut head).ok()?;
-    let (offset, size) = pt_interp_range(&head)?;
-    if let Some(raw) = head.get(offset..offset.checked_add(size)?) {
-        return interp_name(raw);
-    }
-    if size > MAX_INTERP_BYTES {
-        return None;
-    }
-    let mut raw = vec![0_u8; size];
-    file.read_exact_at(&mut raw, u64::try_from(offset).ok()?)
-        .ok()?;
+    (&file).take(HEAD_BYTES).read_to_end(&mut head)?;
+    let Some((offset, size)) = pt_interp_range(&head) else {
+        return Ok(None);
+    };
+    let end = offset
+        .checked_add(size)
+        .ok_or_else(|| bad("runs past the end of the address space"))?;
+    let raw = if let Some(raw) = head.get(offset..end) {
+        raw.to_vec()
+    } else {
+        if size > MAX_INTERP_BYTES {
+            return Err(bad("is longer than a path"));
+        }
+        let mut raw = vec![0_u8; size];
+        file.read_exact_at(
+            &mut raw,
+            u64::try_from(offset).map_err(|_| bad("offset overflows"))?,
+        )?;
+        raw
+    };
     interp_name(&raw)
+        .map(Some)
+        .ok_or_else(|| bad("names no path"))
 }
 
 const HEAD_BYTES: u64 = 64 * 1024;
@@ -187,7 +216,7 @@ mod tests {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
-        let loader = elf_loader(&exe);
+        let loader = elf_loader(&exe).expect("the test binary is readable");
         assert!(loader.as_deref().is_some_and(Path::exists), "{loader:?}");
     }
 
@@ -217,7 +246,7 @@ mod tests {
             )
             .expect("write");
             assert_eq!(
-                elf_loader(&path).as_deref(),
+                elf_loader(&path).expect("readable").as_deref(),
                 Some(Path::new("/lib64/ld-linux-x86-64.so.2")),
                 "PT_INTERP at {at:#x}"
             );
@@ -228,11 +257,27 @@ mod tests {
             elf_with_interp_at(0x20000, &[b'a'; MAX_INTERP_BYTES + 1]),
         )
         .expect("write");
-        assert_eq!(
-            elf_loader(&path),
-            None,
-            "a name longer than a path is refused"
-        );
+        let e = elf_loader(&path).expect_err("a name longer than a path is refused");
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+        let path = dir.path().join("empty-name");
+        std::fs::write(&path, elf_with_interp_at(0x318, b"\0")).expect("write");
+        let e = elf_loader(&path).expect_err("an empty PT_INTERP is refused");
+        assert!(e.to_string().contains("names no path"), "{e}");
+    }
+
+    /// QA3-19: a loader that cannot be read is the real error, not a missing rule and a later `EACCES`.
+    #[test]
+    fn an_unreadable_interpreter_reports_its_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let e = elf_loader(&dir.path().join("missing")).expect_err("no such file");
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+        let script = dir.path().join("script");
+        std::fs::write(&script, b"#!/bin/sh\n").expect("write");
+        assert_eq!(elf_loader(&script).expect("readable"), None, "not ELF");
+        let mut spec = SandboxSpec::new(dir.path().join("missing"), dir.path());
+        spec.read_paths.clear();
+        let e = prepare(&spec).expect_err("a missing interpreter fails");
+        assert!(e.to_string().contains("finding the ELF loader of"), "{e}");
     }
 
     #[test]

@@ -809,3 +809,64 @@ fn from_xml_reads_every_scalar_type_and_entities() {
         r#"{"a":null,"b":null}"#
     );
 }
+
+/// `to_xml` of struct fields typed `VOID` (a bare `NULL`), alone and inside
+/// arrays, structs and maps, and empty maps, as Spark 4.2.1 and 4.3.0 write
+/// them (the same answers on both releases, probed 2026-11-29).
+#[test]
+fn to_xml_writes_void_fields_as_spark_does() {
+    let s = session();
+    let cases = [
+        (
+            "named_struct('a', null, 'b', 1)",
+            "<ROW>\n    <b>1</b>\n</ROW>",
+        ),
+        ("named_struct('a', null)", "<ROW/>"),
+        (
+            "named_struct('a', array(null), 'b', 1)",
+            "<ROW>\n    <b>1</b>\n</ROW>",
+        ),
+        (
+            "named_struct('a', named_struct('x', null), 'b', 1)",
+            "<ROW>\n    <a/>\n    <b>1</b>\n</ROW>",
+        ),
+        (
+            "named_struct('a', map('k', null))",
+            "<ROW>\n    <a/>\n</ROW>",
+        ),
+        (
+            "named_struct('_a', null, 'b', 1)",
+            "<ROW>\n    <b>1</b>\n</ROW>",
+        ),
+        (
+            "named_struct('a', map(), 'b', 1)",
+            "<ROW>\n    <a/>\n    <b>1</b>\n</ROW>",
+        ),
+        (
+            "named_struct('a', cast(map() as map<string,int>), 'b', 1)",
+            "<ROW>\n    <a/>\n    <b>1</b>\n</ROW>",
+        ),
+        (
+            "named_struct('a', map('k', cast(null as int), 'j', 2))",
+            "<ROW>\n    <a>\n        <j>2</j>\n    </a>\n</ROW>",
+        ),
+        (
+            "named_struct('a', array(null, 1))",
+            "<ROW>\n    <a>1</a>\n</ROW>",
+        ),
+    ];
+    for (value, want) in cases {
+        assert_eq!(
+            run(&s, &format!("SELECT to_xml({value})")),
+            [want],
+            "{value}"
+        );
+    }
+    assert_eq!(
+        run(
+            &s,
+            "SELECT to_xml(named_struct('a', null), map('nullValue', 'N'))"
+        ),
+        ["<ROW>\n    <a>N</a>\n</ROW>"]
+    );
+}

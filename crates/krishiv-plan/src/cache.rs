@@ -272,9 +272,13 @@ impl Encoder {
         }
     }
 
-    fn source(&mut self, s: &ReadSource, _bias: u64) {
+    fn source(&mut self, s: &ReadSource, bias: u64) {
         match s {
-            ReadSource::Table { name, options } => {
+            ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            } => {
                 self.tag("table");
                 self.num(name.len() as u64);
                 for part in name {
@@ -285,6 +289,7 @@ impl Encoder {
                     self.text(key);
                     self.option_value(value);
                 }
+                self.time_travel(time_travel.as_ref(), bias);
             }
             ReadSource::Local(l) => {
                 self.tag("local");
@@ -298,6 +303,7 @@ impl Encoder {
                 paths,
                 options,
                 schema,
+                time_travel,
             } => {
                 self.tag("files");
                 self.text(format);
@@ -315,7 +321,25 @@ impl Encoder {
                     self.tag("schema");
                     self.debug(schema);
                 }
+                self.time_travel(time_travel.as_ref(), bias);
             }
+        }
+    }
+
+    /// A read's time-travel clause; nothing for a read of the current
+    /// version, so its key is unchanged.
+    fn time_travel(&mut self, t: Option<&crate::TimeTravel>, bias: u64) {
+        match t {
+            None => {}
+            Some(crate::TimeTravel::Spec(spec)) => {
+                self.tag("time_travel");
+                self.debug(spec);
+            }
+            Some(crate::TimeTravel::Timestamp(e)) => {
+                self.tag("time_travel_expr");
+                self.expr(e, bias);
+            }
+            Some(crate::TimeTravel::Unlowered) => self.tag("time_travel_unlowered"),
         }
     }
 
@@ -405,6 +429,10 @@ impl Encoder {
                     if let Some(name) = name {
                         self.text(name);
                     }
+                }
+                self.flag(f.sql_operator.is_some());
+                if let Some(pretty) = &f.sql_operator {
+                    self.text(pretty);
                 }
                 self.flag(f.distinct);
                 self.flag(f.filter.is_some());
@@ -548,6 +576,32 @@ impl Encoder {
         self.debug(&o.nulls);
     }
 
+    /// A resolved call: its identity, arguments, modifiers and result.
+    fn function(&mut self, f: &crate::ResolvedFunction, bias: u64) {
+        // The canonical name only: a registry handle is an
+        // in-process lookup, never part of a key, as in the
+        // canonical encoding. A session UDF's version is part of
+        // its identity (a re-registration, or another unregistered
+        // Python UDF of the same name, is another function: Spark
+        // compares a `PythonUDF`'s pickled function).
+        self.text(f.id.name());
+        match &f.id {
+            crate::FunctionId::PythonUdf { version, .. }
+            | crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
+            _ => self.num(0),
+        }
+        self.debug(&f.kind);
+        self.exprs(&f.args, bias);
+        self.flag(f.distinct);
+        self.flag(f.filter.is_some());
+        if let Some(filter) = &f.filter {
+            self.expr(filter, bias);
+        }
+        self.within_group(&f.within_group, bias);
+        self.debug(&f.data_type);
+        self.flag(f.nullable);
+    }
+
     fn resolved(&mut self, r: &ResolvedExpr, bias: u64) {
         match r {
             ResolvedExpr::Column(c) => {
@@ -564,28 +618,17 @@ impl Encoder {
             }
             ResolvedExpr::Function(f) => {
                 self.tag("rfunction");
-                // The canonical name only: a registry handle is an
-                // in-process lookup, never part of a key, as in the
-                // canonical encoding. A session UDF's version is part of
-                // its identity (a re-registration, or another unregistered
-                // Python UDF of the same name, is another function: Spark
-                // compares a `PythonUDF`'s pickled function).
-                self.text(f.id.name());
-                match &f.id {
-                    crate::FunctionId::PythonUdf { version, .. }
-                    | crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
-                    _ => self.num(0),
-                }
-                self.debug(&f.kind);
-                self.exprs(&f.args, bias);
-                self.flag(f.distinct);
-                self.flag(f.filter.is_some());
-                if let Some(filter) = &f.filter {
-                    self.expr(filter, bias);
-                }
-                self.within_group(&f.within_group, bias);
-                self.debug(&f.data_type);
-                self.flag(f.nullable);
+                self.function(f, bias);
+            }
+            ResolvedExpr::FinalizeState {
+                function,
+                columns,
+                raw_type,
+            } => {
+                self.tag("rfinalize");
+                self.function(function, bias);
+                self.exprs(columns, bias);
+                self.debug(raw_type);
             }
             ResolvedExpr::Field {
                 base,
@@ -767,8 +810,13 @@ impl Encoder {
                 keys,
                 aggregates,
                 states,
+                merged,
             } => {
-                self.tag("PartialAggregate");
+                self.tag(if *merged {
+                    "PartialAggregate[merged]"
+                } else {
+                    "PartialAggregate"
+                });
                 self.exprs(keys, bias);
                 self.exprs(aggregates, bias);
                 for c in states {
@@ -780,10 +828,12 @@ impl Encoder {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
             } => {
                 self.tag("Aggregate");
                 self.grouping(grouping, bias);
                 self.exprs(aggregates, bias);
+                self.debug(unsorted_map_keys_from);
                 self.plan(input, bias);
             }
             PlanNode::Join {
@@ -855,6 +905,13 @@ impl Encoder {
                     None => self.tag("no-distance"),
                     Some(d) => self.expr(d, bias),
                 }
+                match &as_of.sort {
+                    None => self.tag("no-sort"),
+                    Some((l, r)) => {
+                        self.expr(l, bias);
+                        self.expr(r, bias);
+                    }
+                }
                 self.plan(left, bias);
                 self.plan(right, bias);
             }
@@ -892,7 +949,12 @@ impl Encoder {
                 columns,
             } => {
                 self.tag("SubqueryAlias");
-                self.text(alias);
+                // A relation cache finds a view in any letter case of its name, as Spark does.
+                if self.unversioned {
+                    self.text(&alias.to_lowercase());
+                } else {
+                    self.text(alias);
+                }
                 self.num(columns.len() as u64);
                 for c in columns {
                     self.text(c);

@@ -64,8 +64,11 @@ pub trait Source: Send + Sync {
     /// default, so a scan cannot run serially by omission.
     fn max_parallelism(&self, global: &GlobalState) -> usize;
     /// How many logical partitions (T094 G1) this source can be split into
-    /// under `krishiv.deterministicOrder`: with `Some(n)` the pipeline may run
-    /// `n` drivers, each reading only the morsels dealt to its lane
+    /// under `krishiv.deterministicOrder`, or for a sink that keeps the source's
+    /// order (Python map and eval nodes, `first`/`last`/`collect_list`
+    /// aggregates): with `Some(n)` the pipeline may run
+    /// `n` drivers, each reading only the morsels (or, for an order-keeping sink, the
+    /// block of consecutive morsels) dealt to its lane
     /// ([`TaskContext::lane`], [`MorselCursor::claim_for`](crate::MorselCursor::claim_for)),
     /// so which rows a driver reads never depends on thread timing. `None`
     /// (the default): one driver, as today.
@@ -126,11 +129,42 @@ pub trait Source: Send + Sync {
         let _ = local;
         None
     }
+    /// The driver waits for an ordered result's turn ([`Sink::waits_on_turn`])
+    /// (`parked`), or goes on after that wait. A source holding memory other
+    /// drivers' sources may wait for (a file scan's decode share,
+    /// [`krishiv_io::ScanGate`]) lets the driver whose turn it is stop
+    /// waiting for it meanwhile: that driver may be the one this wait is for.
+    /// Default: nothing.
+    fn parked(&self, local: &LocalState, parked: bool) {
+        let _ = (local, parked);
+    }
+    /// The driver's turn in an ordered result ([`Sink::scan_turn`]), set
+    /// once before its first batch: a source that waits for memory other
+    /// drivers' sources hold passes their parked shares only while it is on.
+    /// A source that waits for memory between a claim and its first batch
+    /// reports each claim through `claims` before it waits, so the turn is
+    /// the claimed morsel's, not the last one's. Default: ignored.
+    fn set_turn(
+        &self,
+        local: &mut LocalState,
+        turn: Arc<krishiv_io::ScanTurn>,
+        claims: ClaimReport,
+    ) {
+        let _ = (local, turn, claims);
+    }
     /// The runtime filters this source applies: the pipeline starts after
     /// the pipelines that publish them, where the dependencies allow it.
     /// Default: none.
     fn runtime_filters(&self) -> Vec<FilterId> {
         Vec::new()
+    }
+    /// Takes the Spark dynamic partition pruning mark off filter `id`
+    /// (design `0.4-VS1-variant-shredding.md` §4 item 2 (c)): the runner
+    /// calls it when this source's pipeline does not wait for the filter's
+    /// publisher, so the filter is treated as absent where only marked
+    /// filters may prune. Default: nothing marked, nothing to do.
+    fn unmark_spark_dpp(&self, id: FilterId) {
+        let _ = id;
     }
     /// Source-specific `EXPLAIN ANALYZE` counters (name, value), read once
     /// the pipeline ended. Default: none.
@@ -280,6 +314,13 @@ pub trait Operator: Send + Sync {
     fn keeps_partitioning(&self) -> bool {
         false
     }
+    /// Whether the operator may run inside a streaming query (0.4 S0 §3.1):
+    /// stateless and reusable across epochs, so the same instance sees the
+    /// rows of every epoch. Default `false`; the streaming planner refuses
+    /// an operator that says no.
+    fn stream_safe(&self) -> bool {
+        false
+    }
     /// This driver's input ended: publish what [`flush`](Self::flush) needs
     /// from the local state (before the barrier; may await I/O and
     /// [`TaskContext::run_blocking`]).
@@ -391,12 +432,40 @@ pub trait Sink: Send + Sync {
     fn coalesce_input(&self) -> bool {
         false
     }
+    /// Whether a driver's state may come to allow joining its input
+    /// although [`coalesce_input`](Self::coalesce_input) says no (a
+    /// sorted-runs aggregate whose driver leaves the run path). Asked once
+    /// per driver; if so, the driver asks
+    /// [`coalesce_input_now`](Self::coalesce_input_now) after each batch the
+    /// sink took. Default `false`.
+    fn may_coalesce_later(&self) -> bool {
+        false
+    }
+    /// Whether this driver's state `l` now allows joining its input, on the
+    /// terms of [`coalesce_input`](Self::coalesce_input), for the rest of
+    /// the driver's input (once `true`, it stays so). Default `false`.
+    fn coalesce_input_now(&self, _l: &LocalState) -> bool {
+        false
+    }
     /// Whether this sink may be fed by several logical-partition drivers
     /// under `krishiv.deterministicOrder` (T094 G1): its `sink` touches only
     /// the driver's own local state (or the result sink's ordered slots), and
     /// its `combine` and `finalize` give the same result when the drivers
     /// combine in partition order. Default `false`: one driver, as today.
     fn lane_safe(&self) -> bool {
+        false
+    }
+    /// Whether what the sink hands on depends on the order of its input rows
+    /// the way Spark's does (a `mapInPandas`, an order-dependent aggregate):
+    /// the rows of each input partition together, the partitions in order.
+    /// Its pipeline then runs as logical partitions that each read one block
+    /// of consecutive morsels ([`Lane::contiguous`](crate::Lane)), also
+    /// without `krishiv.deterministicOrder`, where the source can be split
+    /// and every operator is lane safe; the sink must be
+    /// [lane safe](Self::lane_safe) and order its drivers' results by
+    /// [`TaskContext::partition`]. Default `false`: drivers claim morsels as
+    /// they come.
+    fn keeps_source_order(&self) -> bool {
         false
     }
     /// Whether `combine` may run in any lane order. The result sink's `combine` only marks
@@ -427,6 +496,27 @@ pub trait Sink: Send + Sync {
     /// Default: ignored.
     fn position(&self, local: &mut LocalState, global: &GlobalState, position: u64) {
         let _ = (local, global, position);
+    }
+    /// A source claimed the morsel at ordinal `position` for the driver of
+    /// `partition` (`ClaimReport`); its first batch has not come yet.
+    /// Default: ignored.
+    fn claimed(&self, global: &GlobalState, partition: u32, position: u64) {
+        let _ = (global, partition, position);
+    }
+    /// The flag that is on while this driver holds the smallest key of an
+    /// ordered result ([`expect_ordered`](Self::expect_ordered)), for its
+    /// source ([`Source::set_turn`]). Default: none.
+    fn scan_turn(&self, local: &LocalState) -> Option<Arc<krishiv_io::ScanTurn>> {
+        let _ = local;
+        None
+    }
+    /// Whether the last [`SinkStatus::Blocked`] this driver's `sink` returned
+    /// waits for another driver of the pipeline (an ordered result's turn),
+    /// so the driver parks its source ([`Source::parked`]); a full channel or
+    /// a writer's backlog does not. Default: `false`.
+    fn waits_on_turn(&self, local: &LocalState) -> bool {
+        let _ = local;
+        false
     }
     /// Runs once per pipeline run, on the last driver to combine. May exceed
     /// 1 ms (hash-table build, sort-run merge): chunk the work with yields
@@ -473,5 +563,42 @@ pub trait Sink: Send + Sync {
     /// As [`Operator::extra_metrics`].
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
         Vec::new()
+    }
+}
+
+/// How a source tells its pipeline's sink that it claimed a morsel
+/// ([`Sink::claimed`]), before the morsel's first batch: an ordered result
+/// then moves the driver's turn at the claim (MEM-HANG review of
+/// 1f31ca8de), not after a batch the scan waited for with a stale turn.
+#[derive(Clone)]
+pub struct ClaimReport {
+    sink: Arc<dyn Sink>,
+    global: GlobalState,
+    partition: u32,
+}
+
+impl std::fmt::Debug for ClaimReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimReport")
+            .field("sink", &self.sink.name())
+            .field("partition", &self.partition)
+            .finish()
+    }
+}
+
+impl ClaimReport {
+    /// The report of the driver of `partition` to `sink`.
+    #[must_use]
+    pub fn new(sink: Arc<dyn Sink>, global: GlobalState, partition: u32) -> Self {
+        Self {
+            sink,
+            global,
+            partition,
+        }
+    }
+
+    /// The driver claimed the morsel at ordinal `position`.
+    pub fn claimed(&self, position: u64) {
+        self.sink.claimed(&self.global, self.partition, position);
     }
 }

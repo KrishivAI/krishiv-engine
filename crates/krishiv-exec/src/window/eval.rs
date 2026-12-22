@@ -151,7 +151,7 @@ pub(super) fn evaluate(
     ansi: bool,
     zone: &krishiv_kernels::datetime::ZoneRef,
 ) -> Result<Vec<ArrayRef>> {
-    evaluate_with(plan, slices, ansi, false, zone, None, None)?.map_err(|bytes| {
+    evaluate_with(plan, slices, ansi, Default::default(), zone, None, None)?.map_err(|bytes| {
         internal(format!(
             "a window evaluation without UDFs refused {bytes} bytes"
         ))
@@ -166,7 +166,7 @@ pub(super) fn evaluate_with(
     plan: &WindowPlan,
     slices: &[Slice<'_>],
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
     zone: &krishiv_kernels::datetime::ZoneRef,
     udafs: Option<&crate::aggregate::UdafEnv>,
     pool: Option<&mut krishiv_memory::Reservation>,
@@ -204,7 +204,7 @@ pub(super) fn evaluate_with(
                     }
                 }
             }
-            _ => function(f, &unit, ansi, legacy, zone)?,
+            _ => function(f, &unit, ansi, moments, zone)?,
         });
     }
     Ok(Ok(columns))
@@ -223,7 +223,7 @@ fn function(
     f: &WindowFunctionPlan,
     u: &Unit<'_>,
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
     zone: &krishiv_kernels::datetime::ZoneRef,
 ) -> Result<ArrayRef> {
     let n = u.rows;
@@ -285,7 +285,7 @@ fn function(
                 .0?;
             Arc::new(Int32Array::from(v))
         }
-        WindowFunction::Aggregate(a) => aggregate(a, f, u, ansi, legacy)?,
+        WindowFunction::Aggregate(a) => aggregate(a, f, u, ansi, moments)?,
         WindowFunction::CounterDiff {
             counter,
             start_time,
@@ -405,7 +405,7 @@ fn aggregate(
     f: &WindowFunctionPlan,
     u: &Unit<'_>,
     ansi: bool,
-    legacy: bool,
+    moments: crate::aggregate::MomentRules,
 ) -> Result<ArrayRef> {
     let shape = f.shape()?;
     if shape == Shape::Frame {
@@ -418,7 +418,7 @@ fn aggregate(
             order: u.order.as_ref(),
         };
         let frames = super::frames::frames(f.frame, &rows)?;
-        return super::frames::aggregate(a, f, u.slices, &frames, ansi, legacy);
+        return super::frames::aggregate(a, f, u.slices, &frames, ansi, moments);
     }
     if exact_decimal(a) {
         return decimal_aggregate(a, f, shape, u, ansi);
@@ -435,7 +435,7 @@ fn aggregate(
         mask: None,
         ..a.clone()
     };
-    let mut acc = Accumulator::new(&local, ansi)?.legacy_statistical(legacy);
+    let mut acc = Accumulator::new(&local, ansi)?.moment_rules(moments);
     let parts = u.parts.len();
     // Group `parts` takes rows the filter drops; it is never evaluated.
     let trash = id(parts)?;
@@ -699,12 +699,13 @@ pub(super) fn picks_bytes(a: &AggregateExpr) -> bool {
 
 /// The heap a running frame's snapshots of a growing state hold: each row
 /// of a partition copies the whole state so far, which is quadratic in the
-/// partition's rows (`collect_list`, `collect_set`, `mode`, `listagg`).
+/// partition's rows (`collect_list`, `collect_set`, `listagg`; a `mode`
+/// snapshot is its winner, see [`mode_bytes`]).
 /// `snapshot_bytes` is the bytes all snapshots hold (see [`snapshot_slots`]
 /// and [`snapshot_width`]), an upper bound for any partition sizes
 /// (distinct keys and peer groups snapshot less).
 fn snapshot_heap(a: &AggregateExpr, shape: Shape, snapshot_bytes: usize) -> usize {
-    if snapshots_grow(a, shape) {
+    if snapshots_grow(a, shape) && !snapshots_pick(a) {
         snapshot_bytes
     } else {
         0
@@ -736,11 +737,47 @@ pub(super) fn snapshot_width(plan: &WindowPlan, batch: &RecordBatch) -> usize {
         for &i in &a.args {
             if let Some(col) = batch.columns().get(i) {
                 let per = crate::aggregate::kept_bytes(col).div_ceil(rows);
-                width = width.max(if keyed { per.saturating_mul(2) } else { per });
+                // The encoded key: its value's size, but more for an array.
+                let key = |per: usize| {
+                    let whole = crate::aggregate::Kept::whole(col, false, true);
+                    per.max(whole.encoded.div_ceil(rows))
+                };
+                width = width.max(if keyed {
+                    per.saturating_add(key(per))
+                } else {
+                    per
+                });
             }
         }
     }
     width
+}
+
+/// Whether a snapshot of `a`'s growing state keeps one value of it, not all
+/// (`mode`).
+fn snapshots_pick(a: &AggregateExpr) -> bool {
+    use AggregateFunction as F;
+    matches!(a.function, F::Mode | F::ModeMin | F::ModeMax)
+}
+
+/// The bytes the running `mode` functions of `plan` hold for `rows` rows: one
+/// state a partition with its snapshots' winners, linear in the rows. `width`
+/// is the batch's [`snapshot_width`].
+pub(super) fn mode_bytes(plan: &WindowPlan, rows: usize, width: usize) -> usize {
+    let running = |f: &&super::WindowFunctionPlan| match &f.function {
+        WindowFunction::Aggregate(a) => {
+            snapshots_pick(a) && f.shape().is_ok_and(|s| snapshots_grow(a, s))
+        }
+        _ => false,
+    };
+    plan.functions
+        .iter()
+        .filter(running)
+        .count()
+        .saturating_mul(
+            rows.saturating_mul(crate::aggregate::running_row_bytes(width))
+                .saturating_add(crate::aggregate::RUNNING_BYTES),
+        )
 }
 
 /// Whether a running frame of `a` snapshots a state that grows with the
@@ -957,7 +994,7 @@ pub(super) fn cost(
                 super::udaf::cost(f, rows, parts, &out)?
             }
             WindowFunction::Aggregate(a) if f.shape()? == Shape::Frame => {
-                super::frames::cost(a, f, rows)?
+                super::frames::cost(a, f, rows, parts)?
             }
             WindowFunction::Aggregate(a) => {
                 let shape = f.shape()?;
@@ -990,11 +1027,15 @@ pub(super) fn cost(
                         mask: None,
                         ..a.clone()
                     };
-                    let state = Accumulator::new(&local, true)?.group_bytes();
+                    let acc = Accumulator::new(&local, true)?;
+                    let state = acc.group_bytes();
                     let groups = match shape {
                         Shape::Whole => parts,
                         _ => parts + segments,
                     };
+                    // A sketch's slots (the dropped rows' group too), the
+                    // partitions' registers or summaries.
+                    let sketch = acc.window_sketch_bytes(groups + 1, parts + 1, rows);
                     // Group ids (a whole frame's, or a filtered running
                     // frame's: an unfiltered one folds into the partition
                     // groups as they are), snapshot slots (running frames),
@@ -1015,6 +1056,7 @@ pub(super) fn cost(
                         + kept
                         + snapshot_heap(a, shape, held)
                         + groups * state
+                        + sketch
                         + width(&out, segments)
                         + if shape == Shape::RunningRows {
                             0

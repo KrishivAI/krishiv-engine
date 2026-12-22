@@ -9,9 +9,13 @@ alone is `TIME(6)`. It follows Spark 4.2.
 
 ## Turn it on
 
-Spark keeps the written type off by default, and Krishiv does the same. With `spark.sql.timeType.enabled` off, a query
-that writes `TIME(p)` fails with `UNSUPPORTED_TIME_TYPE`, although a `TIME` value that a function produces, such as
-`current_time()`, still works. Set the key to `true` to write the type:
+Spark keeps the written type off by default, and Krishiv does the same. With `spark.sql.timeType.enabled` off
+(`SET spark.sql.timeType.enabled` shows `false`), a query that writes `TIME(p)` (a cast target, a typed `NULL`) or
+calls a time function (`hour`, `minute`, `second` or `extract` of a `TIME`, `make_time`, `to_time`, `time_diff`,
+`time_trunc`, `time_to_seconds`, `TIME + INTERVAL`, `TIME - TIME`, ...) fails with `UNSUPPORTED_TIME_TYPE`. Every
+other use of a `TIME` value still works, as in Spark 4.2 and 4.3: `current_time()` and `TIME'..'` literals,
+comparisons, `greatest`/`least`, `coalesce` and `CASE`, arrays, maps and structs, `min`/`max`/`first`, `GROUP BY` and
+`ORDER BY`, `to_json`, a cast to `STRING`, and `make_timestamp(date, time)`. Set the key to `true` to write the type:
 
 ```bash
 krishiv sql --conf spark.sql.timeType.enabled=true -o csv \
@@ -27,6 +31,7 @@ In Python or Scala set it on the session: `spark.conf.set("spark.sql.timeType.en
 
 ## Make and read values
 
+<!-- no-run: TIME type is not supported in 0.3.2 (krishiv-engine#1425) -->
 ```sql
 SELECT CAST(make_time(9, 30, 15.5) AS STRING);           -- 09:30:15.5
 SELECT hour(TIME'12:34:56'), minute(TIME'12:34:56'), second(TIME'12:34:56');   -- 12, 34, 56

@@ -324,28 +324,35 @@ impl Session {
             }
             .into());
         }
-        let redacted = krishiv_sql::redact_sql(inner);
-        let select = padded_select("SELECT ", inner, 0, "");
-        let span = krishiv_sql::ast::Span::new(0, inner.len());
-        let (data_type, value) = self
-            .eval_variable_value(&select, &redacted, span, span)
-            .await?;
-        let text = match value {
-            Literal::String(s) => s,
-            Literal::Null(_) => {
-                return Err(NotAConstantStringNull {
-                    name: name(),
-                    expr: inner.trim().to_owned(),
+        // A string literal names itself: nothing is run (a check of the statement's kind must not
+        // execute a query, nor leave a `system.queries` row).
+        let text = if let ExprKind::Literal(krishiv_sql::ast::Literal::String(s)) = &item.expr.kind
+        {
+            s.clone()
+        } else {
+            let redacted = krishiv_sql::redact_sql(inner);
+            let select = padded_select("SELECT ", inner, 0, "");
+            let span = krishiv_sql::ast::Span::new(0, inner.len());
+            let (data_type, value) = self
+                .eval_variable_value(&select, &redacted, span, span)
+                .await?;
+            match value {
+                Literal::String(s) => s,
+                Literal::Null(_) => {
+                    return Err(NotAConstantStringNull {
+                        name: name(),
+                        expr: inner.trim().to_owned(),
+                    }
+                    .into());
                 }
-                .into());
-            }
-            _ => {
-                return Err(NotAConstantStringWrongType {
-                    name: name(),
-                    expr: inner.trim().to_owned(),
-                    data_type: data_type.simple_string(),
+                _ => {
+                    return Err(NotAConstantStringWrongType {
+                        name: name(),
+                        expr: inner.trim().to_owned(),
+                        data_type: data_type.simple_string(),
+                    }
+                    .into());
                 }
-                .into());
             }
         };
         let parsed = parse_multipart_identifier(&text, options).map_err(|e| e.error)?;

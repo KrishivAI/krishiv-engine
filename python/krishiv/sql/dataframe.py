@@ -6,7 +6,9 @@ Transformations and analysis build and check plans; actions (``collect``, ``show
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import json
 import random
 import re
 import sys
@@ -36,7 +38,16 @@ from krishiv.sql.observation import Observation, _pyspark_error
 from krishiv.sql.profile_view import ProfileView
 from krishiv.sql.row import Row
 from krishiv.sql.stat import DataFrameStatFunctions
-from krishiv.sql.types import StructField, StructType, _parse_datatype_json_string
+from krishiv.sql.types import (
+    ArrayType,
+    DataType,
+    MapType,
+    StringType,
+    StructField,
+    StructType,
+    _parse_datatype_json_string,
+    _parse_datatype_json_value,
+)
 from krishiv.storagelevel import StorageLevel
 
 if TYPE_CHECKING:
@@ -154,6 +165,29 @@ def _eager_max_rows(session: SparkSession) -> int:
     return min(max(rows, 0), _SHOW_MAX)
 
 
+def _tolerant_type(value: Any) -> DataType:
+    """The type of a JSON type value, where a leaf the schema parser lacks (``time(6)``) is a string and
+    its siblings keep their types: a geometry nested beside it stays a geometry."""
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if kind == "array":
+            return ArrayType(_tolerant_type(value["elementType"]), value.get("containsNull", True))
+        if kind == "map":
+            return MapType(
+                _tolerant_type(value["keyType"]),
+                _tolerant_type(value["valueType"]),
+                value.get("valueContainsNull", True),
+            )
+        if kind == "struct":
+            return StructType(
+                [StructField(f["name"], _tolerant_type(f["type"]), f.get("nullable", True)) for f in value["fields"]]
+            )
+    try:
+        return _parse_datatype_json_value(value)
+    except Exception:
+        return StringType()
+
+
 class DataFrame:
     """A query over a session's data. Transformations return a new DataFrame."""
 
@@ -163,6 +197,7 @@ class DataFrame:
 
     @property
     def sparkSession(self) -> SparkSession:
+        """The session that created this DataFrame."""
         return self._session
 
     # Analysis (no execution).
@@ -173,12 +208,27 @@ class DataFrame:
             [StructField(n, _parse_datatype_json_string(t), nullable) for n, t, nullable in self._df.schema_json()]
         )
 
+    def _spatial_schema(self) -> StructType:
+        """The schema for reading geometry and geography values out of a result: only a field whose type text
+        names one is parsed, so a column of another type the schema parser lacks (``time(6)``) cannot fail a
+        ``collect()`` that holds no spatial value there."""
+        fields = []
+        for n, t, nullable in self._df.schema_json():
+            kind: DataType = StringType()
+            if "geometry" in t.lower() or "geography" in t.lower():
+                with contextlib.suppress(Exception):
+                    kind = _tolerant_type(json.loads(t))
+            fields.append(StructField(n, kind, nullable))
+        return StructType(fields)
+
     @property
     def columns(self) -> list[str]:
+        """The column names, in order."""
         return [name for name, _, _ in self._df.schema()]
 
     @property
     def dtypes(self) -> list[tuple[str, str]]:
+        """The ``(name, type)`` pair of each column, the type as its SQL name."""
         return [(name, type_) for name, type_, _ in self._df.schema()]
 
     def printSchema(self, level: int | None = None) -> None:
@@ -242,8 +292,8 @@ class DataFrame:
         except ImportError:
             return None
         rows = _eager_max_rows(self._session)
-        table = self.limit(rows)._shown()._arrow("_repr_html_")
-        cells = _convert.table_cells(table, self._session_zone())
+        shown = self.limit(rows)._shown()
+        cells = _convert.table_cells(shown._arrow("_repr_html_"), self._session_zone(), shown._spatial_schema)
         columns = [(name, type_) for name, type_ in self.dtypes]
         return _convert.repr_html_string(columns, cells)
 
@@ -1675,8 +1725,10 @@ class DataFrame:
     def repartition(self, numPartitions: int | ColumnOrName, *cols: ColumnOrName) -> DataFrame:
         """Returns a new :class:`DataFrame` partitioned by the given partitioning expressions.
 
-        .. note:: Embedded Krishiv runs on one node: the partitioning is accepted and ignored,
-            and the rows never change. ``spark_partition_id`` is not available.
+        .. note:: Embedded Krishiv runs on one node: the rows never change and
+            ``spark_partition_id`` is not available. One partition shapes a write (one output
+            file); other counts and the columns are accepted and set nothing, but a later
+            ``repartition`` ends an earlier request for one partition.
 
         Parameters
         ----------
@@ -1703,13 +1755,15 @@ class DataFrame:
                 raise not_expected_type("cols", "Column or str", c)
         if isinstance(numPartitions, int):
             _check_partitions(numPartitions)
-        return self._new(self._df)
+            return self.hint("REPARTITION", int(numPartitions))
+        # By columns only: no count, so the output is no longer asked to be one partition.
+        return self.hint("REPARTITION")
 
     def coalesce(self, numPartitions: int) -> DataFrame:
         """Returns a new :class:`DataFrame` with exactly ``numPartitions`` partitions.
 
-        .. note:: Embedded Krishiv runs on one node: the partition count is accepted and
-            ignored, and the rows never change.
+        .. note:: Embedded Krishiv runs on one node: the rows never change. A count of 1
+            shapes a write (one output file); other counts are accepted and ignored.
 
         Parameters
         ----------
@@ -1723,6 +1777,8 @@ class DataFrame:
         if not isinstance(numPartitions, int):
             raise not_expected_type("numPartitions", "int", numPartitions)
         _check_partitions(numPartitions)
+        if numPartitions == 1:
+            return self.hint("COALESCE", 1)
         return self._new(self._df)
 
     def hint(self, name: str, *parameters: Any) -> DataFrame:
@@ -1743,8 +1799,9 @@ class DataFrame:
         Notes
         -----
         A hint the engine cannot follow (an unknown hint, a hint naming no relation, or a
-        partitioning hint, which has no effect on one node) comes back as a warning, as Spark
-        logs it; the rows never change. Use ``explain`` to see the recorded hint.
+        partitioning hint other than one partition, which only shapes a write) comes back as
+        a warning, as Spark logs it; the rows never change. Use ``explain`` to see the
+        recorded hint.
         """
         params: Sequence[Any] = (
             parameters[0] if len(parameters) == 1 and isinstance(parameters[0], list) else parameters
@@ -2028,14 +2085,15 @@ class DataFrame:
 
     def toArrow(self) -> Any:
         """The result as a ``pyarrow.Table`` (needs pyarrow). As PySpark's Connect client, it refuses a year-month or
-        calendar interval at any depth, by its Spark type."""
+        calendar interval at any depth, by its Spark type. Strings and binaries are ``string`` and ``binary``
+        columns, as in PySpark; ``__arrow_c_stream__`` hands out the engine's own types, which may be Arrow views."""
         table = self._arrow()
         if any(_convert.not_collectable_arrow(f.type) for f in table.schema):
             raise PySparkTypeError(
                 errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION",
                 messageParameters={"data_type": repr(_convert.not_collectable(self.schema))},
             )
-        return table
+        return _convert.without_views(table)
 
     def _arrow(self, action: str = "toArrow") -> Any:
         """The result as a ``pyarrow.Table``, whatever its types; ``action`` names the caller in the
@@ -2063,7 +2121,7 @@ class DataFrame:
             importlib.import_module("pandas")  # pandas itself is optional: only checked here
         except ImportError as e:
             raise ImportError("toPandas needs pandas; install it with `pip install krishiv[pandas]`") from e
-        return _convert.session_local(table, self._session_zone()).to_pandas()
+        return _convert.to_pandas(_convert.session_local(table, self._session_zone()), self._spatial_schema)
 
     def collect(self) -> list[Row]:
         """All result rows (needs pyarrow). As PySpark's Connect client, it refuses a year-month or calendar interval
@@ -2075,7 +2133,7 @@ class DataFrame:
                     errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION",
                     messageParameters={"data_type": name},
                 )
-        return _convert.rows_of(table)
+        return _convert.rows_of(table, self._spatial_schema)
 
     def take(self, num: int) -> list[Row]:
         """The first ``num`` rows as a list."""
@@ -2103,10 +2161,9 @@ class DataFrame:
         if not isinstance(truncate, bool | int):
             raise not_expected_type("truncate", "bool or int", truncate)
         rows = min(max(n, 0), _SHOW_MAX)  # Spark's bounds: MAX_ROUNDED_ARRAY_LENGTH - 1
-        cells = _convert.table_cells(self.limit(rows + 1)._shown()._arrow("show"), self._session_zone())
-        print(
-            _convert.show_string(self.columns, cells, rows, truncate, vertical)
-        )  # the text ends in "\n": one empty line, as PySpark
+        shown = self.limit(rows + 1)._shown()
+        cells = _convert.table_cells(shown._arrow("show"), self._session_zone(), shown._spatial_schema)
+        print(_convert.show_string(self.columns, cells, rows, truncate, vertical))
 
     def _shown(self) -> DataFrame:
         """This frame with its interval columns as text, cast by the engine, which knows their fields."""
@@ -2376,15 +2433,15 @@ class DataFrame:
 
     @property
     def writeStream(self) -> Any:
-        """Not available: streaming writes are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming writes are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("DataFrame.writeStream (streaming)")
 
     def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.withWatermark (streaming)")
 
     def dropDuplicatesWithinWatermark(self, subset: list[str] | None = None) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.dropDuplicatesWithinWatermark (streaming)")
 
     @property

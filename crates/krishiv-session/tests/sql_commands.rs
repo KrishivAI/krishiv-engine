@@ -145,6 +145,16 @@ fn set_returns_spark_rows_and_sets() {
     // An unset key shows `<undefined>`, as in Spark.
     let (_, found) = rows(&s, "SET my.app.missing");
     assert_eq!(found, [vec!["my.app.missing", "<undefined>"]]);
+    // SV-3: a key Spark 4.3.0 registers and Krishiv does not shows Spark's default (the arrow key through
+    // the key it falls back to); an optional one `<undefined>`. Spark 4.3.0's `SET <key>` shows the same.
+    for (key, want) in [
+        ("spark.sql.execution.arrow.pyspark.enabled", "true"),
+        ("spark.sql.execution.arrow.maxRecordsPerBatch", "10000"),
+        ("spark.sql.adaptive.customCostEvaluatorClass", "<undefined>"),
+    ] {
+        let (_, found) = rows(&s, &format!("SET {key}"));
+        assert_eq!(found, [vec![key, want]], "{key}");
+    }
 }
 
 #[test]
@@ -222,11 +232,12 @@ fn bucketing_max_buckets_limit_is_configured_and_validated() {
             "SET spark.sql.sources.bucketing.maxBuckets = {bad}"
         )))
         .unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivInvalidConfigValue,
-            "{bad}"
-        );
+        let class = if bad == "many" {
+            ErrorClass::InvalidConfValueTypeMismatch
+        } else {
+            ErrorClass::InvalidConfValueRequirement
+        };
+        assert_eq!(e.error_class(), class, "{bad}");
     }
     // The default limit applies: above 100,000 buckets fails.
     let over = "CREATE TABLE t (a INT) CLUSTERED BY (a) INTO 100001 BUCKETS";
@@ -315,6 +326,133 @@ fn reset_restores_the_session() {
     let mut keys: Vec<&str> = listed.iter().map(|r| r[0].as_str()).collect();
     keys.sort_unstable();
     assert_eq!(keys, ["krishiv.sql.ansi.enabled", "my.app.keep"]);
+}
+
+/// A session reads the Spark defaults of its profile's release: Spark 4.1.4 and 3.5.9 answer `false` for the
+/// Arrow key a PySpark client reads (through its fallback), 4.3.0 `true`.
+#[test]
+fn an_unset_spark_key_answers_the_default_of_the_profile_release() {
+    use krishiv_plan::analyzer::SparkProfile;
+    for (profile, want) in [
+        (SparkProfile::V3_5, "false"),
+        (SparkProfile::V4_1, "false"),
+        (SparkProfile::V4_3, "true"),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        let key = "spark.sql.execution.arrow.pyspark.enabled";
+        assert_eq!(
+            rows(&s, &format!("SET {key}")).1,
+            [vec![key, want]],
+            "{profile:?}"
+        );
+        assert_eq!(
+            s.conf().get_as_spark(key),
+            krishiv_session::SparkConfValue::Value(want.to_owned()),
+            "{profile:?}"
+        );
+    }
+}
+
+/// Spark 4.3.0 (Connect, 2026-11-28): `spark.conf.set`, `spark.conf.unset`, `SET k=v` and `RESET k` of a
+/// static SQL key are `CANNOT_MODIFY_STATIC_CONFIG`, even with the value it has; of a core Spark key
+/// `CANNOT_MODIFY_CONFIG`; `SET k` and `RESET` succeed and `isModifiable` is false for both. A builder sets them.
+#[test]
+fn static_and_core_spark_keys_are_set_when_the_session_is_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let wh = dir.path().to_str().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", wh)
+        .build()
+        .unwrap();
+    assert_eq!(
+        rows(&s, "SET spark.sql.warehouse.dir").1,
+        [vec!["spark.sql.warehouse.dir", wh]]
+    );
+    for key in [
+        "spark.sql.warehouse.dir",
+        "spark.sql.globalTempDatabase",
+        "spark.python.sql.dataFrameDebugging.enabled",
+    ] {
+        assert!(!s.conf().is_modifiable(key), "{key}");
+        let e = s.conf().set(key, "x").unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::CannotModifyStaticConfig,
+            "{key}"
+        );
+        assert!(
+            e.to_string().contains(&format!(
+                "Cannot modify the value of the static Spark config: \"{key}\"."
+            )),
+            "{e}"
+        );
+        assert_eq!(
+            class(s.conf().unset(key)),
+            ErrorClass::CannotModifyStaticConfig,
+            "{key}"
+        );
+        assert_eq!(
+            class(block_on(s.sql(&format!("SET {key}=x")))),
+            ErrorClass::CannotModifyStaticConfig
+        );
+        assert_eq!(
+            class(block_on(s.sql(&format!("RESET {key}")))),
+            ErrorClass::CannotModifyStaticConfig
+        );
+    }
+    assert_eq!(
+        class(s.conf().set("spark.sql.warehouse.dir", wh)),
+        ErrorClass::CannotModifyStaticConfig
+    );
+    for key in ["spark.executor.memory", "spark.ui.port"] {
+        assert!(!s.conf().is_modifiable(key), "{key}");
+        let e = s.conf().set(key, "1g").unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::CannotModifyConfig, "{key}");
+        assert!(
+            e.to_string().contains(&format!(
+                "Cannot modify the value of the Spark config: \"{key}\".\nSee also \
+                 'https://spark.apache.org/docs/latest/sql-migration-guide.html#ddl-statements'."
+            )),
+            "{e}"
+        );
+        assert_eq!(class(s.conf().unset(key)), ErrorClass::CannotModifyConfig);
+        assert_eq!(
+            class(block_on(s.sql(&format!("SET {key}=1g")))),
+            ErrorClass::CannotModifyConfig
+        );
+        assert_eq!(
+            class(block_on(s.sql(&format!("RESET {key}")))),
+            ErrorClass::CannotModifyConfig
+        );
+    }
+    // Spark exempts `spark.default.parallelism` from the refusal (SPARK-48773; Spark 4.3.0 run 2026-11-28: set,
+    // `SET k=v` and unset succeed), while `isModifiable` is false for it.
+    let par = "spark.default.parallelism";
+    assert!(!s.conf().is_modifiable(par));
+    s.conf().set(par, "4").unwrap();
+    block_on(s.sql(&format!("SET {par}=5"))).unwrap();
+    assert_eq!(s.conf().get(par).as_deref(), Some("5"));
+    s.conf().unset(par).unwrap();
+    assert_eq!(s.conf().get(par), None);
+    // With `spark.sql.legacy.setCommandRejectsSparkCoreConfs` false a core key can change (Spark 4.3.0 run
+    // 2026-11-28: the set succeeds and `spark.conf.get` answers `1g`); true again refuses it.
+    let rejects = "spark.sql.legacy.setCommandRejectsSparkCoreConfs";
+    s.conf().set(rejects, "false").unwrap();
+    s.conf().set("spark.executor.memory", "1g").unwrap();
+    assert_eq!(s.conf().get("spark.executor.memory").as_deref(), Some("1g"));
+    assert!(!s.conf().is_modifiable("spark.executor.memory"));
+    block_on(s.sql("SET spark.ui.port=4041")).unwrap();
+    s.conf().unset("spark.ui.port").unwrap();
+    block_on(s.sql(&format!("SET {rejects}=true"))).unwrap();
+    assert_eq!(
+        class(s.conf().set("spark.executor.memory", "2g")),
+        ErrorClass::CannotModifyConfig
+    );
+    // A key no Spark entry registers stays settable, as in Spark.
+    s.conf().set("spark.sql.no.such", "1").unwrap();
+    s.conf().set("spark.yarn.queue", "q").unwrap();
+    block_on(s.sql("RESET")).unwrap();
+    assert_eq!(s.conf().get("spark.sql.warehouse.dir").as_deref(), Some(wh));
 }
 
 #[test]
@@ -959,5 +1097,396 @@ fn an_unresolved_variable_error_names_the_current_namespace() {
             .find(|(k, _)| *k == "searchPath")
             .map(|(_, v)| v.clone());
         assert_eq!(found.as_deref(), Some(want), "{sql}");
+    }
+}
+
+/// Spark 4.3.0 (spark-shell, 2026-11-30): a SQL entry that falls back to a core one answers the core key's set
+/// value (`spark.buffer.size=131072` through `spark.sql.execution.pandas.udf.buffer.size`), else its default.
+#[test]
+fn a_fallback_to_a_core_key_reads_the_value_set_for_it() {
+    use krishiv_session::SparkConfValue;
+    let s = Session::new().unwrap();
+    let key = "spark.sql.execution.pandas.udf.buffer.size";
+    let value = |v: &str| SparkConfValue::Value(v.to_owned());
+    assert_eq!(s.conf().get_as_spark(key), value("65536"));
+    let unset_optional = "spark.sql.redaction.string.regex";
+    assert_eq!(
+        s.conf().get_as_spark(unset_optional),
+        SparkConfValue::NoValue
+    );
+    block_on(s.sql("SET spark.sql.legacy.setCommandRejectsSparkCoreConfs=false")).unwrap();
+    block_on(s.sql("SET spark.buffer.size=131072")).unwrap();
+    block_on(s.sql("SET spark.redaction.string.regex=secret")).unwrap();
+    assert_eq!(s.conf().get_as_spark(key), value("131072"));
+    assert_eq!(s.conf().get_as_spark(unset_optional), value("secret"));
+}
+
+/// Spark 4.3.0 (`spark-sql`, 2026-12-01): a core value is read through the entry's converter, so the answer
+/// is in the entry's canonical form, and a value that does not convert is `INVALID_CONF_VALUE.TYPE_MISMATCH`.
+#[test]
+fn a_core_fallback_answers_the_converted_value_or_fails_as_spark() {
+    use krishiv_session::SparkConfValue;
+    let s = Session::new().unwrap();
+    block_on(s.sql("SET spark.sql.legacy.setCommandRejectsSparkCoreConfs=false")).unwrap();
+    let answers = [
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "5",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "5000ms",
+        ),
+        (
+            "spark.python.worker.tracebackDumpIntervalSeconds",
+            "7s",
+            "spark.sql.execution.pyspark.udf.tracebackDumpIntervalSeconds",
+            "7000ms",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "1g",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "1073741824b",
+        ),
+        (
+            "spark.python.worker.faulthandler.enabled",
+            "TRUE",
+            "spark.sql.execution.pyspark.udf.faulthandler.enabled",
+            "true",
+        ),
+    ];
+    for (core, set, key, want) in answers {
+        block_on(s.sql(&format!("SET {core}={set}"))).unwrap();
+        assert_eq!(
+            s.conf().get_as_spark(key),
+            SparkConfValue::Value(want.to_owned()),
+            "{key}"
+        );
+    }
+    // Spark 4.3.0 (review of 0039881ae): the value converts to the entry's unit first, truncating.
+    let converted = [
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "1500ms",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "1000ms",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "500ms",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "0ms",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "2500000us",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "2000ms",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "9223372036854775807",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "9223372036854775807ms",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "2min",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "120000ms",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "5",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "5b",
+        ),
+        (
+            "spark.buffer.size",
+            "0",
+            "spark.sql.execution.python.udf.buffer.size",
+            "0",
+        ),
+    ];
+    for (core, set, key, want) in converted {
+        block_on(s.sql(&format!("SET {core}={set}"))).unwrap();
+        assert_eq!(
+            s.conf().get_as_spark(key),
+            SparkConfValue::Value(want.to_owned()),
+            "{core}={set}"
+        );
+    }
+    // Refusals: the whole message, as Spark words it.
+    let refused = [
+        (
+            "spark.buffer.size",
+            "64k",
+            "spark.sql.execution.pandas.udf.buffer.size",
+            "TYPE_MISMATCH",
+            "The value '64k' in the config \"spark.buffer.size\" is invalid. It should be a/an 'int' value.",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "99999999999999999999",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "TYPE_MISMATCH",
+            "The value '99999999999999999999' in the config \"spark.python.worker.idleTimeoutSeconds\" is invalid. It should be a/an 'time in SECONDS' value.",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "abc",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "TYPE_MISMATCH",
+            "The value 'abc' in the config \"spark.python.worker.idleTimeoutSeconds\" is invalid. It should be a/an 'time in SECONDS' value.",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "1x",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "TYPE_MISMATCH",
+            "The value '1x' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. It should be a/an 'bytes in BYTE' value.",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "9223372036854775807k",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "TYPE_MISMATCH",
+            "The value '9223372036854775807k' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. It should be a/an 'bytes in BYTE' value.",
+        ),
+        (
+            "spark.python.worker.idleTimeoutSeconds",
+            "-1",
+            "spark.sql.execution.pyspark.udf.idleTimeoutSeconds",
+            "REQUIREMENT",
+            "The value '-1000ms' in the config \"spark.python.worker.idleTimeoutSeconds\" is invalid. The idle timeout should be 0 or positive.",
+        ),
+        (
+            "spark.python.worker.tracebackDumpIntervalSeconds",
+            "-3",
+            "spark.sql.execution.pyspark.udf.tracebackDumpIntervalSeconds",
+            "REQUIREMENT",
+            "The value '-3000ms' in the config \"spark.python.worker.tracebackDumpIntervalSeconds\" is invalid. The interval should be 0 or positive.",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "-2k",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "REQUIREMENT",
+            "The value '-2048b' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. The threshold should be positive.",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "-1",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "REQUIREMENT",
+            "The value '-1b' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. The threshold should be positive.",
+        ),
+        (
+            "spark.shuffle.spill.maxSizeInBytesForSpillThreshold",
+            "0",
+            "spark.sql.windowExec.buffer.spill.size.threshold",
+            "REQUIREMENT",
+            "The value '0b' in the config \"spark.shuffle.spill.maxSizeInBytesForSpillThreshold\" is invalid. The threshold should be positive.",
+        ),
+        (
+            "spark.buffer.size",
+            "-5",
+            "spark.sql.execution.python.udf.buffer.size",
+            "REQUIREMENT",
+            "The value '-5' in the config \"spark.buffer.size\" is invalid. The buffer size must not be negative",
+        ),
+    ];
+    for (core, set, key, class, text) in refused {
+        block_on(s.sql(&format!("SET {core}={set}"))).unwrap();
+        let e = s
+            .conf()
+            .get_as_spark(key)
+            .into_error()
+            .unwrap_or_else(|| panic!("{core}={set} is refused"));
+        let shown = e.to_string();
+        assert!(
+            shown.contains(&format!("INVALID_CONF_VALUE.{class}")),
+            "{core}={set}: {shown}"
+        );
+        assert!(shown.contains(text), "{core}={set}: {shown}");
+    }
+}
+
+/// The error of a core fallback that does not convert repeats the value, so it hides a credential-like one.
+#[test]
+fn a_core_type_mismatch_hides_a_secret_value() {
+    let s = session();
+    block_on(s.sql("SET spark.sql.legacy.setCommandRejectsSparkCoreConfs=false")).unwrap();
+    block_on(s.sql("SET spark.buffer.size=postgres://u:canary-pw-3c9@db.local/x")).unwrap();
+    let e = s
+        .conf()
+        .get_as_spark("spark.sql.execution.pandas.udf.buffer.size")
+        .into_error()
+        .expect("not an int");
+    let shown = e.to_string();
+    assert!(!shown.contains("canary-pw-3c9"), "{shown}");
+    assert!(
+        shown.contains("INVALID_CONF_VALUE.TYPE_MISMATCH"),
+        "{shown}"
+    );
+    assert!(shown.contains("*********(redacted)"), "{shown}");
+}
+
+/// A Spark key Krishiv takes as an alias of an entry without a default (`spark.sql.shuffle.partitions`, a
+/// hint) answers Spark's default while unset, in `conf.get` (Connect `Config` `Get`) and in `SET key`;
+/// once set, the value set.
+#[test]
+fn an_aliased_spark_key_without_a_krishiv_default_answers_sparks() {
+    let s = session();
+    let key = "spark.sql.shuffle.partitions";
+    assert_eq!(
+        s.conf().get_as_spark(key),
+        krishiv_session::SparkConfValue::Value("200".to_owned())
+    );
+    let (_, shown) = rows(&s, &format!("SET {key}"));
+    assert_eq!(shown, vec![vec![key.to_owned(), "200".to_owned()]]);
+    block_on(s.sql(&format!("SET {key}=64"))).unwrap();
+    assert_eq!(
+        s.conf().get_as_spark(key),
+        krishiv_session::SparkConfValue::Value("64".to_owned())
+    );
+}
+
+/// ON-E1: a read-only child of a session reads, keeps the flag through a clone, and refuses every
+/// statement that is not a read, setting changes and DataFrame temporary views.
+#[test]
+fn a_read_only_child_session_only_reads() {
+    let base = session();
+    let s = base.new_read_only_session_with_profile(base.spark_profile());
+    assert!(s.is_read_only() && !base.is_read_only());
+    assert!(s.clone_session().unwrap().is_read_only());
+    assert_eq!(rows(&s, "SELECT 1 AS x").1, vec![vec!["1".to_owned()]]);
+    let refused = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+    assert_eq!(
+        class(block_on(s.sql("CREATE TABLE t (a INT)"))).name(),
+        refused
+    );
+    assert_eq!(
+        class(block_on(s.sql("SET spark.sql.ansi.enabled=false"))).name(),
+        refused
+    );
+    let df = block_on(s.sql("SELECT 1 AS x")).unwrap();
+    assert_eq!(class(block_on(df.create_temp_view("v"))).name(), refused);
+    assert_eq!(
+        class(block_on(df.create_or_replace_temp_view("v"))).name(),
+        refused
+    );
+    // A read by path is the read-only rule's refusal, whatever the base session may read.
+    let dir = tempfile::tempdir().unwrap();
+    let by_path = format!("SELECT * FROM parquet.`{}`", dir.path().display());
+    let e = block_on(s.sql(&by_path)).unwrap_err();
+    assert_eq!(e.error_class().name(), refused);
+    assert!(
+        e.to_string()
+            .contains("of class READ, but it reads by path."),
+        "{e}"
+    );
+    // The catalog API's drop of a global view (`authorize_as`, not `Session::sql`): refused, and
+    // the base session's view stays.
+    block_on(base.sql("CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS x")).unwrap();
+    assert_eq!(
+        class(block_on(s.catalog().drop_global_temp_view("g"))).name(),
+        refused
+    );
+    assert_eq!(rows(&base, "SELECT * FROM global_temp.g").1.len(), 1);
+    // A missing view is refused too: the refusal comes before the existence check, so it says
+    // nothing about which global views exist.
+    assert_eq!(
+        class(block_on(s.catalog().drop_global_temp_view("no_such_view"))).name(),
+        refused
+    );
+    // The session's runtime configuration refuses every change and keeps the value.
+    let key = "spark.sql.caseSensitive";
+    let before = s.conf().get(key);
+    assert_eq!(class(s.conf().set(key, "true")).name(), refused);
+    assert_eq!(class(s.conf().unset(key)).name(), refused);
+    assert_eq!(s.conf().get(key), before);
+    // No UDF registers: user code cannot reach a read-only session's analysis.
+    assert_eq!(class(s.register_udf(One)).name(), refused);
+    // Nor a temporary table: the session's own registrations are refused as its temporary views are.
+    let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "a",
+        arrow_schema::DataType::Int32,
+        false,
+    )]));
+    assert_eq!(
+        class(s.register_batches("mem", std::sync::Arc::clone(&schema), Vec::new())).name(),
+        refused
+    );
+    let source: krishiv_session::BatchSource = std::sync::Arc::new(|| Ok(Vec::new()));
+    assert_eq!(
+        class(s.register_batch_source("src", "test", schema, source)).name(),
+        refused
+    );
+    let names = s.temp_table_names();
+    assert!(!names.iter().any(|n| n == "mem" || n == "src"), "{names:?}");
+    assert!(block_on(s.sql("SELECT one()")).is_err());
+}
+
+/// ON-E1: a read the caller's own policy denies stays `KRISHIV_INSUFFICIENT_PERMISSIONS` in a
+/// read-only session (the client lacks the grant); a write is the read-only class.
+#[test]
+fn a_read_only_session_keeps_the_policy_read_denials() {
+    use std::sync::Arc;
+
+    use krishiv_session::auth::{Role, RolePolicy};
+    use krishiv_session::{AccessPolicy, PolicyVersion, Principal};
+
+    let base = session();
+    let viewer: Arc<dyn AccessPolicy> = Arc::new(RolePolicy::new(
+        Some(Role::Viewer),
+        Role::Admin,
+        PolicyVersion(1),
+    ));
+    let s = base.new_read_only_session_as_with_profile(
+        Principal::new("vera", krishiv_common::principal::PrincipalKind::User),
+        viewer,
+        base.spark_profile(),
+    );
+    assert_eq!(
+        class(block_on(s.sql("SELECT * FROM people"))).name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS"
+    );
+    assert_eq!(
+        class(block_on(s.sql("DROP VIEW IF EXISTS people"))).name(),
+        "KRISHIV_MCP_STATEMENT_NOT_ALLOWED"
+    );
+}
+
+/// A native UDF of no arguments answering 1 (the read-only test's registration).
+#[derive(Debug)]
+struct One;
+
+impl krishiv_session::ScalarUdf for One {
+    fn name(&self) -> &str {
+        "one"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| krishiv_session::Signature::Exact(Vec::new()))
+    }
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Ok(krishiv_session::ReturnField {
+            data_type: krishiv_types::DataType::Integer,
+            nullable: false,
+        })
+    }
+    fn invoke(
+        &self,
+        _: &[krishiv_session::UdfArg<'_>],
+        _: usize,
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<arrow_array::ArrayRef, krishiv_session::UdfError> {
+        Ok(std::sync::Arc::new(arrow_array::Int32Array::from(vec![1])) as arrow_array::ArrayRef)
     }
 }

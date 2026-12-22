@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An as-of join's left scan offers runtime-filter sites to a join above it only where the merge
 //! evaluates nothing that may raise: a filter dropping left rows first would hide the row whose
-//! residual or distance raises under ANSI, which Spark raises on. Without keys both sides gather to
+//! residual, distance or cast check raises under ANSI, which Spark raises on. Without keys both sides gather to
 //! one partition (`Exchange(Single)`), never a hash exchange on the constant key (P2-T171 I8).
 
 use std::sync::Arc;
@@ -89,6 +89,12 @@ fn a_raising_residual_or_distance_keeps_runtime_filters_off_the_left_scan() {
         quiet,
         "quiet residual"
     );
+    // Backward over a string compared with an int: the sort order is the text's, so the merge
+    // checks the ANSI cast per row it reaches, which may raise.
+    let cast = "SELECT x.v, s.v FROM (SELECT b.k32, b.v FROM big b ASOF JOIN mid m \
+                MATCH_CONDITION (b.s >= m.v) ON b.k32 = m.k32) x \
+                JOIN small s ON x.k32 = s.k32";
+    assert_eq!(to_big(cast), 0, "raising cast check");
 }
 
 #[test]

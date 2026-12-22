@@ -395,10 +395,109 @@ fn merge_schema_unions_the_columns_of_the_files() {
         .option("recursiveFileLookup", "true")
         .parquet([root.as_str()]);
     let e = block_on(df.schema()).unwrap_err();
-    assert_eq!(
-        e.error_class().name(),
-        "CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE"
-    );
+    assert_eq!(e.error_class().name(), "CANNOT_MERGE_SCHEMAS");
+}
+
+fn parameters(e: &krishiv_common::error::KrishivError) -> [String; 2] {
+    ["left", "right"].map(|name| {
+        e.message_parameters()
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// Spark 3.5.9 to 4.3.0: `CANNOT_MERGE_SCHEMAS` names the schema merged so far and the file's,
+/// and its cause names the types of the top-level column, however deep the mismatch.
+#[test]
+fn a_schema_merge_refusal_names_both_schemas_and_the_top_level_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let format = "parquet";
+    for (name, one, two, schemas, types) in [
+        (
+            "column",
+            "SELECT CAST(NULL AS INT) AS a, CAST(NULL AS INT) AS b",
+            "SELECT CAST(NULL AS INT) AS a, CAST(NULL AS STRING) AS b",
+            [
+                "\"STRUCT<a: INT, b: INT>\"",
+                "\"STRUCT<a: INT, b: STRING>\"",
+            ],
+            ["\"INT\"", "\"STRING\""],
+        ),
+        (
+            "deep",
+            "SELECT named_struct('x', CAST(NULL AS INT)) AS s",
+            "SELECT named_struct('x', CAST(NULL AS BOOLEAN)) AS s",
+            [
+                "\"STRUCT<s: STRUCT<x: INT> NOT NULL>\"",
+                "\"STRUCT<s: STRUCT<x: BOOLEAN> NOT NULL>\"",
+            ],
+            ["\"STRUCT<x: INT>\"", "\"STRUCT<x: BOOLEAN>\""],
+        ),
+    ] {
+        let root = dir.path().join(format!("{format}_{name}"));
+        let root = root.to_str().unwrap().to_owned();
+        for (part, sql) in [("d=1", one), ("d=2", two)] {
+            let df = block_on(s.sql(sql)).unwrap();
+            block_on(df.write().format(format).save(&format!("{root}/{part}"))).unwrap();
+        }
+        let df = s
+            .read()
+            .option("mergeSchema", "true")
+            .format(format)
+            .load([root.as_str()]);
+        let e = block_on(df.schema()).unwrap_err();
+        assert_eq!(e.error_class().name(), "CANNOT_MERGE_SCHEMAS", "{e}");
+        assert_eq!(parameters(&e), schemas, "{format} {name}");
+        let cause = e.cause().unwrap();
+        assert_eq!(
+            cause.error_class().name(),
+            "CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE"
+        );
+        assert_eq!(parameters(cause), types, "{format} {name}");
+    }
+}
+
+/// Spark 3.5.9 to 4.3.0: decimals of one scale merge to the larger precision and both files read.
+#[test]
+fn merge_schema_widens_decimals_of_one_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let format = "parquet";
+    for (name, small, large) in [("long", 10, 12), ("int_long", 9, 12), ("wide", 10, 20)] {
+        let root = dir.path().join(format!("{format}_{name}"));
+        let root = root.to_str().unwrap().to_owned();
+        for (part, value, precision) in [("d=1", 1, small), ("d=2", 2, large)] {
+            let sql = format!("SELECT CAST({value} AS DECIMAL({precision}, 2)) AS c");
+            let df = block_on(s.sql(&sql)).unwrap();
+            block_on(df.write().format(format).save(&format!("{root}/{part}"))).unwrap();
+        }
+        let df = s
+            .read()
+            .option("mergeSchema", "true")
+            .format(format)
+            .load([root.as_str()]);
+        let picked = df.select_expr(["CAST(c AS STRING)", "typeof(c)"]).unwrap();
+        let mut got = Vec::new();
+        for b in block_on(picked.collect()).unwrap() {
+            for r in 0..b.num_rows() {
+                got.push(
+                    (0..2)
+                        .map(|c| b.column(c).as_string_view().value(r).to_owned())
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        got.sort();
+        let t = format!("decimal({large},2)");
+        assert_eq!(
+            got,
+            [["1.00".to_owned(), t.clone()], ["2.00".to_owned(), t]],
+            "{format} {name}"
+        );
+    }
 }
 
 #[test]

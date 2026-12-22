@@ -8,7 +8,7 @@ description: "Converts a binary Protobuf value into a Catalyst value."
 
 Converts a binary Protobuf value into a Catalyst value.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.0 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.0 and later.
 
 ## Syntax
 
@@ -38,7 +38,7 @@ Error: PROTOBUF_DESCRIPTOR_FILE_NOT_FOUND
 ## Version history
 
 - Added in Spark 4.0.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

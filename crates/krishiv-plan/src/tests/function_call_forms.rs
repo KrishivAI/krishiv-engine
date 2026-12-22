@@ -264,20 +264,33 @@ fn named_arity_counts_required_to_total() {
 }
 
 #[test]
-fn count_min_sketch_reorders_then_fails_unsupported() {
-    // The signature is known, so named arguments reorder; the function
-    // itself is unimplemented.
+fn count_min_sketch_named_arguments_reorder() {
+    let half = || Expr::from(Literal::Double(0.5));
     let r = analyze(vec![named(
         "count_min_sketch",
         &[
             (Some("seed"), int(1)),
             (Some("column"), c("a")),
-            (Some("epsilon"), s("0.5")),
-            (Some("confidence"), s("0.5")),
+            (Some("epsilon"), half()),
+            (Some("confidence"), half()),
         ],
     )]);
-    let (class, _) = class_and_params(&r);
-    assert_eq!(class, "KRISHIV_UNSUPPORTED_FEATURE");
+    assert_eq!(names(&r.unwrap()), ["count_min_sketch(a, 0.5, 0.5, 1)"]);
+
+    // Spark casts no string to the `double` parameters.
+    let r = analyze(vec![named(
+        "count_min_sketch",
+        &[
+            (None, c("a")),
+            (None, s("0.5")),
+            (None, half()),
+            (None, int(1)),
+        ],
+    )]);
+    assert_eq!(
+        class_and_params(&r).0,
+        "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
+    );
 }
 
 #[test]
@@ -367,6 +380,7 @@ fn ilike_rewrites_to_lower_like_with_its_name() {
 #[test]
 fn ilike_with_escape_keeps_the_escape_but_hides_it() {
     let call = Expr::new(ExprNode::Function(FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: "ilike".to_owned(),
         qualifier: Vec::new(),
@@ -476,4 +490,37 @@ fn a_literal_factorial_folds_where_a_constant_is_required() {
     // Scale 2 (factorial(2) = 2): DECIMAL(5,4) rounds to DECIMAL(4,2), as Spark's `round`.
     let want = DataType::Decimal(krishiv_types::DecimalType::try_new(4, 2).unwrap());
     assert_eq!(r.unwrap().output[0].data_type, want);
+}
+
+/// Spark 3.5 has no `system` catalog: `system.builtin.f` is looked up in the current catalog
+/// under the namespace `system`.`builtin`. Only the session catalog refuses that namespace
+/// (`REQUIRES_SINGLE_PART_NAMESPACE`, a Spark 3.5.9 run); any other current catalog answers for
+/// itself, and one without the function is `UNRESOLVED_ROUTINE`.
+#[test]
+fn system_qualifiers_on_3_5_name_the_session_catalog_only() {
+    for (catalog, expected) in [
+        ("spark_catalog", "REQUIRES_SINGLE_PART_NAMESPACE"),
+        ("lake", "UNRESOLVED_ROUTINE"),
+    ] {
+        let mut ctx = context(
+            MemoryCatalog::new(catalog).with_table(&["default"], "t", Vec::new(), None),
+            ResolutionConf::default(),
+        );
+        ctx.profile = crate::analyzer::SparkProfile::V3_5;
+        let plan = Plan::try_new(LogicalPlan::table(["t"]).project(vec![qualified_call(
+            &["system", "builtin"],
+            "abs",
+            vec![int(-1)],
+        )]))
+        .unwrap();
+        let r = block_on(DefaultAnalyzer.analyze(&plan, &ctx));
+        let (class, params) = class_and_params(&r);
+        assert_eq!(class, expected, "{catalog}: {params:?}");
+        if expected == "REQUIRES_SINGLE_PART_NAMESPACE" {
+            assert!(
+                params.iter().any(|(_, v)| v == "`system`.`builtin`"),
+                "{params:?}"
+            );
+        }
+    }
 }

@@ -1070,7 +1070,6 @@ fn unsupported_relations_are_named() {
     for (kind, name) in [
         (RelType::ShowString(Box::default()), "SHOW_STRING(20)"),
         (RelType::Transpose(Box::default()), "TRANSPOSE(42)"),
-        (RelType::WithRelations(Box::default()), "WITH_RELATIONS(41)"),
     ] {
         let r = relation(kind);
         let e = fails(translate(&r));
@@ -1087,6 +1086,41 @@ fn unsupported_relations_are_named() {
             e.message()
         );
     }
+}
+
+#[test]
+fn sql_over_data_frames_is_a_with_definition_around_the_text() {
+    let sql = relation(RelType::Sql(pb::Sql {
+        query: "SELECT * FROM t0".to_owned(),
+        ..Default::default()
+    }));
+    let reference = relation(RelType::SubqueryAlias(Box::new(pb::SubqueryAlias {
+        input: Some(Box::new(read_table("src"))),
+        alias: "t0".to_owned(),
+        qualifier: Vec::new(),
+    })));
+    let with = |root: pb::Relation, references: Vec<pb::Relation>| {
+        relation(RelType::WithRelations(Box::new(pb::WithRelations {
+            root: Some(Box::new(root)),
+            references,
+        })))
+    };
+    let plan = translate(&with(sql.clone(), vec![reference])).expect("translates");
+    let PlanNode::WithCte { input, ctes } = &plan.root().node else {
+        panic!("{plan}");
+    };
+    assert!(matches!(input.node, PlanNode::Sql { .. }), "{plan}");
+    assert_eq!(ctes.len(), 1);
+    assert_eq!(ctes[0].name, "t0");
+    // A reference that names nothing is Spark's error.
+    let e = fails(translate(&with(sql, vec![read_table("src")])));
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::ConnectInvalidPlanInvalidWithRelationReference
+    );
+    // Only SQL text reads references.
+    let e = fails(translate(&with(read_table("src"), Vec::new())));
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
 }
 
 // ---- secrets ---------------------------------------------------------------------------------
@@ -1201,6 +1235,89 @@ fn collect_metrics_without_an_input_is_refused() {
             "message",
             "CollectMetrics needs an input relation".to_owned()
         )]
+    );
+}
+
+// ---- lateral joins (relation 44) ---------------------------------------------------------------
+
+fn lateral_of(kind: i32, condition: Option<Expression>) -> Relation {
+    relation(RelType::LateralJoin(Box::new(pb::LateralJoin {
+        left: boxed(read_table("l")),
+        right: boxed(read_table("r")),
+        join_condition: condition,
+        join_type: kind,
+    })))
+}
+
+/// `DataFrame.lateralJoin` (Spark v4.3.0 `transformLateralJoin`): inner and cross are an inner lateral join,
+/// left outer a left one, the condition kept; the IR SQL's `JOIN LATERAL` lowers to.
+#[test]
+fn a_lateral_join_is_the_join_sql_lateral_lowers_to() {
+    let on = || Some(func("==", vec![attr("a"), attr("b")]));
+    for (kind, want, condition) in [
+        (join::JoinType::Inner, JoinKind::LateralInner, on()),
+        (join::JoinType::Cross, JoinKind::LateralInner, None),
+        (join::JoinType::LeftOuter, JoinKind::LateralLeft, None),
+    ] {
+        let has_condition = condition.is_some();
+        let PlanNode::Join {
+            left,
+            right,
+            kind: got,
+            condition,
+        } = node(&lateral_of(kind as i32, condition))
+        else {
+            panic!("{kind:?}: not a join");
+        };
+        assert_eq!(got, want, "{kind:?}");
+        // Each side is the read of its table, in the order the client sent them.
+        assert_eq!(left.node, node(&read_table("l")), "{kind:?}: left");
+        assert_eq!(right.node, node(&read_table("r")), "{kind:?}: right");
+        // The condition is the one an ordinary join of the same expression gets, never a placeholder.
+        let expected = if has_condition {
+            let PlanNode::Join { condition, .. } =
+                node(&join_of(join::JoinType::Inner as i32, on(), &[]))
+            else {
+                panic!("an ordinary join");
+            };
+            assert!(matches!(condition, JoinCondition::On(_)), "{kind:?}");
+            condition
+        } else {
+            JoinCondition::None
+        };
+        assert_eq!(condition, expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn other_lateral_join_types_and_missing_sides_are_refused() {
+    for (kind, name) in [
+        (join::JoinType::RightOuter, "RIGHT OUTER"),
+        (join::JoinType::FullOuter, "FULL OUTER"),
+        (join::JoinType::LeftSemi, "LEFT SEMI"),
+        (join::JoinType::LeftAnti, "LEFT ANTI"),
+    ] {
+        let r = lateral_of(kind as i32, None);
+        assert_eq!(code(&r), ErrorClass::InvalidLateralJoinType, "{kind:?}");
+        assert!(message(&r).contains(name), "{kind:?}: {}", message(&r));
+    }
+    assert_eq!(
+        code(&lateral_of(0, None)),
+        ErrorClass::ConnectInvalidPlanInvalidEnum
+    );
+    assert_eq!(
+        code(&lateral_of(42, None)),
+        ErrorClass::ConnectInvalidPlanInvalidEnum
+    );
+    let one_sided = relation(RelType::LateralJoin(Box::new(pb::LateralJoin {
+        left: boxed(read_table("l")),
+        right: None,
+        join_condition: None,
+        join_type: join::JoinType::Inner as i32,
+    })));
+    assert_eq!(
+        code(&one_sided),
+        ErrorClass::ConnectInvalidPlanAssertionFailure
     );
 }
 

@@ -170,6 +170,13 @@ pub fn is_calendar_struct(arrow: &ArrowType) -> bool {
         && *arrow == calendar_struct()
 }
 
+/// Whether `arrow` is the struct of a spatial value (`GEOMETRY` or `GEOGRAPHY`): `(srid, wkb)`, both children
+/// non-null (a NULL value holds empty ones).
+#[must_use]
+pub fn is_spatial_struct(arrow: &ArrowType) -> bool {
+    *arrow == spatial_struct()
+}
+
 /// Whether `arrow` is the struct of a variant value.
 #[must_use]
 pub fn is_variant_struct(arrow: &ArrowType) -> bool {

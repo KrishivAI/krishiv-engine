@@ -8,6 +8,7 @@ use krishiv_exec::SourceFilter;
 use krishiv_session::{PlannedRead, Session, SourcePlanner};
 use pyo3::prelude::*;
 
+use crate::column::PyColumn;
 use crate::dataframe::{OwnedTable, PyDataFrame};
 use crate::errors::{block_on, block_on_sql, to_py};
 use crate::stream::ArrowStream;
@@ -124,6 +125,12 @@ fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError>
             krishiv_catalogs::declared::IcebergRestFactory,
         ));
     }
+    #[cfg(feature = "catalog-sql")]
+    {
+        setup = setup.factory(std::sync::Arc::new(
+            krishiv_catalogs::declared::IcebergSqlFactory,
+        ));
+    }
     let mut runtime = krishiv_session::EngineRuntime::builder();
     for (key, value) in config {
         if declares(&key) {
@@ -177,6 +184,29 @@ impl PySession {
         Ok(session)
     }
 
+    /// A new session on this session's engine (`SparkSession.newSession`): its own configuration
+    /// (the options this session was built with), temporary views and UDFs; the engine's
+    /// catalog, warehouse and the principal's global temporary views are shared, as in Spark.
+    fn new_session(&self, py: Python<'_>) -> Self {
+        let inner = self.inner.new_session();
+        inner.set_client_info(
+            krishiv_session::Transport::Embedded,
+            Some("krishiv-python"),
+            None,
+            None,
+        );
+        let live = std::sync::Arc::new(inner.clone());
+        crate::errors::register_session(&live);
+        let session = Self {
+            inner,
+            live,
+            udfs: std::sync::Arc::default(),
+        };
+        // As `new`: every session holds its UDF runtime from the start.
+        let _ = session.udf_runtime(py);
+        session
+    }
+
     /// A handle of this session whose frames carry the request tags `tags`
     /// (`SparkSession.addTag`): it shares the session's state and UDF runtime.
     fn tagged(&self, py: Python<'_>, tags: Vec<String>) -> PyResult<Self> {
@@ -210,11 +240,74 @@ impl PySession {
         }
     }
 
+    /// `text` as a SQL expression under this session's parser options, its `${name}`s
+    /// substituted from this session's settings (`F.expr` of the active session).
+    fn expr(&self, py: Python<'_>, text: &str) -> PyResult<PyColumn> {
+        let column = self.inner.expr(text).map_err(|e| to_py(py, &e))?;
+        Ok(PyColumn::wrap(column))
+    }
+
     /// Runs the SQL query `query` through analysis; its DataFrame.
-    fn sql(&self, py: Python<'_>, query: &str) -> PyResult<PyDataFrame> {
+    ///
+    /// With `substituted`, `query` is text `bind_sql` already substituted `${name}` in, so it is
+    /// not substituted again (substitution is not idempotent).
+    #[pyo3(signature = (query, substituted = false))]
+    fn sql(&self, py: Python<'_>, query: &str, substituted: bool) -> PyResult<PyDataFrame> {
         let (session, owned) = (self.inner.clone(), query.to_owned());
-        let inner = block_on_sql(py, query, async move { session.sql_boxed(&owned).await })?;
+        let inner = block_on_sql(py, query, async move {
+            if substituted {
+                session.sql_substituted_boxed(&owned).await
+            } else {
+                session.sql_boxed(&owned).await
+            }
+        })?;
         Ok(PyDataFrame::new(inner))
+    }
+
+    /// `query`, whose text reads each of `frames` by its name (`spark.sql(.., t=df)`; the
+    /// caller holds them as temporary views while this runs); its DataFrame.
+    #[pyo3(signature = (query, frames, substituted = false))]
+    fn sql_over(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        frames: Vec<(String, Bound<'_, PyDataFrame>)>,
+        substituted: bool,
+    ) -> PyResult<PyDataFrame> {
+        // The result reads the session tables the frames own, so it holds them too.
+        let owned_tables: Vec<_> = frames
+            .iter()
+            .flat_map(|(_, f)| f.get().owned.iter().cloned())
+            .collect();
+        let frames = frames.into_iter();
+        let frames: Vec<_> = frames.map(|(n, f)| (n, f.get().inner.clone())).collect();
+        let (session, owned) = (self.inner.clone(), query.to_owned());
+        let inner = block_on_sql(py, query, async move {
+            if substituted {
+                session.sql_over_substituted(&owned, &frames).await
+            } else {
+                session.sql_over(&owned, &frames).await
+            }
+        })?;
+        let mut frame = PyDataFrame::new(inner);
+        frame.owned = owned_tables;
+        Ok(frame)
+    }
+
+    /// `query` with its parameter markers bound to the `positional` or `named` values
+    /// (`spark.sql(.., args=..)`): the text to run.
+    fn bind_sql(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        positional: Vec<PyColumn>,
+        named: Vec<(String, PyColumn)>,
+    ) -> PyResult<String> {
+        let positional = positional.into_iter().map(|c| c.inner).collect();
+        let named = named.into_iter().map(|(k, v)| (k, v.inner)).collect();
+        self.inner
+            .bind_sql_columns(query, positional, named)
+            .map_err(|e| to_py(py, &e))
     }
 
     /// Registers a Python UDF (P2-T059): `wrapper` takes one
@@ -350,22 +443,30 @@ impl PySession {
         plan: Option<Py<PyAny>>,
     ) -> PyResult<PyDataFrame> {
         let (schema, _) = ArrowStream::from_arrow(schema)?.read_all()?;
-        let name = format!(
-            "{ARROW_TABLE_PREFIX}{}",
-            ARROW_TABLES.fetch_add(1, Ordering::Relaxed)
-        );
+        // The load's number alone tells it from every other load of the process, so the class and the
+        // options add nothing here.
+        let load =
+            krishiv_session::SourceLoad::Counter(ARROW_TABLES.fetch_add(1, Ordering::Relaxed));
+        let name = krishiv_session::PythonSourceIdentity {
+            registration: label,
+            class_digest: &[],
+            options: &[],
+            user_schema: None,
+        }
+        .table_name(load);
         let source = python_batch_source(read);
         let planner = plan.map(|plan| {
             std::sync::Arc::new(PythonPlanner {
                 plan: std::sync::Arc::new(plan),
             }) as std::sync::Arc<dyn SourcePlanner>
         });
-        self.inner
-            .register_planned_source(&name, label, schema, source, planner)
+        let guard = self
+            .inner
+            .put_source_provider(&name, label, schema, source, planner)
             .map_err(|e| to_py(py, &e))?;
         Ok(PyDataFrame {
             inner: self.inner.table(&name),
-            owned: vec![OwnedTable::new(self.inner.clone(), name)],
+            owned: vec![OwnedTable::source(guard)],
         })
     }
 
@@ -527,16 +628,21 @@ impl PySession {
             .collect())
     }
 
-    /// `(name, catalog, namespace, description, class_name, is_temporary)` of the functions matching `pattern`.
-    #[pyo3(signature = (pattern=None))]
+    /// `(name, catalog, namespace, description, class_name, is_temporary)` of the functions matching
+    /// `pattern`, with the stored ones of `database` (the current one when `None`).
+    #[pyo3(signature = (pattern=None, database=None))]
     fn catalog_list_functions(
         &self,
         py: Python<'_>,
         pattern: Option<String>,
+        database: Option<String>,
     ) -> PyResult<Vec<FunctionRow>> {
         let session = self.inner.clone();
         let rows = block_on(py, async move {
-            session.catalog().list_functions(pattern.as_deref()).await
+            session
+                .catalog()
+                .list_functions_in(database.as_deref(), pattern.as_deref())
+                .await
         })?;
         Ok(rows.into_iter().map(function_row).collect())
     }
@@ -578,6 +684,30 @@ impl PySession {
 
     fn conf_get(&self, key: &str) -> Option<String> {
         self.inner.conf().get(key)
+    }
+
+    /// What Spark's `spark.conf.get(key)` answers (acceptance SV-3): `(found, value)`; a key Spark registers
+    /// and Krishiv does not answers Spark's default, `(true, None)` for an optional one, and `(false, None)`
+    /// is `SQL_CONF_NOT_FOUND`.
+    fn conf_get_as_spark(&self, py: Python<'_>, key: &str) -> PyResult<(bool, Option<String>)> {
+        match self.inner.conf().get_as_spark(key) {
+            krishiv_session::SparkConfValue::Value(v) => Ok((true, Some(v))),
+            krishiv_session::SparkConfValue::NoValue => Ok((true, None)),
+            krishiv_session::SparkConfValue::NotFound => Ok((false, None)),
+            invalid => match invalid.into_error() {
+                Some(e) => Err(to_py(py, &e)),
+                None => Ok((false, None)),
+            },
+        }
+    }
+
+    /// Whether `key` is a non-static entry Spark registers and Krishiv does not (acceptance SV-3): Spark's
+    /// `isModifiable` is true for it.
+    fn conf_is_spark_session_key(&self, key: &str) -> bool {
+        self.inner
+            .conf()
+            .spark_entry(key)
+            .is_some_and(|e| !e.is_static)
     }
 
     fn conf_set(&self, py: Python<'_>, key: &str, value: &str) -> PyResult<()> {

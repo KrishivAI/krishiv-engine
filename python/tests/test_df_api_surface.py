@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -313,18 +314,12 @@ def test_names_the_engine_cannot_run_are_not_implemented(df, call) -> None:
         call(df)
 
 
-# the deprecated grouped-map apply stays refused ----------------------------------
+# the deprecated grouped-map apply takes only a grouped-map pandas_udf (PySpark 4.2.1) --------------
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda df: df.groupBy("a").apply(None),
-    ],
-)
-def test_map_functions_are_refused_until_the_udf_worker_pool_runs_them(df, call) -> None:
-    with pytest.raises(errors.PySparkNotImplementedError, match=r"NOT_IMPLEMENTED.*worker pool"):
-        call(df)
+def test_grouped_map_apply_refuses_anything_but_a_grouped_map_pandas_udf(df) -> None:
+    with pytest.raises(errors.PySparkTypeError, match="INVALID_UDF_EVAL_TYPE"):
+        df.groupBy("a").apply(None)
 
 
 # reader and writer (PY-018, PY-033) ----------------------------------------------------------------
@@ -339,17 +334,44 @@ def test_reader_table_and_text(spark: SparkSession, df, tmp_path) -> None:
     assert spark.read.text(str(path), wholetext=True).collect() == [Row(value="one\ntwo\n")]
 
 
-def test_orc_and_unsupported_readers_and_writers(spark: SparkSession, df, tmp_path) -> None:
-    with pytest.raises(errors.PySparkException, match="orc"):
+def test_orc_reads_and_unsupported_writers(spark: SparkSession, df, tmp_path) -> None:
+    # S2-3: a named refusal (whatever the path), not an AttributeError.
+    refused = r"KRISHIV_UNSUPPORTED_FEATURE.*orc"
+    with pytest.raises(errors.UnsupportedOperationException, match=refused):
         df.write.orc(str(tmp_path / "o"))
-    with pytest.raises(errors.PySparkException, match="orc"):
-        spark.read.orc(str(tmp_path / "o")).collect()
-    with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
-        df.write.xml(str(tmp_path / "x"))
+    # ORC reads (F7): the Spark 4.2.0 fixture file has 64 rows.
+    orc = Path(__file__).resolve().parents[2] / "tests/fixtures/orc/spark-4.2.0/zstd.orc"
+    assert spark.read.orc(str(orc)).count() == 64
+    # As PySpark: an option given as None is not set (it would be the glob "None").
+    assert spark.read.orc(str(orc), pathGlobFilter=None, modifiedBefore=None).count() == 64
+    assert spark.read.format("orc").load(str(orc)).count() == 64
     with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         df.write.clusterBy("a").parquet(str(tmp_path / "p"))
     with pytest.raises(errors.PySparkTypeError):
         df.write.clusterBy(1)
+
+
+def test_xml_writer_round_trips(spark: SparkSession, df, tmp_path) -> None:
+    out = str(tmp_path / "x")
+    df.write.xml(out, rowTag="row")
+    back = spark.read.option("rowTag", "row").xml(out)
+    assert sorted(back.collect()) == sorted(df.collect())
+    positional = str(tmp_path / "z")
+    df.limit(1).write.xml(positional, "row")
+    assert df.count() > 1
+    df.write.xml(positional, "row", "overwrite")
+    assert sorted(spark.read.option("rowTag", "row").xml(positional).collect()) == sorted(df.collect())
+    with pytest.raises(errors.AnalysisException, match="rowTag"):
+        df.write.xml(str(tmp_path / "y"))
+    # the reader takes PySpark's parameters: positional rowTag, a schema, and refuses an unknown keyword
+    assert sorted(spark.read.xml(positional, "row").collect()) == sorted(df.collect())
+    # a schema that differs from inference (one string column) must change the result, so a reader that ignores it fails
+    narrowed = spark.read.xml(positional, rowTag="row", schema="b string")
+    assert narrowed.columns == ["b"]
+    assert [f.dataType.simpleString() for f in narrowed.schema.fields] == ["string"]
+    assert sorted(tuple(r) for r in narrowed.collect()) == [("a",), ("b",)]
+    with pytest.raises(TypeError):
+        spark.read.xml(positional, rowtag="row")  # ty: ignore[unknown-argument]
 
 
 # session (PY-035) ------------------------------------------------------------------------------------
@@ -371,7 +393,7 @@ def test_active_session() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["readStream", "streams", "tvf", "udtf"],
+    ["readStream", "streams", "tvf"],
 )
 def test_session_properties_the_engine_lacks_are_not_implemented(spark: SparkSession, name: str) -> None:
     with pytest.raises(errors.PySparkNotImplementedError, match="NOT_IMPLEMENTED"):
@@ -385,6 +407,12 @@ def test_spark_context_is_an_unsupported_attribute(spark: SparkSession) -> None:
     with pytest.raises(errors.UnsupportedFeatureAttributeError, match="KRISHIV_UNSUPPORTED_FEATURE"):
         _ = spark.sparkContext
     assert hasattr(spark, "sparkContext") is False
+
+
+def test_session_udtf_is_an_unsupported_attribute(spark: SparkSession) -> None:
+    with pytest.raises(errors.UnsupportedFeatureAttributeError, match="KRISHIV_UNSUPPORTED_FEATURE"):
+        _ = spark.udtf
+    assert hasattr(spark, "udtf") is False
 
 
 def test_write_stream_is_an_attribute_error_too(df) -> None:

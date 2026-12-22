@@ -229,6 +229,13 @@ fn held(side: &Arc<LogicalPlan>, pred: &Arc<Expr>, memo: &mut Memo) -> bool {
     held_under(side, Arc::clone(pred), Vec::new(), memo)
 }
 
+/// Whether `side` already enforces `pred` (spelled over `side`'s output), by
+/// [`held`] with a fresh memo: for predicate pushdown, which keeps a derived
+/// predicate it cannot move off a relation that already holds it.
+pub(crate) fn enforced_by(side: &Arc<LogicalPlan>, pred: &Arc<Expr>) -> bool {
+    held(side, pred, &mut Memo::default())
+}
+
 /// [`held`] of `pred` at `side`, below conjuncts `known` (spelled over
 /// `side`'s output).
 fn held_under(
@@ -266,6 +273,7 @@ fn held_under(
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from: _,
             } if !keys.is_empty() && aggregates.iter().all(|e| is_deterministic(e)) => {
                 let (defs, calls): (AttrMap<Arc<Expr>>, AttrMap<Arc<Expr>>) = alias_map(aggregates)
                     .into_iter()
@@ -765,7 +773,13 @@ impl Memo {
                 // as the expressions they name: CSE runs last, so a second optimization must
                 // see the conjuncts the first one saw (`(c + 1) = c` is no column equality,
                 // though `cse_0 = c` would be one).
-                let defs = match &input.node {
+                // Filters stacked over the projection (join ordering stacks them)
+                // read it the same way.
+                let mut below = input;
+                while let PlanNode::Filter { input, .. } = &below.node {
+                    below = input;
+                }
+                let defs = match &below.node {
                     PlanNode::Project { exprs, .. } => cse_defs(exprs),
                     _ => AttrMap::default(),
                 };
@@ -823,6 +837,7 @@ impl Memo {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from: _,
             } if !keys.is_empty() && aggregates.iter().all(|e| is_deterministic(e)) => {
                 let below = self.constraints(input);
                 let key_ids: Attrs = keys

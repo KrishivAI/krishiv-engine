@@ -11,7 +11,7 @@ Datasketches ThetaSketch objects using a ThetaSketch Union object. Users can set
 lgNomEntries to a value between 4 and 26 to find the union of sketches with different
 union buffer size values (defaults to 12).
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -42,7 +42,7 @@ theta_union(first, second, lgNomEntries)
 ## Version history
 
 - Added in Spark 4.1.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

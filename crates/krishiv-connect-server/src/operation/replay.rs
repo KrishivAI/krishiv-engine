@@ -14,7 +14,8 @@
 //! A response holds, until it leaves the buffer, its bytes in the memory
 //! pool; until it is consumed, its bytes of the operation's ahead budget.
 //! The operation's share of the server's response budget (its admission)
-//! is held here too, from before its first response until it is closed.
+//! is held here too, from before its first response until it is closed;
+//! once the stream is finished only the bytes still buffered stay held.
 //!
 //! One sender is attached at a time (the newest; older ones are
 //! disconnected). Its deadline is kept here, so maintenance detaches it at
@@ -202,17 +203,27 @@ impl Replay {
 
     /// Marks the stream finished after the last response pushed, with
     /// `error` if it failed (`ERO:151-172`). Once only.
+    ///
+    /// Nothing more is produced, so the operation keeps of the server's response budget only the
+    /// bytes it buffers now: a result its client never releases would otherwise hold its worst
+    /// case until `detachedTimeout`, and a few of those would block every new operation.
     pub fn finish(&self, error: Option<Status>) {
         let mut s = self.lock();
+        let mut unused = None;
         if s.finished.is_none() {
             s.finished = Some((s.last_produced, error));
+            let buffered = s.bytes;
+            unused = s.admission.as_mut().and_then(|admission| {
+                admission.split(admission.num_permits().saturating_sub(buffered))
+            });
         }
         drop(s);
+        drop(unused);
         self.changed.notify_waiters();
     }
 
     /// Holds `admission`, the operation's share of the server's response
-    /// budget, until [`Self::close`]. Returns false, dropping it, when the
+    /// budget, until [`Self::close`] ([`Self::finish`] returns what is not buffered). Returns false, dropping it, when the
     /// operation is closed already.
     pub fn admit(&self, admission: OwnedSemaphorePermit) -> bool {
         let mut s = self.lock();

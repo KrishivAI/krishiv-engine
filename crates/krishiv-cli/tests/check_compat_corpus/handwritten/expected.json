@@ -38,13 +38,13 @@
  {
   "file": "etl_job.py",
   "line": 26,
-  "name": "kll_sketch_agg_bigint",
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {
   "file": "direct_imports.py",
   "line": 15,
-  "name": "count_min_sketch",
+  "name": "collations",
   "status": "not yet"
  },
  {
@@ -57,7 +57,7 @@
   "cell": 2,
   "file": "notebook.ipynb",
   "line": 27,
-  "name": "xpath_float",
+  "name": "java_method",
   "status": "not yet"
  },
  {
@@ -76,7 +76,7 @@
  {
   "file": "nested_calls.sql",
   "line": 2,
-  "name": "xpath_float",
+  "name": "java_method",
   "status": "not yet"
  },
  {

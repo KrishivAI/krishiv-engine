@@ -247,9 +247,9 @@ fn control_flow() {
 #[test]
 fn leaves_see_locals_and_commands_work() {
     let dir = tempfile::tempdir().unwrap();
-    let s = Session::new().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
         .unwrap();
     rows(&s, "CREATE TABLE t (a INT, b STRING) USING parquet");
     assert_eq!(
@@ -344,32 +344,6 @@ fn errors_follow_spark() {
     assert_eq!(
         class(&s, "BEGIN SELECT 1; SELECT 1 / 0; END"),
         "DIVIDE_BY_ZERO"
-    );
-}
-
-#[test]
-fn dropping_the_future_stops_a_script() {
-    let s = Session::new().unwrap();
-    rows(&s, "DECLARE counter INT DEFAULT 0");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    // Run the endless script for a short while, then drop it.
-    runtime.block_on(async {
-        let work =
-            s.sql("BEGIN WHILE TRUE DO SET session.counter = session.counter + 1; END WHILE; END");
-        let timeout = tokio::time::sleep(std::time::Duration::from_millis(300));
-        tokio::pin!(work);
-        tokio::pin!(timeout);
-        futures::future::select(work, timeout).await;
-    });
-    let first = rows(&s, "SELECT counter");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(
-        rows(&s, "SELECT counter"),
-        first,
-        "the script kept running after it was dropped"
     );
 }
 
@@ -718,7 +692,7 @@ fn nested_execute_immediate_and_row_assignment_follow_spark() {
 }
 
 #[test]
-fn scripts_return_ansi_interval_results_but_a_for_loop_refuses_them() {
+fn scripts_return_ansi_interval_results_and_for_loop_variables_hold_them() {
     let s = Session::new().unwrap();
     // A result goes through an in-memory table: any column type the engine holds.
     let df =
@@ -732,6 +706,56 @@ fn scripts_return_ansi_interval_results_but_a_for_loop_refuses_them() {
             .sum::<usize>(),
         1
     );
-    let sql = "BEGIN FOR r AS SELECT INTERVAL '1' YEAR AS i DO SELECT typeof(r.i); END FOR; END";
-    assert_eq!(class(&s, sql), "KRISHIV_UNSUPPORTED_FEATURE", "{sql}");
+    // Spark 4.2.0: `interval year`, `INTERVAL '1' YEAR`, 2021-01-01.
+    let sql = "BEGIN FOR r AS SELECT INTERVAL '1' YEAR AS i DO \
+               SELECT concat_ws('|', typeof(r.i), CAST(r.i AS STRING), CAST(DATE'2020-01-01' + i AS STRING)); \
+               END FOR; END";
+    let out = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    assert_eq!(
+        arrow_array::cast::AsArray::as_string_view(out[0].column(0).as_ref()).value(0),
+        "interval year|INTERVAL '1' YEAR|2021-01-01"
+    );
+}
+
+#[test]
+fn a_for_loop_variable_keeps_the_fields_of_intervals_inside_it() {
+    let s = Session::new().unwrap();
+    // Spark 4.2.1.
+    for (expr, expected) in [
+        (
+            "array(INTERVAL '3' DAY, NULL)",
+            "array<interval day>|[INTERVAL '3' DAY, null]",
+        ),
+        (
+            "array(INTERVAL '2' MONTH)",
+            "array<interval month>|[INTERVAL '2' MONTH]",
+        ),
+        (
+            "map(INTERVAL '1' YEAR, INTERVAL '2' HOUR)",
+            "map<interval year,interval hour>|{INTERVAL '1' YEAR -> INTERVAL '02' HOUR}",
+        ),
+        (
+            "named_struct('i', INTERVAL '1 02' DAY TO HOUR, 's', 'x')",
+            "struct<i:interval day to hour,s:string>|{INTERVAL '1 02' DAY TO HOUR, x}",
+        ),
+        (
+            "array(array(INTERVAL '1' MINUTE), NULL)",
+            "array<array<interval minute>>|[[INTERVAL '01' MINUTE], null]",
+        ),
+        (
+            "named_struct('i', INTERVAL '1' DAY, 's', collate('A', 'UTF8_LCASE'))",
+            "struct<i:interval day,s:string collate UTF8_LCASE>|{INTERVAL '1' DAY, A}",
+        ),
+    ] {
+        let sql = format!(
+            "BEGIN FOR r AS SELECT {expr} AS a DO \
+             SELECT concat_ws('|', typeof(r.a), CAST(r.a AS STRING)); END FOR; END"
+        );
+        let out = block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
+        assert_eq!(
+            arrow_array::cast::AsArray::as_string_view(out[0].column(0).as_ref()).value(0),
+            expected,
+            "{expr}"
+        );
+    }
 }

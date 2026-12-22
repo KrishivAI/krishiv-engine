@@ -3,6 +3,14 @@
 //! is private: what leaves it is Krishiv types only.
 
 pub(crate) mod append;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "P4-T025: the streaming source that calls it is P4-T020's manifest work"
+    )
+)]
+pub(crate) mod changelog;
 pub(crate) mod commit;
 pub(crate) mod data_file;
 pub(crate) mod delete_write;
@@ -14,7 +22,12 @@ pub(crate) mod lineage;
 pub(crate) mod maintenance;
 pub(crate) mod manifest_cache;
 pub(crate) mod merge;
+pub(crate) mod metadata_answer;
+pub(crate) mod metastore_commit;
 pub(crate) mod mor_sink;
+pub(crate) mod mv;
+pub(crate) mod mv_delta;
+pub(crate) mod mv_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
@@ -53,6 +66,8 @@ mod data_file_tests;
 #[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
+mod delete_where_tests;
+#[cfg(test)]
 mod dst_tests;
 #[cfg(test)]
 mod evolution_tests;
@@ -65,11 +80,29 @@ mod maintenance_tests;
 #[cfg(test)]
 mod merge_tests;
 #[cfg(test)]
+mod metadata_answer_tests;
+#[cfg(test)]
+mod metastore_commit_tests;
+#[cfg(test)]
 mod mor_fault_tests;
 #[cfg(test)]
 mod mor_sink_tests;
 #[cfg(test)]
 mod mor_tests;
+#[cfg(test)]
+mod mv_delta_interop_tests;
+#[cfg(test)]
+mod mv_delta_tests;
+#[cfg(test)]
+mod mv_overwrite_tests;
+#[cfg(test)]
+mod mv_race_tests;
+#[cfg(test)]
+mod mv_schema_tests;
+#[cfg(test)]
+mod mv_sink_tests;
+#[cfg(test)]
+mod mv_tests;
 // The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
 #[cfg(unix)]
@@ -77,13 +110,19 @@ mod oracle_tests;
 #[cfg(test)]
 mod overwrite_tests;
 #[cfg(test)]
+mod procedure_golden_tests;
+#[cfg(test)]
 mod provider_tests;
 #[cfg(test)]
 mod puffin_stats_tests;
 #[cfg(test)]
+mod refs_tests;
+#[cfg(test)]
 mod rest_commit_tests;
 #[cfg(test)]
 mod rewrite_group_tests;
+#[cfg(test)]
+mod rewrite_manifests_tests;
 #[cfg(test)]
 mod rolling_tests;
 #[cfg(test)]
@@ -94,6 +133,8 @@ mod scan_tests;
 mod sink_tests;
 #[cfg(test)]
 mod statistics_tests;
+#[cfg(test)]
+mod summary_golden_tests;
 #[cfg(test)]
 mod table_tests;
 #[cfg(test)]

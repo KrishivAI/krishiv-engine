@@ -119,6 +119,12 @@ use super::validate::{Validation, validate};
 /// The check named by a conflict whose overwrite found a file to remove no
 /// longer live (Java's `failMissingDeletePaths`).
 pub(crate) const CHECK_MISSING: &str = "files to delete";
+/// The check of a metadata-only DELETE whose row filter matches a file a
+/// concurrent commit added only in part.
+pub(crate) const CHECK_PARTIAL: &str = "files matched in part";
+/// The check of a write validated from a snapshot of its ref whose ref is gone from the table: a
+/// retry would create the ref again, from another lineage.
+pub(crate) const CHECK_REF_DROPPED: &str = "ref dropped";
 
 /// Java's `TableProperties.COMMIT_NUM_RETRIES`.
 const COMMIT_NUM_RETRIES: &str = "commit.retry.num-retries";
@@ -306,6 +312,7 @@ pub(crate) async fn commit_validated(
         s0_version: base.format_version(),
         s0_uuid: base.uuid().to_string(),
         position_delete_file: new.position_delete_file.clone(),
+        schema_last_column_id: new.schema_last_column_id,
         s0: validation
             .start
             .unwrap_or_else(|| branch_head(base, ids.branch).flatten()),
@@ -361,7 +368,7 @@ enum Probe {
 
 /// An exponential backoff as Java's `Tasks.exponentialBackoff(min, max, _, 2.0)`.
 #[derive(Debug, Clone, Copy)]
-struct Backoff {
+pub(crate) struct Backoff {
     min_ms: u64,
     max_ms: u64,
 }
@@ -369,7 +376,7 @@ struct Backoff {
 impl Backoff {
     /// The wait after the `n`-th failure (`n` from 1): Java's
     /// `min(min * 2^(n-1), max)` plus `nextInt(max(1, delay * 0.1))`.
-    fn wait(self, n: u32, clock: &dyn CommitClock) -> Duration {
+    pub(crate) fn wait(self, n: u32, clock: &dyn CommitClock) -> Duration {
         let factor = 1_u64 << n.saturating_sub(1).min(62);
         let delay = self.min_ms.saturating_mul(factor).min(self.max_ms);
         let jitter = clock.jitter_ms((delay / 10).max(1));
@@ -379,16 +386,16 @@ impl Backoff {
 
 /// The retry budget, from the table's properties (module docs).
 #[derive(Debug, Clone, Copy)]
-struct Budget {
-    num_retries: u32,
-    retry: Backoff,
-    total_ms: u64,
+pub(crate) struct Budget {
+    pub(crate) num_retries: u32,
+    pub(crate) retry: Backoff,
+    pub(crate) total_ms: u64,
     status_checks: u32,
     status: Backoff,
 }
 
 impl Budget {
-    fn from_properties(props: &HashMap<String, String>) -> Result<Self, KrishivError> {
+    pub(crate) fn from_properties(props: &HashMap<String, String>) -> Result<Self, KrishivError> {
         let num = |key: &str, default: i64| -> Result<u64, KrishivError> {
             let n = match props.get(key) {
                 None => default,
@@ -437,6 +444,9 @@ struct Loop<'a> {
     /// A position delete file (not a DV) the write adds: a rebase onto a v3
     /// table is refused (a row delta, PR-36c).
     position_delete_file: Option<String>,
+    /// [`NewManifests::schema_last_column_id`]: a rebase onto a base whose last column id is
+    /// another is refused.
+    schema_last_column_id: Option<i32>,
     /// The branch's head when the write started (S0; `None`: no snapshot).
     s0: Option<i64>,
     /// What every rebase validates (`validate.rs`).
@@ -500,10 +510,36 @@ impl Loop<'_> {
                 // A data file the row filter matches in part (Java's
                 // `ValidationException` at `apply`).
                 Err(FilterError::Partial { filter, file }) => {
+                    // A metadata-only DELETE proved every matching file
+                    // whole at planning: only a concurrent commit adds one
+                    // matched in part, so a re-run (which rewrites) succeeds
+                    // (commit protocol §3).
+                    if new.removals.as_ref().is_some_and(|r| r.streaming_delete) {
+                        return Err(self.conflict(
+                            &current,
+                            CHECK_PARTIAL,
+                            FilterError::partial_text(&filter, &file),
+                        ));
+                    }
                     return Err(End::Partial { filter, file });
                 }
                 Err(FilterError::Error(e)) => return Err(End::Error(e)),
             };
+            // An MV commit keeps every field optional: a `SET NOT NULL` that lands between the
+            // check and the catalog applying this request leaves the ref where it is, so the
+            // request itself asserts the schema the rows were checked against.
+            if self.validation.no_required_fields
+                && !attempt
+                    .requirements
+                    .iter()
+                    .any(|r| matches!(r, TableRequirement::CurrentSchemaIdMatch { .. }))
+            {
+                attempt
+                    .requirements
+                    .push(TableRequirement::CurrentSchemaIdMatch {
+                        current_schema_id: current.current_schema_id(),
+                    });
+            }
             self.lists.push(attempt.snapshot.manifest_list().to_owned());
             let base = attempt_base(&attempt);
             let mut unknown = false;
@@ -662,9 +698,10 @@ impl Loop<'_> {
     /// `snapshots=all` load holds the branch's ancestry and every other
     /// snapshot), deterministically: the snapshot of this write's id when it
     /// carries this write's key, else the lowest id carrying the key (a
-    /// replayed write, R:S1). Nothing in a replaced table (another UUID than
+    /// replayed write, R:S1); an MV sink's replay by [`Validation::replay_in`]. Nothing in a replaced table (another UUID than
     /// S0's): a replacement carrying this write's key or id is not this
-    /// table, and [`Self::check_rebase`] refuses it next.
+    /// table, and [`Self::check_rebase`] refuses it next. An MV sink's key
+    /// is its mark at its epoch or above ([`Validation::own_mark`]).
     ///
     /// # Errors
     /// `KRISHIV_ICEBERG_COMMIT_CONFLICT` when this write's snapshot id is
@@ -674,6 +711,7 @@ impl Loop<'_> {
         if m.uuid().to_string() != self.s0_uuid {
             return Ok(None);
         }
+        let ancestry = super::validate::ref_ancestry(m, self.ids.branch);
         let ours = |s: &Snapshot| {
             let props = &s.summary().additional_properties;
             props
@@ -683,16 +721,22 @@ impl Loop<'_> {
                     .ids
                     .idempotency_key
                     .is_some_and(|k| props.get(IDEMPOTENCY_KEY_PROP).is_some_and(|v| v == k))
+                // An MV sink's group at its epoch or above, landed by a replay (§3.2 step 5).
+                || (self.validation.is_own_at_or_above(props)
+                    && ancestry.contains(&s.snapshot_id()))
         };
         let by_id = m.snapshot_by_id(self.snapshot_id).map(AsRef::as_ref);
         if let Some(s) = by_id.filter(|s| ours(s)) {
             return Ok(Some(s));
         }
-        let by_key = m
-            .snapshots()
-            .map(AsRef::as_ref)
-            .filter(|s| ours(s))
-            .min_by_key(|s| s.snapshot_id());
+        // An MV sink's replay first (its epoch before a later one, design §3.2 step 5), else
+        // the lowest id carrying this write's key.
+        let by_key = self.validation.replay_in(m, self.ids.branch).or_else(|| {
+            m.snapshots()
+                .map(AsRef::as_ref)
+                .filter(|s| ours(s))
+                .min_by_key(|s| s.snapshot_id())
+        });
         match (by_key, by_id) {
             (Some(s), _) => Ok(Some(s)),
             (None, None) => Ok(None),
@@ -724,6 +768,21 @@ impl Loop<'_> {
             return Ok(());
         }
         let head = self.head(m).flatten();
+        // The write was checked against a snapshot of its ref: a ref dropped since must not be made
+        // again from the table's other lineage by the next attempt.
+        if matches!(self.validation.start, Some(Some(_)))
+            && head.is_none()
+            && self.head(m).is_some()
+        {
+            return Err(self.conflict(
+                m,
+                CHECK_REF_DROPPED,
+                format!(
+                    "the ref {} was dropped after the write was checked against it.",
+                    self.ids.branch
+                ),
+            ));
+        }
         match validate(
             self.cx.io,
             m,
@@ -767,6 +826,44 @@ impl Loop<'_> {
             Some((
                 "format version",
                 format!("Must use DVs for position deletes in V{}: {path}", to as u8),
+            ))
+        } else if let Some(path) = self
+            .validation
+            .no_required_fields
+            .then(|| super::types::required_field(m.current_schema()))
+            .flatten()
+        {
+            Some((
+                "required field",
+                format!(
+                    "the field {path} was made required after the write started; the MV table \
+                     keeps every field optional."
+                ),
+            ))
+        } else if let Some(staged) = self
+            .validation
+            .staged_schema_id
+            .filter(|id| *id != m.current_schema_id())
+        {
+            Some((
+                "table schema",
+                format!(
+                    "the table's schema changed after the write started: the rows were staged \
+                     under schema {staged}, the table's is {}.",
+                    m.current_schema_id()
+                ),
+            ))
+        } else if let Some(built) = self
+            .schema_last_column_id
+            .filter(|built| *built != m.last_column_id())
+        {
+            Some((
+                "last column id",
+                format!(
+                    "the table's last column id is {} after the write started; the schema it \
+                     replaces the table's with assigned fresh field ids after {built}.",
+                    m.last_column_id()
+                ),
             ))
         } else if from != to && !(from == FormatVersion::V2 && to == FormatVersion::V3) {
             Some((

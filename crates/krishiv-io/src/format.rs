@@ -25,6 +25,7 @@
 //! [`AsyncDecoder`]: their reads go to a [`PushReadAt`] that turns them into
 //! [`Step::NeedData`], so their I/O still goes through the scheduler.
 
+use crate::text::codec::{Codec, CompressionSuffixes};
 use std::any::Any;
 use std::fmt;
 use std::ops::Range;
@@ -136,6 +137,24 @@ pub trait FileFormat: Send + Sync + 'static {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>>;
 
+    /// Refuses a read the format cannot do as `req` (table-level: the
+    /// table's names and types) asks, before anything is decoded: Parquet
+    /// refuses a non-variant read of a group annotated `VARIANT`, as Spark
+    /// 4.1 and later do. The default accepts every read.
+    ///
+    /// # Errors
+    /// The refusal ([`FormatError::Failed`] for Spark's
+    /// `FAILED_READ_FILE.NO_HINT`).
+    fn check_read(
+        &self,
+        m: &dyn FileMetadata,
+        req: &ScanRequest,
+        o: &FormatOptions,
+    ) -> FormatResult<()> {
+        let _ = (m, req, o);
+        Ok(())
+    }
+
     /// An encoder for one file of `schema`. Formats that cannot write return
     /// `KRISHIV_UNSUPPORTED_FEATURE`. Async only for key resolution, as
     /// [`Self::open`].
@@ -212,6 +231,19 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     fn unit_count(&self) -> Option<u64> {
         None
     }
+    /// The statistics of unit `index` (a row group), when the format keeps
+    /// them per unit; exact values only, as pruning reads them.
+    fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
+        let _ = index;
+        None
+    }
+    /// The whole file, when reading the metadata already fetched all of it
+    /// (a file no larger than the footer's tail read): a scan takes its
+    /// ranges from these bytes instead of the store. Counted in
+    /// [`Self::heap_size`].
+    fn whole_file(&self) -> Option<&bytes::Bytes> {
+        None
+    }
 }
 
 /// Whether files of a format can be read in byte ranges.
@@ -222,8 +254,8 @@ pub enum Splittable {
     No,
     /// Always (Parquet: units are found from the footer).
     Yes,
-    /// By the file's compression suffix, as Hadoop codecs decide: none or
-    /// `.bz2` yes; `.gz`, `.deflate`, `.lz4`, `.snappy`, `.zst` no.
+    /// By the file's compression codec, as Hadoop decides: an uncompressed or
+    /// bzip2 file yes, any other codec no.
     ByCodec,
 }
 
@@ -255,10 +287,19 @@ pub struct Capabilities {
     pub page_checksums: bool,
     /// Whether [`FileFormat::writer`] is implemented.
     pub write: bool,
+    /// Whether the decoder honours [`ScanRequest::variant_requests`]
+    /// (design 0.4-VS1 §3). The planner pushes variant extractions only
+    /// into formats that do.
+    pub variant_requests: bool,
+    /// Whether [`FileFormat::infer_schema`] answers without reading a file, so
+    /// a read that lists no files still has a schema (`binaryFile`).
+    pub fixed_schema: bool,
     /// Whether a row can be read by its position, and how much is read for
     /// it. The row index is then positional: its value doesn't depend on
     /// how much of the file was read before, so a split may be cut finer.
     pub random_access: Option<Granularity>,
+    /// Which file suffixes name a codec, for [`Splittable::ByCodec`].
+    pub(crate) suffixes: CompressionSuffixes,
 }
 
 /// What a read of one row by position costs at least.
@@ -271,10 +312,6 @@ pub enum Granularity {
     /// The row alone.
     Row,
 }
-
-/// Compression suffixes whose Hadoop codec cannot split (observed with
-/// Spark 4.2's text source).
-const UNSPLITTABLE_SUFFIXES: &[&str] = &[".gz", ".deflate", ".lz4", ".snappy", ".zst"];
 
 impl Capabilities {
     /// Capabilities with `splittable` and nothing else; set the other
@@ -290,7 +327,10 @@ impl Capabilities {
             page_pruning: false,
             page_checksums: false,
             write: false,
+            variant_requests: false,
+            fixed_schema: false,
             random_access: None,
+            suffixes: CompressionSuffixes::default(),
         }
     }
 
@@ -300,7 +340,10 @@ impl Capabilities {
         match self.splittable {
             Splittable::No => false,
             Splittable::Yes => true,
-            Splittable::ByCodec => !UNSPLITTABLE_SUFFIXES.iter().any(|s| path.ends_with(s)),
+            // Only bzip2's blocks can be found from the middle of a file.
+            Splittable::ByCodec => {
+                Codec::of_path(path, self.suffixes).is_none_or(|c| c == Codec::Bzip2)
+            }
         }
     }
 }
@@ -335,7 +378,10 @@ pub struct UnitPlan {
 #[non_exhaustive]
 pub enum Step {
     /// Push these byte ranges (absolute file offsets), then step again. A
-    /// step without the push returns the same ranges.
+    /// step without the push returns the same ranges. An empty list asks the
+    /// driver to reserve what [`Decoder::buffered_bytes`] now reports (bytes
+    /// the decoder is about to build), then call `push(Vec::new())` and step
+    /// again: the decoder keeps asking until that push.
     NeedData(Vec<Range<u64>>),
     /// One batch in the file-level output schema.
     Batch(RecordBatch),
@@ -402,7 +448,8 @@ pub trait Decoder: Send {
         Vec::new()
     }
 
-    /// Bytes pushed and not yet released (the framework reserves them).
+    /// Bytes pushed and not yet released (the framework reserves them),
+    /// including bytes announced before an empty [`Step::NeedData`].
     fn buffered_bytes(&self) -> usize;
 
     /// What the unit being decoded holds beyond
@@ -420,6 +467,15 @@ pub trait Decoder: Send {
     /// reserve it before the unit is fetched; 0 if unknown.
     fn next_decode_bytes(&self) -> usize {
         0
+    }
+
+    /// Whether the bytes the decoder asks for become the buffers of the
+    /// batch it returns, at a size no unit estimate bounds (a whole file).
+    /// The framework then reserves them before the fetch, fails when they do
+    /// not fit instead of over-committing, and keeps them reserved until it
+    /// is asked for the next batch. Default: no.
+    fn holds_batches(&self) -> bool {
+        false
     }
 
     /// Counters so far.
@@ -469,6 +525,12 @@ pub trait Encoder: Send {
     /// [`FormatError`] if encoding fails.
     fn flush(&mut self) -> FormatResult<()> {
         Ok(())
+    }
+
+    /// Whether rows are held back to infer the file's layout from them, so
+    /// that a [`flush`](Self::flush) now would infer it from fewer rows.
+    fn sampling(&self) -> bool {
+        false
     }
 
     /// Encoded bytes ready to upload, in file order.

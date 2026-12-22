@@ -34,10 +34,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
-use krishiv_connect::translate::{PythonUdf, UdfCallName, UdfHost as TranslateHost};
+use krishiv_connect::translate::{PythonUdf, PythonUdtf, UdfCallName, UdfHost as TranslateHost};
 use krishiv_exec::python_eval::UdfRuntime;
 use krishiv_plan::PythonUdfRef;
-use krishiv_session::{ANONYMOUS_VERSION_BIT, PythonUdfDef, Session};
+use krishiv_session::{ANONYMOUS_VERSION_BIT, PythonUdfDef, PythonUdtfDef, Session};
+use krishiv_types::DataType;
 
 use crate::artifacts::SessionArtifacts;
 use sha2::{Digest, Sha256};
@@ -45,8 +46,12 @@ use sha2::{Digest, Sha256};
 /// The session conf a worker gets with each batch (Spark's runner conf; the keys the embedded runtime
 /// sends, `krishiv-python`'s `RUNNER_KEYS`), read from the session's live conf when a query's calls are
 /// prepared, so each query sends the values current when it starts, as Spark sends them per execution.
-const RUNNER_KEYS: [&str; 8] = [
+const RUNNER_KEYS: [&str; 10] = [
     "spark.sql.legacy.execution.pandas.groupedMap.assignColumnsByName",
+    // The legacy pandas paths of an Arrow UDF (ported) and an Arrow UDTF (refused, `NOT_IMPLEMENTED`),
+    // acceptance SV-5.
+    "spark.sql.legacy.execution.pythonUDF.pandas.conversion.enabled",
+    "spark.sql.legacy.execution.pythonUDTF.pandas.conversion.enabled",
     "spark.sql.execution.arrow.useLargeVarTypes",
     "spark.sql.execution.pandas.convertToArrowArraySafely",
     "spark.sql.execution.pythonUDF.pandas.intToDecimalCoercionEnabled",
@@ -95,7 +100,9 @@ pub trait UdfHost: Send + Sync + fmt::Debug {
 
 /// One session's UDF runtime on the server's workers: what the engine calls, plus its payload store.
 pub trait SessionUdfRuntime: UdfRuntime {
-    /// Registers `udf`'s payload as `(name, version)`, the identity a plan's call names.
+    /// Registers `udf`'s payload as `(name, version)`, the identity a plan's call names. A Python UDTF's
+    /// payload comes the same way (`udtf_payload`): its eval type (300, 301, 302), class and Python
+    /// version; `name` is then the lower-case name the plan's `PythonUdfRef` carries.
     fn register(&self, name: &str, version: u32, udf: &PythonUdf);
     /// Stops the session's workers (idle ones now, busy ones when their call ends).
     fn release(&self);
@@ -147,6 +154,21 @@ impl SessionUdfRuntime for krishiv_udf_pool::SessionUdfs {
                 eval_type: udf.eval_type,
                 python_ver: udf.python_ver.clone(),
             },
+        );
+    }
+
+    /// An archive's `#fragment` is the pool's alias: the directory it is unpacked into.
+    fn set_artifacts(&self, pyfiles: Vec<PathBuf>, archives: Vec<PythonArchive>) {
+        krishiv_udf_pool::SessionUdfs::set_artifacts(
+            self,
+            pyfiles,
+            archives
+                .into_iter()
+                .map(|archive| krishiv_udf_pool::PythonArchive {
+                    path: archive.path,
+                    alias: archive.fragment,
+                })
+                .collect(),
         );
     }
 
@@ -261,6 +283,9 @@ struct State {
     anonymous: HashMap<[u8; 32], u32>,
     /// The last unregistered version handed out (without the top bit).
     last_anonymous: u32,
+    /// The registrations [`SessionPython::load_persisted`] made from the store, by lower-case name:
+    /// the copy a `DROP FUNCTION` of the stored function takes out of the session with it.
+    from_store: HashMap<String, u32>,
 }
 
 impl fmt::Debug for SessionPython {
@@ -354,14 +379,23 @@ impl SessionPython {
                 .payloads
                 .iter()
                 // Only a registered function holds the name: an inline UDF (top-bit version) is not in the registry.
-                .any(|(name, v, _)| {
-                    v & ANONYMOUS_VERSION_BIT == 0 && name.to_lowercase() == udf.name.to_lowercase()
+                // Table functions are another namespace: one never holds a scalar function's name.
+                .any(|(name, v, u)| {
+                    v & ANONYMOUS_VERSION_BIT == 0
+                        && !is_udtf(u)
+                        && name.to_lowercase() == udf.name.to_lowercase()
                 });
             if held {
                 continue;
             }
-            if let Err(e) = self.register(session, udf) {
-                tracing::warn!(target: "krishiv::udf", error = %e, "a persisted Python UDF was not loaded");
+            let name = udf.name.to_lowercase();
+            match self.register_version(session, udf) {
+                Ok(version) => {
+                    self.lock().from_store.insert(name, version);
+                }
+                Err(e) => {
+                    tracing::warn!(target: "krishiv::udf", error = %e, "a persisted Python UDF was not loaded");
+                }
             }
         }
         self.loaded
@@ -420,8 +454,11 @@ impl SessionPython {
                     .iter()
                     .rev()
                     // A registered function only: an inline UDF of the same name (top-bit version) is not it.
-                    .find(|(n, v, _)| {
-                        v & ANONYMOUS_VERSION_BIT == 0 && n.to_lowercase() == name.to_lowercase()
+                    // Nor is a table function of that name.
+                    .find(|(n, v, u)| {
+                        v & ANONYMOUS_VERSION_BIT == 0
+                            && !is_udtf(u)
+                            && n.to_lowercase() == name.to_lowercase()
                     })
                     .map(|(_, _, udf)| Arc::clone(udf))
                     .ok_or_else(|| {
@@ -469,7 +506,29 @@ impl SessionPython {
             }
             .into());
         }
+        if drop {
+            self.forget_stored_copy(session, &name);
+        }
         Ok(())
+    }
+
+    /// Takes out of `session` the copy of the stored function `name` that
+    /// [`Self::load_persisted`] registered, once the stored function is gone: a dropped function no
+    /// longer runs, and a second `DROP FUNCTION` finds nothing (`ROUTINE_NOT_FOUND`). A name the
+    /// session registered itself, before or after the load, stays: it is the session's temporary
+    /// function.
+    fn forget_stored_copy(&self, session: &Session, name: &str) {
+        let key = name.to_lowercase();
+        let Some(version) = self.lock().from_store.remove(&key) else {
+            return;
+        };
+        // The session's registry is locked on its own, never under this state's lock. The stored
+        // version's payload goes either way: when the session replaced the registration
+        // (`unregister_python_udf` is false) nothing registers that version any more.
+        let _ = session.unregister_python_udf(&key, version);
+        self.lock()
+            .payloads
+            .retain(|(n, v, _)| !(*v == version && n.to_lowercase() == key));
     }
 
     /// The runtime of `session`, installed on it at the first call. Only after the session's principal
@@ -499,12 +558,39 @@ impl SessionPython {
     /// # Errors
     /// [`Self::grant`]'s.
     pub(crate) fn register(&self, session: &Session, udf: PythonUdf) -> Result<(), KrishivError> {
+        self.register_version(session, udf).map(|_| ())
+    }
+
+    /// [`Self::register`], returning the registration's version.
+    fn register_version(&self, session: &Session, udf: PythonUdf) -> Result<u32, KrishivError> {
         let runtime = self.grant(session)?;
         let entry = session.register_python_udf(def_of(&udf));
         runtime.register(&entry.def.name, entry.version, &udf);
         self.lock()
             .payloads
             .push((entry.def.name, entry.version, Arc::new(udf)));
+        Ok(entry.version)
+    }
+
+    /// Runs `register_table_function` for a Python UDTF, after its privilege check passed: registers
+    /// `udtf` in `session`'s library (its next version; SQL's `FROM name(..)` resolves it) and its payload
+    /// with the session's workers under the same name and version.
+    ///
+    /// # Errors
+    /// [`Self::grant`]'s, and the session's refusal of the definition.
+    pub(crate) fn register_udtf(
+        &self,
+        session: &Session,
+        udtf: &PythonUdtf,
+    ) -> Result<(), KrishivError> {
+        let runtime = self.grant(session)?;
+        let entry = session.register_python_udtf(udtf_def(udtf, udtf.name.clone()))?;
+        let name = entry.def.name.to_lowercase();
+        let payload = udtf_payload(udtf);
+        runtime.register(&name, entry.version, &payload);
+        self.lock()
+            .payloads
+            .push((name, entry.version, Arc::new(payload)));
         Ok(())
     }
 
@@ -604,6 +690,57 @@ fn def_of(udf: &PythonUdf) -> PythonUdfDef {
     }
 }
 
+/// The definition of `udtf` under `name` (the library's for `register_table_function`, the encoded call
+/// name's for an inline UDTF).
+fn udtf_def(udtf: &PythonUdtf, name: String) -> PythonUdtfDef {
+    PythonUdtfDef {
+        name,
+        eval_type: udtf.plan_eval_type,
+        return_type: udtf.return_type.clone(),
+        deterministic: udtf.deterministic,
+    }
+}
+
+/// Whether `udf` is a UDTF's payload ([`udtf_payload`]): the payload list holds both kinds.
+fn is_udtf(udf: &PythonUdf) -> bool {
+    udf.plan_eval_type.kind() == krishiv_plan::PythonUdfKind::Udtf
+}
+
+/// `udtf`'s payload as [`SessionUdfRuntime::register`] takes it: the eval type as sent, the class, the
+/// Python version (the return type is the library's; `Null` stands for none).
+fn udtf_payload(udtf: &PythonUdtf) -> PythonUdf {
+    PythonUdf {
+        name: udtf.name.clone(),
+        deterministic: udtf.deterministic,
+        eval_type: udtf.eval_type,
+        plan_eval_type: udtf.plan_eval_type,
+        return_type: udtf.return_type.clone().unwrap_or(DataType::Null),
+        command: udtf.command.clone(),
+        python_ver: udtf.python_ver.clone(),
+    }
+}
+
+/// The digest of everything that tells two inline UDTFs apart.
+fn udtf_digest(udtf: &PythonUdtf) -> [u8; 32] {
+    let mut h = Sha256::new();
+    // The JSON form: every field's nullability and metadata and the element types' nullability.
+    let return_type = udtf.return_type.as_ref().map(DataType::json);
+    for part in [
+        b"udtf".as_slice(),
+        udtf.name.as_bytes(),
+        udtf.python_ver.as_bytes(),
+        return_type.as_deref().unwrap_or("\0").as_bytes(),
+        &[u8::from(return_type.is_some())],
+        &udtf.eval_type.to_le_bytes(),
+        &[u8::from(udtf.deterministic)],
+        &udtf.command,
+    ] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    h.finalize().into()
+}
+
 /// The digest of everything that tells two unregistered UDFs apart.
 fn digest(udf: &PythonUdf) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -628,8 +765,11 @@ pub(crate) struct InlineUdfs<'a> {
     analysis: bool,
     /// Whether the plan holds a Python UDF (an inline call or a relation's).
     seen: bool,
-    /// UDFs new to the session, registered by [`Self::grant`].
-    pending: Vec<([u8; 32], u32, PythonUdf)>,
+    /// UDFs and UDTFs new to the session (digest, version, the runtime's name, payload), registered by
+    /// [`Self::grant`] (or [`Self::prepare_analysis`] for a UDTF whose `analyze` runs at analysis).
+    pending: Vec<([u8; 32], u32, String, PythonUdf)>,
+    /// The plan holds an inline UDTF without a return type: analyzing it runs its `analyze`.
+    runs_analyze: bool,
 }
 
 impl<'a> InlineUdfs<'a> {
@@ -640,6 +780,7 @@ impl<'a> InlineUdfs<'a> {
             analysis: false,
             seen: false,
             pending: Vec::new(),
+            runs_analyze: false,
         }
     }
 
@@ -683,32 +824,55 @@ impl<'a> InlineUdfs<'a> {
 
     fn install(&mut self, session: &Session) -> Result<(), KrishivError> {
         let runtime = self.udfs.grant(session)?;
-        for (digest, version, udf) in std::mem::take(&mut self.pending) {
-            runtime.register(&udf.name, version, &udf);
+        for (digest, version, name, udf) in std::mem::take(&mut self.pending) {
+            runtime.register(&name, version, &udf);
             let mut state = self.udfs.lock();
             state.anonymous.insert(digest, version);
-            state
-                .payloads
-                .push((udf.name.clone(), version, Arc::new(udf)));
+            state.payloads.push((name, version, Arc::new(udf)));
         }
         Ok(())
     }
 }
 
 impl InlineUdfs<'_> {
-    /// The version `udf` runs under in this session: the one it was registered with before, or a new
-    /// top-bit version it is registered under once the plan's privilege check passed ([`Self::grant`]).
-    /// Marks the plan as calling client code.
-    fn version_of(&mut self, udf: &PythonUdf) -> Result<u32, KrishivError> {
-        if udf.name.contains('\0') {
-            return Err(KrishivUnsupportedFeature {
-                feature: "Python UDF names holding a NUL character".to_owned(),
-            }
-            .into());
+    /// Whether analyzing the plan runs client code: an inline UDTF without a return type, whose
+    /// `analyze` the analyzer calls. Its payload must reach the session's workers before the analysis
+    /// ([`Self::prepare_analysis`]), which installs the session's runtime: the caller checks `Usage` on
+    /// `System("udf")` first (ADR 0046 N1: no runtime before the check; the session's own check at
+    /// analysis, S-2, comes after the runtime is installed).
+    pub(crate) fn analysis_runs_code(&self) -> bool {
+        self.runs_analyze
+    }
+
+    /// For a plan that is only analyzed: registers the payloads of its inline UDTFs without a return
+    /// type, so their `analyze` can run. Call only after the `Usage` check when
+    /// [`Self::analysis_runs_code`]. A typed inline UDTF needs nothing: its call name carries its
+    /// definition (`krishiv_session::python_udtf_call_name`), and no library entry, runtime or payload is
+    /// written.
+    ///
+    /// # Errors
+    /// [`SessionPython::grant`]'s.
+    pub(crate) fn prepare_analysis(mut self, session: &Session) -> Result<(), KrishivError> {
+        if !self.analysis || self.pending.is_empty() {
+            return Ok(());
         }
+        self.install(session)
+    }
+
+    /// The version a UDF or UDTF of digest `key` runs under in this session: the one it was registered
+    /// with before, or a new top-bit version its `payload` is registered under (as `name`) once the plan's
+    /// privilege check passed ([`Self::grant`]). In an analysis, a definition that runs nothing while
+    /// analyzed (`typed`) takes a version from its digest and nothing is recorded. Marks the plan as
+    /// calling client code.
+    fn version(
+        &mut self,
+        key: [u8; 32],
+        typed: bool,
+        name: impl FnOnce() -> String,
+        payload: impl FnOnce() -> PythonUdf,
+    ) -> Result<u32, KrishivError> {
         self.seen = true;
-        let key = digest(udf);
-        if self.analysis {
+        if self.analysis && typed {
             // Typed, never run or registered: a version from the definition's digest, so the plans of two
             // UDFs that differ only in their function never compare or hash equal (Spark's `PythonUDF`
             // compares its `command` bytes).
@@ -719,7 +883,7 @@ impl InlineUdfs<'_> {
         if let Some(v) = state.anonymous.get(&key) {
             return Ok(*v);
         }
-        if let Some(&(_, v, _)) = self.pending.iter().find(|(d, _, _)| *d == key) {
+        if let Some(&(_, v, _, _)) = self.pending.iter().find(|(d, _, _, _)| *d == key) {
             return Ok(v);
         }
         let n = state.last_anonymous.wrapping_add(1);
@@ -732,8 +896,19 @@ impl InlineUdfs<'_> {
         state.last_anonymous = n;
         drop(state);
         let v = n | ANONYMOUS_VERSION_BIT;
-        self.pending.push((key, v, udf.clone()));
+        self.pending.push((key, v, name(), payload()));
         Ok(v)
+    }
+
+    /// [`Self::version`] for a Python UDF (inline or a relation's): nothing runs while it is analyzed.
+    fn version_of(&mut self, udf: &PythonUdf) -> Result<u32, KrishivError> {
+        if udf.name.contains('\0') {
+            return Err(KrishivUnsupportedFeature {
+                feature: "Python UDF names holding a NUL character".to_owned(),
+            }
+            .into());
+        }
+        self.version(digest(udf), true, || udf.name.clone(), || udf.clone())
     }
 }
 
@@ -758,6 +933,30 @@ impl TranslateHost for InlineUdfs<'_> {
             thread_safe: true,
             deterministic: udf.deterministic,
         })
+    }
+
+    /// An inline UDTF (relation 38) is called by the session's encoded name of an unregistered UDTF
+    /// (`krishiv_session::python_udtf_call_name`, S-1): no entry in the session's library. Its version is
+    /// allocated as an inline UDF's ([`Self::version`]); its payload goes to the runtime under its name in
+    /// lower case (the plan's `PythonUdfRef` name) once the plan's privilege check passed, or, for one
+    /// without a return type in an analysis, by [`Self::prepare_analysis`]. Marks the plan as calling
+    /// client code.
+    fn inline_python_udtf(&mut self, udtf: &PythonUdtf) -> Result<String, KrishivError> {
+        if udtf.name.contains('\0') {
+            return Err(KrishivUnsupportedFeature {
+                feature: "Python UDTF names holding a NUL character".to_owned(),
+            }
+            .into());
+        }
+        let typed = udtf.return_type.is_some();
+        self.runs_analyze |= !typed;
+        let version = self.version(
+            udtf_digest(udtf),
+            typed,
+            || udtf.name.to_lowercase(),
+            || udtf_payload(udtf),
+        )?;
+        krishiv_session::python_udtf_call_name(&udtf_def(udtf, udtf.name.clone()), version)
     }
 }
 

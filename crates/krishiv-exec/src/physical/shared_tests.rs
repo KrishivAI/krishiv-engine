@@ -25,6 +25,7 @@ fn env() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        exception_time_parser: false,
         no_second_offsets: false,
         binary_output_style: None,
         spark_version: None,
@@ -157,7 +158,9 @@ fn filtered_scan(id: u64) -> PhysNode {
         decided: None,
         id: ScanId(0),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
             },
@@ -170,6 +173,7 @@ fn filtered_scan(id: u64) -> PhysNode {
             id: FilterId(id),
             column: ColumnPath::new("k"),
             key_type: DataType::Int64,
+            spark_dpp: false,
         }],
         row_stage: crate::operators::RowStageSettings::default(),
         row_id: false,

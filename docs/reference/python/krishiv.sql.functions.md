@@ -284,7 +284,7 @@ Calls the registry function `arrays_zip`.
 def arrow_udtf(cls: Any=None, *, returnType: Any=None) -> Any
 ```
 
-Not available: table UDFs (UDTF) are not implemented.
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `asc`
 
@@ -790,7 +790,7 @@ Calls the registry function `count_if`.
 def count_min_sketch(col: ColumnOrName, eps: Column | float, confidence: Column | float, seed: Column | int | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `count_min_sketch`.
 
 ### `counter_diff`
 
@@ -1207,7 +1207,8 @@ def expr(str: str) -> Column
 ```
 
 Parses the expression string into the column that it represents, as `pyspark.sql.functions.expr`
-(names resolve against the DataFrame's columns when the query is analyzed).
+(names resolve against the DataFrame's columns when the query is analyzed). The string is read now, with the
+active session's parser settings and `${name}` substitution; without an active session, with the defaults.
 
 ### `extract`
 
@@ -1647,7 +1648,7 @@ Calls the registry function `json_tuple`.
 def kll_merge_agg_bigint(col: ColumnOrName, k: Column | int | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_merge_agg_bigint`.
 
 ### `kll_merge_agg_double`
 
@@ -1655,7 +1656,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_merge_agg_double(col: ColumnOrName, k: Column | int | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_merge_agg_double`.
 
 ### `kll_merge_agg_float`
 
@@ -1663,7 +1664,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_merge_agg_float(col: ColumnOrName, k: Column | int | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_merge_agg_float`.
 
 ### `kll_sketch_agg_bigint`
 
@@ -1671,7 +1672,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_agg_bigint(col: ColumnOrName, k: Column | int | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_agg_bigint`.
 
 ### `kll_sketch_agg_double`
 
@@ -1679,7 +1680,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_agg_double(col: ColumnOrName, k: Column | int | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_agg_double`.
 
 ### `kll_sketch_agg_float`
 
@@ -1687,7 +1688,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_agg_float(col: ColumnOrName, k: Column | int | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_agg_float`.
 
 ### `kll_sketch_get_n_bigint`
 
@@ -1695,7 +1696,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_get_n_bigint(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_get_n_bigint`.
 
 ### `kll_sketch_get_n_double`
 
@@ -1703,7 +1704,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_get_n_double(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_get_n_double`.
 
 ### `kll_sketch_get_n_float`
 
@@ -1711,7 +1712,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_get_n_float(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_get_n_float`.
 
 ### `kll_sketch_get_quantile_bigint`
 
@@ -1719,7 +1720,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_get_quantile_bigint(sketch: ColumnOrName, rank: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_get_quantile_bigint`.
 
 ### `kll_sketch_get_quantile_double`
 
@@ -1727,7 +1728,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_get_quantile_double(sketch: ColumnOrName, rank: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_get_quantile_double`.
 
 ### `kll_sketch_get_quantile_float`
 
@@ -1735,7 +1736,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_get_quantile_float(sketch: ColumnOrName, rank: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_get_quantile_float`.
 
 ### `kll_sketch_get_rank_bigint`
 
@@ -1743,7 +1744,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_get_rank_bigint(sketch: ColumnOrName, quantile: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_get_rank_bigint`.
 
 ### `kll_sketch_get_rank_double`
 
@@ -1751,7 +1752,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_get_rank_double(sketch: ColumnOrName, quantile: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_get_rank_double`.
 
 ### `kll_sketch_get_rank_float`
 
@@ -1759,7 +1760,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_get_rank_float(sketch: ColumnOrName, quantile: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_get_rank_float`.
 
 ### `kll_sketch_merge_bigint`
 
@@ -1767,7 +1768,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_merge_bigint(left: ColumnOrName, right: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_merge_bigint`.
 
 ### `kll_sketch_merge_double`
 
@@ -1775,7 +1776,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_merge_double(left: ColumnOrName, right: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_merge_double`.
 
 ### `kll_sketch_merge_float`
 
@@ -1783,7 +1784,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_merge_float(left: ColumnOrName, right: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_merge_float`.
 
 ### `kll_sketch_to_string_bigint`
 
@@ -1791,7 +1792,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_to_string_bigint(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_to_string_bigint`.
 
 ### `kll_sketch_to_string_double`
 
@@ -1799,7 +1800,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_to_string_double(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_to_string_double`.
 
 ### `kll_sketch_to_string_float`
 
@@ -1807,7 +1808,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def kll_sketch_to_string_float(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `kll_sketch_to_string_float`.
 
 ### `kurtosis`
 
@@ -1927,8 +1928,9 @@ Not available: DISTINCT aggregates have no Column builder yet.
 def lit(col: Any) -> Column
 ```
 
-A literal (`None`, `bool`, `int`, `float`, `str`); a Column is returned as is. `lit(None)` is
-an untyped null (Spark's `void`).
+A literal (`None`, `bool`, `int`, `float`, `str`, `date`, `datetime`, `timedelta`,
+`Decimal`, `bytes` or a `list` of these, which is their `array`); a Column is returned as is.
+`lit(None)` is an untyped null (Spark's `void`).
 
 ### `ln`
 
@@ -3864,7 +3866,7 @@ Calls the registry function `try_variant_set`.
 def tuple_difference_double(col1: ColumnOrName, col2: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_difference_double`.
 
 ### `tuple_difference_integer`
 
@@ -3872,7 +3874,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_difference_integer(col1: ColumnOrName, col2: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_difference_integer`.
 
 ### `tuple_difference_theta_double`
 
@@ -3880,7 +3882,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_difference_theta_double(col1: ColumnOrName, col2: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_difference_theta_double`.
 
 ### `tuple_difference_theta_integer`
 
@@ -3888,7 +3890,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_difference_theta_integer(col1: ColumnOrName, col2: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_difference_theta_integer`.
 
 ### `tuple_intersection_agg_double`
 
@@ -3896,7 +3898,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_intersection_agg_double(col: ColumnOrName, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_intersection_agg_double`.
 
 ### `tuple_intersection_agg_integer`
 
@@ -3904,7 +3906,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_intersection_agg_integer(col: ColumnOrName, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_intersection_agg_integer`.
 
 ### `tuple_intersection_double`
 
@@ -3912,7 +3914,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_intersection_double(col1: ColumnOrName, col2: ColumnOrName, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_intersection_double`.
 
 ### `tuple_intersection_integer`
 
@@ -3920,7 +3922,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_intersection_integer(col1: ColumnOrName, col2: ColumnOrName, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_intersection_integer`.
 
 ### `tuple_intersection_theta_double`
 
@@ -3928,7 +3930,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_intersection_theta_double(col1: ColumnOrName, col2: ColumnOrName, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_intersection_theta_double`.
 
 ### `tuple_intersection_theta_integer`
 
@@ -3936,7 +3938,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_intersection_theta_integer(col1: ColumnOrName, col2: ColumnOrName, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_intersection_theta_integer`.
 
 ### `tuple_sketch_agg_double`
 
@@ -3944,7 +3946,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_sketch_agg_double(key: ColumnOrName, summary: ColumnOrName, lgNomEntries: Column | int | None=None, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_sketch_agg_double`.
 
 ### `tuple_sketch_agg_integer`
 
@@ -3952,7 +3954,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_sketch_agg_integer(key: ColumnOrName, summary: ColumnOrName, lgNomEntries: Column | int | None=None, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_sketch_agg_integer`.
 
 ### `tuple_sketch_estimate_double`
 
@@ -3960,7 +3962,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_sketch_estimate_double(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_sketch_estimate_double`.
 
 ### `tuple_sketch_estimate_integer`
 
@@ -3968,7 +3970,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_sketch_estimate_integer(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_sketch_estimate_integer`.
 
 ### `tuple_sketch_summary_double`
 
@@ -3976,7 +3978,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_sketch_summary_double(col: ColumnOrName, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_sketch_summary_double`.
 
 ### `tuple_sketch_summary_integer`
 
@@ -3984,7 +3986,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_sketch_summary_integer(col: ColumnOrName, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_sketch_summary_integer`.
 
 ### `tuple_sketch_theta_double`
 
@@ -3992,7 +3994,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_sketch_theta_double(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_sketch_theta_double`.
 
 ### `tuple_sketch_theta_integer`
 
@@ -4000,7 +4002,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_sketch_theta_integer(col: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_sketch_theta_integer`.
 
 ### `tuple_union_agg_double`
 
@@ -4008,7 +4010,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_union_agg_double(col: ColumnOrName, lgNomEntries: Column | int | None=None, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_union_agg_double`.
 
 ### `tuple_union_agg_integer`
 
@@ -4016,7 +4018,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_union_agg_integer(col: ColumnOrName, lgNomEntries: Column | int | None=None, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_union_agg_integer`.
 
 ### `tuple_union_double`
 
@@ -4024,7 +4026,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_union_double(col1: ColumnOrName, col2: ColumnOrName, lgNomEntries: Column | int | None=None, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_union_double`.
 
 ### `tuple_union_integer`
 
@@ -4032,7 +4034,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_union_integer(col1: ColumnOrName, col2: ColumnOrName, lgNomEntries: Column | int | None=None, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_union_integer`.
 
 ### `tuple_union_theta_double`
 
@@ -4040,7 +4042,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_union_theta_double(col1: ColumnOrName, col2: ColumnOrName, lgNomEntries: Column | int | None=None, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_union_theta_double`.
 
 ### `tuple_union_theta_integer`
 
@@ -4048,7 +4050,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def tuple_union_theta_integer(col1: ColumnOrName, col2: ColumnOrName, lgNomEntries: Column | int | None=None, mode: Column | str | None=None) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `tuple_union_theta_integer`.
 
 ### `typeof`
 
@@ -4089,7 +4091,7 @@ with a warning (a documented divergence).
 def udtf(cls: Any=None, *, returnType: Any=None, useArrow: bool | None=None) -> Any
 ```
 
-Not available: table UDFs (UDTF) are not implemented.
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `unbase64`
 
@@ -4427,7 +4429,7 @@ Not available: time windows through the Column API are not implemented.
 def xpath(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath`.
 
 ### `xpath_boolean`
 
@@ -4435,7 +4437,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_boolean(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_boolean`.
 
 ### `xpath_double`
 
@@ -4443,7 +4445,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_double(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_double`.
 
 ### `xpath_float`
 
@@ -4451,7 +4453,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_float(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_float`.
 
 ### `xpath_int`
 
@@ -4459,7 +4461,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_int(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_int`.
 
 ### `xpath_long`
 
@@ -4467,7 +4469,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_long(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_long`.
 
 ### `xpath_number`
 
@@ -4475,7 +4477,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_number(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_number`.
 
 ### `xpath_short`
 
@@ -4483,7 +4485,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_short(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_short`.
 
 ### `xpath_string`
 
@@ -4491,7 +4493,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_string(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_string`.
 
 ### `xxhash64`
 

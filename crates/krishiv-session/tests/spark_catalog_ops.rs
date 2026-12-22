@@ -10,11 +10,10 @@ use krishiv_session::Session;
 use krishiv_session::spark_catalog::Catalog;
 
 fn session(dir: &std::path::Path) -> Session {
-    let s = Session::new().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.to_str().unwrap())
-        .unwrap();
-    s
+    Session::builder()
+        .config("spark.sql.warehouse.dir", dir.to_str().unwrap())
+        .build()
+        .unwrap()
 }
 
 fn run(s: &Session, sql: &str) {
@@ -37,9 +36,9 @@ fn count(s: &Session, table: &str) -> i64 {
 }
 
 #[test]
-fn qualified_quotes_each_part() {
+fn qualified_quotes_the_database_and_name_as_one_part_each() {
     assert_eq!(Catalog::qualified("db", "t"), "`db`.`t`");
-    assert_eq!(Catalog::qualified("a.b", "c`d"), "`a`.`b`.`c``d`");
+    assert_eq!(Catalog::qualified("a.b", "c`d"), "`a.b`.`c``d`");
 }
 
 #[test]

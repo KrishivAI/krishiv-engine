@@ -3,7 +3,7 @@
 //! permanent catalog through `Session::sql`: what the tables read back, the
 //! files they leave, and Spark's error classes.
 #![cfg(test)]
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 
 use arrow_array::Array;
@@ -15,11 +15,10 @@ use krishiv_session::Session;
 
 /// A session whose warehouse is `dir`.
 fn session(dir: &std::path::Path) -> Session {
-    let s = Session::new().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.to_str().unwrap())
-        .unwrap();
-    s
+    Session::builder()
+        .config("spark.sql.warehouse.dir", dir.to_str().unwrap())
+        .build()
+        .unwrap()
 }
 
 fn run(s: &Session, sql: &str) {
@@ -435,12 +434,7 @@ fn a_failed_create_leaves_no_metadata() {
     assert_eq!(class(&s, "CREATE TABLE t (a INT)"), "INTERNAL_ERROR");
     assert_eq!(class(&s, "SELECT * FROM t"), "TABLE_OR_VIEW_NOT_FOUND");
     // A table of the same name can be created once the warehouse is usable.
-    s.conf()
-        .set(
-            "spark.sql.warehouse.dir",
-            dir.path().join("ok").to_str().unwrap(),
-        )
-        .unwrap();
+    std::fs::remove_file(&blocker).unwrap();
     run(&s, "CREATE TABLE t (a INT)");
 }
 
@@ -464,11 +458,19 @@ fn store_overflow_is_an_error_even_with_ansi_off() {
 fn dropping_a_table_after_the_warehouse_moved_removes_its_files() {
     let old = tempfile::tempdir().unwrap();
     let new = tempfile::tempdir().unwrap();
-    let s = session(old.path());
+    // The warehouse is a static key, so a session on the same runtime built with another one drops it.
+    let rt = krishiv_session::EngineRuntime::builder().build().unwrap();
+    let s = Session::builder()
+        .runtime(std::sync::Arc::clone(&rt))
+        .config("spark.sql.warehouse.dir", old.path().to_str().unwrap())
+        .build()
+        .unwrap();
     run(&s, "CREATE TABLE t (a INT)");
     run(&s, "INSERT INTO t VALUES (1)");
-    s.conf()
-        .set("spark.sql.warehouse.dir", new.path().to_str().unwrap())
+    let s = Session::builder()
+        .runtime(rt)
+        .config("spark.sql.warehouse.dir", new.path().to_str().unwrap())
+        .build()
         .unwrap();
     run(&s, "DROP TABLE t");
     assert!(!old.path().join("t").exists());
@@ -649,6 +651,98 @@ fn overwriting_a_table_from_itself_is_refused() {
     run(&s, "INSERT OVERWRITE u SELECT a FROM t");
 }
 
+/// Spark 4.2.0 (`DataSourceAnalysis`: `verifyNotReadPath` only when not `dynamicPartitionOverwrite`)
+/// overwrites a partitioned table the query reads when the overwrite is dynamic: mode `DYNAMIC` (the
+/// table's `partitionOverwriteMode` option first, then the session's), and some partition column left
+/// to the query. The replaced partitions go at commit, after the read. dbt-spark's `insert_overwrite`.
+#[test]
+fn a_dynamic_overwrite_may_read_its_own_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(
+        &s,
+        "CREATE TABLE p (a STRING, id INT) USING parquet PARTITIONED BY (id)",
+    );
+    run(&s, "INSERT INTO p VALUES ('x', 1), ('y', 2)");
+    let rows = |s: &Session| col0(s, "SELECT concat(a, ':', id) FROM p ORDER BY id, a");
+    // STATIC (the default) is refused, as in Spark.
+    let dbt =
+        "INSERT OVERWRITE TABLE p PARTITION (id) SELECT concat(a, '!'), id FROM p WHERE id = 1";
+    assert_eq!(class(&s, dbt), "UNSUPPORTED_OVERWRITE.TABLE");
+    run(&s, "SET spark.sql.sources.partitionOverwriteMode = DYNAMIC");
+    // Through a temporary view of it, as dbt writes it.
+    run(
+        &s,
+        "CREATE OR REPLACE TEMPORARY VIEW v AS SELECT concat(a, '!') AS a, id FROM p WHERE id = 1",
+    );
+    run(
+        &s,
+        "INSERT OVERWRITE TABLE p PARTITION (id) SELECT a, id FROM v",
+    );
+    assert_eq!(rows(&s), ["x!:1", "y:2"]);
+    run(&s, dbt);
+    assert_eq!(rows(&s), ["x!!:1", "y:2"]);
+    // Every partition column static: no dynamic overwrite, so still refused.
+    assert_eq!(
+        class(
+            &s,
+            "INSERT OVERWRITE TABLE p PARTITION (id = 1) SELECT a FROM p WHERE id = 1"
+        ),
+        "UNSUPPORTED_OVERWRITE.TABLE"
+    );
+    // An unpartitioned table has no dynamic overwrite either.
+    run(&s, "CREATE TABLE u (a INT) USING parquet");
+    run(&s, "INSERT INTO u VALUES (1)");
+    assert_eq!(
+        class(&s, "INSERT OVERWRITE u SELECT a + 1 FROM u"),
+        "UNSUPPORTED_OVERWRITE.TABLE"
+    );
+    // The table's own option wins over the session's mode, both ways.
+    run(
+        &s,
+        "CREATE TABLE q (a STRING, id INT) USING parquet OPTIONS (partitionOverwriteMode 'static') PARTITIONED BY (id)",
+    );
+    run(&s, "INSERT INTO q VALUES ('x', 1)");
+    assert_eq!(
+        class(
+            &s,
+            "INSERT OVERWRITE TABLE q PARTITION (id) SELECT a, id FROM q"
+        ),
+        "UNSUPPORTED_OVERWRITE.TABLE"
+    );
+    run(&s, "SET spark.sql.sources.partitionOverwriteMode = STATIC");
+    run(
+        &s,
+        "CREATE TABLE r (a STRING, id INT) USING parquet OPTIONS (partitionOverwriteMode 'dynamic') PARTITIONED BY (id)",
+    );
+    run(&s, "INSERT INTO r VALUES ('x', 1), ('y', 2)");
+    run(
+        &s,
+        "INSERT OVERWRITE TABLE r PARTITION (id) SELECT concat(a, '!'), id FROM r WHERE id = 2",
+    );
+    assert_eq!(
+        col0(&s, "SELECT concat(a, ':', id) FROM r ORDER BY id"),
+        ["x:1", "y!:2"]
+    );
+    // Spark 4.2.0 checks the arity (`PreprocessTableInsertion`) before the overwrite mode
+    // (`DataSourceAnalysis`), and the mode before the self-read (run in local mode).
+    run(
+        &s,
+        "CREATE TABLE b (a STRING, c INT, id INT) USING parquet OPTIONS (partitionOverwriteMode 'bogus') PARTITIONED BY (id)",
+    );
+    assert_eq!(
+        class(&s, "INSERT OVERWRITE TABLE b PARTITION (id) SELECT 'x', 1"),
+        "INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS"
+    );
+    assert_eq!(
+        class(
+            &s,
+            "INSERT OVERWRITE TABLE b PARTITION (id) SELECT a, c, id FROM b"
+        ),
+        "KRISHIV_INVALID_FORMAT_OPTION_VALUE"
+    );
+}
+
 #[test]
 fn names_that_could_be_paths_are_refused_and_nothing_outside_the_warehouse_is_touched() {
     let dir = tempfile::tempdir().unwrap();
@@ -783,7 +877,7 @@ fn existing_locations_and_names() {
     assert_eq!(col0(&s, "SELECT CAST(a AS STRING) FROM q"), ["1"]);
     assert_eq!(
         class(&s, "TRUNCATE TABLE q PARTITION (a = 1)"),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+        "_LEGACY_ERROR_TEMP_1267"
     );
     let loc = dir.path().join("ext2");
     run(
@@ -795,7 +889,7 @@ fn existing_locations_and_names() {
     );
     assert_eq!(
         class(&s, "TRUNCATE TABLE ex"),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+        "CANNOT_TRUNCATE_EXTERNAL_TABLE"
     );
 }
 
@@ -1420,5 +1514,28 @@ fn the_smallest_repeated_column_is_reported_and_case_follows_the_session() {
         "CREATE TABLE c5 (A INT) USING parquet PARTITIONED BY (A INT)",
     ] {
         assert!(shown(sql).starts_with(upper), "{sql}: {}", shown(sql));
+    }
+}
+
+/// QA3-30: Spark 4.2.0 refuses `TRUNCATE TABLE` on an external table by name, a partition spec or not.
+#[test]
+fn truncating_an_external_table_is_refused_as_in_spark() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    let loc = dir.path().join("ext");
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE p (id INT, k STRING) USING parquet PARTITIONED BY (k) LOCATION '{}'",
+            sql_path(&loc)
+        ),
+    );
+    for sql in ["TRUNCATE TABLE p", "TRUNCATE TABLE p PARTITION (k = 'a')"] {
+        assert_eq!(class(&s, sql), "CANNOT_TRUNCATE_EXTERNAL_TABLE");
+        let message = err(&s, sql).to_string();
+        assert!(
+            message.contains("`spark_catalog`.`default`.`p`"),
+            "{message}"
+        );
     }
 }

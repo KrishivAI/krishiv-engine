@@ -160,8 +160,9 @@ class ProcessEngine(Engine):
         finally:
             m = self.end_measure()
             self.last_peak_rss_bytes, self.last_write_bytes = m.peak_rss_bytes, m.write_bytes
-            if self._proc is not None:  # a killed worker has no meaningful CPU reading
-                self.last_cpu_seconds = max(0.0, tree_cpu_seconds(pid) - cpu0)
+            cpu1 = tree_cpu_seconds(pid)
+            if self._proc is not None and cpu0 is not None and cpu1 is not None:  # a worker that died has no reading
+                self.last_cpu_seconds = max(0.0, cpu1 - cpu0)
 
     def result_checksum(self) -> dict | None:
         """Checksum of the full result of the last ``timed_run``, taken in the worker after the measured window."""

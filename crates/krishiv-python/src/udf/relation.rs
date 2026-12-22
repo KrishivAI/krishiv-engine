@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The embedded runtime of the Python relation UDF kinds (design P3-T085 §3.3): map, grouped map, cogrouped
-//! map and grouped aggregate, run on the process's pool of pinned Python threads.
+//! map, grouped aggregate and a grouped aggregate over a window, run on the process's pool of pinned Python threads.
 //!
 //! A registered relation UDF is its **runner** (`krishiv._udf.relations.make_relation`: frames and the key
 //! count in, result batches out), stored as the wrapper of its `(name, version)` as the scalar kinds' wrappers
@@ -40,6 +40,7 @@ use krishiv_exec::python_relation::{
     UdfTask, VALIDATE_SCHEMA,
 };
 use pyo3::exceptions::PyRuntimeError;
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::{MutexExt, PyOnceLock};
 use pyo3::types::{PyDict, PyList, PyTuple, PyType};
@@ -56,6 +57,9 @@ use crate::stream::ffi::SCHEMA_CAPSULE;
 const FRAME_WINDOW: usize = 4;
 /// Result batches a task holds before its runner waits for the engine to take them.
 const RESULT_WINDOW: usize = 2;
+/// The runner conf entry of a window aggregate's frame kind (`bounded` or `unbounded`, Spark's
+/// `ArrowWindowPythonEvaluatorFactory`), set by the planner on the call.
+const WINDOW_BOUND_TYPES: &str = "window_bound_types";
 
 impl PyUdfRuntime {
     /// The relation call site of `spec`.
@@ -70,14 +74,6 @@ impl PyUdfRuntime {
         if spec.udtf.is_some() {
             return Err(KrishivUnsupportedFeature {
                 feature: "Python table functions in an embedded session".to_owned(),
-            }
-            .into());
-        }
-        // A grouped-aggregate UDF used with OVER carries a window eval type; its window runner is PR-48b, and
-        // the grouped-aggregate wrapper would return one value per partition, not per row.
-        if matches!(spec.eval_type.code(), 203 | 253) {
-            return Err(KrishivUnsupportedFeature {
-                feature: "a Python aggregate UDF over a window in an embedded session".to_owned(),
             }
             .into());
         }
@@ -103,12 +99,17 @@ impl PyUdfRuntime {
                 }),
         );
         let check = SchemaCheck::new(spec.eval_type.code(), declared, validate);
+        let mut runner = self.runner_conf();
+        // A window aggregate's frame kind, which the planner puts in the call's own conf.
+        if let Some(bound) = spec.conf.settings.get(WINDOW_BOUND_TYPES) {
+            runner.push((WINDOW_BOUND_TYPES, bound.clone()));
+        }
         Ok(Arc::new(PreparedRelation {
             registered,
             check,
             spec: spec.clone(),
             pool: self.pool(),
-            runner: Arc::new(self.runner_conf()),
+            runner: Arc::new(runner),
         }))
     }
 }
@@ -282,9 +283,7 @@ fn drive(
     }
     let running = Running::enter(call, py);
     let produced = (|| -> Result<(), KrishivError> {
-        let iterator = registered
-            .wrapper
-            .bind(py)
+        let iterator = runner_of(py, registered, spec)?
             .call1((source.clone_ref(py), spec.key_count, spec.arity))
             .map_err(|e| python_error(py, &e))?
             .try_iter()
@@ -314,6 +313,31 @@ fn drive(
     // The input closes now, so a runner that stopped reading does not leave the engine waiting.
     source.bind(py).borrow().close(py);
     produced
+}
+
+/// The runner `spec` calls: the registered wrapper, or for a grouped-aggregate UDF over a window
+/// (eval type 203 or 253, as Spark's `ArrowWindowPythonExec` runs it) the window runner it carries
+/// (`relations._GroupedAgg.window`).
+fn runner_of<'py>(
+    py: Python<'py>,
+    registered: &Registered,
+    spec: &RelationCallSpec,
+) -> Result<Bound<'py, PyAny>, KrishivError> {
+    let wrapper = registered.wrapper.bind(py);
+    if !matches!(spec.eval_type.code(), 203 | 253) {
+        return Ok(wrapper.clone());
+    }
+    match wrapper.getattr_opt(intern!(py, "window")) {
+        Ok(Some(window)) => Ok(window),
+        Ok(None) => Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "a Python UDF of eval type {} over a window",
+                spec.eval_type.code()
+            ),
+        }
+        .into()),
+        Err(e) => Err(python_error(py, &e)),
+    }
 }
 
 /// A runner's result batch (a `pyarrow.RecordBatch`) as the engine's, checked against the declared schema.

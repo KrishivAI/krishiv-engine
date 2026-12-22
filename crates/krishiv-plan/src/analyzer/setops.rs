@@ -31,7 +31,7 @@ use krishiv_common::error::{
     InvalidInlineTableFailedSqlExpressionEvaluation,
     InvalidInlineTableIncompatibleTypesInInlineTable, KrishivInvalidPartitionNumber,
     LegacyErrorTemp1047, LegacyErrorTemp1048, NumColumnsMismatch, UnresolvedColumnAmongFieldNames,
-    UnsupportedFeatureSetOperationOnMapType,
+    UnsupportedFeatureSetOperationOnMapType, UnsupportedFeatureSetOperationOnVariantType,
 };
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_functions::signature::Constant;
@@ -107,7 +107,24 @@ impl Resolver<'_> {
             allow_missing_columns: false,
         };
         let refs: Vec<&Rel> = kids.iter().collect();
-        Ok(self.make(o, node, out, &refs))
+        let mut union = self.make(o, node, out, &refs);
+        // From Spark 4.0, plan-id column resolution treats `Union` as a leaf (`ColumnResolutionHelper`,
+        // v4.0.0 l. 632; Connect runs of 4.1.0 and 4.2.0): `a.union(b).select(a["c"])` is
+        // `CANNOT_RESOLVE_DATAFRAME_COLUMN` and only the union's own `plan_id` names its columns.
+        // A star still descends (l. 712-724; 4.0.5 and 4.2.1 Connect runs: `a["*"]` expands to the
+        // first input's columns, which the union outputs, `b["*"]` is refused). Spark 3.5 searches
+        // below it for both (3.5.7 Connect run: the first input's reference resolves). The native
+        // Rust and Python APIs share these ids, so the rule holds for them too.
+        if self.ctx.profile >= super::SparkProfile::V4_0 {
+            for (id, outs) in Arc::make_mut(&mut union.carriers).iter_mut() {
+                if Some(*id) != o.plan_id {
+                    for c in outs {
+                        c.star_only = true;
+                    }
+                }
+            }
+        }
+        Ok(union)
     }
 
     /// An inline table (`VALUES ...`, Spark's `ResolveInlineTables`):
@@ -344,8 +361,13 @@ impl Resolver<'_> {
             if !seen.insert(Arc::as_ptr(&e) as usize) {
                 continue;
             }
+            // A window binds first, so its error shows the resolved frame
+            // (`check_inline_bound` refuses it).
+            if matches!(e.node, ExprNode::Window(_)) {
+                continue;
+            }
             let reject = match &e.node {
-                ExprNode::Subquery { .. } | ExprNode::Window(_) => true,
+                ExprNode::Subquery { .. } => true,
                 ExprNode::Function(f)
                     if f.unqualified()
                         .is_none_or(|n| Builtin::from_name(n).is_none()) =>
@@ -680,7 +702,7 @@ impl Resolver<'_> {
             condition: cond.map_or(JoinCondition::None, JoinCondition::On),
         };
         let j = self.make(Origin::UNKNOWN, node, l.out.to_vec(), &[l, r]);
-        Ok(self.distinct_rel(Origin::UNKNOWN, &j))
+        self.distinct_rel(Origin::UNKNOWN, &j)
     }
 
     /// `ALL`: each distinct row's count per side (a union of both sides
@@ -732,6 +754,7 @@ impl Resolver<'_> {
             .collect();
         for (name, tag) in ["l", "r"].into_iter().zip(&u.out[n..]) {
             let sum = Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: "sum".to_owned(),
                 qualifier: Vec::new(),
                 arg_names: Vec::new(),
@@ -819,7 +842,14 @@ impl Resolver<'_> {
                 duplicate: false,
             });
         }
-        Ok(self.projection(k.plan.origin, k, exprs, out))
+        // The cast projection is not the input's DataFrame (Spark adds it without a plan id): its
+        // new attributes must not stand for `df["*"]` (4.0.5 Connect run: `a.union(c).select(a["*"])`
+        // with `a`'s column widened is `CANNOT_RESOLVE_DATAFRAME_COLUMN`).
+        let origin = Origin {
+            plan_id: None,
+            ..k.plan.origin
+        };
+        Ok(self.projection(origin, k, exprs, out))
     }
 
     /// `k` with every column that repeats an earlier column's attribute
@@ -876,22 +906,24 @@ impl Resolver<'_> {
     ) -> Result<Rel, AnalysisError> {
         let c = self.child(input, env)?;
         no_map_columns(&c, p.origin)?;
-        Ok(self.distinct_rel(p.origin, &c))
+        self.distinct_rel(p.origin, &c)
     }
 
     /// `c`'s distinct rows: an aggregate grouping every column.
-    fn distinct_rel(&self, origin: Origin, c: &Rel) -> Rel {
+    fn distinct_rel(&self, origin: Origin, c: &Rel) -> Result<Rel, AnalysisError> {
         let cols: Vec<Arc<Expr>> = c
             .out
             .iter()
             .map(|a| col_expr(&a.col, Origin::UNKNOWN))
             .collect();
+        self.refuse_session_range(cols.iter().map(|e| &**e), origin)?;
         let node = PlanNode::Aggregate {
             input: Arc::clone(&c.plan),
             grouping: Grouping::GroupBy(cols.clone()),
             aggregates: cols,
+            unsorted_map_keys_from: None,
         };
-        self.make(origin, node, c.out.to_vec(), &[c])
+        Ok(self.make(origin, node, c.out.to_vec(), &[c]))
     }
 
     /// A hint: rows pass through; [`super::hints::resolve`] applies it
@@ -1075,21 +1107,50 @@ fn alias(e: Arc<Expr>, name: &str) -> Arc<Expr> {
     }))
 }
 
-/// `COLUMN_ALREADY_EXISTS` for a name `k` outputs twice (compared as the
-/// session compares names; Spark reports it in lower case unless names
-/// are case-sensitive).
 /// Spark's check that no column of a `DISTINCT`, `INTERSECT` or `EXCEPT`
-/// holds a map (`UNSUPPORTED_FEATURE.SET_OPERATION_ON_MAP_TYPE`).
+/// holds a map (`UNSUPPORTED_FEATURE.SET_OPERATION_ON_MAP_TYPE`) or a variant
+/// (`SET_OPERATION_ON_VARIANT_TYPE`; a column with both reports the map).
 fn no_map_columns(k: &Rel, origin: Origin) -> Result<(), AnalysisError> {
-    match k.out.iter().find(|a| !coerce::orderable(&a.col.data_type)) {
-        Some(a) => Err(AnalysisError::new(
-            UnsupportedFeatureSetOperationOnMapType {
-                col_name: quoted(std::slice::from_ref(&a.col.name)),
-                data_type: quoted_type(Some(&a.col.data_type)),
+    // As `CheckAnalysis`: a map in any column, then a variant in any
+    // column, then any other type that cannot be ordered.
+    let find = |holds: fn(&DataType) -> bool| k.out.iter().find(|a| holds(&a.col.data_type));
+    let (found, variant) = if let Some(a) = find(super::holds_map) {
+        (a, false)
+    } else if let Some(a) = find(holds_variant) {
+        (a, true)
+    } else if let Some(a) = find(|t| !coerce::orderable(t)) {
+        (a, false)
+    } else {
+        return Ok(());
+    };
+    let col_name = quoted(std::slice::from_ref(&found.col.name));
+    let data_type = quoted_type(Some(&found.col.data_type));
+    Err(if variant {
+        AnalysisError::new(
+            UnsupportedFeatureSetOperationOnVariantType {
+                col_name,
+                data_type,
             },
             origin,
-        )),
-        None => Ok(()),
+        )
+    } else {
+        AnalysisError::new(
+            UnsupportedFeatureSetOperationOnMapType {
+                col_name,
+                data_type,
+            },
+            origin,
+        )
+    })
+}
+
+/// Whether `t` is, or nests, a variant.
+fn holds_variant(t: &DataType) -> bool {
+    match t {
+        DataType::Variant => true,
+        DataType::Array(a) => holds_variant(a.element_type()),
+        DataType::Struct(s) => s.fields().iter().any(|f| holds_variant(f.data_type())),
+        _ => false,
     }
 }
 
@@ -1135,6 +1196,9 @@ fn mark_repeats(input: &LogicalPlan, k: &mut Rel) {
         .collect();
 }
 
+/// `COLUMN_ALREADY_EXISTS` for a name `k` outputs twice (compared as the
+/// session compares names; Spark reports it in lower case unless names
+/// are case-sensitive).
 fn no_duplicates(k: &Rel, cs: bool) -> Result<(), AnalysisError> {
     check_column_name_duplication(k.out.iter().map(|a| a.col.name.as_str()), cs)
         .map_err(|e| AnalysisError::new(e, Origin::UNKNOWN))

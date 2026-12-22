@@ -149,6 +149,9 @@ pub(crate) struct Settings {
     /// Whether the block across a clustered composite-key edge of the largest input may be
     /// planned first ([`prune_first`], `krishiv.optimizer.joinPruneFirst`).
     pub(crate) prune_first: bool,
+    /// Whether a semi or anti join moves through inner joins to the input it reads
+    /// ([`crate::semi_through_join`], `krishiv.optimizer.semiJoinThroughJoin`).
+    pub(crate) semi_through_join: bool,
 }
 
 impl Default for Settings {
@@ -161,6 +164,7 @@ impl Default for Settings {
             semi_anti_order: true,
             preserved_side: true,
             prune_first: true,
+            semi_through_join: true,
         }
     }
 }

@@ -67,6 +67,7 @@ TIE_BREAK: dict[str, list[str]] = {
     "q39": ["URL"],
     "q40": ["TraficSourceID", "SearchEngineID", "AdvEngineID", "Src", "Dst"],
     "q41": ["URLHash", "EventDate"],
+    "q42": ["WindowClientWidth", "WindowClientHeight"],
 }
 
 # Engines that read SQL string literals and regular expressions as Spark does.

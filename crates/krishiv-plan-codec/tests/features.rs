@@ -149,6 +149,11 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("aggregate_filter").features, ["aggregate_filter"]);
     assert_eq!(message("fused_probe").features, ["fused_probe"]);
     assert_eq!(message("join_filter_bound").features, ["join_filter_bound"]);
+    assert_eq!(message("spark_dpp_filter").features, ["spark_dpp_filter"]);
+    assert_eq!(
+        message("variant_scan_request").features,
+        ["variant_scan_request"]
+    );
     assert_eq!(message("session_zone_name").features, ["session_zone_name"]);
     assert_eq!(
         message("legacy_charset_switches").features,
@@ -163,9 +168,35 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["binary_output_style"]
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
+    assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
+    assert_eq!(
+        message("stream_exchange_global").features,
+        ["stream_exchange"]
+    );
+    assert_eq!(
+        message("stream_exchange_source").features,
+        ["stream_exchange"]
+    );
     assert_eq!(message("second_offsets").features, ["second_offsets"]);
     // Dropping the seconds is what a reader without the feature does, so it lists none.
     assert!(message("no_second_offsets").features.is_empty());
+    assert_eq!(
+        message("exception_time_parser").features,
+        ["exception_time_parser"]
+    );
+    assert_eq!(
+        message("legacy_time_parser_files").features,
+        ["legacy_time_parser", "legacy_time_parser_files"]
+    );
+    // The flag without a `from_json`/`from_csv`/`from_xml` call changes nothing.
+    assert!(message("exception_time_parser_unused").features.is_empty());
+    assert_eq!(
+        message("exception_time_parser_unused")
+            .env
+            .unwrap()
+            .exception_time_parser,
+        Some(true)
+    );
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
@@ -252,10 +283,13 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
     let aggregate_node = || PhysNode::Aggregate {
         input: Box::new(inventory::scan()),
         aggregate: AggregatePlan {
+            unsorted_map_keys_from: None,
             group_by: Vec::new(),
             aggregates: vec![moment()],
             distinct: vec![false],
             output: AggregateOutput::Final,
+            unique_keys: false,
+            sorted_key: None,
         },
     };
     let legacy = || {
@@ -355,6 +389,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
         PhysNode::Aggregate {
             input: Box::new(inventory::scan()),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: Vec::new(),
                 aggregates: vec![AggregateExpr::new(
                     AggregateFunction::Sum,
@@ -364,6 +399,8 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
                 )],
                 distinct: vec![false],
                 output: AggregateOutput::Final,
+                unique_keys: false,
+                sorted_key: None,
             },
         },
         legacy(),
@@ -550,6 +587,42 @@ fn constructs_map_to_one_feature_or_the_baseline() {
         );
     }
     for f in [
+        krishiv_exec::aggregate::AggregateFunction::KllSketchAgg {
+            ty: krishiv_exec::aggregate::KllType::Bigint,
+            k: 200,
+        },
+        krishiv_exec::aggregate::AggregateFunction::KllMergeAgg {
+            ty: krishiv_exec::aggregate::KllType::Double,
+            k: None,
+        },
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::KllSketchAggregates)
+        );
+    }
+    for f in [
+        krishiv_exec::aggregate::AggregateFunction::TupleSketchAgg {
+            integer: false,
+            lg_nom: 12,
+            mode: krishiv_exec::aggregate::TupleMode::Sum,
+        },
+        krishiv_exec::aggregate::AggregateFunction::TupleUnionAgg {
+            integer: true,
+            lg_nom: 12,
+            mode: krishiv_exec::aggregate::TupleMode::Min,
+        },
+        krishiv_exec::aggregate::AggregateFunction::TupleIntersectionAgg {
+            integer: false,
+            mode: krishiv_exec::aggregate::TupleMode::Max,
+        },
+    ] {
+        assert_eq!(
+            feature_of(Construct::AggregateFunction(&f)),
+            Some(Feature::TupleSketchAggregates)
+        );
+    }
+    for f in [
         krishiv_exec::aggregate::AggregateFunction::ThetaSketchAgg { lg_nom: 12 },
         krishiv_exec::aggregate::AggregateFunction::ThetaUnionAgg { lg_nom: 12 },
         krishiv_exec::aggregate::AggregateFunction::ThetaIntersectionAgg,
@@ -559,6 +632,16 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             Some(Feature::ThetaSketchAggregates)
         );
     }
+    assert_eq!(
+        feature_of(Construct::AggregateFunction(
+            &krishiv_exec::aggregate::AggregateFunction::CountMinSketch {
+                depth: 3,
+                width: 4,
+                seed: 1,
+            }
+        )),
+        Some(Feature::CountMinSketchAggregate)
+    );
     assert_eq!(
         feature_of(Construct::AggregateFunction(
             &krishiv_exec::aggregate::AggregateFunction::CovarPop
@@ -732,6 +815,43 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         }
     );
     assert_eq!(ReaderFeatures::default(), ReaderFeatures::all());
+    // A reader without `exception_time_parser` would read NULL where the query must fail.
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "exception_time_parser")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["exception_time_parser".to_owned()]
+        }
+    );
+    // A 0.3.0 reader knows `legacy_time_parser` but would read a LEGACY JSON scan as CORRECTED.
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "legacy_time_parser_files")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(
+        &bytes,
+        &Limits::default(),
+        &ReaderFeatures::only([Feature::LegacyTimeParser]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["legacy_time_parser_files".to_owned()]
+        }
+    );
     // A reader without `second_offsets` would drop an offset's seconds.
     let bytes = encode(
         &cases()
@@ -748,6 +868,19 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
             missing: vec!["second_offsets".to_owned()]
         }
     );
+    // A reader without `stream_exchange` refuses a stream plan's exchange
+    // and its source (batch instantiation would refuse them anyway).
+    for name in ["stream_exchange", "stream_exchange_source"] {
+        let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
+        let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+        assert_eq!(
+            err,
+            CodecError::UnsupportedFeatures {
+                missing: vec!["stream_exchange".to_owned()]
+            },
+            "{name}"
+        );
+    }
     // A reader without `partial_aggregate` refuses states computed below a
     // join.
     let bytes = encode(
@@ -797,6 +930,40 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         err,
         CodecError::UnsupportedFeatures {
             missing: vec!["join_filter_bound".to_owned()]
+        }
+    );
+    // A reader without `spark_dpp_filter` refuses a scan with a marked
+    // filter (it would read the partitions the filter prunes).
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "spark_dpp_filter")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["spark_dpp_filter".to_owned()]
+        }
+    );
+    // A reader without `variant_scan_request` refuses a scan with pushed
+    // variant extractions (it would return the variant, not the struct).
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "variant_scan_request")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["variant_scan_request".to_owned()]
         }
     );
     // A reader without `shared_subplan` refuses a plan with shared plans.
@@ -956,6 +1123,129 @@ fn a_reader_without_as_of_join_refuses_an_as_of_merge() {
     assert_eq!(Feature::AsOfJoin.kind(), FeatureKind::Semantic);
 }
 
+/// The map-order boundary of a `DISTINCT` aggregate's phases is `distinct_map_order`: a
+/// reader without it would sort the argument's maps, so it refuses the plan.
+#[test]
+fn a_reader_without_distinct_map_order_refuses_the_boundary() {
+    let (_, plan) = cases()
+        .into_iter()
+        .find(|(n, _)| n == "distinct_map_order")
+        .unwrap();
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::DistinctMapOrder), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::DistinctMapOrder)
+        .collect();
+    let reader = ReaderFeatures::only(known);
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &reader).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["distinct_map_order".to_owned()]
+        }
+    );
+    assert_eq!(Feature::DistinctMapOrder.kind(), FeatureKind::Semantic);
+}
+
+/// An as-of join whose inputs sort by their operands as written (`AsOfMergeSpec::sort`) needs
+/// `as_of_join_sort_operands`: a reader without it would sort by the compared values and could
+/// pick another row (design unit 0). A plain as-of join does not list it.
+#[test]
+fn a_reader_without_sort_operands_refuses_an_as_of_join_that_sorts_by_them() {
+    let case = |name: &str| {
+        cases()
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .1
+    };
+    assert!(!plan_features(&case("as_of_join")).contains(&Feature::AsOfJoinSortOperands));
+    let plan = case("as_of_join_sort_operands");
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoinSortOperands), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::AsOfJoinSortOperands)
+        .chain([Feature::SortMergeJoin])
+        .collect();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only(known)).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join_sort_operands".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoinSortOperands.kind(), FeatureKind::Semantic);
+}
+
+/// A forward as-of join that descends through local times (`AsOfMergeSpec::local_zone`) needs
+/// `as_of_join_local_descent`: a reader without it would take the first passing row. A plain
+/// as-of join does not list it.
+#[test]
+fn a_reader_without_local_descent_refuses_an_as_of_join_that_descends() {
+    let case = |name: &str| {
+        cases()
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .1
+    };
+    assert!(!plan_features(&case("as_of_join")).contains(&Feature::AsOfJoinLocalDescent));
+    let plan = case("as_of_join_local_descent");
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoinLocalDescent), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::AsOfJoinLocalDescent)
+        .chain([Feature::SortMergeJoin])
+        .collect();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only(known)).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join_local_descent".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoinLocalDescent.kind(), FeatureKind::Semantic);
+}
+
+/// A Connect as-of join that checks its matches' local times (`AsOfMergeSpec::local_zone` with
+/// `distance_on_every_pair`) needs `as_of_join_local_check`, not the SQL form's descent: a reader
+/// without it would return the nearest instant where Spark's `min_by` takes another row.
+#[test]
+fn a_reader_without_local_check_refuses_a_connect_as_of_join_that_checks() {
+    let plan = cases()
+        .into_iter()
+        .find(|(n, _)| n == "as_of_join_local_check")
+        .expect("case")
+        .1;
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoinLocalCheck), "{used:?}");
+    assert!(!used.contains(&Feature::AsOfJoinLocalDescent), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::AsOfJoinLocalCheck)
+        .chain([Feature::SortMergeJoin, Feature::AsOfJoinLocalDescent])
+        .collect();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only(known)).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join_local_check".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoinLocalCheck.kind(), FeatureKind::Semantic);
+}
+
 /// The features an as-of join's distance expression uses are named in the header: a distance
 /// pinned to an ANSI mode (a SQL function body's) needs `captured_eval_mode` beside
 /// `as_of_join`, a reader without it refuses the plan, and it round-trips (review of #990).
@@ -1084,6 +1374,10 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
         ("aggregate_bitmaps", "bitmap_aggregates"),
         ("aggregate_hll_sketches", "hll_sketch_aggregates"),
         ("aggregate_theta_sketches", "theta_sketch_aggregates"),
+        ("aggregate_kll_sketches", "kll_sketch_aggregates"),
+        ("aggregate_approx_top_k", "approx_top_k_aggregates"),
+        ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
+        ("aggregate_count_min_sketch", "count_min_sketch_aggregate"),
         ("aggregate_moments", "moment_aggregates"),
         ("aggregate_any_value", "any_value_by_aggregates"),
         ("aggregate_max_min_by", "any_value_by_aggregates"),
@@ -1783,10 +2077,13 @@ fn a_nested_type_only_in_an_arrow_field_needs_the_feature() {
         plan_of(PhysNode::Aggregate {
             input: Box::new(PhysNode::OneRow),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: Vec::new(),
                 distinct: vec![false],
                 aggregates: vec![aggregate],
                 output: krishiv_exec::aggregate::AggregateOutput::Partial,
+                unique_keys: false,
+                sorted_key: None,
             },
         }),
         // The plan's output schema.
@@ -2732,6 +3029,291 @@ fn a_tail_needs_its_feature() {
     );
 }
 
+// ---- incremental stream nodes (ivm_v1) ------------------------------------
+
+const IVM_CASES: [&str; 6] = [
+    "ivm_delta_scan",
+    "ivm_delta_scan_whole_table",
+    "ivm_delta_join",
+    "ivm_inc_aggregate",
+    "ivm_recompute_groups",
+    "ivm_distinct",
+];
+
+/// Every stream node lists `ivm_v1` (semantic: a batch plan cannot stand in for a change feed or a stateful
+/// operator), and a reader without it refuses the plan naming it.
+#[test]
+fn the_stream_nodes_need_ivm_v1() {
+    assert_eq!(Feature::IvmV1.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::IvmV1),
+    );
+    for name in IVM_CASES {
+        let m = message(name);
+        assert!(
+            m.features.iter().any(|f| f == "ivm_v1"),
+            "{name}: {:?}",
+            m.features
+        );
+        assert_eq!(
+            decode_with(&m.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["ivm_v1".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
+/// The node of `name`'s plan (the root under the inventory's wrapping, if any) in wire form.
+fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
+    m.nodes
+        .iter_mut()
+        .rev()
+        .filter_map(|n| n.kind.as_mut())
+        .find(|k| {
+            matches!(
+                k,
+                pb::node::Kind::StreamDeltaScan(_)
+                    | pb::node::Kind::StreamDeltaJoin(_)
+                    | pb::node::Kind::StreamIncAggregate(_)
+                    | pb::node::Kind::StreamDistinct(_)
+                    | pb::node::Kind::StreamRecomputeGroups(_)
+            )
+        })
+        .unwrap()
+}
+
+fn corrupted(name: &str, change: impl FnOnce(&mut pb::node::Kind)) -> CodecError {
+    let mut m = message(name);
+    change(ivm_node(&mut m));
+    decode(&m.encode_to_vec()).unwrap_err()
+}
+
+/// A decoder refuses malformed stream nodes written by hand (the encoder writes none of them):
+/// operator id 0, a delta join of one input or of key lists that differ in length, a change feed without a scan,
+/// a stream aggregate with a batch-only setting (partial output, unique keys, a sorted-runs key).
+#[test]
+fn malformed_stream_nodes_are_refused() {
+    use pb::node::Kind;
+    // The exact message, so the guard that fired is pinned.
+    let corrupt = |e: CodecError, expected: &str| {
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    corrupt(
+        corrupted("ivm_distinct", |k| {
+            if let Kind::StreamDistinct(d) = k {
+                d.operator_id = 0;
+            }
+        }),
+        "a stream operator with id 0",
+    );
+    corrupt(
+        corrupted("ivm_inc_aggregate", |k| {
+            if let Kind::StreamIncAggregate(a) = k {
+                a.operator_id = 0;
+            }
+        }),
+        "a stream operator with id 0",
+    );
+    corrupt(
+        corrupted("ivm_recompute_groups", |k| {
+            if let Kind::StreamRecomputeGroups(a) = k {
+                a.aggregate = None;
+            }
+        }),
+        "a stream aggregate's aggregate is missing",
+    );
+    corrupt(
+        corrupted("ivm_delta_join", |k| {
+            if let Kind::StreamDeltaJoin(j) = k {
+                j.operator_id = 0;
+            }
+        }),
+        "a stream operator with id 0",
+    );
+    corrupt(
+        corrupted("ivm_delta_join", |k| {
+            if let Kind::StreamDeltaJoin(j) = k {
+                j.inputs.truncate(1);
+            }
+        }),
+        "a delta join of fewer than two inputs",
+    );
+    corrupt(
+        corrupted("ivm_delta_join", |k| {
+            if let Kind::StreamDeltaJoin(j) = k {
+                j.inputs[1].keys.pop();
+            }
+        }),
+        "a delta join whose key lists differ in length",
+    );
+    corrupt(
+        corrupted("ivm_delta_scan", |k| {
+            if let Kind::StreamDeltaScan(s) = k {
+                s.scan = None;
+            }
+        }),
+        "a change feed's scan is missing",
+    );
+    for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
+        let setting = |change: fn(&mut pb::AggregateNode), what: &str| {
+            corrupt(
+                corrupted(case, |k| {
+                    if let Kind::StreamIncAggregate(a) | Kind::StreamRecomputeGroups(a) = k {
+                        change(a.aggregate.as_mut().unwrap());
+                    }
+                }),
+                what,
+            );
+        };
+        setting(
+            |a| a.output = pb::AggregateOutput::Partial as i32,
+            "a stream aggregate with partial output",
+        );
+        setting(
+            |a| a.unique_keys = true,
+            "a stream aggregate with unique keys",
+        );
+        // The fixture groups by two keys, so a sorted-runs key alone is refused by the batch aggregate's
+        // own guard first; with its one key, by the stream guard.
+        setting(
+            |a| a.sorted_key = Some(0),
+            "a sorted-runs key that is not the aggregate's one key",
+        );
+        setting(
+            |a| {
+                a.group_by.truncate(1);
+                a.sorted_key = Some(a.group_by[0]);
+            },
+            "a stream aggregate with a sorted-runs key",
+        );
+    }
+}
+
+/// A change to one setting of a stream aggregate's batch aggregate.
+type SettingChange = fn(&mut krishiv_exec::physical::AggregatePlan);
+
+/// An encoder refuses a stream aggregate with a batch-only setting, as the decoder does.
+#[test]
+fn a_stream_aggregate_has_no_batch_only_setting() {
+    use krishiv_exec::aggregate::AggregateOutput;
+    for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
+        let plan = decode(&message(case).encode_to_vec()).unwrap();
+        let changes: [(SettingChange, &str); 3] = [
+            (
+                |a| a.output = AggregateOutput::Partial,
+                "a stream aggregate with partial output",
+            ),
+            (
+                |a| a.unique_keys = true,
+                "a stream aggregate with unique keys",
+            ),
+            (
+                |a| a.sorted_key = Some(0),
+                "a stream aggregate with a sorted-runs key",
+            ),
+        ];
+        for (change, what) in changes {
+            let mut root = plan.root().clone();
+            match &mut root {
+                PhysNode::StreamIncAggregate(a) | PhysNode::StreamRecomputeGroups(a) => {
+                    change(&mut a.aggregate);
+                }
+                other => panic!("{case}: {other:?}"),
+            }
+            assert_eq!(
+                encode(&plan_of(root)).unwrap_err(),
+                CodecError::Unsupported(what.to_owned()),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// An equal start and end is an empty feed, not a corrupt one.
+#[test]
+fn a_change_feed_may_be_empty() {
+    let mut m = message("ivm_delta_scan");
+    if let pb::node::Kind::StreamDeltaScan(s) = ivm_node(&mut m) {
+        s.from_version = s.to_version;
+    }
+    let plan = decode(&m.encode_to_vec()).unwrap();
+    assert!(matches!(
+        plan.root(),
+        PhysNode::StreamDeltaScan(s) if s.from == s.to
+    ));
+}
+
+/// Versions are not ordered on the wire: an Iceberg snapshot id is not ordered, so a feed from a later snapshot
+/// with a smaller id round-trips (the change reader, not the codec, knows the source's version order).
+#[test]
+fn a_change_feed_keeps_unordered_versions() {
+    let mut m = message("ivm_delta_scan");
+    if let pb::node::Kind::StreamDeltaScan(s) = ivm_node(&mut m) {
+        s.from_version = Some(8_924_773_182_163_421_000);
+        s.to_version = Some(3_051_729_675_574_597_004);
+    }
+    let bytes = m.encode_to_vec();
+    let plan = decode(&bytes).unwrap();
+    assert!(matches!(
+        plan.root(),
+        PhysNode::StreamDeltaScan(s)
+            if s.from.map(|v| v.0) == Some(8_924_773_182_163_421_000)
+                && s.to.map(|v| v.0) == Some(3_051_729_675_574_597_004)
+    ));
+    assert_eq!(encode(&plan).unwrap(), bytes);
+}
+
+/// The encoder refuses the stream nodes its decoder calls corrupt: operator id 0, a delta join of fewer than two
+/// inputs or of key lists of another length than `null_safe`.
+#[test]
+fn malformed_stream_nodes_are_refused_at_encode() {
+    let refused = |j: krishiv_exec::physical::StreamDeltaJoinPlan, expected: &str| {
+        let e = encode(&plan_of(PhysNode::StreamDeltaJoin(j))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+    let mut one = inventory::delta_join();
+    one.inputs.truncate(1);
+    refused(one, "a delta join of fewer than two inputs");
+    let mut short = inventory::delta_join();
+    short.inputs[1].keys.pop();
+    refused(short, "a delta join whose key lists differ in length");
+    let mut zero = inventory::delta_join();
+    zero.operator_id = krishiv_exec::physical::OperatorId(0);
+    refused(zero, "a stream operator with id 0 (the serving-index slot)");
+    encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
+}
+
+/// A row-id scan never reaches a change feed: encoding refuses it, and so does decoding one written by hand.
+#[test]
+fn a_change_feed_never_scans_by_row_id() {
+    let mut scan = inventory::table_scan();
+    scan.row_id = true;
+    let plan = plan_of(PhysNode::StreamDeltaScan(Box::new(
+        krishiv_exec::physical::StreamDeltaScanPlan {
+            scan,
+            from: None,
+            to: None,
+        },
+    )));
+    assert_eq!(
+        encode(&plan).unwrap_err(),
+        CodecError::Unsupported("a row-id scan in a change feed".to_owned())
+    );
+    let mut m = message("ivm_delta_scan");
+    if let pb::node::Kind::StreamDeltaScan(s) = ivm_node(&mut m) {
+        s.scan.as_mut().unwrap().row_id = true;
+    }
+    assert_eq!(
+        decode(&m.encode_to_vec()).unwrap_err(),
+        CodecError::Corrupt("a row-id scan in a change feed".to_owned())
+    );
+}
+
 // ---- nested literals (nested_literals) ------------------------------------
 
 #[test]
@@ -3054,6 +3636,96 @@ fn a_table_write_to_a_declared_schema_source_lists_the_schema_features() {
     assert!(decode(&bytes).is_ok());
 }
 
+/// A write's pinned base and read context need `table_write_base` (semantic: without them a
+/// worker would commit against the head with no conflict check); an unpinned write lists none.
+#[test]
+fn a_pinned_table_write_needs_its_feature() {
+    assert_eq!(Feature::TableWriteBase.kind(), FeatureKind::Semantic);
+    assert_eq!(
+        feature_of(Construct::TableWriteBase),
+        Some(Feature::TableWriteBase)
+    );
+    for name in ["table_write_base_iceberg", "table_write_base_delta"] {
+        let features = message(name).features;
+        assert!(
+            features.contains(&"table_write_base".to_owned()),
+            "{name}: {features:?}"
+        );
+        let root = cases().into_iter().find(|(n, _)| n == name).unwrap().1;
+        let bytes = encode(&root).unwrap();
+        let err = decode_with(
+            &bytes,
+            &Limits::default(),
+            &ReaderFeatures::only(
+                Feature::ALL
+                    .iter()
+                    .copied()
+                    .filter(|f| *f != Feature::TableWriteBase),
+            ),
+        )
+        .unwrap_err();
+        let CodecError::UnsupportedFeatures { missing } = err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(missing, vec!["table_write_base".to_owned()]);
+        assert_eq!(decode(&bytes).unwrap(), root);
+    }
+    for name in [
+        "table_write",
+        "table_write_by_filter",
+        "table_write_row_level",
+    ] {
+        let features = message(name).features;
+        assert!(
+            !features.contains(&"table_write_base".to_owned()),
+            "{name}: {features:?}"
+        );
+    }
+}
+
+/// A metadata-only `DELETE` needs `table_delete_where` (semantic: a reader without it would run
+/// the table's rewriter over no rows and delete nothing); a copy-on-write rewrite lists none.
+#[test]
+fn a_metadata_only_delete_needs_its_feature() {
+    assert_eq!(Feature::TableDeleteWhere.kind(), FeatureKind::Semantic);
+    assert_eq!(
+        feature_of(Construct::TableDeleteWhere),
+        Some(Feature::TableDeleteWhere)
+    );
+    let features = message("table_delete_where").features;
+    assert!(
+        features.contains(&"table_delete_where".to_owned()),
+        "{features:?}"
+    );
+    let root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_delete_where")
+        .unwrap()
+        .1;
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(
+        &bytes,
+        &Limits::default(),
+        &ReaderFeatures::only(
+            Feature::ALL
+                .iter()
+                .copied()
+                .filter(|f| *f != Feature::TableDeleteWhere),
+        ),
+    )
+    .unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec!["table_delete_where".to_owned()]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+    let features = message("table_write_row_level").features;
+    assert!(
+        !features.contains(&"table_delete_where".to_owned()),
+        "{features:?}"
+    );
+}
+
 #[test]
 fn a_table_write_never_carries_an_inline_secret() {
     use krishiv_exec::physical::TableWriteRequest;
@@ -3187,4 +3859,199 @@ fn second_offsets_absent_from_older_bytes_keeps_their_meaning() {
     // A plan without the calls decodes to the current default, so it round-trips.
     let plan = decode(&message("scan").encode_to_vec()).unwrap();
     assert!(!plan.env().no_second_offsets);
+}
+
+/// A merged partial aggregate and its per-row finalisation need
+/// `finalize_state`, an optimization (the rollup chain has an equivalent
+/// plan without it); a reader without it refuses the plan.
+#[test]
+fn a_finalized_merged_partial_needs_finalize_state() {
+    assert_eq!(message("finalize_state").features, ["finalize_state"]);
+    assert_eq!(
+        feature_of(Construct::FinalizeState),
+        Some(Feature::FinalizeState)
+    );
+    assert_eq!(Feature::FinalizeState.kind(), FeatureKind::Optimization);
+    let bytes = encode(&plan_of(inventory::finalize_state())).unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["finalize_state".to_owned()]
+        }
+    );
+    let back = decode(&bytes).unwrap();
+    assert_eq!(back, plan_of(inventory::finalize_state()));
+}
+
+/// A `FinalizeState` anywhere but a whole projection item (here a filter's
+/// predicate, and nested inside a projection item) is a corrupt plan.
+#[test]
+fn a_misplaced_finalize_state_is_refused() {
+    use krishiv_exec::physical::ProjectItemPlan;
+    use krishiv_plan::{Expr, ExprNode};
+
+    let PhysNode::Project {
+        input,
+        layout,
+        mut items,
+        nullable,
+        subqueries,
+    } = inventory::finalize_state()
+    else {
+        panic!("not a projection");
+    };
+    let ProjectItemPlan::Expr { expr, .. } = items[1].clone() else {
+        panic!("not an expression item");
+    };
+    let filter = PhysNode::Filter {
+        input: input.clone(),
+        layout: layout.clone(),
+        predicate: std::sync::Arc::clone(&expr),
+        subqueries: Vec::new(),
+    };
+    let err = decode(&encode(&plan_of(filter)).unwrap()).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::Corrupt("a finalized aggregate state outside a projection item".to_owned())
+    );
+    items[1] = ProjectItemPlan::Expr {
+        name: "nested".to_owned(),
+        expr: std::sync::Arc::new(Expr::new(ExprNode::Cast {
+            expr: std::sync::Arc::new(Expr::new(ExprNode::clone(&expr.node))),
+            to: krishiv_types::DataType::Long,
+            mode: krishiv_plan::CastMode::Legacy,
+        })),
+    };
+    let nested = PhysNode::Project {
+        input,
+        layout,
+        items,
+        nullable,
+        subqueries,
+    };
+    let err = decode(&encode(&plan_of(nested)).unwrap()).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::Corrupt("a finalized aggregate state outside a projection item".to_owned())
+    );
+}
+
+/// Under `timeParserPolicy = EXCEPTION` a scan of JSON or CSV files, or of a catalog table, fails
+/// where a reader without `exception_time_parser` would read NULL, so it lists the feature; a
+/// Parquet scan reads no datetime text and lists none, nor does any scan without the flag.
+#[test]
+fn text_scans_under_exception_list_the_feature() {
+    use krishiv_exec::physical::ScanNode;
+    use krishiv_plan::ReadSource;
+    let env = || krishiv_exec::physical::ExprEnv {
+        exception_time_parser: true,
+        ..inventory::env()
+    };
+    let files = |format: &str| -> ScanNode {
+        let mut scan = inventory::file_scan();
+        scan.scan.source = ReadSource::files(format.to_owned(), Vec::new(), Default::default());
+        scan
+    };
+    let lists = |scan: ScanNode, env| {
+        plan_features(&plan_of_env(PhysNode::Scan(scan), env))
+            .contains(&Feature::ExceptionTimeParser)
+    };
+    assert!(lists(files("json"), env()));
+    assert!(lists(files("CSV"), env()));
+    assert!(lists(inventory::table_scan(), env()));
+    assert!(!lists(files("parquet"), env()));
+    assert!(!lists(files("json"), inventory::env()));
+}
+
+/// Under `timeParserPolicy = LEGACY` a scan of JSON or CSV files or of a catalog table, and a
+/// write of JSON or CSV files or into a table, take the policy as an option a reader without
+/// `legacy_time_parser_files` (0.3.0) ignores, so they list the feature; Parquet reads and writes
+/// list none, nor does any of them without the flag.
+#[test]
+fn text_scans_and_writes_under_legacy_list_the_feature() {
+    use krishiv_plan::ReadSource;
+    let legacy = || krishiv_exec::physical::ExprEnv {
+        legacy_time_parser: true,
+        ..inventory::env()
+    };
+    let files = |format: &str| -> PhysNode {
+        let mut scan = inventory::file_scan();
+        scan.scan.source = ReadSource::files(format.to_owned(), Vec::new(), Default::default());
+        PhysNode::Scan(scan)
+    };
+    let write = |format: &str| -> PhysNode {
+        let mut w = inventory::write_plan();
+        w.format = format.to_owned();
+        PhysNode::WriteFiles {
+            input: Box::new(PhysNode::OneRow),
+            write: Some(w),
+        }
+    };
+    let table_write = || -> PhysNode {
+        let (_, plan) = cases()
+            .into_iter()
+            .find(|(n, _)| n == "table_write")
+            .unwrap();
+        let mut root = plan.roots().next().unwrap().clone();
+        if let PhysNode::TableWrite { input, .. } = &mut root {
+            **input = PhysNode::OneRow;
+        }
+        root
+    };
+    let lists = |node: PhysNode, env| {
+        plan_features(&plan_of_env(node, env)).contains(&Feature::LegacyTimeParserFiles)
+    };
+    assert!(lists(files("json"), legacy()));
+    assert!(lists(files("CSV"), legacy()));
+    assert!(lists(PhysNode::Scan(inventory::table_scan()), legacy()));
+    assert!(lists(write("json"), legacy()));
+    assert!(lists(write("Csv"), legacy()));
+    assert!(lists(table_write(), legacy()));
+    assert!(!lists(files("parquet"), legacy()));
+    assert!(!lists(write("parquet"), legacy()));
+    assert!(!lists(PhysNode::OneRow, legacy()));
+    assert!(!lists(files("json"), inventory::env()));
+    assert!(!lists(write("csv"), inventory::env()));
+}
+
+/// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists
+/// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
+/// or read the partitions the filter prunes).
+#[test]
+fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
+    let base = cases()
+        .into_iter()
+        .find(|(n, _)| n == "ivm_delta_scan")
+        .unwrap()
+        .1;
+    let PhysNode::StreamDeltaScan(plan) = base.root().clone() else {
+        panic!("not a change feed");
+    };
+    let mut variant = plan.clone();
+    variant.scan.scan.variant_requests = vec![krishiv_io::VariantRequest {
+        column: krishiv_io::ColumnPath::new("v"),
+        fields: Vec::new(),
+    }];
+    let mut dpp = plan;
+    dpp.scan.runtime_filters[0].spark_dpp = true;
+    for (feature, kind, scan) in [
+        ("variant_scan_request", Feature::VariantScanRequest, variant),
+        ("spark_dpp_filter", Feature::SparkDppFilter, dpp),
+    ] {
+        let bytes = encode(&plan_of(PhysNode::StreamDeltaScan(scan))).unwrap();
+        let m = pb::PhysicalPlan::decode(bytes.as_slice()).unwrap();
+        assert!(
+            m.features.iter().any(|f| f == feature),
+            "{feature}: {:?}",
+            m.features
+        );
+        let older = ReaderFeatures::only(Feature::ALL.iter().copied().filter(|f| *f != kind));
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec![feature.to_owned()]
+            },
+        );
+    }
 }

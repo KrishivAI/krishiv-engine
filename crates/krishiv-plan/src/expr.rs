@@ -304,6 +304,12 @@ pub struct FunctionCall {
     /// valid one into the aggregate's arguments and keeps this form only
     /// for naming (Spark's `toPrettySQL` renders the call as written).
     pub within_group: Vec<SortOrder>,
+    /// Set only by SQL lowering, for a call that SQL operator syntax builds (`a > b`, `x IS NULL`, `CASE`,
+    /// `LIKE`, `IN`): Spark's pretty name of the expression that syntax becomes (`greaterthan`; empty for
+    /// `IS [NOT] UNKNOWN`). Spark builds those expressions directly, not as function calls, so a star among
+    /// their arguments is `INVALID_USAGE_OF_STAR_OR_REGEX` naming this, where a call written as a function
+    /// (SQL `f(*)`, a Spark Connect unresolved function `>`) takes the star's columns. `None` otherwise.
+    pub sql_operator: Option<String>,
 }
 
 impl FunctionCall {
@@ -620,6 +626,23 @@ pub enum ResolvedExpr {
         /// types and the result derive from it.
         raw_type: DataType,
     },
+    /// The result of aggregate call `function` computed from one row's
+    /// state columns, as the final phase computes it for a group holding
+    /// exactly those states. Only the rollup chain over merged partials
+    /// produces it, and only as (part of) a `Project` item. `function` is the
+    /// merge call with its arguments left empty (the states carry the
+    /// arguments, `FILTER` and `WITHIN GROUP`); the result type and
+    /// nullability are its.
+    FinalizeState {
+        /// The aggregate call whose final step runs, arguments empty. Boxed:
+        /// inline, it would make this the largest variant and every
+        /// expression frame bigger (deep plans overflow a small stack).
+        function: Box<ResolvedFunction>,
+        /// The state columns of the call, in order.
+        columns: Vec<Arc<Expr>>,
+        /// The type of the raw argument the states were built from.
+        raw_type: DataType,
+    },
 }
 
 impl Expr {
@@ -715,6 +738,7 @@ impl Expr {
     #[must_use]
     pub fn function(name: impl Into<String>, args: Vec<Self>) -> Self {
         Self::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: name.into(),
             qualifier: Vec::new(),
             args: args.into_iter().map(Arc::new).collect(),
@@ -824,7 +848,10 @@ impl Expr {
                 within_group.iter().for_each(|o| f(&o.expr));
             }
             ExprNode::Star(s) => s.replace.iter().for_each(|(_, e)| f(e)),
-            ExprNode::Resolved(ResolvedExpr::StateInput { columns, .. }) => {
+            ExprNode::Resolved(
+                ResolvedExpr::StateInput { columns, .. }
+                | ResolvedExpr::FinalizeState { columns, .. },
+            ) => {
                 columns.iter().for_each(&mut *f);
             }
             ExprNode::Cast { expr, .. }
@@ -895,7 +922,10 @@ impl Expr {
                 within_group.iter_mut().for_each(|o| f(&mut o.expr));
             }
             ExprNode::Star(s) => s.replace.iter_mut().for_each(|(_, e)| f(e)),
-            ExprNode::Resolved(ResolvedExpr::StateInput { columns, .. }) => {
+            ExprNode::Resolved(
+                ResolvedExpr::StateInput { columns, .. }
+                | ResolvedExpr::FinalizeState { columns, .. },
+            ) => {
                 columns.iter_mut().for_each(&mut *f);
             }
             ExprNode::Cast { expr, .. }
@@ -1023,6 +1053,38 @@ impl Expr {
     }
 }
 
+impl Expr {
+    /// As [`Self::transform_down`], where `f` also says whether to visit the
+    /// children of the node it returns (`false` keeps them as they are).
+    ///
+    /// # Errors
+    /// The first error `f` returns.
+    pub fn transform_down_pruned<E>(
+        self: Arc<Self>,
+        f: &mut impl FnMut(Arc<Self>) -> Result<(Arc<Self>, bool), E>,
+    ) -> Result<Arc<Self>, E> {
+        self.down_pruned(f, &mut Memo::default())
+    }
+
+    fn down_pruned<E>(
+        self: Arc<Self>,
+        f: &mut impl FnMut(Arc<Self>) -> Result<(Arc<Self>, bool), E>,
+        done: &mut Memo<Self>,
+    ) -> Result<Arc<Self>, E> {
+        if let Some((_, out)) = done.get(&Arc::as_ptr(&self)) {
+            return Ok(Arc::clone(out));
+        }
+        let (mid, descend) = f(Arc::clone(&self))?;
+        let out = if descend {
+            mid.map_children(|c| c.down_pruned(f, done))?
+        } else {
+            mid
+        };
+        done.insert(Arc::as_ptr(&self), (self, Arc::clone(&out)));
+        Ok(out)
+    }
+}
+
 /// The operand of `-(x)` (the canonical `negative`, unresolved or
 /// resolved): a frame bound written `x PRECEDING`.
 impl Expr {
@@ -1115,6 +1177,7 @@ mod tests {
         let inner = Arc::new(Expr::literal(Literal::Integer(3)));
         // Unresolved `negative(x)`.
         let unresolved = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "negative".to_owned(),
             qualifier: Vec::new(),
@@ -1126,6 +1189,7 @@ mod tests {
         assert!(negated(&unresolved).is_some());
         // A qualified name is never an operator.
         let qualified = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "negative".to_owned(),
             qualifier: vec!["session".to_owned()],

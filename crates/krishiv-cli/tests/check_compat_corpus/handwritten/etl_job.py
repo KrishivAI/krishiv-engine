@@ -23,7 +23,7 @@ def main(path):
     daily = spark.sql(
         """
         SELECT day, legacy_score(amount) AS score,
-               kll_sketch_agg_bigint(amount) AS sketch  -- sentences(x) in a comment
+               schema_of_variant_agg(amount) AS shape   -- sentences(x) in a comment
         FROM daily_totals
         """
     )
@@ -31,6 +31,6 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])  # F.xpath_float('x') is not a call
+    main(sys.argv[1])  # F.java_method('x') is not a call
 
 # ruff: noqa

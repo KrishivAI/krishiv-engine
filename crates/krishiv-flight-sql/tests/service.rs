@@ -39,12 +39,18 @@ use tonic::service::Routes;
 use tonic::transport::Channel;
 use tonic::{Code, Request, Status};
 
+#[path = "service/ingest.rs"]
+mod ingest;
 #[path = "service/metadata.rs"]
 mod metadata;
 #[path = "service/prepared.rs"]
 mod prepared;
+#[path = "service/read_only.rs"]
+mod read_only;
 #[path = "service/served_environment.rs"]
 mod served_environment;
+#[path = "service/session_open.rs"]
+mod session_open;
 #[path = "service/session_options.rs"]
 mod session_options;
 #[path = "service/updates.rs"]
@@ -111,6 +117,8 @@ struct Setup {
     factory: Option<Box<krishiv_connect_server::manager::SessionFactory>>,
     /// The server's base session (its config is every caller's default); a plain one when `None`.
     base: Option<Session>,
+    /// The platform's session-open check (MCP-E3); none when `None`.
+    gate: Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>,
 }
 
 async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
@@ -120,6 +128,7 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         limits,
         factory,
         base,
+        gate,
     } = setup;
     let dir = tempfile::tempdir().expect("tempdir");
     let auth = server_auth(dir.path());
@@ -130,7 +139,11 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         Some(f) => f,
         None => role_sessions(base, &Config::new(), Arc::clone(&denials)).expect("factory"),
     };
-    let manager = Arc::new(SessionManager::new(factory, limits));
+    let manager = SessionManager::new(factory, limits);
+    let manager = Arc::new(match gate {
+        Some(gate) => manager.with_open_gate(gate),
+        None => manager,
+    });
     let connect_auth = || {
         ConnectAuth::new(Arc::clone(&auth) as Arc<dyn Authenticator>)
             .with_denials(Arc::clone(&denials))
@@ -1111,17 +1124,6 @@ async fn unsupported_rpcs_unimplemented_before_decoding() {
         .await
         .expect_err("Substrait is not served");
     assert_eq!(e.code(), Code::Unimplemented, "{e:?}");
-    let ingest = arrow_flight::sql::CommandStatementIngest::default();
-    let e = h
-        .client
-        .do_put(authed(
-            futures::stream::iter([updates::put_of(&ingest)]),
-            OPS,
-            None,
-        ))
-        .await
-        .expect_err("ingest is not served");
-    assert_eq!(e.code(), Code::Unimplemented, "{e:?}");
     let e = h
         .client
         .do_get(authed(Ticket::new(vec![0xff, 0xff, 0xff]), OPS, None))
@@ -1140,7 +1142,7 @@ async fn unsupported_rpcs_unimplemented_before_decoding() {
         })
         .map(|c| c.value)
         .sum();
-    assert!(unsupported >= 6.0, "{unsupported}");
+    assert!(unsupported >= 5.0, "{unsupported}");
 }
 
 /// The deprecated `CancelQuery` (§4.5): `CancelFlightInfo`'s rules, `CANCEL_RESULT_CANCELLED`.

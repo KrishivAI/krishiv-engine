@@ -28,7 +28,9 @@ use krishiv_types::{
 use super::Execution;
 use super::defs::Spec;
 use super::defs::{exact, scalar};
-use crate::signature::{ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs};
+use crate::signature::{
+    ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs, SparkProfile,
+};
 
 /// Every JSON function: the schema reads as Spark's DDL (a bare field list
 /// is wrapped in `struct<...>`), the options as Spark's JSON data source
@@ -129,6 +131,25 @@ fn schema_of_json(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
         }
         .into());
     }
+    // Spark 4.3.0 types the call as `ExpectsInputTypes` (a plain `STRING`:
+    // an `INT`, a `BINARY` and a collated string are all refused); before
+    // 4.3 a foldable non-string reaches the evaluator and fails with a
+    // `ClassCastException`, which is no error class to match. A column or
+    // `NULL` is refused above, first, as Spark orders its checks.
+    if c.profile() >= SparkProfile::V4_3
+        && let Some(input) = c.data_type(0)
+        && *input != DataType::String
+    {
+        return Err(DatatypeMismatchUnexpectedInputType {
+            // Spark shows the call with its first argument only.
+            sql_expr: format!("\"schema_of_json({})\"", c.sql(0).unwrap_or_default()),
+            param_index: "first".to_owned(),
+            required_type: InputType::Exact(DataType::String).sql(),
+            input_sql: format!("\"{}\"", c.sql(0).unwrap_or_default()),
+            input_type: format!("\"{}\"", input.sql()),
+        }
+        .into());
+    }
     check_options(c, 1)?;
     super::defs::string(c)
 }
@@ -212,7 +233,8 @@ fn from_json(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
         .into());
     }
     check_options(c, 2)?;
-    Ok(ArgType::new(parsed, true))
+    // Spark reads into `schema.asNullable`.
+    Ok(ArgType::new(parsed.as_nullable(), true))
 }
 
 /// Whether `t` is or holds a variant at any depth.

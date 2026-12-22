@@ -4,10 +4,10 @@
 //! schemas, `partial` statements, the `Manage`-on-cluster target of `ADMIN`, denials and redaction. The
 //! securables match what a run asks `authorize()` for, both ways (`securables_equal_what_a_run_authorizes`).
 #![cfg(test)]
-mod literal_path;
-use literal_path::sql_path;
-mod file_url;
+use crate::file_url;
+use crate::literal_path;
 use file_url::file_url;
+use literal_path::sql_path;
 
 mod analyze_support;
 
@@ -101,7 +101,7 @@ fn goldens_validate_against_schema() {
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.starts_with("analyze__") || !name.ends_with(".snap") {
+        if !name.starts_with("it__analyze__") || !name.ends_with(".snap") {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
@@ -2175,5 +2175,51 @@ fn an_object_store_table_lists_its_url() {
     assert!(
         text.contains(&format!(" {}", listed[0])),
         "{text}\n{listed:?}"
+    );
+}
+
+/// CR-5: analysis leaves an oversized `repeat` a call (it is not folded into
+/// a literal of a billion characters); the optimized plan still holds it.
+#[test]
+fn an_oversized_repeat_is_not_folded_by_analysis() {
+    let s = krishiv_session::Session::new().unwrap();
+    let df = futures::executor::block_on(s.sql("SELECT repeat('x', 1000000000) AS r")).unwrap();
+    let text =
+        futures::executor::block_on(df.explain(krishiv_session::ExplainMode::Extended)).unwrap();
+    let optimized = text.split("== Optimized Logical Plan ==").nth(1).unwrap();
+    assert!(
+        optimized.contains("repeat("),
+        "{}",
+        optimized.chars().take(500).collect::<String>()
+    );
+}
+
+/// CR-5 review: a constant that reduces an oversized intermediate string to a small value still
+/// folds (from the lengths, no string is built) where Spark needs a constant: `round`'s scale and
+/// `LIMIT`.
+#[test]
+fn a_length_of_an_oversized_repeat_still_folds_for_a_scale_and_a_limit() {
+    let s = krishiv_session::Session::new().unwrap();
+    let rows = |sql: &str| -> usize {
+        let df = futures::executor::block_on(s.sql(sql)).unwrap();
+        futures::executor::block_on(df.collect())
+            .unwrap()
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum()
+    };
+    // The scale is 0 (analysis reads it: its type is decimal(2,0)); the limit is 1.
+    let df = futures::executor::block_on(
+        s.sql("SELECT round(1.23, length(repeat('x', 1048577)) - 1048577) AS r"),
+    )
+    .unwrap();
+    let schema = futures::executor::block_on(df.schema()).unwrap();
+    assert_eq!(
+        schema.fields()[0].data_type().to_string(),
+        "Decimal128(2, 0)"
+    );
+    assert_eq!(
+        rows("SELECT id FROM range(5) LIMIT length(repeat('x', 1048577)) - 1048576"),
+        1
     );
 }

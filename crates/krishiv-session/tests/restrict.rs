@@ -386,8 +386,9 @@ fn correlated_shapes_without_a_rewrite_are_refused() {
             "of this shape",
         ),
         (
+            // An expression key is joined on its computed column now; `g + 1 = 2` matches two rows.
             "SELECT id, (SELECT lc.y FROM lc WHERE lc.g + 1 = lt.id) FROM lt",
-            "correlation key of this form",
+            "SCALAR_SUBQUERY_TOO_MANY_ROWS",
         ),
     ] {
         let err = failure(&s, query);

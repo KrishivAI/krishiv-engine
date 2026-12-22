@@ -9,7 +9,7 @@
 //!   partition, a directory that is not inside the warehouse);
 //! - `INSERT INTO|OVERWRITE` (each clause, a multi-table insert too): `MODIFY` and `CREATE` on the table's
 //!   location, existing or not, as the writer asks them (`Session::authorize_write_path`); not for a
-//!   clause the run refuses before it writes (`REPLACE`, `OVERWRITE ... PARTITION`). A
+//!   clause the run refuses before it writes (`REPLACE`, `PARTITION ... IF NOT EXISTS`). A
 //!   multi-table insert with a table that cannot be found lists none: the run resolves every target before
 //!   any clause writes, so it fails before it asks. A Delta table's clause lists nothing: its writer
 //!   commits to the log the table's own `MODIFY` covers and asks about no directory (`insert_delta`);
@@ -69,7 +69,7 @@ use krishiv_plan::analyzer::{Privilege, Securable, SecurableUse};
 use krishiv_sql::ast::{AlterTableAction, DdlName, DropBehavior, Statement};
 
 use crate::session::{QueryEnv, Session};
-use crate::store::CatalogTable;
+use crate::store::{CatalogStore, CatalogTable};
 
 impl Session {
     /// The directory securables a run of `statement` asks the policy about (see the module doc), in the
@@ -128,7 +128,7 @@ impl Session {
                     let refused = c.replace_where.is_some()
                         || c.replace_on.is_some()
                         || c.replace_using.is_some()
-                        || (c.partition.is_some() && (c.overwrite || c.if_not_exists));
+                        || (c.partition.is_some() && c.if_not_exists);
                     #[cfg(feature = "delta")]
                     let delta = crate::table_commands::is_delta_table(table);
                     #[cfg(not(feature = "delta"))]
@@ -155,7 +155,15 @@ impl Session {
         match lookup {
             // A bare name that a temporary view shadows is that view (`DROP TABLE` drops it); the run
             // drops any stored table, a Delta one too.
-            Lookup::Drop if self.temp_entry_of(&name, env) => None,
+            Lookup::Drop if self.drops_temp_entry(&name, env) => None,
+            // Not `table_for_read_command`, which answers for no name a temporary entry has: the run
+            // drops the stored table under a source's derived name.
+            Lookup::Drop if crate::python_sources::is_python_source_name(&name.name) => self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .filter(|t| t.view.is_none()),
             Lookup::Drop => self.table_for_read_command(&name, "DROP TABLE", env).ok(),
             Lookup::Write(operation) => self.table_for_write(&name, operation, env).ok(),
         }

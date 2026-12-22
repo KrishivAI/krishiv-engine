@@ -529,11 +529,20 @@ fn reference(
                         | AggregateFunction::BitmapConstructAgg
                         | AggregateFunction::BitmapOrAgg
                         | AggregateFunction::BitmapAndAgg
+                        | AggregateFunction::CountMinSketch { .. }
                         | AggregateFunction::HllSketchAgg { .. }
                         | AggregateFunction::HllUnionAgg { .. }
                         | AggregateFunction::ThetaSketchAgg { .. }
                         | AggregateFunction::ThetaUnionAgg { .. }
                         | AggregateFunction::ThetaIntersectionAgg
+                        | AggregateFunction::KllSketchAgg { .. }
+                        | AggregateFunction::KllMergeAgg { .. }
+                        | AggregateFunction::ApproxTopK { .. }
+                        | AggregateFunction::ApproxTopKAccumulate { .. }
+                        | AggregateFunction::ApproxTopKCombine { .. }
+                        | AggregateFunction::TupleSketchAgg { .. }
+                        | AggregateFunction::TupleUnionAgg { .. }
+                        | AggregateFunction::TupleIntersectionAgg { .. }
                         | AggregateFunction::Udf(_) => {
                             unreachable!("no window test aggregates with this function")
                         }
@@ -1037,7 +1046,7 @@ async fn alternating_sizes_from_a_full_pool(
         .map(|i| (Some(0), Some(i), i, Some(i % 1_000)))
         .collect();
     let window = plan(functions, false);
-    // Batches of 20 and 300 rows, alternating (the rows are already in order).
+    // Batches of 20 and `large` rows, alternating (the rows are already in order).
     let mut sorted = Vec::new();
     let (mut at, mut k) = (0, 0);
     while at < rows.len() {

@@ -107,6 +107,19 @@ pub struct ParquetMetadata {
     pub(crate) footer_nanos: bool,
     statistics: FileStatistics,
     heap: usize,
+    /// The whole file, when the footer's tail read covered it: the scan
+    /// takes its column chunks from these bytes instead of reading them
+    /// again (counted in `heap`, so the cache's byte bound covers them).
+    whole_file: Option<bytes::Bytes>,
+}
+
+impl ParquetMetadata {
+    /// Keeps `bytes`, the whole file, for the scan.
+    fn with_whole_file(mut self, bytes: bytes::Bytes) -> Self {
+        self.heap = self.heap.saturating_add(bytes.len());
+        self.whole_file = Some(bytes);
+        self
+    }
 }
 
 impl FileMetadata for ParquetMetadata {
@@ -124,6 +137,14 @@ impl FileMetadata for ParquetMetadata {
 
     fn unit_count(&self) -> Option<u64> {
         Some(self.row_groups.len() as u64)
+    }
+
+    fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
+        self.row_groups.get(index).map(|g| &g.statistics)
+    }
+
+    fn whole_file(&self) -> Option<&bytes::Bytes> {
+        self.whole_file.as_ref()
     }
 }
 
@@ -205,13 +226,18 @@ pub(crate) async fn read(
         whole.extend_from_slice(head);
         whole.extend_from_slice(tail_footer);
         thrift_guard::check(&whole).map_err(guard_error)?;
+        // The decoder looks a range up in one buffer: pushed as two pieces
+        // (the read and the tail) the footer would be fetched a third time.
         decoder
-            .push_range(missing, head.clone())
+            .push_range(footer_start..file.size - 8, bytes::Bytes::from(whole))
             .map_err(footer_error)?;
     }
     decoder
         .push_range(tail.start..file.size, tail.bytes.clone())
         .map_err(footer_error)?;
+    // A tail from byte 0 is the whole file (`get_tail` never reads past it).
+    let whole =
+        (tail.start == 0 && tail.bytes.len() as u64 == file.size).then(|| tail.bytes.clone());
     drop(tail);
     let meta = loop {
         let step = super::contain("reading the footer", FormatError::CorruptFooter, || {
@@ -237,7 +263,11 @@ pub(crate) async fn read(
             }
         }
     };
-    describe(&Arc::new(meta), file.size, options)
+    let described = describe(&Arc::new(meta), file.size, options)?;
+    Ok(match whole {
+        Some(bytes) => described.with_whole_file(bytes),
+        None => described,
+    })
 }
 
 /// Checks `meta` (of a `size`-byte file) and describes it for the framework.
@@ -367,7 +397,8 @@ fn describe_checked(
             .ok_or_else(|| footer_error("the row groups hold more than 2^64 rows"))?;
     }
     let statistics = file_statistics(&planned);
-    let heap = meta.memory_size() + planned.len() * std::mem::size_of::<RowGroup>();
+    let heap =
+        meta.memory_size() + planned.len() * std::mem::size_of::<RowGroup>() + variants.heap_size();
     let calendars = super::calendar::calendars(meta.file_metadata().key_value_metadata());
     Ok(ParquetMetadata {
         calendars,
@@ -383,6 +414,7 @@ fn describe_checked(
         footer_nanos,
         statistics,
         heap,
+        whole_file: None,
     })
 }
 

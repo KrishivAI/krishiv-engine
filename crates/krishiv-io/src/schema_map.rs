@@ -182,12 +182,41 @@ impl SchemaMapper {
             }
             columns.push(Plan::Take(pos, conv));
         }
+        // A variant column read as extractions (design 0.4-VS1): the file
+        // side projects it whole (the decoder picks its leaves) and returns
+        // the request's struct, which passes through unchanged.
+        let mut file_variants = Vec::new();
+        for r in &req.variant_requests {
+            let Some(Some((fc, _, _))) = resolver.resolve_path(&r.column) else {
+                continue;
+            };
+            let at = file_projection.iter().position(|p| p.0.starts_with(&fc.0));
+            file_projection.retain(|p| !p.0.starts_with(&fc.0));
+            if let Some(at) = at {
+                file_projection.insert(at, fc.clone());
+            }
+            if let Some((root, rest)) = r.column.0.split_first()
+                && let Some(i) = projected.fields().iter().position(|f| f.name() == root)
+                && let Some(Plan::Take(_, conv)) = columns.get_mut(i)
+            {
+                pass_through(conv, projected.field(i).data_type(), rest);
+            }
+            file_variants.push(crate::VariantRequest {
+                column: fc,
+                fields: r.fields.clone(),
+            });
+        }
+        let projected = if req.variant_requests.is_empty() {
+            projected
+        } else {
+            crate::request::with_variant_outputs(&projected, &req.variant_requests)?
+        };
+        let mut file_output = project_schema(&resolver.file, &file_projection)?;
+        if !file_variants.is_empty() {
+            file_output = crate::request::with_variant_outputs(&file_output, &file_variants)?;
+        }
         let row_index = req.metadata_cols.row_index;
-        let file_output = with_row_index(
-            project_schema(&resolver.file, &file_projection)?,
-            row_index,
-            false,
-        );
+        let file_output = with_row_index(file_output, row_index, false);
         let output = with_row_index(Arc::new(as_nullable_schema(&projected)), row_index, true);
         Ok(Self {
             resolver,
@@ -237,6 +266,7 @@ impl SchemaMapper {
             selection: req.selection.clone(),
             row_filter: req.row_filter,
             row_filter_start: req.row_filter_start,
+            partition_columns: req.partition_columns.clone(),
             // A prefix is never NULL, so a superset of its TRUE rows (all
             // `map_predicate` promises) drops only rows it is FALSE on.
             row_level: match &req.row_level {
@@ -250,6 +280,20 @@ impl SchemaMapper {
             mapping: FieldMapping::ByName {
                 case_sensitive: true,
             },
+            // In the file's names; a column the file lacks (or that does not
+            // resolve) is read as NULL by the mapper, so it has nothing to
+            // extract.
+            variant_requests: req
+                .variant_requests
+                .iter()
+                .filter_map(|r| {
+                    let (column, _, _) = self.resolver.resolve_path(&r.column)??;
+                    Some(crate::VariantRequest {
+                        column,
+                        fields: r.fields.clone(),
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -295,6 +339,25 @@ impl SchemaMapper {
         )
         .map_err(arrow_internal)
     }
+}
+
+/// `conv` (of a table column of type `table`) with its part at `rest` (the
+/// whole column when empty) passed through unchanged: a variant request's
+/// struct, which the decoder returns in the table's shape. A missing
+/// struct child stays missing (the request's `NULL` struct).
+fn pass_through(conv: &mut Conv, table: &DataType, rest: &[String]) {
+    let Some((name, rest)) = rest.split_first() else {
+        *conv = Conv::Same;
+        return;
+    };
+    if let (Conv::Struct(children), DataType::Struct(fields)) = (conv, table)
+        && let Some(i) = fields.iter().position(|f| f.name() == name)
+        && let Some(Some((_, c))) = children.get_mut(i)
+    {
+        pass_through(c, fields[i].data_type(), rest);
+    }
+    // `Same` or `Cast` of a struct convert child by child by position, and
+    // the request's child already has the target type.
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "passed to `map_err` by name")]
@@ -353,8 +416,13 @@ fn as_nullable(f: &Field) -> Field {
 
 fn as_nullable_type(dt: &DataType) -> DataType {
     match dt {
-        // A variant's carrier struct is one value: only the field is nullable.
-        DataType::Struct(_) if krishiv_types::arrow::is_variant_struct(dt) => dt.clone(),
+        // A variant's or a spatial value's carrier struct is one value: only the field is nullable.
+        DataType::Struct(_)
+            if krishiv_types::arrow::is_variant_struct(dt)
+                || krishiv_types::arrow::is_spatial_struct(dt) =>
+        {
+            dt.clone()
+        }
         DataType::Struct(fs) => {
             DataType::Struct(fs.iter().map(|f| as_nullable(f)).collect::<Fields>())
         }
@@ -1540,5 +1608,29 @@ mod floor_tests {
         assert_eq!(floor(i64::MIN + 9, 10).unwrap(), i64::MIN + 8);
         assert_eq!(floor(i64::MIN, 1).unwrap(), i64::MIN);
         assert_eq!(floor(-1, 100).unwrap(), -100);
+    }
+
+    /// QA3-10: a table read makes every field nullable, but a spatial or variant value's carrier struct is one
+    /// value: its children stay as the engine builds them, so the functions over it still bind.
+    #[test]
+    fn carrier_structs_keep_their_children_when_read_as_nullable() {
+        use krishiv_types::{DataType as K, Srid};
+        let geometry = K::Geometry {
+            srid: Srid::Fixed(4326),
+        }
+        .to_arrow();
+        let geography = K::Geography {
+            srid: Srid::Fixed(4326),
+        }
+        .to_arrow();
+        let variant = K::Variant.to_arrow();
+        for carrier in [&geometry, &geography, &variant] {
+            assert_eq!(&as_nullable_type(carrier), carrier);
+        }
+        let plain = DataType::Struct(Fields::from(vec![Field::new("a", DataType::Int32, false)]));
+        let DataType::Struct(relaxed) = as_nullable_type(&plain) else {
+            panic!("a struct stays a struct");
+        };
+        assert!(relaxed[0].is_nullable());
     }
 }

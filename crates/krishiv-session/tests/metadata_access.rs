@@ -140,14 +140,11 @@ fn setup(role: u8) -> (Arc<Roles>, Session, Fixture) {
     let outside = tmp.path().join("outside/data").to_str().unwrap().to_owned();
     let admin = Session::builder()
         .access_policy(Arc::new(AllowAll))
-        .build()
-        .unwrap();
-    admin
-        .conf()
-        .set(
+        .config(
             "spark.sql.warehouse.dir",
             tmp.path().join("warehouse").to_str().unwrap(),
         )
+        .build()
         .unwrap();
     register_t(&admin);
     for dir in [&inside, &outside] {
@@ -692,6 +689,31 @@ fn a_withheld_explain_samples_nothing() {
     let cost = text_of(&s, &format!("EXPLAIN COST {sql}"));
     assert!(cost.contains("Distinct-Value Samples"), "{cost}");
     assert!(!cost.contains("sampled by an earlier query"), "{cost}");
+}
+
+/// A withheld explain answers no aggregate from table metadata (F5-MD): it shows the scan, never
+/// the value.
+#[test]
+fn a_withheld_explain_shows_no_metadata_answer() {
+    let (policy, s, fixture) = setup(VIEWER);
+    s.conf()
+        .set("krishiv.optimizer.metadataAnswers", "spark")
+        .unwrap();
+    run(
+        &fixture.admin,
+        "INSERT INTO p SELECT CAST(id AS INT) FROM range(4210)",
+    );
+    let sql = "EXPLAIN SELECT count(*) FROM p";
+    let text = text_of(&s, sql);
+    assert_withheld(&text, "withheld");
+    assert!(text.contains("Scan"), "{text}");
+    assert!(
+        !text.contains("MetadataAnswer") && !text.contains("4211"),
+        "{text}"
+    );
+    policy.become_(OPERATOR);
+    let text = text_of(&s, sql);
+    assert!(text.contains("MetadataAnswer"), "{text}");
 }
 
 /// A withheld explain counts no key (design P2b A5 (d)): with the key counts on, a later

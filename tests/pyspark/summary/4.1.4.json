@@ -2,8 +2,8 @@
  "client_only": 90,
  "counts": {
   "error": 179,
-  "fail": 601,
-  "pass": 788,
+  "fail": 605,
+  "pass": 784,
   "skip": 285,
   "timeout": 3
  },
@@ -32,9 +32,9 @@
   "test_parity_udtf.py"
  ],
  "not_run": 566,
- "pass_rate": 32.54,
- "pass_rate_without_client_only": 29.93,
- "passed": 788,
+ "pass_rate": 32.45,
+ "pass_rate_without_client_only": 29.85,
+ "passed": 786,
  "passed_ids": [
   "arrow/test_parity_arrow_cogrouped_map.py::CogroupedMapInArrowParityTests::test_apply_in_arrow_column_order",
   "arrow/test_parity_arrow_cogrouped_map.py::CogroupedMapInArrowParityTests::test_apply_in_arrow_empty_groupby",
@@ -535,7 +535,6 @@
   "test_parity_functions.py::FunctionsParityTests::test_bit_length_function",
   "test_parity_functions.py::FunctionsParityTests::test_bool_ndarray",
   "test_parity_functions.py::FunctionsParityTests::test_bucket",
-  "test_parity_functions.py::FunctionsParityTests::test_collation",
   "test_parity_functions.py::FunctionsParityTests::test_collect_functions",
   "test_parity_functions.py::FunctionsParityTests::test_convert_timezone",
   "test_parity_functions.py::FunctionsParityTests::test_corr",
@@ -656,7 +655,6 @@
   "test_parity_types.py::TypesParityTests::test_calendar_interval_type",
   "test_parity_types.py::TypesParityTests::test_calendar_interval_type_constructor",
   "test_parity_types.py::TypesParityTests::test_calendar_interval_type_with_sf",
-  "test_parity_types.py::TypesParityTests::test_collated_string",
   "test_parity_types.py::TypesParityTests::test_convert_list_to_str",
   "test_parity_types.py::TypesParityTests::test_convert_row_to_dict",
   "test_parity_types.py::TypesParityTests::test_create_dataframe_from_dataclasses",

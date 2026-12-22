@@ -37,6 +37,11 @@ pub(super) const DIRECT_MAX: usize = 1024;
 /// than it may hold (past [`DIRECT_MAX`], or past half its rows above
 /// [`DIRECT_FLOOR`]).
 const DIRECT_BACKOFF: u8 = 16;
+/// Batches that skip the direct attempt after the pool refused a table's
+/// apply and the scratch was given back ([`Direct::release`]): longer than
+/// [`DIRECT_BACKOFF`], so a table at a tight limit does not allocate and
+/// zero the map again every few batches only to free it at once.
+const RELEASE_BACKOFF: u8 = u8::MAX;
 /// Distinct keys a batch may always hold; past it, at most half its rows.
 const DIRECT_FLOOR: usize = 64;
 /// Packed keys are at most this many bits (one byte per key column).
@@ -65,7 +70,7 @@ struct Scratch {
     /// The packed keys the current batch set in `lut`.
     set: Vec<u16>,
     /// Batches left to skip after one with more distinct keys than it may
-    /// hold ([`DIRECT_BACKOFF`]).
+    /// hold ([`DIRECT_BACKOFF`]) or after a release ([`RELEASE_BACKOFF`]).
     skip: u8,
 }
 
@@ -93,6 +98,27 @@ impl Direct {
         } else {
             0
         }
+    }
+
+    /// Frees the scratch where it is allocated, and the next
+    /// [`RELEASE_BACKOFF`] batches skip the direct path; `true` when it freed
+    /// something. The direct path is a cost choice, taken only with memory to
+    /// spare: a table whose apply the pool refuses gives its scratch back
+    /// (allocated by that batch's `prepare` maybe, as a one-row batch with a
+    /// key below 256 does) and applies the batch hashed.
+    pub(super) fn release(&self) -> bool {
+        let Ok(mut s) = self.scratch.lock() else {
+            return false;
+        };
+        if s.lut.capacity() == 0 && s.set.capacity() == 0 {
+            return false;
+        }
+        *s = Scratch {
+            skip: RELEASE_BACKOFF,
+            ..Scratch::default()
+        };
+        self.allocated.store(false, Ordering::Relaxed);
+        true
     }
 
     /// The batch-local ids of `keys` (`n` rows), or `None` when the batch
@@ -257,6 +283,12 @@ impl RowTable {
         self
     }
 
+    /// Frees the direct path's scratch ([`Direct::release`]); `true` when
+    /// it freed something.
+    pub(crate) fn release_direct(&self) -> bool {
+        self.direct.as_ref().is_some_and(Direct::release)
+    }
+
     /// [`prepare`](RowTable::prepare) on the direct path: only the first
     /// row of each id is encoded; the partition counts are its rows'.
     pub(super) fn prepare_direct(
@@ -405,7 +437,8 @@ mod tests {
             ansi: true,
             spill: None,
             require_unit_weights: false,
-            legacy_statistical: false,
+            moments: Default::default(),
+            unsorted_map_keys_from: usize::MAX,
             udafs: None,
         };
         Arc::new(AggCore::new(spec).unwrap())
@@ -464,6 +497,27 @@ mod tests {
         let b = batch(&core, vec!["z", "x"], vec!["1", "2"]);
         let got = d.ids(&b.data().columns()[..2], 2).unwrap();
         assert_eq!(got.ids, [0, 1]);
+    }
+
+    /// A released scratch counts no bytes, the next batches skip the direct
+    /// path, and it is allocated again after the back-off.
+    #[test]
+    fn a_released_scratch_counts_nothing_and_backs_off() {
+        let i = |v: Vec<i64>| -> ArrayRef { Arc::new(Int64Array::from(v)) };
+        let d = Direct::new();
+        assert!(!d.release(), "nothing allocated yet");
+        // One row with a key below 256 allocates the whole scratch.
+        assert!(d.ids(&[i(vec![0])], 1).is_some());
+        assert_eq!(d.bytes(), SCRATCH_BYTES);
+        assert!(d.release());
+        assert_eq!(d.bytes(), 0);
+        assert!(!d.release(), "freed already");
+        for _ in 0..RELEASE_BACKOFF {
+            assert!(d.ids(&[i(vec![0])], 1).is_none());
+            assert_eq!(d.bytes(), 0);
+        }
+        assert_eq!(d.ids(&[i(vec![7, 7])], 2).unwrap().ids, [0, 0]);
+        assert_eq!(d.bytes(), SCRATCH_BYTES);
     }
 
     #[test]

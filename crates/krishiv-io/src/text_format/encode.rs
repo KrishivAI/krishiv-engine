@@ -55,7 +55,7 @@ impl Encoder for TextEncoder {
         for i in 0..batch.num_rows() {
             // A NULL is an empty line, as Spark's text writer writes it.
             if let Some(v) = str_value(a.as_ref(), i) {
-                self.o.charset.encode(v, &mut self.out);
+                self.out.extend_from_slice(v.as_bytes());
             }
             let eol = match &self.o.line_sep {
                 LineSep::Default => b"\n".as_slice(),

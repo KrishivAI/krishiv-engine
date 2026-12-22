@@ -139,6 +139,17 @@ def test_production_tie_breaks_cover_q12_and_q24():
     assert cq.adapt(q24, "q24").endswith("ORDER BY EventTime, WatchID, ClientIP LIMIT 10;")
 
 
+def test_q42_tie_break_orders_page_view_ties_by_the_group_keys():
+    # PageViews ties past OFFSET 10000 picked different rows from run to run without it.
+    q42 = (
+        "SELECT WindowClientWidth, WindowClientHeight, COUNT(*) AS PageViews FROM hits WHERE CounterID = 62 "
+        "GROUP BY WindowClientWidth, WindowClientHeight ORDER BY PageViews DESC LIMIT 10 OFFSET 10000;"
+    )
+    assert cq.adapt(q42, "q42").endswith(
+        "ORDER BY PageViews DESC, WindowClientWidth, WindowClientHeight LIMIT 10 OFFSET 10000;"
+    )
+
+
 def test_pins_name_both_upstream_files_with_sha256():
     assert set(cq.PINS) == {"duckdb-parquet", "clickhouse"}
     assert cq.PINS == {

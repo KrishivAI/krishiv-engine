@@ -239,9 +239,10 @@ pub static CONNECT_MAX_RESPONSE_BYTES: ConfigEntry = startup(
     ConfigValue::Size(1024 * MIB),
     "Most bytes of encoded `ExecutePlan` responses all operations of the server may hold at \
      once. Each operation reserves its worst case (`krishiv.connect.execute.aheadBytes` plus, \
-     reattachable, `krishiv.connect.execute.retryBufferSize`) before its first response and \
-     returns it when released, abandoned or ended; past the cap a new operation waits for one \
-     to end, a running one never waits. Must be at least that worst case (checked at startup). \
+     reattachable, `krishiv.connect.execute.retryBufferSize`) before its first response. Once \
+     its result is complete it keeps the lesser of that reservation and the bytes it buffers \
+     at that moment, and that amount stays reserved until the operation is released, abandoned \
+     or ended (releasing buffered responses earlier does not shrink it); past the cap a new operation waits, a running one never waits. Must be at least that worst case (checked at startup). \
      The reservation assumes responses smaller than the ahead budget: a reattachable operation \
      can hold up to two responses more (the one being sent and the one crossing the retry \
      window), each at most `spark.connect.grpc.arrow.maxBatchSize`; every held response is also \
@@ -442,6 +443,18 @@ pub static SERVER_ALLOWED_HOSTS: ConfigEntry = startup(
     None,
 );
 
+/// The part this process plays in a cluster (reserved for distributed mode, design P2-T171).
+pub static SERVER_ROLE: ConfigEntry = startup(
+    "krishiv.server.role",
+    ValueType::Enum(&["standalone", "coordinator", "worker"]),
+    ConfigValue::String(std::borrow::Cow::Borrowed("standalone")),
+    "The part `krishiv server` plays in a cluster. `standalone` (the default and, in this release, \
+     the only one that runs) plans and executes every query in this process. `coordinator` and \
+     `worker` are reserved for distributed mode, where a coordinator plans queries and workers run \
+     their tasks; the server refuses to start with either.",
+    None,
+);
+
 /// `krishiv.workload.resourceGroups.file`.
 pub static WORKLOAD_RESOURCE_GROUPS_FILE: ConfigEntry = ConfigEntry {
     key: "krishiv.workload.resourceGroups.file",
@@ -579,5 +592,24 @@ pub static CONNECT_PYTHON_FUNCTIONS_CATALOG: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// `krishiv.statement.allowedOriginsFile` (HQ-E3, ADR 0067 §1).
+pub static STATEMENT_ALLOWED_ORIGINS_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.statement.allowedOriginsFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Path of a file that lists the web origins (`https://console.example.com`: scheme, host, an optional \
+          port; one per line, blank lines and lines starting with `#` skipped) whose pages may call the SQL \
+          statement API (`/api/sql/v1/`) from a browser. A listed origin's preflight (`OPTIONS`) is answered \
+          without a token; an answer to a request that carries a token names the origin in \
+          `Access-Control-Allow-Origin`. Credentials (cookies) are never allowed, and no other route (Spark \
+          Connect, Arrow Flight SQL, the admin listener) answers cross-origin. The file is read at start, where \
+          a missing file or an entry that is not an origin stops the server, and again on `SIGHUP`, where a bad \
+          file is logged and the last good list stays. Unset, the default, no origin is allowed.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
     spark_alias: None,
 };

@@ -15,6 +15,12 @@ pub const SERVER_NAME: &str = "Krishiv";
 /// backtick).
 pub const IDENTIFIER_QUOTE: &str = "`";
 
+/// The escape reported as `SQL_SEARCH_STRING_ESCAPE`: the metadata patterns take `\` before a
+/// `%` or `_` that stands for itself (`metadata::pattern_matches`). Without it Arrow's JDBC
+/// driver answers `getSearchStringEscape` with `""`, and a client that escapes names before
+/// `getTables` (DBeaver) sends `a_b` as is, which also matches `axb` (IE-8c).
+pub const SEARCH_STRING_ESCAPE: &str = "\\";
+
 /// What the server reports beyond the fixed answers: the parts the caller knows (versions, the
 /// parser's keywords, the function registry). The function lists are by Flight SQL's four
 /// groups; a function may be in none of them.
@@ -36,14 +42,25 @@ pub struct ServerInfo {
     pub datetime_functions: Vec<String>,
 }
 
-/// The `GetSqlInfo` table of `info`: name `Krishiv`, `READ_ONLY = false`, SQL yes, Substrait
-/// no, transactions none, cancel yes, backtick quotes, case-insensitive identifiers (quoted
-/// ones too: Spark resolves both ignoring case by default), and `info`'s versions, keywords and
-/// functions.
+/// The `GetSqlInfo` table of `info` for a writable session (`sql_info_data_for` with `false`).
 ///
 /// # Errors
 /// `INTERNAL_ERROR` if arrow-flight cannot build the table (a bug: the values are fixed types).
 pub fn sql_info_data(info: &ServerInfo) -> Result<SqlInfoData, KrishivError> {
+    sql_info_data_for(info, false)
+}
+
+/// The `GetSqlInfo` table of `info`: name `Krishiv`, `READ_ONLY = read_only` (true for a session
+/// opened with the read-only header, ON-E1), SQL yes, Substrait no, transactions none, cancel
+/// yes, backtick quotes, case-insensitive identifiers (quoted ones too: Spark resolves both
+/// ignoring case by default), and `info`'s versions, keywords and functions.
+///
+/// # Errors
+/// `INTERNAL_ERROR` if arrow-flight cannot build the table (a bug: the values are fixed types).
+pub(crate) fn sql_info_data_for(
+    info: &ServerInfo,
+    read_only: bool,
+) -> Result<SqlInfoData, KrishivError> {
     let mut b = SqlInfoDataBuilder::new();
     b.append(SqlInfo::FlightSqlServerName, SERVER_NAME);
     b.append(SqlInfo::FlightSqlServerVersion, info.version.as_str());
@@ -51,7 +68,7 @@ pub fn sql_info_data(info: &ServerInfo) -> Result<SqlInfoData, KrishivError> {
         SqlInfo::FlightSqlServerArrowVersion,
         info.arrow_version.as_str(),
     );
-    b.append(SqlInfo::FlightSqlServerReadOnly, false);
+    b.append(SqlInfo::FlightSqlServerReadOnly, read_only);
     b.append(SqlInfo::FlightSqlServerSql, true);
     b.append(SqlInfo::FlightSqlServerSubstrait, false);
     b.append(
@@ -59,9 +76,11 @@ pub fn sql_info_data(info: &ServerInfo) -> Result<SqlInfoData, KrishivError> {
         SqlSupportedTransaction::None as i32,
     );
     b.append(SqlInfo::FlightSqlServerCancel, true);
-    b.append(SqlInfo::FlightSqlServerBulkIngestion, false);
+    b.append(SqlInfo::FlightSqlServerBulkIngestion, true);
+    b.append(SqlInfo::FlightSqlServerIngestTransactionsSupported, false);
     b.append(SqlInfo::SqlDdlCatalog, false);
     b.append(SqlInfo::SqlIdentifierQuoteChar, IDENTIFIER_QUOTE);
+    b.append(SqlInfo::SqlSearchStringEscape, SEARCH_STRING_ESCAPE);
     let insensitive = SqlSupportedCaseSensitivity::SqlCaseSensitivityCaseInsensitive as i32;
     b.append(SqlInfo::SqlIdentifierCase, insensitive);
     b.append(SqlInfo::SqlQuotedIdentifierCase, insensitive);
@@ -177,28 +196,55 @@ mod tests {
         let batch = select(&[
             SqlInfo::FlightSqlServerName,
             SqlInfo::SqlIdentifierQuoteChar,
+            SqlInfo::SqlSearchStringEscape,
             SqlInfo::SqlKeywords,
             SqlInfo::SqlDatetimeFunctions,
         ]);
-        assert_eq!(batch.num_rows(), 4);
+        assert_eq!(batch.num_rows(), 5);
         let values = batch
             .column(1)
             .as_any()
             .downcast_ref::<UnionArray>()
             .expect("union");
-        let strings = |row: usize| {
-            let child = values.child(values.type_id(row));
-            child
+        // Rows come in info-id order, not request order: find each by its `info_name`.
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow_array::UInt32Array>()
+            .expect("info_name");
+        let row = |id: SqlInfo| {
+            (0..batch.num_rows())
+                .find(|&r| ids.value(r) == id as u32)
+                .expect("row of the id")
+        };
+        let string = |id: SqlInfo| {
+            let r = row(id);
+            values
+                .child(values.type_id(r))
                 .as_any()
                 .downcast_ref::<arrow_array::StringArray>()
-                .map(|s| s.value(values.value_offset(row)).to_owned())
+                .map(|s| s.value(values.value_offset(r)).to_owned())
         };
-        let names: Vec<_> = (0..2).filter_map(strings).collect();
-        assert!(names.contains(&SERVER_NAME.to_owned()));
-        assert!(names.contains(&IDENTIFIER_QUOTE.to_owned()));
+        assert_eq!(
+            string(SqlInfo::FlightSqlServerName).as_deref(),
+            Some(SERVER_NAME)
+        );
+        assert_eq!(
+            string(SqlInfo::SqlIdentifierQuoteChar).as_deref(),
+            Some(IDENTIFIER_QUOTE)
+        );
+        assert_eq!(
+            string(SqlInfo::SqlSearchStringEscape).as_deref(),
+            Some(SEARCH_STRING_ESCAPE)
+        );
         // Keywords and functions are string lists, a different union child than the names.
-        assert_ne!(kind(&batch, 2), kind(&batch, 0));
-        assert_eq!(kind(&batch, 2), kind(&batch, 3));
+        let (name, keywords, datetime) = (
+            row(SqlInfo::FlightSqlServerName),
+            row(SqlInfo::SqlKeywords),
+            row(SqlInfo::SqlDatetimeFunctions),
+        );
+        assert_ne!(kind(&batch, keywords), kind(&batch, name));
+        assert_eq!(kind(&batch, keywords), kind(&batch, datetime));
     }
 
     #[test]
@@ -212,8 +258,8 @@ mod tests {
     fn every_reported_id_is_selectable() {
         let data = sql_info_data(&info()).expect("table");
         let all = data.record_batch(std::iter::empty()).expect("all");
-        // Empty selection means every id: the 18 answers `sql_info_data` appends.
-        assert_eq!(all.num_rows(), 18);
+        // Empty selection means every id: the 20 answers `sql_info_data` appends.
+        assert_eq!(all.num_rows(), 20);
         assert!(all.column(1).null_count() == 0);
     }
 }

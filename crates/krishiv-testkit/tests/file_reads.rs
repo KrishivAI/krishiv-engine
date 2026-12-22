@@ -382,11 +382,17 @@ fn parquet_types_and_options() {
     );
     // Options are parsed against the format's schema.
     let opt = |k: &str, v: &str| BTreeMap::from([(k.to_owned(), OptionValue::from_user(k, v))]);
-    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("binaryAsString", "maybe")));
+    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("pageIndex", "maybe")));
     assert_eq!(class(got).0, ErrorClass::KrishivInvalidFormatOptionValue);
-    // Merging the schemas of one file gives that file's schema.
-    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("MERGESCHEMA", " True")));
+    // Spark ignores a read option `binaryAsString` (only its session conf counts).
+    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("binaryAsString", "maybe")));
     assert_eq!(columns(got).len(), 3);
+    // Merging the schemas of one file gives that file's schema.
+    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("MERGESCHEMA", "True")));
+    assert_eq!(columns(got).len(), 3);
+    // `mergeSchema` is read with `toBoolean`: not trimmed.
+    let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("mergeSchema", " true")));
+    assert_eq!(class(got).0, ErrorClass::KrishivInvalidFormatOptionValue);
     let got = env.block_on(r.infer("parquet", &paths(&["/t"]), &opt("mergeSchema", "false")));
     assert_eq!(columns(got).len(), 3);
     let (session, _) = Config::from_pairs([("spark.sql.parquet.mergeSchema", "true")]).unwrap();

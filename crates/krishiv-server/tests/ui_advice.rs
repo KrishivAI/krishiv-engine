@@ -2,6 +2,7 @@
 //! The server console over a real runtime: the Advisor page's rows come from the query history, and a query
 //! whose id two sessions share is ended in the named session only.
 #![cfg(feature = "session")]
+#![recursion_limit = "256"]
 #![expect(
     clippy::unwrap_used,
     reason = "integration-test helpers are outside #[test] fns"
@@ -51,13 +52,13 @@ async fn the_advice_of_a_history_with_a_planted_filter_column_is_listed_and_none
         .config("krishiv.history.path", history.path().to_str().unwrap())
         .build()
         .unwrap();
-    let client = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
-    client
-        .conf()
-        .set(
+    let client = Session::builder()
+        .runtime(Arc::clone(&rt))
+        .config(
             "spark.sql.warehouse.dir",
             warehouse.path().to_str().unwrap(),
         )
+        .build()
         .unwrap();
     run(
         &client,

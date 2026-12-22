@@ -42,10 +42,10 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`any_value`](any_value.md) | aggregate | yes | Returns some value of `expr` for a group of rows. |
 | [`approx_count_distinct`](approx_count_distinct.md) | aggregate | yes | Returns the estimated cardinality by HyperLogLog++. |
 | [`approx_percentile`](approx_percentile.md) | aggregate | yes | Returns the approximate `percentile` of the numeric or |
-| [`approx_top_k`](approx_top_k.md) | aggregate | not yet | Returns top k items with their frequency. |
-| [`approx_top_k_accumulate`](approx_top_k_accumulate.md) | aggregate | not yet | Accumulates items into a sketch. |
-| [`approx_top_k_combine`](approx_top_k_combine.md) | aggregate | not yet | Combines multiple sketches into a single sketch. |
-| [`approx_top_k_estimate`](approx_top_k_estimate.md) | aggregate | not yet | Returns top k items with their frequency. |
+| [`approx_top_k`](approx_top_k.md) | aggregate | yes | Returns top k items with their frequency. |
+| [`approx_top_k_accumulate`](approx_top_k_accumulate.md) | aggregate | yes | Accumulates items into a sketch. |
+| [`approx_top_k_combine`](approx_top_k_combine.md) | aggregate | yes | Combines multiple sketches into a single sketch. |
+| [`approx_top_k_estimate`](approx_top_k_estimate.md) | aggregate | yes | Returns top k items with their frequency. |
 | [`array`](array.md) | scalar | yes | Returns an array with the given elements. |
 | [`array_agg`](array_agg.md) | aggregate | yes | Collects and returns a list of non-unique elements. |
 | [`array_append`](array_append.md) | scalar | yes | Add the element at the end of the array passed as first |
@@ -124,7 +124,7 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`cot`](cot.md) | scalar | yes | Returns the cotangent of `expr`, as if computed by `1/java.lang.Math.tan`. |
 | [`count`](count.md) | aggregate | yes | Returns the total number of retrieved rows, including rows containing null. |
 | [`count_if`](count_if.md) | aggregate | yes | Returns the number of `TRUE` values for the expression. |
-| [`count_min_sketch`](count_min_sketch.md) | aggregate | not yet | Returns a count-min sketch of a column with the given esp, |
+| [`count_min_sketch`](count_min_sketch.md) | aggregate | yes | Returns a count-min sketch of a column with the given esp, |
 | [`covar_pop`](covar_pop.md) | aggregate | yes | Returns the population covariance of a set of number pairs. |
 | [`covar_samp`](covar_samp.md) | aggregate | yes | Returns the sample covariance of a set of number pairs. |
 | [`crc32`](crc32.md) | scalar | yes | Returns a cyclic redundancy check value of the `expr` as a bigint. |
@@ -230,27 +230,27 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`json_array_length`](json_array_length.md) | scalar | yes | Returns the number of elements in the outermost JSON array. |
 | [`json_object_keys`](json_object_keys.md) | scalar | yes | Returns all the keys of the outermost JSON object as an array. |
 | [`json_tuple`](json_tuple.md) | generator | yes | Returns a tuple like the function get_json_object, but it takes multiple names. All the input parameters and output column types are string. |
-| [`kll_merge_agg_bigint`](kll_merge_agg_bigint.md) | aggregate | not yet | Merges binary KllLongsSketch representations and returns the merged sketch. |
-| [`kll_merge_agg_double`](kll_merge_agg_double.md) | aggregate | not yet | Merges binary KllDoublesSketch representations and returns the merged sketch. |
-| [`kll_merge_agg_float`](kll_merge_agg_float.md) | aggregate | not yet | Merges binary KllFloatsSketch representations and returns the merged sketch. |
-| [`kll_sketch_agg_bigint`](kll_sketch_agg_bigint.md) | aggregate | not yet | Returns the KllLongsSketch compact binary representation. |
-| [`kll_sketch_agg_double`](kll_sketch_agg_double.md) | aggregate | not yet | Returns the KllDoublesSketch compact binary representation. |
-| [`kll_sketch_agg_float`](kll_sketch_agg_float.md) | aggregate | not yet | Returns the KllFloatsSketch compact binary representation. |
-| [`kll_sketch_get_n_bigint`](kll_sketch_get_n_bigint.md) | aggregate | not yet | Returns the number of items collected in the sketch. |
-| [`kll_sketch_get_n_double`](kll_sketch_get_n_double.md) | aggregate | not yet | Returns the number of items collected in the sketch. |
-| [`kll_sketch_get_n_float`](kll_sketch_get_n_float.md) | aggregate | not yet | Returns the number of items collected in the sketch. |
-| [`kll_sketch_get_quantile_bigint`](kll_sketch_get_quantile_bigint.md) | aggregate | not yet | Extracts a single value from the quantiles sketch representing the |
-| [`kll_sketch_get_quantile_double`](kll_sketch_get_quantile_double.md) | aggregate | not yet | Extracts a single value from the quantiles sketch representing the |
-| [`kll_sketch_get_quantile_float`](kll_sketch_get_quantile_float.md) | aggregate | not yet | Extracts a single value from the quantiles sketch representing the |
-| [`kll_sketch_get_rank_bigint`](kll_sketch_get_rank_bigint.md) | aggregate | not yet | Extracts a single value from the quantiles sketch representing the |
-| [`kll_sketch_get_rank_double`](kll_sketch_get_rank_double.md) | aggregate | not yet | Extracts a single value from the quantiles sketch representing the |
-| [`kll_sketch_get_rank_float`](kll_sketch_get_rank_float.md) | aggregate | not yet | Extracts a single value from the quantiles sketch representing the |
-| [`kll_sketch_merge_bigint`](kll_sketch_merge_bigint.md) | aggregate | not yet | Merges two sketch buffers together into one. |
-| [`kll_sketch_merge_double`](kll_sketch_merge_double.md) | aggregate | not yet | Merges two sketch buffers together into one. |
-| [`kll_sketch_merge_float`](kll_sketch_merge_float.md) | aggregate | not yet | Merges two sketch buffers together into one. |
-| [`kll_sketch_to_string_bigint`](kll_sketch_to_string_bigint.md) | aggregate | not yet | Returns human readable summary information about this sketch. |
-| [`kll_sketch_to_string_double`](kll_sketch_to_string_double.md) | aggregate | not yet | Returns human readable summary information about this sketch. |
-| [`kll_sketch_to_string_float`](kll_sketch_to_string_float.md) | aggregate | not yet | Returns human readable summary information about this sketch. |
+| [`kll_merge_agg_bigint`](kll_merge_agg_bigint.md) | aggregate | yes | Merges binary KllLongsSketch representations and returns the merged sketch. |
+| [`kll_merge_agg_double`](kll_merge_agg_double.md) | aggregate | yes | Merges binary KllDoublesSketch representations and returns the merged sketch. |
+| [`kll_merge_agg_float`](kll_merge_agg_float.md) | aggregate | yes | Merges binary KllFloatsSketch representations and returns the merged sketch. |
+| [`kll_sketch_agg_bigint`](kll_sketch_agg_bigint.md) | aggregate | yes | Returns the KllLongsSketch compact binary representation. |
+| [`kll_sketch_agg_double`](kll_sketch_agg_double.md) | aggregate | yes | Returns the KllDoublesSketch compact binary representation. |
+| [`kll_sketch_agg_float`](kll_sketch_agg_float.md) | aggregate | yes | Returns the KllFloatsSketch compact binary representation. |
+| [`kll_sketch_get_n_bigint`](kll_sketch_get_n_bigint.md) | aggregate | yes | Returns the number of items collected in the sketch. |
+| [`kll_sketch_get_n_double`](kll_sketch_get_n_double.md) | aggregate | yes | Returns the number of items collected in the sketch. |
+| [`kll_sketch_get_n_float`](kll_sketch_get_n_float.md) | aggregate | yes | Returns the number of items collected in the sketch. |
+| [`kll_sketch_get_quantile_bigint`](kll_sketch_get_quantile_bigint.md) | aggregate | yes | Extracts a single value from the quantiles sketch representing the |
+| [`kll_sketch_get_quantile_double`](kll_sketch_get_quantile_double.md) | aggregate | yes | Extracts a single value from the quantiles sketch representing the |
+| [`kll_sketch_get_quantile_float`](kll_sketch_get_quantile_float.md) | aggregate | yes | Extracts a single value from the quantiles sketch representing the |
+| [`kll_sketch_get_rank_bigint`](kll_sketch_get_rank_bigint.md) | aggregate | yes | Extracts a single value from the quantiles sketch representing the |
+| [`kll_sketch_get_rank_double`](kll_sketch_get_rank_double.md) | aggregate | yes | Extracts a single value from the quantiles sketch representing the |
+| [`kll_sketch_get_rank_float`](kll_sketch_get_rank_float.md) | aggregate | yes | Extracts a single value from the quantiles sketch representing the |
+| [`kll_sketch_merge_bigint`](kll_sketch_merge_bigint.md) | aggregate | yes | Merges two sketch buffers together into one. |
+| [`kll_sketch_merge_double`](kll_sketch_merge_double.md) | aggregate | yes | Merges two sketch buffers together into one. |
+| [`kll_sketch_merge_float`](kll_sketch_merge_float.md) | aggregate | yes | Merges two sketch buffers together into one. |
+| [`kll_sketch_to_string_bigint`](kll_sketch_to_string_bigint.md) | aggregate | yes | Returns human readable summary information about this sketch. |
+| [`kll_sketch_to_string_double`](kll_sketch_to_string_double.md) | aggregate | yes | Returns human readable summary information about this sketch. |
+| [`kll_sketch_to_string_float`](kll_sketch_to_string_float.md) | aggregate | yes | Returns human readable summary information about this sketch. |
 | [`kurtosis`](kurtosis.md) | aggregate | yes | Returns the kurtosis value calculated from values of a group. |
 | [`lag`](lag.md) | window | yes | Returns the value of `input` at the `offset`th row |
 | [`last`](last.md) | aggregate | yes | Returns the last value of `expr` for a group of rows. |
@@ -508,30 +508,30 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`try_url_decode`](try_url_decode.md) | scalar | yes | This is a special version of `url_decode` that performs the same operation, but returns a NULL value instead of raising an error if the decoding cannot be performed. |
 | [`try_validate_utf8`](try_validate_utf8.md) | scalar | yes | Returns the original string if `str` is a valid UTF-8 string, otherwise returns NULL. |
 | [`try_variant_get`](try_variant_get.md) | scalar | yes | Extracts a sub-variant from `v` according to `path`, and then cast the sub-variant to `type`. When `type` is omitted, it is default to `variant`. Returns null if the path does not exist or the cast fails. |
-| [`tuple_difference_double`](tuple_difference_double.md) | aggregate | not yet | Subtracts two binary representations of Datasketches |
-| [`tuple_difference_integer`](tuple_difference_integer.md) | aggregate | not yet | Subtracts two binary representations of Datasketches |
-| [`tuple_difference_theta_double`](tuple_difference_theta_double.md) | aggregate | not yet | Subtracts the binary representation of a |
-| [`tuple_difference_theta_integer`](tuple_difference_theta_integer.md) | aggregate | not yet | Subtracts the binary representation of a |
-| [`tuple_intersection_agg_double`](tuple_intersection_agg_double.md) | aggregate | not yet | Returns the intersected TupleSketch compact binary representation. |
-| [`tuple_intersection_agg_integer`](tuple_intersection_agg_integer.md) | aggregate | not yet | Returns the intersected TupleSketch compact binary representation. |
-| [`tuple_intersection_double`](tuple_intersection_double.md) | aggregate | not yet | Intersects two binary representations of Datasketches |
-| [`tuple_intersection_integer`](tuple_intersection_integer.md) | aggregate | not yet | Intersects two binary representations of Datasketches |
-| [`tuple_intersection_theta_double`](tuple_intersection_theta_double.md) | aggregate | not yet | Intersects the binary representation of a |
-| [`tuple_intersection_theta_integer`](tuple_intersection_theta_integer.md) | aggregate | not yet | Intersects the binary representation of a |
-| [`tuple_sketch_agg_double`](tuple_sketch_agg_double.md) | aggregate | not yet | Returns the TupleSketch compact binary representation. |
-| [`tuple_sketch_agg_integer`](tuple_sketch_agg_integer.md) | aggregate | not yet | Returns the TupleSketch compact binary representation. |
-| [`tuple_sketch_estimate_double`](tuple_sketch_estimate_double.md) | aggregate | not yet | Returns the estimated number of unique values |
-| [`tuple_sketch_estimate_integer`](tuple_sketch_estimate_integer.md) | aggregate | not yet | Returns the estimated number of unique values |
-| [`tuple_sketch_summary_double`](tuple_sketch_summary_double.md) | aggregate | not yet | Aggregates the summary values from a double summary type |
-| [`tuple_sketch_summary_integer`](tuple_sketch_summary_integer.md) | aggregate | not yet | Aggregates the summary values from a integer summary type |
-| [`tuple_sketch_theta_double`](tuple_sketch_theta_double.md) | aggregate | not yet | Returns the theta value (sampling rate) from a Datasketches TupleSketch. |
-| [`tuple_sketch_theta_integer`](tuple_sketch_theta_integer.md) | aggregate | not yet | Returns the theta value (sampling rate) from a Datasketches TupleSketch. |
-| [`tuple_union_agg_double`](tuple_union_agg_double.md) | aggregate | not yet | Returns the unioned TupleSketch compact binary representation. |
-| [`tuple_union_agg_integer`](tuple_union_agg_integer.md) | aggregate | not yet | Returns the unioned TupleSketch compact binary representation. |
-| [`tuple_union_double`](tuple_union_double.md) | aggregate | not yet | Merges two binary representations of Datasketches |
-| [`tuple_union_integer`](tuple_union_integer.md) | aggregate | not yet | Merges two binary representations of Datasketches |
-| [`tuple_union_theta_double`](tuple_union_theta_double.md) | aggregate | not yet | Merges the binary representation of a |
-| [`tuple_union_theta_integer`](tuple_union_theta_integer.md) | aggregate | not yet | Merges the binary representation of a |
+| [`tuple_difference_double`](tuple_difference_double.md) | aggregate | yes | Subtracts two binary representations of Datasketches |
+| [`tuple_difference_integer`](tuple_difference_integer.md) | aggregate | yes | Subtracts two binary representations of Datasketches |
+| [`tuple_difference_theta_double`](tuple_difference_theta_double.md) | aggregate | yes | Subtracts the binary representation of a |
+| [`tuple_difference_theta_integer`](tuple_difference_theta_integer.md) | aggregate | yes | Subtracts the binary representation of a |
+| [`tuple_intersection_agg_double`](tuple_intersection_agg_double.md) | aggregate | yes | Returns the intersected TupleSketch compact binary representation. |
+| [`tuple_intersection_agg_integer`](tuple_intersection_agg_integer.md) | aggregate | yes | Returns the intersected TupleSketch compact binary representation. |
+| [`tuple_intersection_double`](tuple_intersection_double.md) | aggregate | yes | Intersects two binary representations of Datasketches |
+| [`tuple_intersection_integer`](tuple_intersection_integer.md) | aggregate | yes | Intersects two binary representations of Datasketches |
+| [`tuple_intersection_theta_double`](tuple_intersection_theta_double.md) | aggregate | yes | Intersects the binary representation of a |
+| [`tuple_intersection_theta_integer`](tuple_intersection_theta_integer.md) | aggregate | yes | Intersects the binary representation of a |
+| [`tuple_sketch_agg_double`](tuple_sketch_agg_double.md) | aggregate | yes | Returns the TupleSketch compact binary representation. |
+| [`tuple_sketch_agg_integer`](tuple_sketch_agg_integer.md) | aggregate | yes | Returns the TupleSketch compact binary representation. |
+| [`tuple_sketch_estimate_double`](tuple_sketch_estimate_double.md) | aggregate | yes | Returns the estimated number of unique values |
+| [`tuple_sketch_estimate_integer`](tuple_sketch_estimate_integer.md) | aggregate | yes | Returns the estimated number of unique values |
+| [`tuple_sketch_summary_double`](tuple_sketch_summary_double.md) | aggregate | yes | Aggregates the summary values from a double summary type |
+| [`tuple_sketch_summary_integer`](tuple_sketch_summary_integer.md) | aggregate | yes | Aggregates the summary values from a integer summary type |
+| [`tuple_sketch_theta_double`](tuple_sketch_theta_double.md) | aggregate | yes | Returns the theta value (sampling rate) from a Datasketches TupleSketch. |
+| [`tuple_sketch_theta_integer`](tuple_sketch_theta_integer.md) | aggregate | yes | Returns the theta value (sampling rate) from a Datasketches TupleSketch. |
+| [`tuple_union_agg_double`](tuple_union_agg_double.md) | aggregate | yes | Returns the unioned TupleSketch compact binary representation. |
+| [`tuple_union_agg_integer`](tuple_union_agg_integer.md) | aggregate | yes | Returns the unioned TupleSketch compact binary representation. |
+| [`tuple_union_double`](tuple_union_double.md) | aggregate | yes | Merges two binary representations of Datasketches |
+| [`tuple_union_integer`](tuple_union_integer.md) | aggregate | yes | Merges two binary representations of Datasketches |
+| [`tuple_union_theta_double`](tuple_union_theta_double.md) | aggregate | yes | Merges the binary representation of a |
+| [`tuple_union_theta_integer`](tuple_union_theta_integer.md) | aggregate | yes | Merges the binary representation of a |
 | [`typeof`](typeof.md) | scalar | yes | Return DDL-formatted type string for the data type of the input. |
 | [`ucase`](ucase.md) | scalar | yes | Returns `str` with all characters changed to uppercase. |
 | [`unbase64`](unbase64.md) | scalar | yes | Converts the argument from a base 64 string `str` to a binary. |
@@ -568,15 +568,15 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`width_bucket`](width_bucket.md) | scalar | yes | Returns the bucket number to which |
 | [`window`](window.md) | aggregate | yes | Bucketize rows into one or more time windows given a timestamp specifying column. |
 | [`window_time`](window_time.md) | aggregate | yes | Extract the time value from time/session window column which can be used for event time value of window. |
-| [`xpath`](xpath.md) | scalar | not yet | Returns a string array of values within the nodes of xml that match the XPath expression. |
-| [`xpath_boolean`](xpath_boolean.md) | scalar | not yet | Returns true if the XPath expression evaluates to true, or if a matching node is found. |
-| [`xpath_double`](xpath_double.md) | scalar | not yet | Returns a double value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
-| [`xpath_float`](xpath_float.md) | scalar | not yet | Returns a float value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
-| [`xpath_int`](xpath_int.md) | scalar | not yet | Returns an integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
-| [`xpath_long`](xpath_long.md) | scalar | not yet | Returns a long integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
-| [`xpath_number`](xpath_number.md) | scalar | not yet | Returns a double value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
-| [`xpath_short`](xpath_short.md) | scalar | not yet | Returns a short integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
-| [`xpath_string`](xpath_string.md) | scalar | not yet | Returns the text contents of the first xml node that matches the XPath expression. |
+| [`xpath`](xpath.md) | scalar | yes | Returns a string array of values within the nodes of xml that match the XPath expression. |
+| [`xpath_boolean`](xpath_boolean.md) | scalar | yes | Returns true if the XPath expression evaluates to true, or if a matching node is found. |
+| [`xpath_double`](xpath_double.md) | scalar | yes | Returns a double value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
+| [`xpath_float`](xpath_float.md) | scalar | yes | Returns a float value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
+| [`xpath_int`](xpath_int.md) | scalar | yes | Returns an integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
+| [`xpath_long`](xpath_long.md) | scalar | yes | Returns a long integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
+| [`xpath_number`](xpath_number.md) | scalar | yes | Returns a double value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
+| [`xpath_short`](xpath_short.md) | scalar | yes | Returns a short integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
+| [`xpath_string`](xpath_string.md) | scalar | yes | Returns the text contents of the first xml node that matches the XPath expression. |
 | [`xxhash64`](xxhash64.md) | scalar | yes | Returns a 64-bit hash value of the arguments. Hash seed is 42. |
 | [`year`](year.md) | scalar | yes | Returns the year component of the date/timestamp. |
 | [`zeroifnull`](zeroifnull.md) | scalar | yes | Returns zero if `expr` is equal to null, or `expr` otherwise. |
@@ -585,4 +585,4 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`\|\|`](op-pipe-pipe.md) | scalar | yes | Returns the concatenation of `expr1` and `expr2`. |
 | [`~`](op-tilde.md) | scalar | yes | Returns the result of bitwise NOT of `expr`. |
 
-507 of 574 functions are implemented. The 67 that are not are listed in [functions not implemented yet](not-implemented.md).
+566 of 574 functions are implemented. The 8 that are not are listed in [functions not implemented yet](not-implemented.md).

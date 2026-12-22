@@ -40,6 +40,7 @@ Column.def ne(self, other: Column) -> Column
 Column.def neg(self) -> Column
 Column.def or_(self, other: Column) -> Column
 Column.def over(self, window: WindowSpec) -> Column
+Column.def plain_reference_sql(self) -> str | None
 Column.def rem(self, other: Column) -> Column
 Column.def sort_order(self, ascending: bool, nulls_first: bool) -> Column
 Column.def sub(self, other: Column) -> Column
@@ -115,6 +116,7 @@ Observation.def get(self) -> ArrowStream
 Session.@staticmethod def conf_is_registered(key: str) -> bool
 Session.@staticmethod def is_dataframe_table(name: str) -> bool
 Session.def __new__(cls, config: list[tuple[str, str]] | None=...) -> Session
+Session.def bind_sql(self, query: str, positional: list[Column], named: list[tuple[str, Column]]) -> str
 Session.def cache_reserved(self) -> int
 Session.def catalog_current_catalog(self) -> str
 Session.def catalog_current_database(self) -> str
@@ -126,28 +128,33 @@ Session.def catalog_get_table(self, name: str) -> tuple[str, str | None, list[st
 Session.def catalog_list_catalogs(self) -> list[str]
 Session.def catalog_list_columns(self, name: str) -> list[tuple[str, str | None, str, bool, bool, bool, bool]]
 Session.def catalog_list_databases(self, pattern: str | None=...) -> list[tuple[str, str, str | None, str]]
-Session.def catalog_list_functions(self, pattern: str | None=...) -> list[tuple[str, str | None, list[str] | None, str | None, str, bool]]
+Session.def catalog_list_functions(self, pattern: str | None=..., database: str | None=...) -> list[tuple[str, str | None, list[str] | None, str | None, str, bool]]
 Session.def catalog_list_tables(self, database: str | None=..., pattern: str | None=...) -> list[tuple[str, str | None, list[str] | None, str | None, str, bool]]
 Session.def catalog_set_current_catalog(self, name: str) -> None
 Session.def catalog_set_current_database(self, name: str) -> None
 Session.def catalog_table_exists(self, name: str) -> bool
 Session.def clear_cache(self) -> None
 Session.def conf_get(self, key: str) -> str | None
+Session.def conf_get_as_spark(self, key: str) -> tuple[bool, str | None]
 Session.def conf_is_modifiable(self, key: str) -> bool
+Session.def conf_is_spark_session_key(self, key: str) -> bool
 Session.def conf_set(self, key: str, value: str) -> None
 Session.def conf_unset(self, key: str) -> None
 Session.def create_dataframe(self, data: object) -> DataFrame
 Session.def drop_temp_view(self, name: str) -> bool
+Session.def expr(self, text: str) -> Column
 Session.def interrupt_all(self) -> list[str]
 Session.def interrupt_operation(self, id: str) -> list[str]
 Session.def interrupt_tag(self, tag: str) -> list[str]
 Session.def metrics(self) -> list[dict[str, object]]
+Session.def new_session(self) -> Session
 Session.def read(self, format: str, paths: list[str], options: list[tuple[str, str]] | None=..., schema_json: str | None=..., schema_ddl: str | None=...) -> DataFrame
 Session.def refresh_files(self) -> None
 Session.def refresh_table(self, name: str) -> None
 Session.def register_python_source(self, label: str, schema: object, read: object, plan: object | None=None) -> DataFrame
 Session.def register_python_udf(self, name: str, eval_type: int, return_type: str, deterministic: bool, thread_safe: bool, wrapper: object) -> int
-Session.def sql(self, query: str) -> DataFrame
+Session.def sql(self, query: str, substituted: bool=False) -> DataFrame
+Session.def sql_over(self, query: str, frames: list[tuple[str, DataFrame]], substituted: bool=False) -> DataFrame
 Session.def table(self, name: str) -> DataFrame
 Session.def tagged(self, tags: list[str]) -> Session
 Session.def temp_table_names(self) -> list[str]
@@ -158,7 +165,7 @@ WindowSpec.def partition_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def range_between(self, start: int, end: int) -> WindowSpec
 WindowSpec.def rows_between(self, start: int, end: int) -> WindowSpec
 __all__
-__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__ui__', '__version__', '_pressure_epoch', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal']
+__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
 class AnonymousPythonUdf()
 class ArrowStream()
 class Column()
@@ -177,6 +184,7 @@ def expr(text: str) -> Column
 def lambda_function(params: list[str], body: Column) -> Column
 def lit(value: object) -> Column
 def map_literal(pairs: list[tuple[str, str]]) -> Column
+def typed_literal(kind: str, value: int | bytes | str, precision: int=0, scale: int=0) -> Column
 ## errors.py
 DataFrameQueryContext.def __init__(self, callSite: str='', summary: str='') -> None
 DataFrameQueryContext.def callSite(self) -> str
@@ -235,6 +243,7 @@ class PySparkNotImplementedError(PySparkException, NotImplementedError)
 class PySparkRuntimeError(PySparkException, RuntimeError)
 class PySparkTypeError(PySparkException, TypeError)
 class PySparkValueError(PySparkException, ValueError)
+class PythonException(PySparkException)
 class QueryContext(ABC)
 class QueryContextType(Enum)
 class QueryExecutionException(PySparkException)
@@ -1683,6 +1692,7 @@ def ui(source: Any, *, path: str | Path | None=None) -> ProfileView
 ## sql/readwriter.py
 DataFrameReader.def __init__(self, session: SparkSession) -> None
 DataFrameReader.def csv(self, path: str | list[str], **options: object) -> DataFrame
+DataFrameReader.def excel(self, path: str | list[str], **options: object) -> DataFrame
 DataFrameReader.def format(self, source: str) -> DataFrameReader
 DataFrameReader.def jdbc(self, *args: object, **kwargs: object) -> DataFrame
 DataFrameReader.def json(self, path: str | list[str], **options: object) -> DataFrame
@@ -1690,11 +1700,11 @@ DataFrameReader.def load(self, path: str | list[str] | None=None, format: str | 
 DataFrameReader.def option(self, key: str, value: object) -> DataFrameReader
 DataFrameReader.def options(self, **options: object) -> DataFrameReader
 DataFrameReader.def orc(self, path: str | list[str], **options: object) -> DataFrame
-DataFrameReader.def parquet(self, *paths: str) -> DataFrame
+DataFrameReader.def parquet(self, *paths: str, **options: object) -> DataFrame
 DataFrameReader.def schema(self, schema: StructType | str) -> DataFrameReader
 DataFrameReader.def table(self, tableName: str) -> DataFrame
 DataFrameReader.def text(self, paths: str | list[str], wholetext: bool=False, lineSep: str | None=None, pathGlobFilter: str | None=None, recursiveFileLookup: bool | None=None, modifiedBefore: str | None=None, modifiedAfter: str | None=None) -> DataFrame
-DataFrameReader.def xml(self, path: str | list[str], **options: object) -> DataFrame
+DataFrameReader.def xml(self, path: str | list[str], rowTag: str | None=None, schema: StructType | str | None=None, excludeAttribute: bool | None=None, attributePrefix: str | None=None, valueTag: str | None=None, ignoreSurroundingSpaces: bool | None=None, rowValidationXSDPath: str | None=None, ignoreNamespace: bool | None=None, wildcardColName: str | None=None, encoding: str | None=None, inferSchema: bool | None=None, nullValue: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | None=None, samplingRatio: float | None=None, locale: str | None=None) -> DataFrame
 DataFrameWriter.def __init__(self, df: DataFrame) -> None
 DataFrameWriter.def bucketBy(self, numBuckets: int, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter
 DataFrameWriter.def clusterBy(self, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter
@@ -1713,7 +1723,7 @@ DataFrameWriter.def save(self, path: str | None=None, format: str | None=None, m
 DataFrameWriter.def saveAsTable(self, name: str, format: str | None=None, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
 DataFrameWriter.def sortBy(self, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter
 DataFrameWriter.def text(self, path: str, compression: str | None=None, lineSep: str | None=None) -> None
-DataFrameWriter.def xml(self, path: str, **options: object) -> None
+DataFrameWriter.def xml(self, path: str, rowTag: str | None=None, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
 DataFrameWriterV2.def __init__(self, df: DataFrame, table: str) -> None
 DataFrameWriterV2.def append(self) -> None
 DataFrameWriterV2.def clusterBy(self, col: str, *cols: str) -> DataFrameWriterV2
@@ -1809,7 +1819,7 @@ SparkSession.def interruptTag(self, tag: str) -> list[str]
 SparkSession.def newSession(self) -> SparkSession
 SparkSession.def range(self, start: int, end: int | None=None, step: int=1, numPartitions: int | None=None) -> DataFrame
 SparkSession.def removeTag(self, tag: str) -> None
-SparkSession.def sql(self, sqlQuery: str, args: Any=None, **kwargs: Any) -> DataFrame
+SparkSession.def sql(self, sqlQuery: str, args: dict[str, Any] | list[Any] | None=None, **kwargs: Any) -> DataFrame
 SparkSession.def stop(self) -> None
 SparkSession.def table(self, tableName: str) -> DataFrame
 class Catalog()
@@ -1858,6 +1868,12 @@ DecimalType.def __init__(self, precision: int=10, scale: int=0) -> None
 DecimalType.def __repr__(self) -> str
 DecimalType.def jsonValue(self) -> str
 DecimalType.def simpleString(self) -> str
+Geography.@classmethod def fromWKB(cls, wkb: bytes, srid: int) -> Geography
+GeographyType.DEFAULT_ALG
+GeographyType.def __init__(self, srid: int | str) -> None
+GeographyType.def jsonValue(self) -> str
+Geometry.@classmethod def fromWKB(cls, wkb: bytes, srid: int) -> Geometry
+GeometryType.def jsonValue(self) -> str
 IntegerType.@classmethod def typeName(cls) -> str
 IntegerType.def simpleString(self) -> str
 LongType.@classmethod def typeName(cls) -> str
@@ -1870,6 +1886,14 @@ MapType.def simpleString(self) -> str
 NullType.@classmethod def typeName(cls) -> str
 ShortType.@classmethod def typeName(cls) -> str
 ShortType.def simpleString(self) -> str
+SpatialType.DEFAULT_CRS
+SpatialType.DEFAULT_SRID
+SpatialType.MIXED_CRS
+SpatialType.MIXED_SRID
+SpatialType.def __init__(self, srid: int | str) -> None
+SpatialType.def __repr__(self) -> str
+SpatialType.def simpleString(self) -> str
+SpatialType.srid: int
 StringType.def __init__(self, collation: str='UTF8_BINARY') -> None
 StringType.def __repr__(self) -> str
 StringType.def jsonValue(self) -> str
@@ -1921,6 +1945,10 @@ class DecimalType(FractionalType)
 class DoubleType(FractionalType)
 class FloatType(FractionalType)
 class FractionalType(NumericType)
+class Geography(_Spatial)
+class GeographyType(SpatialType)
+class Geometry(_Spatial)
+class GeometryType(SpatialType)
 class IntegerType(IntegralType)
 class IntegralType(NumericType)
 class LongType(IntegralType)
@@ -1928,6 +1956,7 @@ class MapType(DataType)
 class NullType(DataType)
 class NumericType(AtomicType)
 class ShortType(IntegralType)
+class SpatialType(AtomicType)
 class StringType(AtomicType)
 class StructField(DataType)
 class StructType(DataType)
@@ -1968,6 +1997,8 @@ PythonEvalType.SQL_WINDOW_AGG_ARROW_UDF
 PythonEvalType.SQL_WINDOW_AGG_PANDAS_UDF
 UDFRegistration.def __init__(self, sparkSession: SparkSession)
 UDFRegistration.def register(self, name: str, f: Callable[..., Any], returnType: DataType | str | None=None) -> Any
+UDFRegistration.def registerJavaFunction(self, name: str, javaClassName: str, returnType: DataType | str | None=None) -> None
+UDFRegistration.def registerJavaUDAF(self, name: str, javaClassName: str) -> None
 UserDefinedFunction.@property def returnType(self) -> DataType
 UserDefinedFunction.def __call__(self, *args: Any, **kwargs: Any) -> Column
 UserDefinedFunction.def __init__(self, func: Callable[..., Any], returnType: DataType | str=StringType(), name: str | None=None, evalType: int=PythonEvalType.SQL_BATCHED_UDF, deterministic: bool=True)

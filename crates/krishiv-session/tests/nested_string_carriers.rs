@@ -132,3 +132,56 @@ fn hashes_of_nested_strings_are_sparks() {
         ["1485273170 | -8582455328737087284"]
     );
 }
+
+/// Binaries take the same path: `lb` (`LargeBinary`) and `ba` (`List<Binary>`, one element NULL)
+/// run on `BinaryView` and give the rows the same values give as SQL `VALUES`.
+#[test]
+fn binaries_of_a_registered_table_run_as_over_values() {
+    use arrow_array::{BinaryArray, LargeBinaryArray};
+    let s = Session::new().unwrap();
+    let ba = ListArray::new(
+        Arc::new(Field::new("item", DataType::Binary, true)),
+        OffsetBuffer::from_lengths([2, 1]),
+        Arc::new(BinaryArray::from(vec![
+            Some(&[0x0a_u8][..]),
+            None,
+            Some(&[0x0b_u8, 0x0c][..]),
+        ])),
+        None,
+    );
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int32Array::from(vec![1, 2])),
+        Arc::new(LargeBinaryArray::from(vec![
+            &[0x01_u8][..],
+            &[0x02, 0x03][..],
+        ])),
+        Arc::new(ba),
+    ];
+    let schema = Arc::new(Schema::new(
+        ["g", "lb", "ba"]
+            .iter()
+            .zip(&columns)
+            .map(|(n, c)| Field::new(*n, c.data_type().clone(), true))
+            .collect::<Vec<_>>(),
+    ));
+    let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+    s.register_batches("b", schema, vec![batch]).unwrap();
+    rows(
+        &s,
+        "CREATE TEMPORARY VIEW rb AS SELECT * FROM VALUES \
+         (1, X'01', array(X'0A', CAST(NULL AS BINARY))), (2, X'0203', array(X'0B0C')) AS rb(g, lb, ba)",
+    );
+    for select in [
+        "hex(lb)",
+        "size(ba)",
+        "transform(ba, x -> hex(x))",
+        "array_contains(ba, X'0A')",
+        "concat(lb, lb)",
+        "hash(ba)",
+        "xxhash64(lb, ba)",
+    ] {
+        let got = rows(&s, &format!("SELECT g, {select} FROM b ORDER BY g"));
+        let want = rows(&s, &format!("SELECT g, {select} FROM rb ORDER BY g"));
+        assert_eq!(got, want, "{select}");
+    }
+}

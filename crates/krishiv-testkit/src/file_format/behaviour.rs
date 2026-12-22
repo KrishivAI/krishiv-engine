@@ -9,7 +9,7 @@ use super::*;
 /// Memory held at the end, or an error other than a memory error.
 pub fn memory_accounting(fx: &dyn FormatFixture) -> SuiteResult {
     let schema = pruning_schema();
-    let input = data::batch(&schema, 3000, 41)?;
+    let input = data::batch_for(fx, &schema, 3000, 41)?;
     for limit in [None, Some(16 << 10), Some(1 << 20)] {
         let env = Env::new(limit)?;
         // The data is written before the limit matters (setup pool only).
@@ -72,7 +72,7 @@ pub(super) fn poll_n<F: Future>(env: &Env, f: F, n: usize) -> bool {
 /// Memory held or a multipart upload left open after a cancel.
 pub fn cancellation(fx: &dyn FormatFixture) -> SuiteResult {
     let schema = pruning_schema();
-    let input = data::batch(&schema, 2000, 51)?;
+    let input = data::batch_for(fx, &schema, 2000, 51)?;
     for n in 0..40 {
         let env = Env::new(None)?;
         let file = env.write(
@@ -195,7 +195,7 @@ pub fn cancellation(fx: &dyn FormatFixture) -> SuiteResult {
 pub fn io_behaviour(fx: &dyn FormatFixture) -> SuiteResult {
     let env = Env::new(None)?;
     let schema = pruning_schema();
-    let input = data::batch(&schema, 1500, 61)?;
+    let input = data::batch_for(fx, &schema, 1500, 61)?;
     let file = env.write(
         fx,
         "io/f",
@@ -311,13 +311,16 @@ pub fn options(fx: &dyn FormatFixture) -> SuiteResult {
         class(&e)
     );
     ensure!(e.to_string().contains(first.name), "no suggestion in {e}");
-    // Defaults are typed.
+    // Defaults are typed; `None` and `WhenSet` (a value only when the user sets one) give none.
     let d = FormatOptions::defaults(schema);
     for spec in schema.options {
         let has =
             d.bool(spec.name).is_some() || d.int(spec.name).is_some() || d.str(spec.name).is_some();
         ensure!(
-            has == (spec.default != krishiv_io::OptionDefault::None),
+            has != matches!(
+                spec.default,
+                krishiv_io::OptionDefault::None | krishiv_io::OptionDefault::WhenSet { .. }
+            ),
             "default of {}",
             spec.name
         );
@@ -379,7 +382,7 @@ pub fn options(fx: &dyn FormatFixture) -> SuiteResult {
             fx,
             "opt/secret",
             &pschema,
-            &[data::batch(&pschema, 50, 1)?],
+            &[data::batch_for(fx, &pschema, 50, 1)?],
             &opts,
         )?;
         let fp = env
@@ -418,7 +421,10 @@ pub fn options(fx: &dyn FormatFixture) -> SuiteResult {
 /// A value `spec` accepts.
 pub(super) fn valid_text(spec: &krishiv_io::OptionSpec) -> String {
     match spec.kind {
-        OptionKind::Bool | OptionKind::ToBoolean | OptionKind::GetBool => "true".to_owned(),
+        OptionKind::Bool
+        | OptionKind::ToBoolean
+        | OptionKind::GetBool
+        | OptionKind::SourceBoolean => "true".to_owned(),
         OptionKind::Int { min, .. } => min.to_string(),
         OptionKind::Enum(values) => values.first().map_or_else(String::new, |v| (*v).to_owned()),
         OptionKind::String | OptionKind::Secret => "x".to_owned(),
@@ -432,7 +438,7 @@ pub(super) fn valid_text(spec: &krishiv_io::OptionSpec) -> String {
 pub fn writer(fx: &dyn FormatFixture) -> SuiteResult {
     let env = Env::new(None)?;
     let schema = pruning_schema();
-    let input = data::batch(&schema, 2500, 71)?;
+    let input = data::batch_for(fx, &schema, 2500, 71)?;
     let format = fx.format();
     let driver = fx.driver();
     let write = |dir: &str, max_records: u64, target: u64, batches: Vec<RecordBatch>, fail| {
@@ -541,7 +547,7 @@ pub fn writer(fx: &dyn FormatFixture) -> SuiteResult {
 pub fn take(fx: &dyn FormatFixture) -> SuiteResult {
     let env = Env::new(None)?;
     let schema = pruning_schema();
-    let input = data::batch(&schema, 1000, 21)?;
+    let input = data::batch_for(fx, &schema, 1000, 21)?;
     let path = "take/f";
     let file = env.write(
         fx,
@@ -653,7 +659,7 @@ pub fn dynamic_filter_pruning(fx: &dyn FormatFixture) -> SuiteResult {
     use arrow_array::types::Int32Type;
     let env = Env::new(None)?;
     let schema = pruning_schema();
-    let input = sorted_batch(&schema, 3000, 5)?;
+    let input = sorted_batch(fx, &schema, 3000, 5)?;
     let file = env.write(
         fx,
         "dyn/f",

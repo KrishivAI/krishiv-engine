@@ -907,6 +907,55 @@ async fn a_failed_set_error_hides_a_secret_value() {
     assert!(shown.contains("*********(redacted)"), "{shown}");
 }
 
+/// `Get` and `GetOption` of a key whose core fallback holds an unconvertible, credential-like value
+/// answer the type error without the value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_type_mismatch_error_hides_a_secret_value_on_get_and_get_option() {
+    use krishiv_connect::proto::v4_3::config_request::{self as creq, operation::OpType as Op};
+    let run = start().await;
+    let pairs = |k: &str, v: &str| {
+        Op::Set(creq::Set {
+            pairs: vec![pb::KeyValue {
+                key: k.to_owned(),
+                value: Some(v.to_owned()),
+            }],
+            silent: Some(false),
+        })
+    };
+    config_as(
+        &run,
+        ADMIN,
+        pairs("spark.sql.legacy.setCommandRejectsSparkCoreConfs", "false"),
+    )
+    .await
+    .expect("set the legacy flag");
+    config_as(
+        &run,
+        ADMIN,
+        pairs("spark.buffer.size", "postgres://u:canary-pw-5d2@db.local/x"),
+    )
+    .await
+    .expect("set the core key");
+    let key = "spark.sql.execution.pandas.udf.buffer.size".to_owned();
+    for op in [
+        Op::Get(creq::Get {
+            keys: vec![key.clone()],
+        }),
+        Op::GetOption(creq::GetOption {
+            keys: vec![key.clone()],
+        }),
+    ] {
+        let e = config_as(&run, ADMIN, op).await.expect_err("not an int");
+        let shown = format!("{e:?}");
+        assert!(!shown.contains("canary-pw-5d2"), "{shown}");
+        assert!(
+            shown.contains("INVALID_CONF_VALUE.TYPE_MISMATCH"),
+            "{shown}"
+        );
+        assert!(shown.contains("*********(redacted)"), "{shown}");
+    }
+}
+
 // ---------------------------------------------------- cache rows (P3-T083, ADR 0046 §3b)
 
 fn rel_range(end: i64) -> pb::Relation {
@@ -1141,4 +1190,149 @@ async fn ml_clean_cache_succeeds_for_a_viewer() {
         .expect("nothing to clean, for any role");
     assert!(responses.is_empty(), "{} responses", responses.len());
     assert!(denied(&run).is_empty(), "{:?}", denied(&run));
+}
+
+/// Every response of `plan` run in `session_id` as the holder of `token`, or its status.
+async fn execute_as(
+    channel: &Channel,
+    session_id: &str,
+    plan: pb::Plan,
+    token: &str,
+) -> Result<Vec<pb::ExecutePlanResponse>, tonic::Status> {
+    let request = pb::ExecutePlanRequest {
+        session_id: session_id.to_owned(),
+        plan: Some(plan),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
+    grpc.ready().await.expect("ready");
+    let mut s = grpc
+        .server_streaming(
+            with_token(request, Some(token)),
+            path("ExecutePlan"),
+            tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
+        )
+        .await?
+        .into_inner();
+    let mut out = Vec::new();
+    while let Some(r) = s.message().await? {
+        out.push(r);
+    }
+    Ok(out)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn global_views_are_shared_by_one_principals_sessions_only() {
+    let run = start().await;
+    const OTHER: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d11";
+    execute_as(
+        &run.channel,
+        SESSION,
+        sql_command("CREATE GLOBAL TEMPORARY VIEW shared_g AS SELECT 1 AS a"),
+        ADMIN,
+    )
+    .await
+    .expect("dana creates a global view");
+    // dana's second Connect session reads it, as Spark's sessions of one application do.
+    execute_as(
+        &run.channel,
+        OTHER,
+        sql("SELECT a FROM global_temp.shared_g"),
+        ADMIN,
+    )
+    .await
+    .expect("dana's other session reads it");
+    // olga is another principal: her `global_temp` is her own, and dana's view is not in it.
+    let s = execute_as(
+        &run.channel,
+        "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d12",
+        sql("SELECT a FROM global_temp.shared_g"),
+        OPERATOR,
+    )
+    .await
+    .expect_err("another principal's global view");
+    assert_eq!(error_class(&s), "TABLE_OR_VIEW_NOT_FOUND");
+}
+
+/// A DataFrame global view over a local relation (`createDataFrame`) pins its rows in the
+/// principal's shared set: dana's other session reads them after the creating session is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dataframe_global_view_outlives_the_released_session_that_made_it() {
+    use arrow_array::Array as _;
+    let run = start().await;
+    const OTHER: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d13";
+    let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        true,
+    )]));
+    let batch = arrow_array::RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(arrow_array::Int64Array::from(vec![3, 4]))],
+    )
+    .expect("batch");
+    let mut data = Vec::new();
+    {
+        let mut w = arrow_ipc::writer::StreamWriter::try_new(&mut data, &schema).expect("writer");
+        w.write(&batch).expect("write");
+        w.finish().expect("finish");
+    }
+    let view = command(CommandType::CreateDataframeView(Box::new(
+        pb::CreateDataFrameViewCommand {
+            input: Some(pb::Relation {
+                common: None,
+                rel_type: Some(RelType::LocalRelation(pb::LocalRelation {
+                    data: Some(data),
+                    schema: None,
+                })),
+            }),
+            name: "shared_df".to_owned(),
+            is_global: true,
+            replace: false,
+        },
+    )));
+    execute_as(&run.channel, SESSION, view, ADMIN)
+        .await
+        .expect("dana creates a DataFrame global view");
+    release_as(&run, ADMIN).await;
+    let responses = execute_as(
+        &run.channel,
+        OTHER,
+        sql("SELECT sum(id) AS s FROM global_temp.shared_df"),
+        ADMIN,
+    )
+    .await
+    .expect("dana's other session reads it");
+    let sums: Vec<i64> = responses
+        .iter()
+        .filter_map(|r| match &r.response_type {
+            Some(pb::execute_plan_response::ResponseType::ArrowBatch(b)) => Some(b),
+            _ => None,
+        })
+        .flat_map(|b| {
+            arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(b.data.clone()), None)
+                .expect("ipc")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("batches")
+        })
+        .flat_map(|batch| {
+            let c = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<arrow_array::Int64Array>()
+                .expect("long")
+                .clone();
+            (0..c.len()).map(move |i| c.value(i)).collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(sums, [7]);
+}
+
+/// `text` as a `spark.sql()` command.
+fn sql_command(text: &str) -> pb::Plan {
+    #[expect(deprecated, reason = "the field every client version sends")]
+    command(CommandType::SqlCommand(Box::new(pb::SqlCommand {
+        sql: text.to_owned(),
+        ..Default::default()
+    })))
 }

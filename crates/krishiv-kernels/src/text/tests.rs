@@ -242,6 +242,23 @@ fn boolean_options_read_as_spark_reads_them() {
     }
 }
 
+#[test]
+fn source_boolean_options_cast_as_data_source_options_do() {
+    // `DataSourceOptions`: `equalsIgnoreCase`, never trimmed; anything else is
+    // `Cannot cast value '<v>' to Boolean.` (Spark 4.2.1 / 4.3.0 runs).
+    assert!(option_source_boolean("ignoreExtension", "TRUE").unwrap());
+    assert!(!option_source_boolean("ignoreExtension", "fAlSe").unwrap());
+    for v in [" true", "yes", "", "1"] {
+        let e = option_source_boolean("positionalFieldMatching", v).unwrap_err();
+        let text = e.to_string();
+        assert!(text.contains("positionalFieldMatching"), "{text}");
+        assert!(
+            text.contains(&format!("Cannot cast value '{v}' to Boolean.")),
+            "{text}"
+        );
+    }
+}
+
 /// The bottom of the `i64` nanosecond carrier floors within its microsecond, never past the carrier.
 #[test]
 fn a_nanosecond_split_at_the_bottom_of_the_carrier_does_not_wrap() {

@@ -272,6 +272,15 @@ async fn stdio_serves_the_query_tools() -> Result<(), Box<dyn std::error::Error>
     for want in ["run_query", "list_tables", "describe_table", "explain"] {
         assert!(names.contains(&want), "{want} missing from {names:?}");
     }
+    // The wheel's `krishiv-mcp` (python/tests/test_mcp_entry.py) is held to the same fixture.
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    let fixture: Vec<String> =
+        serde_json::from_str(include_str!("fixtures/tool-names.json")).expect("fixture");
+    assert_eq!(
+        sorted, fixture,
+        "tools/list differs from tests/fixtures/tool-names.json"
+    );
 
     let call = |id: u64, name: &str, arguments: Value| {
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",

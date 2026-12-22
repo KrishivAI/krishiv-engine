@@ -7,20 +7,32 @@
 # Starts IMAGE with only KRISHIV_AUTH_TOKEN set (the entrypoint binds 0.0.0.0 with a generated
 # self-signed certificate), waits for the container to
 # report healthy, reads the console page, runs one query through PySpark over TLS with the token, writes and reads a Delta table, and checks that the
-# image is set to run as a non-root user and that the admin port answers `/readyz`. Then it exercises
+# image is set to run as a non-root user, has no shell and that the admin port answers `/readyz`. Then it exercises
 # the entrypoint's other branches (a token from a mounted file, a generated token, the refusals).
 set -euo pipefail
 image=$1
 work=$(mktemp -d)
 name=krishiv-smoke-$$
+tools=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 cleanup() {
   docker logs "$name" 2>&1 | tail -n 40 || true
   docker rm -f "$name" "$name-file" "$name-gen" "$name-refuse" >/dev/null 2>&1 || true
-  # The container's user (10001) owns what it wrote under data/: clear it as root in the image.
-  docker run --rm --user 0 --entrypoint sh -v "$work/data:/d" "$image" -c 'rm -rf /d/* /d/.[!.]*' >/dev/null 2>&1 || true
+  # The container's user (10001) owns what it wrote under data/: clear it as root in another image.
+  # (The image under test has no shell.)
+  docker run --rm -v "$work/data:/d" "$tools" sh -c 'rm -rf /d/* /d/.[!.]*' >/dev/null 2>&1 || true
   rm -rf "$work" || true
 }
 trap cleanup EXIT
+
+# The image carries Krishiv's license and the third-party notices of the crates in the binary.
+# The image has no `test`: the files are copied out of a created (never started) container.
+notices="$(docker create "$image")"
+docker cp "$notices:/usr/share/doc/krishiv" "$work/doc" || rm -rf "$work/doc"
+docker rm -v "$notices" >/dev/null
+for f in LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do
+  [ -s "$work/doc/$f" ] \
+    || { echo "::error::the image has no /usr/share/doc/krishiv/$f"; exit 1; }
+done
 
 token="smoke-$(openssl rand -hex 16)"
 mkdir -m 777 "$work/data"
@@ -41,6 +53,10 @@ done
 
 user=$(docker image inspect -f '{{.Config.User}}' "$image")
 case "$user" in ''|0|0:*|root|root:*) echo "::error::the image runs as root ($user)"; exit 1 ;; esac
+if docker run --rm --entrypoint sh "$image" -c true >/dev/null 2>&1; then
+  echo "::error::the image has a shell"; exit 1
+fi
+docker exec "$name" krishiv health || { echo "::error::krishiv health failed"; exit 1; }
 docker cp "$name:/var/lib/krishiv/tls/cert.pem" "$work/cert.pem"
 curl -fsk https://127.0.0.1:8080/readyz >/dev/null
 # The web console: the page at `/` of the UI port answers 200.
@@ -83,8 +99,8 @@ for _ in $(seq 1 60); do
 done
 curl -fsk https://127.0.0.1:8081/readyz >/dev/null || { echo "::error::file-token container never became ready"; exit 1; }
 # /readyz needs no token: check the entrypoint used the file's token, not a generated one.
-[ "$(docker exec "$name-file" cat /var/lib/krishiv/tls/token.secret)" = "$(cat "$work/secret")" ] \
-  || { echo "::error::the file's token was not used"; exit 1; }
+docker cp "$name-file:/var/lib/krishiv/tls/token.secret" "$work/token.copy"
+cmp -s "$work/token.copy" "$work/secret" || { echo "::error::the file's token was not used"; exit 1; }
 file_logs=$(docker logs "$name-file" 2>&1)
 if grep -q 'generated a token in' <<<"$file_logs"; then echo "::error::a token was generated although a file was mounted"; exit 1; fi
 docker rm -f "$name-file" >/dev/null
@@ -112,5 +128,5 @@ refuses() { # refuses MESSAGE docker-run-args...: the container must exit non-ze
 }
 echo "== entrypoint: refusals =="
 : >"$work/empty"
-refuses "is not readable by uid" -v "$work/empty:/run/secrets/krishiv_token:ro"
+refuses "the token file /run/secrets/krishiv_token is not readable" -v "$work/empty:/run/secrets/krishiv_token:ro"
 refuses "are set but" -e KRISHIV_AUTH_TOKEN=x -e KRISHIV_TLS_CERT=/nonexistent/cert.pem -e KRISHIV_TLS_KEY=/nonexistent/key.pem

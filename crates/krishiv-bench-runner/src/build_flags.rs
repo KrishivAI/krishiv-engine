@@ -5,26 +5,29 @@
 /// The LLVM option that keeps jumps off 32-byte boundaries (x86-64).
 const BRANCH_ALIGN: &str = "x86-branches-within-32B-boundaries";
 
-/// The values of every `-C <name>=<value>` codegen option in the flags, in order, in each of
-/// rustc's spellings: `-C name=v`, `-Cname=v`, `--codegen name=v` and `--codegen=name=v`.
-fn codegen_values<'a>(encoded_flags: &'a str, name: &str) -> Vec<&'a str> {
+/// Every codegen option in the flags (`name=v` or a bare `name`), in order, in each of rustc's
+/// spellings: `-C opt`, `-Copt`, `--codegen opt` and `--codegen=opt`.
+fn codegen_options(encoded_flags: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut args = encoded_flags.split('\u{1f}');
     while let Some(a) = args.next() {
-        let option = if a == "-C" || a == "--codegen" {
-            args.next().unwrap_or_default()
+        if a == "-C" || a == "--codegen" {
+            out.push(args.next().unwrap_or_default());
         } else if let Some(rest) = a.strip_prefix("--codegen=") {
-            rest
+            out.push(rest);
         } else if let Some(rest) = a.strip_prefix("-C") {
-            rest
-        } else {
-            continue;
-        };
-        if let Some(v) = option.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
-            out.push(v);
+            out.push(rest);
         }
     }
     out
+}
+
+/// The values of every `-C <name>=<value>` codegen option in the flags, in order.
+fn codegen_values<'a>(encoded_flags: &'a str, name: &str) -> Vec<&'a str> {
+    codegen_options(encoded_flags)
+        .into_iter()
+        .filter_map(|o| o.strip_prefix(name)?.strip_prefix('='))
+        .collect()
 }
 
 /// The last `target-cpu` named in the flags, or `default`.
@@ -54,9 +57,24 @@ pub(crate) fn branch_align(encoded_flags: &str) -> &'static str {
     if on { "32B" } else { "off" }
 }
 
+/// `use` when the flags build with a PGO profile (`-C profile-use=`), `generate` when they
+/// instrument for one (`-C profile-generate`), else `off`.
+pub(crate) fn pgo(encoded_flags: &str) -> &'static str {
+    if !codegen_values(encoded_flags, "profile-use").is_empty() {
+        "use"
+    } else if codegen_options(encoded_flags)
+        .iter()
+        .any(|o| *o == "profile-generate" || o.starts_with("profile-generate="))
+    {
+        "generate"
+    } else {
+        "off"
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{branch_align, target_cpu};
+    use super::{branch_align, pgo, target_cpu};
 
     fn enc(flags: &[&str]) -> String {
         flags.join("\u{1f}")
@@ -120,5 +138,28 @@ mod tests {
             "znver2"
         );
         assert_eq!(target_cpu(&enc(&["-C", "opt-level=3"])), "default");
+    }
+
+    #[test]
+    fn pgo_from_the_profile_flags() {
+        assert_eq!(pgo(""), "off");
+        assert_eq!(pgo(&enc(&["-C", "target-cpu=x86-64-v3"])), "off");
+        assert_eq!(
+            pgo(&enc(&[
+                "-Cprofile-use=/p.profdata",
+                "-C",
+                "llvm-args=-pgso=false"
+            ])),
+            "use"
+        );
+        assert_eq!(pgo(&enc(&["-C", "profile-use=/p.profdata"])), "use");
+        assert_eq!(pgo(&enc(&["-Cprofile-generate=/raw"])), "generate");
+        assert_eq!(pgo(&enc(&["-C", "profile-generate"])), "generate");
+        assert_eq!(pgo(&enc(&["-Cprofile-generate"])), "generate");
+        // Only a codegen option counts, not a value that ends with the name.
+        assert_eq!(
+            pgo(&enc(&["--remap-path-prefix=/tmp/build=/profile-generate"])),
+            "off"
+        );
     }
 }

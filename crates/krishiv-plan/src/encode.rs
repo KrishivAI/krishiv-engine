@@ -33,6 +33,15 @@
 //! resolve every reference alike under any rule that depends only on where
 //! the carriers are (the nearest one, or an error when there are several).
 //!
+//! A recursive loop's id (`UnionLoop` / `UnionLoopRef`, taken by lowering from a process-wide counter) is
+//! encoded by order of first appearance in the encoding, as the normalized cache hash does, so two lowerings
+//! of one recursive query encode the same. The numbering is one-to-one within a plan, so distinct loops stay
+//! distinct. An unresolved call encodes its `sql_operator` (version 14): a SQL `a > b` and a Spark Connect
+//! function `>` analyze differently when an argument is a star.
+//! An aggregate encodes its map-order boundary (`unsorted_map_keys_from`, version 15): where a distinct
+//! argument that holds a map keeps its entry order instead of being sorted.
+//! A scan encodes its variant requests (version 16).
+//!
 //! Plans and expressions can share subtrees through `Arc` (a DAG), so the
 //! encoding is a canonical DAG rather than an expanded tree: one record per
 //! distinct relation or expression (its own fields, with child references
@@ -71,8 +80,11 @@ use crate::{
     YearMonthField,
 };
 
+mod time_travel;
+mod variant;
+
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 12;
+pub const ENCODING_VERSION: u16 = 16;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -158,6 +170,7 @@ pub(crate) fn expr_tag(node: &ExprNode) -> u8 {
         ExprNode::Collate { .. } => 40,
         ExprNode::StoredField { .. } => 41,
         ExprNode::Resolved(ResolvedExpr::EvalMode { .. }) => 42,
+        ExprNode::Resolved(ResolvedExpr::FinalizeState { .. }) => 43,
     }
 }
 
@@ -303,6 +316,8 @@ struct Keys {
     /// Attribute ids renumbered by first appearance (see
     /// [`Plan::structurally_eq_modulo_attr_ids`]); `None` keeps them as they are.
     renumber: Option<HashMap<u64, u64>>,
+    /// Loop ids renumbered by first appearance (always: the raw ids come from a process-wide counter).
+    loops: HashMap<u32, u32>,
     /// Whether a relation's subtree (subquery plans included) holds a
     /// `plan_id` reference: only then does its key depend on the enclosing
     /// operators, so a subtree without one is encoded once.
@@ -853,6 +868,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 keys,
                 aggregates,
                 states,
+                merged,
                 ..
             } => {
                 self.exprs(keys);
@@ -861,6 +877,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 for c in states {
                     self.bound(c);
                 }
+                self.u8(u8::from(*merged));
             }
             PlanNode::Sql { query, args } => {
                 self.str(query);
@@ -884,6 +901,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 source,
                 output,
                 version,
+                variant_requests,
             }) => {
                 self.source(source);
                 self.len(output.len());
@@ -895,6 +913,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                         self.i64(v.0);
                     }
                 }
+                self.variant_requests(variant_requests);
             }
             PlanNode::Project { exprs, .. } => {
                 self.exprs(exprs);
@@ -912,6 +931,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
             PlanNode::Aggregate {
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
                 ..
             } => {
                 match grouping {
@@ -935,6 +955,13 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     }
                 }
                 self.exprs(aggregates);
+                match unsorted_map_keys_from {
+                    None => self.u8(0),
+                    Some(n) => {
+                        self.u8(1);
+                        self.len(*n);
+                    }
+                }
             }
             PlanNode::Join {
                 kind, condition, ..
@@ -989,6 +1016,14 @@ impl<'k, 'a> Encoder<'k, 'a> {
                                 self.u8(1);
                                 self.expr(t);
                             }
+                        }
+                    }
+                    match &as_of.sort {
+                        None => self.u8(0),
+                        Some((l, r)) => {
+                            self.u8(1);
+                            self.expr(l);
+                            self.expr(r);
                         }
                     }
                 }
@@ -1216,7 +1251,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 output,
                 ..
             } => {
-                self.put(&id.to_le_bytes());
+                self.loop_id(*id);
                 match limit {
                     None => self.u8(0),
                     Some(n) => {
@@ -1235,7 +1270,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 output.iter().for_each(|c| self.bound(c));
             }
             PlanNode::UnionLoopRef { id, output } => {
-                self.put(&id.to_le_bytes());
+                self.loop_id(*id);
                 self.len(output.len());
                 output.iter().for_each(|c| self.bound(c));
             }
@@ -1384,12 +1419,22 @@ impl<'k, 'a> Encoder<'k, 'a> {
         }
     }
 
-    fn source(&mut self, s: &ReadSource) {
+    fn source(&mut self, s: &'a ReadSource) {
         match s {
-            ReadSource::Table { name, options } => {
-                self.u8(1);
+            ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            } => {
+                // Tag 1 stays byte-identical for a read of the current
+                // version; one with a time-travel clause is tag 5 (tag-1
+                // fields, then the clause).
+                self.u8(if time_travel.is_some() { 5 } else { 1 });
                 self.strs(name);
                 self.options(options);
+                if let Some(t) = time_travel {
+                    self.time_travel(t);
+                }
             }
             ReadSource::Local(l) => {
                 self.u8(3);
@@ -1403,10 +1448,18 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 paths,
                 options,
                 schema,
+                time_travel,
             } => {
                 // Tag 2 stays byte-identical for a read that infers; a
                 // declared schema is tag 4 (tag-2 fields, then the schema).
-                self.u8(if schema.is_some() { 4 } else { 2 });
+                // With a time-travel clause they are 6 and 7 (their fields,
+                // then the clause).
+                self.u8(match (schema.is_some(), time_travel.is_some()) {
+                    (false, false) => 2,
+                    (true, false) => 4,
+                    (false, true) => 6,
+                    (true, true) => 7,
+                });
                 self.str(format);
                 self.len(paths.len());
                 paths.iter().for_each(|p| self.option_value(p));
@@ -1414,8 +1467,18 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 if let Some(schema) = schema {
                     self.lossless_type(&krishiv_types::DataType::Struct(schema.clone()));
                 }
+                if let Some(t) = time_travel {
+                    self.time_travel(t);
+                }
             }
         }
+    }
+
+    /// Encodes a loop id by order of first meeting (#1193).
+    fn loop_id(&mut self, raw: u32) {
+        let next = u32::try_from(self.keys.loops.len()).unwrap_or(u32::MAX);
+        let id = *self.keys.loops.entry(raw).or_insert(next);
+        self.put(&id.to_le_bytes());
     }
 
     /// Encodes an attribute id: raw, or by order of first meeting when ids are compared by position.
@@ -1550,7 +1613,8 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 arg_names,
                 distinct,
                 filter,
-                ..
+                sql_operator,
+                within_group: _,
             }) => {
                 self.str(name);
                 self.strs(qualifier);
@@ -1562,6 +1626,13 @@ impl<'k, 'a> Encoder<'k, 'a> {
                             self.u8(1);
                             self.str(n);
                         }
+                    }
+                }
+                match sql_operator {
+                    None => self.u8(0),
+                    Some(pretty) => {
+                        self.u8(1);
+                        self.str(pretty);
                     }
                 }
                 self.call(args, *distinct, filter.as_ref());
@@ -1724,6 +1795,36 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.expr(base);
             }
             ExprNode::Resolved(ResolvedExpr::StateInput { columns, raw_type }) => {
+                self.data_type(raw_type);
+                self.exprs(columns);
+            }
+            // The call's arguments and `FILTER` are empty: the states carry
+            // them. `WITHIN GROUP` is encoded as for a plain call (as the
+            // cache key does); `deterministic` follows from the identity.
+            ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function,
+                columns,
+                raw_type,
+            }) => {
+                let ResolvedFunction {
+                    id,
+                    kind,
+                    distinct,
+                    within_group,
+                    data_type,
+                    nullable,
+                    ..
+                } = &**function;
+                self.function_id(id);
+                self.u8(kind.code());
+                self.data_type(data_type);
+                self.bool(*nullable);
+                self.bool(*distinct);
+                if within_group.is_empty() {
+                    self.len(0);
+                } else {
+                    self.orders(within_group);
+                }
                 self.data_type(raw_type);
                 self.exprs(columns);
             }

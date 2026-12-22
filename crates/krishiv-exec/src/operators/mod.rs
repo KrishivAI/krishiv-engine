@@ -43,6 +43,7 @@ mod scan;
 mod scan_decide;
 pub(crate) mod select;
 mod sort;
+mod sorted_bounds;
 mod spilled_scan;
 pub(crate) mod table_write;
 mod tail;
@@ -69,18 +70,19 @@ pub(crate) use runtime_filter::RowStage;
 pub(crate) use runtime_filter::ScanRows;
 pub use runtime_filter::{RowStageSettings, RuntimeFilters, SourceRows};
 pub use sample::Sample;
-pub(crate) use scan::scan_metadata;
 pub use scan::{
     FileSelections, FilterPushdown, MemoryScan, PushedFilter, ScanPushdown, ScanPushdowns, TakeRows,
 };
 #[cfg(all(test, not(loom)))]
 use scan::{ScanGlobal, ScanLocal};
+pub(crate) use scan::{named_projection, scan_metadata};
 pub use scan_decide::{
     BoundScan, BoundScanId, DecidedScan, ExecutionReads, OfferedConjunct, ScanDecision,
     SourceConjunct, SourceFilter,
 };
 pub use sort::{DEFAULT_MAX_MERGE_FAN_IN, Sort, SortKey, SortMetrics, TopN};
-pub(crate) use sort::{KeyEncoder, counted, data_bytes, owned_rows};
+pub(crate) use sort::{KeyEncoder, TopBound, counted, data_bytes, owned_rows};
+pub use sorted_bounds::{BoundsRefusal, SortedBounds, SortedBoundsTarget};
 pub use spilled_scan::SpilledScan;
 pub(crate) use tail::Tail;
 pub use union::UnionAlign;

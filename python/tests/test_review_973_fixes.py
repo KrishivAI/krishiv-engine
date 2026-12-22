@@ -194,14 +194,19 @@ def test_explicit_timestamp_target_localizes_under_ntz_inference(spark: SparkSes
 
     import pyarrow as pa
 
+    from krishiv.sql.types import StructField, StructType, TimestampType
+
     old_type = spark.conf.get("spark.sql.timestampType", "TIMESTAMP_LTZ") or "TIMESTAMP_LTZ"
     old_zone = spark.conf.get("spark.sql.session.timeZone")
     spark.conf.set("spark.sql.timestampType", "TIMESTAMP_NTZ")
     spark.conf.set("spark.sql.session.timeZone", "America/Los_Angeles")
     try:
         table = pa.table({"t": pa.array([dt.datetime(2024, 1, 15, 12, 0)])})
-        frame = spark.createDataFrame(table, "t timestamp")
+        # A ``TimestampType`` object is read in the session zone; the schema string ``timestamp`` means
+        # ``timestamp_ntz`` under this preference (pyspark-client 4.3.0).
+        frame = spark.createDataFrame(table, StructType([StructField("t", TimestampType())]))
         assert frame.collect()[0][0].astimezone(dt.UTC).hour == 20
+        assert spark.createDataFrame(table, "t timestamp").dtypes == [("t", "timestamp_ntz")]
     finally:
         spark.conf.set("spark.sql.timestampType", old_type)
         if old_zone is None:

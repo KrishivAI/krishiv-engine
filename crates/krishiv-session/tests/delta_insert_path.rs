@@ -244,3 +244,31 @@ fn insert_by_path_refusals_match_spark() {
         );
     }
 }
+
+/// A Delta table is a v2 relation: its static partition values are placed by name, so a column
+/// without a value may come before one with a value (Spark's `_LEGACY_ERROR_TEMP_1147` ordering
+/// rule is `DataSourceAnalysis`, a file-source insert only).
+#[test]
+fn delta_insert_static_partition_after_dynamic_is_accepted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("order").to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE ord (a BIGINT, p BIGINT, q BIGINT) USING delta PARTITIONED BY (p, q) \
+             LOCATION '{path}'"
+        ),
+    )
+    .unwrap();
+    run(&s, "INSERT INTO ord PARTITION (p, q = 2) SELECT 1, 7").unwrap();
+    let rows = rows_of(
+        &block_on(
+            block_on(s.sql("SELECT a, p, q FROM ord"))
+                .unwrap()
+                .collect(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(rows, serde_json::json!([[1, 7, 2]]));
+}

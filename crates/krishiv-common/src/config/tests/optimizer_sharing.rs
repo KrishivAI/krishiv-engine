@@ -109,3 +109,25 @@ fn rollup_from_parent_defaults_on_and_parses() {
             .is_err()
     );
 }
+
+#[test]
+fn rollup_finalize_per_set_defaults_on_and_parses() {
+    let mut c = Config::new();
+    assert_eq!(
+        c.get(&ROLLUP_FINALIZE_PER_SET)
+            .and_then(ConfigValue::as_bool),
+        Some(true)
+    );
+    c.set("krishiv.optimizer.rollupFinalizePerSet", "false")
+        .unwrap();
+    assert_eq!(
+        c.get(&ROLLUP_FINALIZE_PER_SET)
+            .and_then(ConfigValue::as_bool),
+        Some(false)
+    );
+    assert!(
+        c.set("krishiv.optimizer.rollupFinalizePerSet", "maybe")
+            .is_err()
+    );
+    assert!(ROLLUP_FINALIZE_PER_SET.doc.contains("older than 0.3.1"));
+}

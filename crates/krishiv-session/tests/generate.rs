@@ -198,14 +198,13 @@ fn the_argument_must_be_an_array_or_a_map_and_the_aliases_must_fit() {
         error_of(&s, "select explode(array(1), array(2))").error_class(),
         ErrorClass::WrongNumArgsWithoutSuggestion
     );
-    // Other generators are not lowered yet.
+    // `stack` is a lateral generator too: two rows of one column per outer row.
     assert_eq!(
-        error_of(
+        rows(
             &s,
-            "select * from values (1) as t(a) lateral view stack(2, 1, 2) g"
-        )
-        .error_class(),
-        ErrorClass::KrishivUnsupportedFeature
+            "select * from values (1) as t(a) lateral view stack(2, 1, 2) g order by 2"
+        ),
+        table(&[&["1", "1"], &["1", "2"]])
     );
 }
 
@@ -287,6 +286,20 @@ fn a_generator_that_is_not_a_select_item_is_refused_as_spark_does() {
         ),
         (
             "select 1 + explode(array(1, 2, 3))",
+            "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS",
+        ),
+        // The type error inside the generator reports the nesting, however
+        // the built-in is qualified.
+        (
+            "select size(explode(1))",
+            "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS",
+        ),
+        (
+            "select size(builtin.explode(1))",
+            "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS",
+        ),
+        (
+            "select size(system.builtin.posexplode(1))",
             "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS",
         ),
         (
@@ -965,4 +978,61 @@ fn generator_over_a_missing_column_is_not_a_lateral_alias_error() {
             "{sql}: {err}"
         );
     }
+}
+
+/// A select-list generator's column is no input column yet: an unqualified name that an input column
+/// also carries reads the input column (goldens generators-resolution 50 and 52).
+#[test]
+fn an_input_column_is_read_before_a_generators_column_of_its_name() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT explode(array(10, 20)) AS col, col FROM (VALUES (42)) AS t(col)"
+        ),
+        table(&[&["10", "42"], &["20", "42"]])
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT posexplode(array(10, 20)) AS (pos, v), pos FROM (VALUES (42)) AS t(pos)"
+        ),
+        table(&[&["0", "10", "42"], &["1", "20", "42"]])
+    );
+}
+
+#[test]
+fn a_table_alias_ending_in_names_is_not_a_generator_name_list() {
+    let s = Session::builder().build().unwrap();
+    let error = |alias: &str| {
+        let sql = format!("SELECT explode(array(1)), col FROM (SELECT 5 AS col) AS {alias}");
+        error_of(&s, &sql).error_class()
+    };
+    // Both aliases leave `col` ambiguous between the generator output and the subquery column.
+    assert_eq!(error("t"), ErrorClass::AmbiguousReference);
+    assert_eq!(error("t_names"), ErrorClass::AmbiguousReference);
+}
+
+#[test]
+fn a_qualified_generator_prints_unqualified_in_the_nesting_error() {
+    let s = Session::new().unwrap();
+    let e = error_of(&s, "select size(system.builtin.explode(1))");
+    assert!(e.to_string().contains("\"size(explode(1))\""), "{e}");
+}
+
+/// Consecutive aliases wrap one expression: a generator's own argument error is kept under two
+/// of them, as under one (review of #1220).
+#[test]
+fn a_generator_argument_error_survives_two_aliases() {
+    use krishiv_session::functions::expr;
+    let s = Session::new().unwrap();
+    let base = block_on(s.sql("select 1 as one")).unwrap();
+    let class_of = |c: krishiv_session::Column| {
+        let result = block_on(base.select([c]).collect());
+        result.unwrap_err().error_class().name().to_owned()
+    };
+    let call = || expr("json_tuple(1, 'a')").unwrap();
+    let single = class_of(call().alias("x"));
+    assert_eq!(class_of(call().alias("x").alias("y")), single);
+    assert!(single.starts_with("DATATYPE_MISMATCH"), "{single}");
 }

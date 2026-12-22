@@ -352,6 +352,7 @@ fn put_table(
                 output,
             }),
         },
+        false,
     );
     let name = "t".to_owned();
     (session, name)
@@ -398,6 +399,45 @@ fn set(column: &str, value: &str) -> Assignment {
 
 fn affected(batches: &[RecordBatch]) -> i64 {
     batches[0].column(0).as_primitive::<Int64Type>().value(0)
+}
+
+/// A session of a runtime whose one resource group caps a read's result at one row.
+fn capped_session() -> Session {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resource-groups.json");
+    std::fs::write(
+        &path,
+        r#"{"rootGroups": [{"name": "root", "hardConcurrencyLimit": 8, "maxQueued": 8,
+            "perQueryResultRowsLimit": 1}], "defaultGroup": "root"}"#,
+    )
+    .unwrap();
+    let rt = crate::EngineRuntime::builder()
+        .config(
+            "krishiv.workload.resourceGroups.file",
+            path.to_string_lossy().into_owned(),
+        )
+        .build()
+        .unwrap();
+    // The group file is read when the runtime is built.
+    drop(dir);
+    Session::builder().runtime(rt).build().unwrap()
+}
+
+#[test]
+fn a_find_query_touching_more_files_than_the_result_cap_allows_is_not_stopped() {
+    // The find query returns a row per touched file: 3 files under a 1-row cap. It is the
+    // command's own query, whose rows never reach a client.
+    let files = Files::new();
+    let (session, name) = put_table(capped_session(), &files, true, true);
+    let out = run(
+        &session,
+        &name,
+        RowLevelOperation::Delete,
+        Some("t.id IN (1, 4, 7)"),
+        vec![],
+    );
+    assert_eq!(affected(&out), 3);
+    assert_eq!(files.ids(), [2, 3, 5, 6, 8, 9]);
 }
 
 #[test]
@@ -928,12 +968,12 @@ fn a_cast_can_overflow_as_delta_spark_decides() {
 fn a_delta_target_is_compared_by_its_root_not_its_spelling() {
     let dir = tempfile::tempdir().unwrap();
     let (root, other) = (dir.path().join("t"), dir.path().join("o"));
-    let s = Session::builder().build().unwrap();
-    s.conf()
-        .set(
+    let s = Session::builder()
+        .config(
             "spark.sql.warehouse.dir",
-            &dir.path().join("wh").display().to_string(),
+            dir.path().join("wh").display().to_string(),
         )
+        .build()
         .unwrap();
     for (name, path) in [("dt", &root), ("other_t", &other)] {
         let create = format!(
@@ -991,16 +1031,16 @@ fn a_delta_target_is_compared_by_its_root_not_its_spelling() {
 fn a_delta_update_reads_the_whole_table_only_when_a_subquery_reads_the_target() {
     let dir = tempfile::tempdir().unwrap();
     let (root, other) = (dir.path().join("rt"), dir.path().join("ro"));
-    let s = Session::builder().build().unwrap();
+    let s = Session::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().join("wh").display().to_string(),
+        )
+        .build()
+        .unwrap();
     let sql = |text: &str| {
         block_on(async { s.sql(text).await?.collect().await }).unwrap();
     };
-    s.conf()
-        .set(
-            "spark.sql.warehouse.dir",
-            &dir.path().join("wh").display().to_string(),
-        )
-        .unwrap();
     for (name, path) in [("rt", &root), ("ro", &other)] {
         sql(&format!(
             "CREATE TABLE {name} USING delta PARTITIONED BY (p) LOCATION '{}' AS SELECT 1 AS v, 1 AS p UNION ALL SELECT 2, 2",
@@ -1171,6 +1211,30 @@ mod merge {
                 "{target} / {q}: {e}"
             );
         }
+    }
+
+    #[test]
+    fn a_merges_find_summary_larger_than_the_result_cap_allows_is_not_stopped() {
+        // The summary has a row per touched file and action (here 3 files), under a 1-row cap.
+        let files = Files::new();
+        let (session, _) = put_table(super::capped_session(), &files, true, true);
+        let out = merge(
+            &session,
+            MergeStatement {
+                on: "t.id = src.id".to_owned(),
+                ..statement(
+                    "SELECT CAST(id AS BIGINT) AS id, s FROM VALUES (1, 'a'), (4, 'b'), (7, 'c') AS v(id, s)",
+                    vec![clause(
+                        ClauseKind::Matched,
+                        None,
+                        ClauseAction::Update(vec![set("s", "src.s")]),
+                    )],
+                )
+            },
+        );
+        assert_eq!(affected(&out), 3);
+        let rows = strings(&files);
+        assert!(rows.contains(&(4, "b".to_owned())), "{rows:?}");
     }
 
     #[test]
@@ -1812,6 +1876,7 @@ mod merge {
                 ],
                 table: Arc::new(src),
             },
+            false,
         );
         let update = || {
             vec![clause(

@@ -2,6 +2,8 @@
 //! Lowering the select list, GROUP BY and the FROM clause: relations, joins, PIVOT, UNPIVOT and sampling.
 
 use super::*;
+use crate::ast::{TemporalClause, TemporalKind};
+use krishiv_plan::{TableVersionSpec, TimeTravel};
 
 impl Lowerer {
     pub(super) fn select_list(&mut self, s: &Select, input: LogicalPlan) -> R<LogicalPlan> {
@@ -85,6 +87,7 @@ impl Lowerer {
                     input: arc(plan),
                     grouping,
                     aggregates: items,
+                    unsorted_map_keys_from: None,
                 },
                 s.span,
             );
@@ -110,6 +113,7 @@ impl Lowerer {
             let inner = arc(self.expr(q)?);
             let predicate = arc(self.ex(
                 ExprNode::Function(FunctionCall {
+                    sql_operator: None,
                     qualifier: Vec::new(),
                     name: "qualify".to_owned(),
                     args: vec![inner],
@@ -764,6 +768,23 @@ impl Lowerer {
         })
     }
 
+    /// A table reference's time-travel clause, typed: a version as its text (an integer
+    /// literal stringified, as Spark's `TimeTravelSpec`), a timestamp as its lowered
+    /// expression, which analysis evaluates. A timestamp expression the lowering cannot
+    /// represent stays [`TimeTravel::Unlowered`]: the read is refused all the same.
+    fn time_travel(&mut self, t: &TemporalClause) -> TimeTravel {
+        match (t.kind, &t.value.kind) {
+            (
+                TemporalKind::Version,
+                ExprKind::Literal(Literal::Number { text, .. } | Literal::String(text)),
+            ) => TimeTravel::Spec(TableVersionSpec::Version(text.clone())),
+            _ => match self.expr(&t.value) {
+                Ok(e) => TimeTravel::Timestamp(arc(e)),
+                Err(_) => TimeTravel::Unlowered,
+            },
+        }
+    }
+
     /// The relation of `tf`, before its sample and alias.
     pub(super) fn factor_relation(&mut self, tf: &TableFactor) -> R<LogicalPlan> {
         let plan = match &tf.kind {
@@ -773,18 +794,10 @@ impl Lowerer {
                 options,
             } => {
                 let mut opts = BTreeMap::new();
-                if let Some(t) = temporal {
-                    // No table reads an older version yet. Spark raises the error where the
-                    // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
-                    // the clause rides on the read for the session to refuse then.
-                    opts.insert(
-                        krishiv_plan::TIME_TRAVEL_OPTION.to_owned(),
-                        OptionValue::from_user(
-                            krishiv_plan::TIME_TRAVEL_OPTION,
-                            format!("{:?}", t.kind),
-                        ),
-                    );
-                }
+                // No table reads an older version yet. Spark raises the error where the
+                // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
+                // the clause rides on the read for the session to refuse then.
+                let travel = temporal.as_ref().map(|t| self.time_travel(t));
                 for o in options {
                     let key: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
                     let key = key.join(".");
@@ -807,10 +820,11 @@ impl Lowerer {
                         vec![OptionValue::from_user("path", path.value.clone())],
                         opts,
                     ),
-                    _ => ReadSource::Table {
-                        name: parts,
-                        options: opts,
-                    },
+                    _ => ReadSource::table(parts, opts),
+                };
+                let source = match travel {
+                    Some(t) => source.with_time_travel(t),
+                    None => source,
                 };
                 self.node(PlanNode::Read(source), name.span)
             }
@@ -862,6 +876,7 @@ impl Lowerer {
                 name,
                 dynamic_name,
                 args,
+                builtin,
             } => {
                 if dynamic_name.is_some() {
                     return Err(unsupported("table-valued functions", tf.span));
@@ -869,6 +884,13 @@ impl Lowerer {
                 if name.parts.len() > 3 {
                     return Err(unsupported("table-valued functions", tf.span));
                 }
+                // The name a generator is known by: unqualified, or (Spark 4.2 on)
+                // qualified `builtin` / `system.builtin`.
+                let generator_name = match &name.parts[..] {
+                    [bare] => Some(bare),
+                    [.., bare] if *builtin => Some(bare),
+                    _ => None,
+                };
                 // A named argument (`f(x => 1)`) travels as an `Alias`; the
                 // analyzer binds it for a SQL-bodied function and refuses it
                 // for any other table function. A `TABLE(...)` argument is a
@@ -879,6 +901,17 @@ impl Lowerer {
                     .map(|a| {
                         let value = match &a.expr.kind {
                             crate::ast::ExprKind::TableArgument(t) => {
+                                // Only an unqualified generator (not `stack`) has the
+                                // one parameter name; a Python table function names its own.
+                                if let Some(g) = generator_name
+                                    && !g.value.eq_ignore_ascii_case("stack")
+                                    && krishiv_plan::GeneratorKind::of_name(
+                                        &g.value.to_ascii_lowercase(),
+                                    )
+                                    .is_some()
+                                {
+                                    Self::check_generator_param(g, a)?;
+                                }
                                 arc(self.table_argument(t, a.expr.span)?)
                             }
                             _ => self.arg(&a.expr)?,
@@ -897,36 +930,33 @@ impl Lowerer {
                     .collect::<R<Vec<_>>>()?;
                 // A generator as a table: `FROM explode(array(1, 2))`
                 // generates from one empty row.
-                let lname = name.parts[0].value.to_ascii_lowercase();
-                let (kind, outer) = match lname.as_str() {
-                    "stack" => (Some(krishiv_plan::GeneratorKind::Inline), false),
-                    other => krishiv_plan::GeneratorKind::of_name(other)
+                let lname = generator_name.map(|g| g.value.to_ascii_lowercase());
+                let (kind, outer) = match lname.as_deref() {
+                    None => (None, false),
+                    Some("stack") => (Some(krishiv_plan::GeneratorKind::Inline), false),
+                    Some(other) => krishiv_plan::GeneratorKind::of_name(other)
                         .map_or((None, false), |(k, o)| (Some(k), o)),
                 };
                 // `FROM json_tuple(..)` stays a table function: the analyzer
                 // runs it as the select list `SELECT json_tuple(..)` over one
                 // row, and its alias-count error differs from a subquery's.
-                if let (Some(kind), 1) = (kind, name.parts.len()) {
-                    if let Some(a) = args
-                        .iter()
-                        .find(|a| matches!(a.expr.kind, crate::ast::ExprKind::TableArgument(_)))
-                    {
-                        return Err(unsupported("table-valued functions", a.span));
-                    }
-                    // `variant_explode` names its one parameter `input`
-                    // (Spark's `FunctionSignature(InputParameter("input"))`).
-                    let named = |a: &&crate::ast::FunctionArg| match &a.name {
-                        Some(n) => {
-                            kind != krishiv_plan::GeneratorKind::VariantExplode
-                                || args.len() != 1
-                                || !n.value.eq_ignore_ascii_case("input")
-                        }
-                        None => false,
+                if let (Some(kind), Some(gname)) = (kind, generator_name) {
+                    let lname = gname.value.to_ascii_lowercase();
+                    // A `TABLE(...)` argument reaches the analyzer, which
+                    // types it and refuses it as Spark does.
+                    // `stack` checks its arguments in `generator_arg` first (no names, at least two).
+                    let arg = &match args.as_slice() {
+                        [a] if lname != "stack" => match &a.expr.kind {
+                            // Already lowered above (its name checked); reuse it
+                            // without the name's alias.
+                            crate::ast::ExprKind::TableArgument(_) => match &lowered[0].node {
+                                ExprNode::Alias { expr, .. } => Arc::clone(expr),
+                                _ => Arc::clone(&lowered[0]),
+                            },
+                            _ => self.generator_arg(gname, args, tf.span)?,
+                        },
+                        _ => self.generator_arg(gname, args, tf.span)?,
                     };
-                    if let Some(a) = args.iter().find(named) {
-                        return Err(unsupported("table-valued functions", a.span));
-                    }
-                    let arg = &self.generator_arg(&name.parts[0], args, tf.span)?;
                     let one_row = self.node(PlanNode::OneRowRelation, tf.span);
                     self.node(
                         PlanNode::Generate {
@@ -1260,10 +1290,9 @@ fn json_table_path_ok(path: &str, row: bool) -> bool {
 }
 
 /// The path of a column written without one, as Spark builds it: `$['name']` (a name holding `'` makes it invalid).
-/// Spark's path parser reads the name between the quotes as is, so a backslash is a key character; the kernel's
-/// parser unescapes, so it is doubled here to select the same key.
+/// The name stands between the quotes as is, so a backslash is a key character.
 fn json_table_default_path(name: &str) -> String {
-    format!("$['{}']", name.replace('\\', "\\\\"))
+    format!("$['{name}']")
 }
 
 /// A value as Spark's `toSQLValue` prints a string: quoted, `\` and `'` escaped.
@@ -1315,6 +1344,6 @@ mod default_path_tests {
     #[test]
     fn a_backslash_in_a_column_name_stays_a_key_character() {
         assert_eq!(json_table_default_path("a"), "$['a']");
-        assert_eq!(json_table_default_path("a\\b"), "$['a\\\\b']");
+        assert_eq!(json_table_default_path("a\\b"), "$['a\\b']");
     }
 }

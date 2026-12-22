@@ -28,6 +28,12 @@ The parameters inside an error message follow Spark 4.x, also for a Spark
 (`` `spark_catalog`.`dummy` ``) where Spark 3.5 names it without
 (`` `dummy` ``).
 
+The same holds for the Spark 4.0 and 4.1 profiles where the registry has only the
+newer shape: `REQUIRES_SINGLE_PART_NAMESPACE` for a function such as
+`system.builtin.abs` (a two-part namespace before Spark 4.2) carries the
+parameter `identifier` (`` `system`.`builtin` ``, the namespace only), where
+Spark 3.5, 4.0 and 4.1 carry `namespace` (`` `system`.`builtin` ``).
+
 ## Python UDF errors with an older PySpark client
 
 In server mode a Python UDF worker runs the result checks of Spark 4.2.0 with every client version. Where the
@@ -55,15 +61,183 @@ concurrent writers cannot both take a version and Krishiv readers see only commi
 writing files under their final names plus `_SUCCESS`. The underscore prefix hides the directory from Krishiv and
 Spark readers, but other tools that list the directory see it. `krishiv.sql.files.commitProtocol=NONE` selects
 Spark's plain commit for a new directory; a directory that already has a log keeps being written through it, so
-do not delete the log from a table you still append to.
+do not delete the log from a table you still append to. Every 64 commits the log writes a checkpoint and deletes
+the entries and checkpoints older than the checkpoint before it, so once pruning has caught up it holds two
+checkpoints and about 128 entries however often the directory is written. One prune deletes at most 1,024 objects
+and a delete that fails is left for a later prune, so a log grown by an earlier release, or one whose deletes
+failed, holds more until later checkpoints' prunes catch up (0.3.0 and earlier never pruned it, and reads and
+writes slowed as it grew; writing to a new directory was the workaround).
 
-## A malformed value of a Spark config key fails at `SET`
+Files that another engine or writer adds to such a directory are not read: after `MSCK REPAIR TABLE` or
+`ALTER TABLE .. RECOVER PARTITIONS` the new partition is listed by `SHOW PARTITIONS`, but `SELECT` returns none of its
+rows, and nothing warns. Spark reads them. Write such a table only through Krishiv, or create it with
+`krishiv.sql.files.commitProtocol=NONE` so that it has no log.
 
-A Spark key that Krishiv maps to a typed setting (for example
-`spark.sql.autoBroadcastJoinThreshold`) is checked when it is set: a value
-that does not parse fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE`.
-Spark stores the string and fails when a query reads it, with
-`INVALID_CONF_VALUE.TYPE_MISMATCH` (SQLSTATE 22022).
+## An unset `spark.sql.warehouse.dir` has no value
+
+`spark.conf.get` of a Spark SQL config Krishiv does not use answers the default of the session profile's Spark
+release, as Spark does. Spark computes the warehouse directory's default from its host (a path under its working
+directory); unset, Krishiv answers no value for it (`<undefined>` in `SET`) and keeps managed tables in its own
+default warehouse. That default warehouse is temporary: it is deleted when the runtime ends, so managed table
+files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
+static key) to keep them, and to read it back.
+
+## Zstandard text files under the Spark 3.5 and 4.0 profiles
+
+CSV, JSON and text reads decompress `.zst` and `.zstd` files from the 4.1 profile on. Under the 3.5 and 4.0 profiles
+Krishiv refuses them with `KRISHIV_UNSUPPORTED_FEATURE`: stock Spark 3.5.9 and 4.0.5 fail on `.zst`, and read a
+`.zstd` file's compressed bytes as text, which Krishiv does not do. `krishiv.io.text.compressionSuffixes = extended`
+(an admin setting) reads both there.
+
+## A compressed text chunk that inflates past 128 MiB
+
+A read of a compressed CSV, JSON or text file fails with `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` when one 64 KiB chunk
+of it inflates to more than 128 MiB that Krishiv would have to hold at once: for Zstandard, one record, or a file
+read whole (`multiLine`, `wholetext`); for bzip2, any such chunk. Spark reads such a file. The
+limit stops a decompression bomb, and `ignoreCorruptFiles` does not skip the file.
+
+## UTF-16 and other character sets in CSV and JSON
+
+Krishiv reads and writes CSV and JSON as UTF-8, ISO-8859-1 or US-ASCII, and with `multiLine` reads UTF-16, UTF-16LE,
+UTF-16BE and UTF-32 files as Spark does (a JSON file that starts with a byte order mark is a corrupt record under
+`UTF-16LE` and `UTF-16BE`, and under a named `UTF-8`, as in Spark; without an `encoding`, the JSON reader detects UTF-16 and UTF-32; a UTF-32 value above
+U+10FFFF anywhere in such a file makes it a corrupt record, where Spark reads only as far as its buffer). The `encoding` (`charset`) option takes Spark's names: from the 4.0 profile
+those seven, in any case, with `INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`).
+Without `multiLine` a UTF-16 or UTF-32 read fails: for JSON with Spark's message, and for CSV with
+`KRISHIV_UNSUPPORTED_FEATURE`, where Spark returns damaged rows. A JSON read in UTF-16LE or UTF-16BE with a `lineSep`
+and without `multiLine`, which Spark reads line by line, fails too (with `multiLine` it reads as in Spark), as do
+writes in these charsets. Under the 3.5 profile, or with
+`spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
+charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
+
+## A string that fails inside a nested value of a JSON record
+
+A string that Spark's JSON parser cannot read makes the record corrupt, as in Spark: one that is not UTF-8 (read without
+an `encoding`), or one with an unescaped control character or an escape that is none. Whether the record keeps the
+columns read before the string, or is all null, is as in Spark at any depth, a member of the record itself included,
+when the string fails at its last character. Spark reads on inside the object the string failed in, taking that object's
+later members as fields of the struct around it, or as columns of the record when their names match; Krishiv returns the
+failed column null and does not read members out of their place. In an array a string column reads, Spark may return a
+stray `]`; Krishiv returns null. Where Spark keeps part of a struct, map or list column (`[null,3]`), Krishiv returns
+the column null. Spark stops reading the record where its converters end, so malformed text after that point (a string
+that fails before its last character inside a nested value, a broken literal) leaves the record's columns as read;
+Krishiv reads the whole record and returns it null. A string with an encoded surrogate that a column reads, or that also
+lacks its closing quote, makes the whole record null, where Spark reads on after the surrogate.
+
+## JSON maps that catch the upgrade error under `timeParserPolicy=EXCEPTION`
+
+Under `spark.sql.legacy.timeParserPolicy=EXCEPTION`, a map whose value raises the upgrade error catches it inside the
+value, and Spark's parser stays where the error left it: the converters around the map read on from there. Krishiv
+reads on from that point as Spark does when the record is an object read as a struct: a JSON file's record, or
+`from_json` into a struct. Three shapes are still read in place and may differ from Spark:
+
+- `from_json` with a target that is not a struct (a top-level map, or an array such as
+  `array<struct<m: map<string,struct<d: date>>, x: int>>`). For
+  `from_json('[{"m":{"a":{"d":"32/01/2020"}},"x":1}]', ..)` Spark's element struct ends early and the array then
+  meets `"x":1` as an element, which fails the record; Krishiv keeps `x`.
+- A JSON file whose record is a top-level array of objects: Krishiv reads each element on its own, while Spark's
+  parser, left inside one element, reads the following elements from there.
+- A map value Spark's moved parser reads with no member name (inside an array): Krishiv fails the map, where Spark
+  keeps a null key when a struct between two maps turns the inner failure into a partial result.
+
+## The cause of a malformed `TIMESTAMP_NTZ` in CSV and JSON files
+
+Under `mode=FAILFAST`, Spark names an `INTERNAL_ERROR` as the cause of a text that is not a `TIMESTAMP_NTZ`. Krishiv
+fails with the same `MALFORMED_RECORD_IN_PARSING` error without a cause.
+
+## JSON values in a string column
+
+A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's
+compact text with one; under the 3.5 profile, or with `spark.sql.json.enableExactStringParsing` off, always the compact
+text, as in Spark. A lone surrogate inside such a value, in a string or a member name, is written as its escape
+(`\uD83D`) in the compact text, as Spark writes it.
+
+## JSON member names with a lone surrogate before the 4.2 profile
+
+Spark up to 4.1 keeps a lone surrogate (`{"n\ud83dx": 1}`) in a field name as Java holds it; so does Spark 4.2 and later
+for an escaped one when the read names an `encoding`. An Arrow name is UTF-8 and cannot hold one, so on those reads only, a field Krishiv
+infers from such a name holds a private-use character in its place: U+F0000 for U+D800 through U+F07FF for U+DFFF
+(`n\u{F003D}x`), where Spark's name prints as `n?x`. As in Spark, the field is a different field from `n?x`, sorts by
+the surrogate's UTF-16 unit, matches only members with the same surrogate (never a field named `?` in a user's schema),
+and a map key shows it as `?`. On those reads only (the profiles before 4.2, or an `encoding` set), a member name that holds one
+of those private-use characters itself reads as the surrogate it stands for. Every other read keeps such a character
+as it is, and leaves a record with a lone surrogate in a name malformed, as Spark 4.2 and later do.
+
+## Delta change data feed reads
+
+`readChangeFeed`, `table_changes` and `table_changes_by_path` follow delta-spark 4.4.1 (and 3.2.0 under the Spark 3.5
+profile: see below). Krishiv refuses, by name (`KRISHIV_UNSUPPORTED_FEATURE`), where delta-spark reads:
+
+- `startingVersion`, `startingTimestamp`, `endingVersion` or `endingTimestamp` without `readChangeFeed`, and a
+  `readChangeFeed` value other than `true` or `false`.
+- The same table read as a feed and as a table, or as two different ranges, in one query; a feed read of a temporary
+  table or view; a bare table name that may be the same table as a qualified one read another way.
+- An argument of `table_changes` that is not a literal (delta-spark folds constant expressions such as `1 + 1`), and a
+  NULL table name.
+- A range option whose value is a secret.
+
+`table_changes` takes an `INT`, `BIGINT`, string or `TIMESTAMP` argument; any other literal type is
+`DELTA_UNSUPPORTED_EXPRESSION`, as in delta-spark (a bare `TIMESTAMP` literal under `spark.sql.timestampType =
+TIMESTAMP_NTZ` is the no-zone type, so it is refused too). A `TIMESTAMP` argument is cut to milliseconds; the special
+values `TIMESTAMP'epoch'`, `'now'`, `'today'`, `'yesterday'` and `'tomorrow'` are refused by name. A read of a catalog
+table or of ``delta.`path` `` in SQL with both `startingVersion` and `startingTimestamp` (or both ending keys) is
+`DELTA_MULTIPLE_CDC_BOUNDARY`; only `spark.read.format("delta").load(path)` takes the version over the timestamp.
+Calls and feed reads work inside views (permanent and temporary), CTEs and subquery expressions; a name a `WITH`
+defines is no table read.
+
+Under the Spark 3.5 profile (delta-spark 3.2.0) Krishiv gives the delta-spark 4.4.1 answer, so these differ there:
+a start version past the latest commit, `startingVersion = latest` and an end timestamp after the latest commit are
+errors without a class in 3.2.0 (Krishiv reads them as 4.4.1 does); a negative start version is `DELTA_EMPTY_DIRECTORY`
+(Krishiv: `DELTA_LOG_FILE_NOT_FOUND`); a NULL start is `DELTA_UNSUPPORTED_EXPRESSION` and `table_changes(t)` is
+`INCORRECT_NUMBER_OF_ARGUMENTS` (Krishiv gives the 4.4.1 answer for both: `DELTA_CDC_READ_NULL_RANGE_BOUNDARY` for a
+NULL start). delta-spark
+3.2.0 reads in-commit timestamps only under `delta.enableInCommitTimestamps-preview`; Krishiv reads the plain key, so
+a timestamp bound on a table with only the preview key resolves against file times.
+
+## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
+
+Spark deletes the files of every matched partition wherever its location points. Krishiv refuses (`KRISHIV_UNSUPPORTED_FEATURE`)
+a matched partition whose directory does not resolve to its own path inside the table's directory (a partition added with
+`LOCATION` elsewhere, or reached through a link), so a truncate never deletes outside the table. Drop the partition, or
+`ALTER TABLE ... PARTITION ... SET LOCATION` it into the table, to truncate.
+
+## A value of a Spark config key that Spark accepts and Krishiv refuses
+
+A Spark key that Krishiv maps to a typed setting is checked when it is set, as Spark checks a registered key
+(`SET spark.sql.autoBroadcastJoinThreshold=abc` is `INVALID_CONF_VALUE.TYPE_MISMATCH` in both). What is left
+of the difference: a value Spark accepts but Krishiv does not, such as `spark.sql.files.openCostInBytes=-1`
+(a size Krishiv holds as unsigned). It fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE` (SQLSTATE 22023).
+
+## Encryption keys in column names
+
+The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as `***` in column names, plans and
+errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
+column with an alias to read it by name.
+
+## Errors without Spark's position or class
+
+- `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
+- A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
+  Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
+- Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
+  zone that does not exist give NULL; Spark refuses the zone.
+
+## Spark internal errors, reproduced by class
+
+Some statements fail in Spark with `INTERNAL_ERROR` (SQLSTATE `XX000`): a read of a metric view with no aggregate,
+`measure()` left outside one, `measure()` of a dimension, a metric view expression over 1,024 characters, and
+`SHOW CREATE TABLE ... AS SERDE` of a metric view. Krishiv fails them with the same class, SQLSTATE and the start of
+Spark's message; the rest of Spark's text (plan dumps, `ExprId` numbers, Java exception text) is not reproduced.
+These errors are not Krishiv bugs: unlike Krishiv's own internal errors, their message is sent to Spark Connect and
+Flight SQL clients, and servers log them as a user's error.
+
+## JARs, archives and ORC
+
+- `spark.jars`, `spark.jars.packages`, `spark.jars.excludes`, `spark.jars.ivy` and `spark.archives` set on a session
+  warn "has no effect: Krishiv loads no JARs, packages or archives."; Spark loads them.
+- `read.orc` and `write.orc` raise `KRISHIV_UNSUPPORTED_FEATURE` before the path is read; Spark reads and writes ORC.
+- `krishiv.connect.sparkProfile` in `start_local` pins the Spark version profile of the local server's base session
+  (and so the `spark.sql.ansi.enabled` default); Spark has no such key.
 
 ## `DISTRIBUTE BY` under a `LIMIT`, and partition numbers
 
@@ -84,6 +258,13 @@ on every row as Spark's shuffle evaluates them. Two things differ:
 
 Pinned by `crates/krishiv-session/tests/distribute_by_goldens.rs` (`DIFFERENT`), against a Spark
 4.2.0 run (3.5, 4.0 and 4.1 not run).
+
+## `repartition(n)`, `coalesce(n)` and the files a write makes
+
+One partition writes one file, as in Spark: `coalesce(1)`, `repartition(1)` and the `COALESCE(1)`, `REPARTITION(1)`
+hints, also through the projections, filters, `GROUP BY`, `DISTINCT` and window functions above it. A join or a
+grouping set above a one-partition input may write several files, where Spark may write one. Krishiv then runs the whole
+pipeline of the write on one thread (Spark computes the input of `repartition(1)` in parallel). A count above 1 is accepted and does not set the number of files, which follows the engine's threads.
 
 ## `TABLESAMPLE` rows follow the input's partitions
 
@@ -138,6 +319,17 @@ can differ by a bin or its counts otherwise:
 
 Pinned by `crates/krishiv-session/tests/aggregate_histogram_numeric.rs` and the golden runner (`group-by.sql`).
 
+## `approx_top_k` argument checks and window use
+
+- A constant `k` or `maxItemsTracked` that Spark refuses (`APPROX_TOP_K_NON_POSITIVE_ARG`,
+  `APPROX_TOP_K_MAX_ITEMS_TRACKED_EXCEEDS_LIMIT`, `APPROX_TOP_K_MAX_ITEMS_TRACKED_LESS_THAN_K`) is refused when
+  `approx_top_k` or `approx_top_k_accumulate` is planned. Spark checks it when it builds the first buffer, so over a
+  grouped input with no rows (`SELECT approx_top_k(id, 0, 10) FROM range(3) WHERE id > 100 GROUP BY id`) Spark 4.2.0
+  answers no rows and Krishiv raises the error. `EXPLAIN` prints a plan on both.
+- `approx_top_k(..) OVER (..)` answers in Spark 4.2.0 and is `KRISHIV_UNSUPPORTED_FEATURE` here.
+
+The fixture README (`tests/spark-golden/functions/approx_top_k/README.md`) lists the same gaps.
+
 ## `SELECT *` next to `window(..)` or `session_window(..)`
 
 `SELECT *, window(ts, '5 minutes') FROM t` returns the window column once, as Spark does, also with a
@@ -150,6 +342,28 @@ expands the star first, so it leaves the added column out of a bare `*`. Three c
   `UNRESOLVED_COLUMN`.
 - A `*` next to a window call in a `WHERE` or `ORDER BY`, and `struct(*)` next to one, are not pinned against a
   Spark run; the star may include a trailing `window` column.
+
+## `session_window` next to a table column named `__sw_start`
+
+`session_window` adds helper columns named `__sw_start`, `__sw_end`, `__sw_prev` and `__sw_id` to its input. Krishiv
+picks names no column of the query spells out, but the columns of a catalog table, a file or Connect read, a view
+or a `SELECT *` are not known before binding. A table with a column of one of those names that the query does not
+name fails with `AMBIGUOUS_REFERENCE` where Spark returns the sessions. Pinned by
+`crates/krishiv-session/tests/time_window_oracle.rs` (`a_catalog_column_named_like_a_helper_is_ambiguous_known_difference`).
+
+## Grouping a `session_window` column
+
+`session_window(..)` merges sessions when `GROUP BY` names it: the call itself, its select item's position or
+alias, or `GROUP BY ALL`. Spark also merges when a grouping or `DISTINCT` takes the column from a select list,
+a subquery, a CTE or a DataFrame column (`select(session_window(..).alias("w")).groupBy("w")`); Krishiv refuses
+those with `KRISHIV_UNSUPPORTED_FEATURE`: write the call in `GROUP BY`. Two cases still differ without an error:
+grouping again by the column an aggregate already merged (also `dropDuplicates` on it) groups equal ranges only,
+and so does a `struct` field that holds the column.
+Also refused, where Spark answers: a constant grouping key beside the session window (`GROUP BY 1, 2` with a
+literal select item), and a select item that reads the window's alias (`w.start` next to `session_window(..) AS w`)
+grouped by that alias.
+
+Pinned by `crates/krishiv-session/tests/time_window_oracle.rs`.
 
 ## `session_window` over a string time column
 
@@ -189,10 +403,12 @@ and differs from it, and so from Krishiv, in these cases (checked on PySpark 4.2
 With `spark.sql.execution.arrow.pyspark.validateSchema.enabled` set (Spark 4.1 and later), Krishiv checks each
 result batch as Spark does and raises `ARROW_TYPE_MISMATCH` with Spark's message. With it off (the default, and on
 Spark 3.5 and 4.0, which have no such setting), Spark does not check the result's types and reads the batch as if it
-had the declared ones. Krishiv refuses such a result instead, and the error depends on where the UDF runs:
+had the declared ones. Krishiv converts a `mapInPandas` column to the declared type where it can (as PySpark's worker does) and refuses a `mapInArrow` column of another type; the error depends on where the UDF runs:
 
 - **Server mode (the Python worker pool).** `PYTHON_EXCEPTION` ("The Python worker returned an invalid result"),
-  also for a null in a column declared non-nullable.
+  also for a null in a column declared non-nullable. `mapInPandas` converts each column to its declared type as the
+  embedded runtime does (a `long` column declared `int` is returned as `int`); a `mapInArrow` column of another
+  type is refused, as written.
 - **Embedded (`krishiv.session()`).** A `mapInArrow` column of another type is `KRISHIV_INVALID_ARROW_DATA`
   (SQLSTATE 22000), which names the returned and the declared type. `mapInPandas` converts each column to its
   declared type as PySpark's worker does (a `long` column declared `int` is returned as `int`) and raises
@@ -204,6 +420,14 @@ A `mapInArrow` result with more columns than declared is refused by the server t
 and ignores the rest when the setting is off, as the embedded runtime does; with it on, all raise
 `ARROW_TYPE_MISMATCH`). Krishiv does not know the client's Spark version here, so the setting is honoured whatever
 the version: under a Spark 3.5 or 4.0 client, which has no such setting, setting it still turns the check on.
+
+## `arrow_udf` results that are not a `pyarrow.Array`
+
+Spark 4.2.1 hands a scalar `arrow_udf`'s result straight to `pyarrow.RecordBatch.from_arrays`, which builds an
+array from a sized sequence (a `range`, a `list` subclass); a generator has no length and fails there too.
+Krishiv builds one only from an exact `list`, `tuple`, numpy array or pandas Series (no subclass of them), so that
+no other type's own Arrow export runs in the worker; any other result is `UDF_RETURN_TYPE`. Return `list(result)` or a `pyarrow.Array` to keep both engines
+alike.
 
 ## Python UDF workers per session (server mode)
 
@@ -227,13 +451,18 @@ that keeps state across its iterator (a running total, a call count) sees other 
 operator also reads all its input and keeps all its output before the next operator reads any, so a `LIMIT` above
 it does not stop it early.
 
+## Python UDF calls over Spark Connect
+
+A Python UDF called with keyword arguments (`f(b=df.x, a=df.y)`) fails with `KRISHIV_UNSUPPORTED_FEATURE`; Spark passes
+them by name. Pass the arguments by position. A Python table function takes keyword arguments as in Spark.
+
+A grouped-aggregate UDF with `Iterator` hints over a window fails with `KRISHIV_UNSUPPORTED_FEATURE`. Spark 4.2.0 cannot
+run it either and fails with `INTERNAL_ERROR`.
+
 ## Python artifacts in server mode
 
-The Spark Connect server does not hand a session's Python artifacts to its UDF workers yet: pyfiles and archives a
-Connect client adds (`addArtifacts(..., pyfile=True)`, `archive=True`) do not reach the workers, so a UDF that
-imports one fails with Python's import error where Spark finds the module. The worker pool takes them
-(`SessionUdfs::set_artifacts`); the server's forwarding to it is a separate change that follows. Once a session's
-artifacts are set, the pool treats them as below.
+The Spark Connect server hands a session's pyfiles and archives (`addArtifacts(..., pyfile=True)`, `archive=True`)
+to its UDF workers.
 
 Pyfiles go on the workers' `sys.path`, as in Spark: the files directory, then each zip or egg. Archives (zip, jar,
 tar, tar.gz, tgz) are unpacked into the same files directory under their `#alias`, or else their file name, as
@@ -249,7 +478,11 @@ past the server's size limit fail the session's UDF calls with `KRISHIV_PYTHON_A
 
 ## Python table functions (UDTFs)
 
-Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
+A Spark Connect client registers and calls Python UDTFs (`spark.udtf.register`, or a `@udtf` object called on columns). The
+embedded `krishiv` Python package has no `udtf`, `arrow_udtf` or `spark.udtf` yet. `df.asTable()` as an argument over
+Connect raises `KRISHIV_UNSUPPORTED_FEATURE`; use SQL's `TABLE(..)`.
+
+Registered Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
 `TABLE(t)` arguments with `PARTITION BY` / `ORDER BY` / `WITH SINGLE PARTITION`, `LATERAL f(..)`), with `analyze` at
 analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udtf/goldens.json`) except:
 
@@ -280,6 +513,63 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
 
+## Parquet `VARIANT` annotation settings
+
+Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group
+(`spark.sql.parquet.variant.annotateLogicalType.enabled`, off under the 4.0 profile, whose readers cannot open an
+annotated file), and a read that asks for anything but a `variant` over an annotated group fails with
+`FAILED_READ_FILE.NO_HINT` unless `spark.sql.parquet.ignoreVariantAnnotation` is set. Where Krishiv differs:
+
+- Spark 4.0 accepts any text for either key at `SET` (they are not its settings); Krishiv refuses a value that is not
+  a boolean under every profile.
+- `spark.sql.variant.forceShreddingSchemaForTest` applies to every VARIANT column of a write and to nothing else.
+  Spark 4.1 to 4.3 zip the table's columns with the fields of the shredding schema, so a write of more than a few
+  columns fails or loses columns there; Krishiv writes all of them.
+- With `ignoreVariantAnnotation` on, a struct read of a **shredded** variant column gives the variant's bytes rebuilt
+  from `value` and `typed_value`; Spark returns the stored `value` column as it is (null where `typed_value` holds the
+  value).
+- A `string` read of a variant group with no annotation, or of an annotated one with `ignoreVariantAnnotation` on,
+  fails in Spark with an internal `ClassCastException` or `NullPointerException`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
+- An `array` or `map` read of a variant group (no annotation, or annotated with `ignoreVariantAnnotation` on) fails in
+  Spark with an internal `ClassCastException`, `NullPointerException` or `AssertionError`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`. An `array` of structs over an annotated group with the key off
+  fails in Spark with an internal `AssertionError`; Krishiv fails with `_LEGACY_ERROR_TEMP_3071`, as Spark does for an
+  `array` of binary or a `map` there.
+- In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
+  of the printed group; Spark prints it as its Parquet form.
+
+## Bytes of a shredded `VARIANT` read back
+
+A variant read from a shredded Parquet file (plain Parquet, Delta or Iceberg) is rebuilt from `value` and
+`typed_value` with a new metadata dictionary, and integers at their smallest width. It is the same value as Spark's
+(the same `to_json`, the same types), but its bytes can differ: Spark keeps the file's dictionary, so the field ids
+differ where the order of keys does. The bytes show only where a client sees them, such as PySpark's `VariantVal`
+(`value`, `metadata`).
+
+## Variant fields read in the scan, and which partitions raise
+
+With `spark.sql.variant.pushVariantIntoScan` on, a strict `variant_get` or cast of a Parquet variant runs in the scan,
+so it raises on every row of every file the scan reads, as in Spark 4.1 and later. Which files a scan reads under a
+join follows Spark's dynamic partition pruning, with these differences:
+
+- Krishiv prunes partitions dynamically for such a scan only when the other side of the join is broadcast by a
+  `BROADCAST` hint on that side alone. Spark also prunes when it broadcasts the side by its size estimate, so where
+  Spark's estimate chooses a broadcast, Krishiv reads, and raises on, partitions Spark skips.
+- A distributed (cut) plan does not prune such a scan dynamically at all.
+- The extraction moves into the scan only for queries planned through a session (SQL, DataFrames, Spark Connect);
+  a plan optimized without session settings keeps it above the scan.
+- With the setting off, `variant_get` runs in the projection. When several strict extractions of one `SELECT` fail on
+  different rows, Spark raises the first failing row's error; Krishiv evaluates one expression over a batch at a time
+  and raises the first failing expression's, so the error class is the same and the value it names can differ. With
+  the setting on, both raise the first failing variant column's error.
+
+## Temporary views whose names differ only in case
+
+With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads
+both through `register_batches`, a bulk load or a `USING` view fails with `KRISHIV_CATALOG_FAILURE`; Spark
+answers it. Read each in its own query.
+
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 
 Spark's `schema_of_variant` merges two objects of the same size whose sorted field names match under the session's
@@ -308,10 +598,62 @@ returning a result:
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
 
+## `spark.sql` with arguments or DataFrames
+
+- A parameter value (`args=`) is written into the SQL text as a literal, so a value that is not a literal or an
+  `array`, `map` or `struct` constructor of literals is `INVALID_SQL_ARG`, as in Spark; a constructor's value must be
+  of a type a literal's SQL text carries.
+- DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. Over Spark Connect, a command over one
+  (`CREATE TEMPORARY VIEW v AS SELECT * FROM {t}`) is refused, where Spark runs it; the `krishiv` package runs it. A
+  permanent view over one is refused in both (`INVALID_TEMP_OBJ_REFERENCE`: the argument is a temporary view).
+- With `spark.sql.parser.escapedStringLiterals=true`, a string argument that holds `${` is refused
+  (`KRISHIV_UNSUPPORTED_FEATURE`), also for Connect `args=` and `EXECUTE IMMEDIATE ... USING`; Spark accepts it.
+- A typed literal argument is one of `DATE`, `TIMESTAMP`, `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ` or `TIME`; an ANSI
+  year-month or day-time interval (`INTERVAL '3' DAY`) is bound as its SQL text; a calendar interval argument is
+  `INVALID_SQL_ARG`, where Spark binds it.
+- `F.expr("...")` in the embedded `krishiv` package reads the string when it is called, with the `${...}`
+  substitution and parser settings of the active session at that moment; Spark reads it when a query uses the column,
+  with the settings of the session that runs the query. A setting changed in between, or a column built under one
+  session and used in another, gives a different value.
+
+## `createDataFrame` inputs in Python
+
+The embedded Python package checks and converts rows as classic PySpark does, which differs from the Spark Connect
+client in three places:
+
+- A list of scalar values or a string with no schema (`createDataFrame([1, 2, 3])`) raises
+  `CANNOT_INFER_SCHEMA_FOR_TYPE`; the Connect client makes one column of it. Pass a schema (`"int"`) or rows.
+- An `int` for a `DOUBLE` field raises `FIELD_DATA_TYPE_UNACCEPTABLE_WITH_NAME`, and is NULL with
+  `verifySchema=False`; the Connect client converts it.
+- A NumPy `datetime64` or `timedelta64` array in seconds, milliseconds or nanoseconds is accepted, its values
+  truncated to microseconds; Spark takes only microseconds (and days for dates) and fails for these units. NumPy
+  datetimes are `timestamp_ntz`, as in Spark.
+
+An Arrow producer other than a `pyarrow.Table` (a Polars result, categorical columns included) is accepted and its
+columns are matched to an explicit schema by position; PySpark does not read such objects as Arrow data.
+
+## SQL functions over `TIME` with `spark.sql.timeType.enabled` off
+
+With the setting off, Spark 4.3.0 creates a SQL function that takes a `TIME` parameter (`f(x TIME) RETURNS INT`) or
+returns a table with a `TIME` column (`RETURNS TABLE(x TIME)`) and refuses only a call of it. Krishiv refuses the
+`CREATE` already, with the same class (`UNSUPPORTED_TIME_TYPE`). Both refuse before any value is read, so no query that
+succeeds in Spark gives another answer here. Since no function exists afterwards, a later call fails with
+`UNRESOLVED_ROUTINE` (`UNRESOLVABLE_TABLE_VALUED_FUNCTION` for the table form) where Spark's is
+`UNSUPPORTED_TIME_TYPE`, and `DROP TEMPORARY FUNCTION` without `IF EXISTS` fails with `ROUTINE_NOT_FOUND` where Spark's
+succeeds; a script ported from Spark that drops such a function should say `IF EXISTS`. A function created while the
+setting was on is refused at the call, as in Spark. Pinned by `crates/krishiv-session/tests/time_gate_off.rs`.
+
 ## `describe`, `summary`, `freqItems` and sampling in Python
 
 - `describe`, `summary` and `freqItems` evaluate when called and return a local DataFrame (a snapshot: it is not
-  re-evaluated if the source changes); Spark builds a lazy plan. The values, formats and errors are Spark's.
+  re-evaluated if the source changes); Spark builds a lazy plan. The values, formats and errors are Spark's. Over
+  Spark Connect, `describe`, `summary` and `crosstab` run when the server prepares a plan that holds them, so each
+  action (and each schema request) runs their aggregates again. `describe` or `summary` of a column named `summary`,
+  and a `crosstab` whose value of the second column is `<col1>_<col2>`, are refused: the result would name two
+  columns alike, which a local result cannot yet. A `crosstab` result is built in the server's memory, so one of
+  more than 10,000,000 cells (rows times one more than its count columns), or of more than 100,000 count columns
+  whatever `spark.sql.pivotMaxValues` says, is `KRISHIV_UNSUPPORTED_FEATURE`. A percentile written as hexadecimal
+  floating-point text (`0x1p2%`) is not recognized.
   `describe`/`summary` run one engine aggregate. A percentile is the engine's `percentile_approx` with Spark's accuracy
   of 10000, which is the exact nearest rank up to 10000 rows.
 - `freqItems` reads each column into the Python driver and runs Spark's counting algorithm one row at a time, so it
@@ -367,15 +709,15 @@ Krishiv also infers at the semi and anti joins that `IN`/`EXISTS`/`NOT EXISTS` s
 q22: `isnotnull` on their keys); Spark rewrites those subqueries after its inference and adds none there. A null key
 never matches, so these filters drop only rows the join drops.
 
-The rows returned are the same. ADR 0023 (update 2026-11-06).
+The rows returned are the same.
 
 ## A multi-table `INSERT` that fails while it runs keeps the clauses written before
 
 `FROM source INSERT INTO a SELECT ... INSERT INTO b SELECT ...` writes each clause's rows of the shared source. Every
 clause is resolved and checked first, so a missing table, an unknown column or a column count mismatch in any clause
-writes nothing, as in Spark. Spark plans the clauses as one statement, so a failure while one of them runs (a cast of a
-malformed value under ANSI, say) also leaves the other targets unwritten; Krishiv writes the clauses in order, and the
-ones before the failing clause stay written.
+writes nothing, as in Spark. A failure while one of the clauses runs (a cast of a malformed value under ANSI, say)
+leaves the clauses written before it in both engines: Spark 4.3.0 also keeps them (checked with Parquet tables, in
+two, three and reversed clause orders), so this is the same behaviour, not a difference. Neither engine undoes them.
 
 ## Correlated subqueries with `spark.sql.optimizer.decorrelateInnerQuery.enabled` off
 
@@ -404,20 +746,31 @@ A SQL function, scalar or table, evaluates in the `spark.sql.ansi.enabled` mode 
 - An aggregate or window call in a scalar function argument reads its operator's mode.
 - Only `spark.sql.ansi.enabled` is captured; Spark captures every SQL configuration.
 
+## `EXPLAIN` of a cached relation
+
+Krishiv names a cached scan and shows the cached plan under `InMemoryRelation` as Spark does, with two
+differences in the details. The formatted form's `Arguments:` of `InMemoryRelation` does not end with the
+cached plan's output ordering (`[a#1 ASC NULLS FIRST]`), and a second read of one cache repeats the
+relation's column ids of the first, where Spark shows fresh ones.
+
 ## The relation cache is per session
 
 Spark's `CacheManager` lives in the `SharedState` of a `SparkContext` (believed shared by every session of it, not
 yet confirmed against a Spark run): a frame cached in one session reads as cached, and is reused, in another.
-Krishiv keeps `cache()` / `persist()` registrations and their data per session (owner decision 2026-11-12, design
-P3-T083 §3.7), because each session can have its own memory pool (`krishiv.session.memoryLimit`) and a shared
+Krishiv keeps `cache()` / `persist()` registrations and their data per session, because each session can have its own memory pool (`krishiv.session.memoryLimit`) and a shared
 entry would charge one tenant for another's cache. `isCached` and `storageLevel` in one session do not see a
 `cache()` made in another, and closing a session drops its entries (memory and spill files). Invalidation does
 cross sessions: a write or `REFRESH TABLE` in one session drops what every session cached over the table, as in
-Spark. To be revisited with multi-tenant resource groups (P3-T003).
+Spark. This may change with multi-tenant resource groups.
 
 Storage levels: `_2`/`_3` replication and `OFF_HEAP` are accepted and reported as asked, but one copy is kept, in
 the engine's memory or one local spill file. Spilled and `DISK_ONLY` entries are scratch data in the spill
 directory (`krishiv.spill.*`), deleted with the entry or at the next start after a crash.
+
+A temporary view over a file read (`spark.read.parquet(p).createOrReplaceTempView("x")`) lists its files again
+at every query, so files added later show up. When the frame was persisted before the view was made, the view
+keeps the frame's plan instead and reads the cached rows, as in Spark. A view made before `persist()` is not
+matched to the entry: queries over it read the files (same rows, no cache), where Spark reads the cache.
 
 ## Checkpoint files and where a checkpoint lives
 
@@ -454,6 +807,16 @@ key does not bring back hidden settings. Embedded sessions (`krishiv sql`, the P
 APIs) read the environment as Spark does; there, `${system:NAME}` reads the environment variable `NAME` too, since there
 is no JVM.
 
+## `${key}` of an unset typed Spark key under the 3.5 profile
+
+`${key}` in SQL text reads a key as Spark's `SQLConf.getConfString(key, "")` does: when the key is unset and the
+profile's Spark release registers a typed entry for it, the entry's converter refuses the empty text and the statement
+fails (`SELECT '${spark.sql.shuffle.partitions}'` is `INVALID_CONF_VALUE.TYPE_MISMATCH`, a time zone key
+`INVALID_CONF_VALUE.TIME_ZONE`). Spark 3.5 raises a classless `IllegalArgumentException` there (the message is `spark.sql.shuffle.partitions
+should be int, but was` and an empty value); Krishiv raises the Spark 4 class and message under the 3.5 profile too. The few entries whose
+converter raises a classless JVM exception in Spark 4 as well (`spark.sql.optimizer.maxIterations`: `For input string: ""`)
+are `INTERNAL_ERROR` with Spark's text.
+
 ## A second catalog, `system`, next to `spark_catalog`
 
 `SHOW CATALOGS` lists `spark_catalog` and `system`. `system` is Krishiv's own catalog of introspection tables
@@ -486,10 +849,18 @@ tag, or made on another thread, is not cancelled by `spark.interruptTag(tag)`, a
 it after `removeTag`. Frames derived from it (`filter`, `select`, ...) keep it. In Spark, the tags are those of the
 thread that runs the action. `removeTag` of a tag the thread does not have does nothing, as in Spark 4.3.
 
-Global temporary views (`createGlobalTempView`, `CREATE GLOBAL TEMPORARY VIEW`) belong to the session that
-made them: another session, `spark.newSession()` included, does not see `global_temp.<name>`. In Spark they are
-shared by every session of the application. Sharing them across `newSession()` on a server would cross principals,
-so it stays per session.
+Global temporary views (`createGlobalTempView`, `CREATE GLOBAL TEMPORARY VIEW`) are shared by the sessions of one
+principal on an engine: `spark.newSession()`, a cloned session and every Spark Connect session of the same user read,
+replace and drop the same `global_temp.<name>`, as in Spark. In Spark they are shared by every session of the
+application, whoever runs it; Krishiv keeps a separate `global_temp` per principal, so on a server one user never
+sees, replaces or drops another user's global views. A view made from a DataFrame keeps the in-memory data it read
+(a `createDataFrame` table, a checkpoint), so another session reads it even after the first one drops its own names.
+
+A global view, and the in-memory data it pins, lives until it is dropped or replaced or the engine stops, as Spark's
+live until the application ends. It stays after every session of its principal has closed. Limit: a server does not
+yet bound or expire a principal's global views, so a user who makes global views over `createDataFrame` data and
+disconnects leaves that memory held, with no session to charge it to, until someone of that principal drops them or
+the server restarts.
 
 ## ORC files
 
@@ -504,8 +875,7 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
 
 ## `krishiv server` (Spark Connect)
 
-> The Spark Connect server is not part of the 0.2 release; `krishiv server` in 0.2 serves the web UI and admin API
-> only. The behaviour below is what the Spark Connect server is built to do, and it does not apply to 0.2.
+> `krishiv server` serves Spark Connect from 0.3. The behaviour below is what it does.
 
 - **The Connect listener binds `127.0.0.1` by default.** Spark binds every interface when
   `spark.connect.grpc.binding.address` is unset. A non-loopback address needs authentication, so `krishiv server`
@@ -536,6 +906,10 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   The instants are the same.
 - **Geometry, geography and variant columns** get Spark's Arrow shape at the top level of a result only, not inside a
   struct, array or map.
+- **`show` of a geometry or geography value** prints a Java object string, as Spark 4.2.0 and 4.3.0 do. Its hash is of
+  the stored bytes, which Krishiv keeps little-endian: for a value built from big-endian WKB, Spark prints another hash.
+- **`krishiv.sql.types` spatial types** accept every SRID and CRS name of Spark's JVM registry (`EPSG:4326` included);
+  PySpark 4.3.0's Python classes know only SRID 0, 3857 and 4326 (`SRID:0`, `EPSG:3857`, `OGC:CRS84`) and refuse the rest.
 - **The `metrics` response of ExecutePlan is empty** until the operator tree is wired through.
 - **A reattachable operation's query pauses** once `krishiv.connect.execute.aheadBytes` (64 MiB) of its responses are
   unread, whether or not a client is attached; Spark keeps producing and buffers every unread response.
@@ -551,8 +925,8 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   an `UnsupportedOperationException` without an error class.
 - **AnalyzePlan.** An `UNSPECIFIED` explain mode fails with `CONNECT_INVALID_PLAN.INVALID_ENUM`, and `json_to_ddl` of a
   type that is not a struct with `INVALID_SCHEMA.NON_STRUCT_TYPE`; Spark sends `INTERNAL` without an error class for
-  both. `persist`, `unpersist` and `get_storage_level` fail with
-  `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED` until DataFrame caching lands. `input_files` lists the paths
+  both. `persist`, `unpersist` and `get_storage_level` work (a persisted frame reports
+  `Disk Memory Deserialized 1x Replicated`). `input_files` lists the paths
   the file scans read, qualified (`file:/data/t`), not the files under them, and nothing for a catalog table (Spark
   lists the files of a file-backed table). `same_semantics` and `semantic_hash` ignore column and alias names and
   subquery aliases, as Spark's canonicalization does, but not Spark's other rewrites: plans that differ only in the
@@ -599,8 +973,7 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   current catalog and namespace, and the session's artifacts (charged to the clone's
   `krishiv.connect.artifacts.maxBytes` and to `maxTotalBytes`; a copy that does not fit fails with
   `KRISHIV_ARTIFACT_LIMIT` and creates no session). Differences from Spark: Rust UDFs (`register_udf`) are shared
-  with the clone rather than copied; global temporary views are per session in Krishiv, so the clone gets a copy and
-  the two diverge (Spark shares them); cached relations are not copied (Spark's cache is shared by both sessions); a
+  with the clone rather than copied; cached relations are not copied (Spark's cache is shared by both sessions); a
   clone counts against `krishiv.connect.maxSessions` and `maxSessionsPerPrincipal` (`KRISHIV_SESSION_LIMIT`), which
   Spark does not check; a target id another principal holds answers `INVALID_HANDLE.SESSION_NOT_FOUND`; and a
   target created by a racing request while the clone is made fails with
@@ -617,6 +990,10 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   `ml_command_result`, whose content for this command is not verified; PySpark ignores it. Its operation id is not
   remembered after it ends, so the same id may be reused (Spark refuses a reused id with `OPERATION_ABANDONED`;
   clients send fresh ids). Every other `ml_command` fails with SQLSTATE 56K00.
+- **A raw-proto `lateral_join` with a right, full, semi or anti join type** fails with `INVALID_LATERAL_JOIN_TYPE`
+  (SQLSTATE 42613, an `AnalysisException`). Spark 4.3.0 fails a classless `require` and the client gets an
+  `IllegalArgumentException("requirement failed: Unsupported lateral join type ...")`. PySpark never sends these
+  types (it refuses them locally with `UNSUPPORTED_JOIN_TYPE`), so only a raw-proto client sees the difference.
 
 ## Declared catalogs (`krishiv.catalog.<name>.*`, `spark.sql.catalog.<name>`)
 
@@ -633,7 +1010,7 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   catalog when it is first used. In server mode that would mean fetching from an endpoint the client chose. Embedded
   sessions are unchanged. Registered settings such as `krishiv.catalog.default` are not declaration keys.
 
-## `Dataset.observe`: where the counts differ from Spark's (follow-up P3-T084c)
+## `Dataset.observe`: where the counts differ from Spark's
 
 `DataFrame::observe` / PySpark `Observation` match Spark 4.2.0 on every case of
 `tests/fixtures/spark-4.2.0/observe-goldens.json` except the ones below
@@ -643,7 +1020,7 @@ or above projections only, counts exactly the rows it takes, as Spark's `Collect
 its consumer pulled; the cap is one budget per node instance, so over several partitions the rows
 counted are the first the racing drivers hand over (Spark's are partition 0's: a `sum` metric can differ).
 The budget is per instantiation, not global: in a staged or distributed run every task that instantiates the
-observed node has its own, so the count can exceed `n` (P3-T084c).
+observed node has its own, so the count can exceed `n`.
 
 - **Limit not last, or a filter in between:** Spark counts the rows its limit operator *pulled* through the node, and
   which limit operator runs depends on the action (`observe-goldens-followup.json`, `limit_counts`, run on Spark 4.2.0,
@@ -745,8 +1122,8 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
 - **Checkpoints.** A checkpoint after a commit is written without the `.crc` file, and a V2
   checkpoint without sidecars; it runs after the statement returns, and a failure is logged,
   never raised.
-- **Refused.** `replaceWhere` on data columns, schema evolution (`mergeSchema`), `overwriteSchema`
-  on an existing table and every replace (RTAS, `REPLACE TABLE`, `createOrReplace`) are refused by
+- **Refused.** `replaceWhere` on data columns, schema evolution (`mergeSchema`) and `overwriteSchema`
+  on an existing table are refused by
   name. A `replaceWhere` or `INSERT OVERWRITE` filter must name partition columns by one-part names:
   a qualified name (`t.p`) and a struct field (`s.p`, a data column for delta-spark) are refused, and
   so is a string compared with a `TIMESTAMP` partition column, which delta-spark casts in
@@ -885,21 +1262,18 @@ table). They differ in:
 Spark 4.3.0 previews `TIMESTAMP_NTZ(7..9)` and `TIMESTAMP_LTZ(7..9)` behind the internal
 `spark.sql.timestampNanosTypes.enabled` (off). With the key off Krishiv answers as Spark does:
 `FEATURE_NOT_ENABLED` for a precision of 7 to 9 (also `current_timestamp(p)`, `now(p)`,
-`localtimestamp(p)`), `INVALID_TIMESTAMP_PRECISION` for any precision but 6. Krishiv has no
-nanosecond timestamp type yet (planned for 0.3.1), so:
+`localtimestamp(p)`), `INVALID_TIMESTAMP_PRECISION` for any precision but 6. With
+the key on, the nanosecond timestamp types are present: with `spark.sql.timestampNanosTypes.enabled=true`, `TIMESTAMP_NTZ(7..9)` and
+`TIMESTAMP_LTZ(7..9)` exist, and a `cast` to `timestamp_ntz(9)`, the cast from its string form and a Parquet write
+and read give what Spark 4.3.0 gives. `SET` and `RESET` of the key work under every profile; under the Spark 4.2
+profile it changes nothing, as in Spark 4.2.
 
-- With `spark.sql.timestampNanosTypes.enabled=true`, a `TIMESTAMP*(7..9)` type is
-  `KRISHIV_UNSUPPORTED_FEATURE` where Spark builds the type. `SET` and `RESET` of the key work under
-  every profile; under the Spark 4.2 profile it changes nothing, as in Spark 4.2.
-- A schema in Spark's JSON form naming `timestamp_ntz(p)` or `timestamp_ltz(p)` is
-  `KRISHIV_UNSUPPORTED_FEATURE` (Spark's `DataType.fromJson` builds the type with the key off too).
-  `timestamp_ntz(6)` and `timestamp_ltz(6)` there are the microsecond types under every profile;
-  Spark 4.2's `DataType.fromJson` has no such names and refuses them.
-- Spark Connect's `timestamp_ntz_nanos` and `timestamp_ltz_nanos` types and literals are refused
-  as every arm Krishiv does not translate (`CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`).
+- A schema in Spark's JSON form naming `timestamp_ntz(6)` or `timestamp_ltz(6)` is the microsecond type under every
+  profile; Spark 4.2's `DataType.fromJson` has no such names and refuses them.
+- The clock is the exception: `current_timestamp(9)` has microsecond digits (below).
 
 `TIME(p)` takes `p` up to 9 under the Spark 4.3 profile and keeps nanoseconds, but the query clock
-is in microseconds: `current_time(7..9)` and `LOCALTIME(7..9)` have zero digits below the
+is in microseconds: `current_timestamp(7..9)`, `current_time(7..9)` and `LOCALTIME(7..9)` have zero digits below the
 microsecond, where Spark 4.3 reads a nanosecond clock.
 
 ## HLL sketches: the compact form (`hll_sketch_agg`, `hll_union_agg`, `hll_union`)
@@ -974,10 +1348,28 @@ these differences:
 operand's collation alone decides: `'Ab' LIKE 'a%' COLLATE UTF8_LCASE` is false, as in Spark. Spark 4.0.0 differs
 from 4.1 to 4.3 for `'ſ' ILIKE 'S'` over a column (false on 4.0); Krishiv follows 4.1 to 4.3. Still refused with a
 `KRISHIV_UNSUPPORTED_FEATURE` error that names the call: `LIKE` over `UTF8_LCASE_RTRIM`, `LIKE` over an ICU collation
-(Spark itself raises `DATATYPE_MISMATCH` there), `RLIKE` and the `regexp_*` family, and the `LIKE ANY`/`ALL` forms.
+(Spark itself raises `DATATYPE_MISMATCH` there), `RLIKE` and the `regexp_*` family (except `regexp_count` over `UTF8_LCASE` without `_RTRIM`, which is rewritten to a case-insensitive count), and the `LIKE ANY`/`ALL` forms.
 Krishiv never matches such strings by bytes.
 
 Two smaller differences in `UTF8_LCASE` `LIKE`: case folding uses Rust's Unicode tables, which are newer than the JDK 17/21 tables Spark runs on, so a case pair added after Unicode 15 matches in Krishiv and not in Spark; and a malformed pattern (invalid or trailing escape) is reported with the case-folded pattern text, where Spark reports it as written. Java's matching is one-directional for a few characters (the pattern `ß` matches only `ß`, the pattern `ẞ` matches both), which a folded comparison cannot express: the value `ẞ` against the pattern `ß` matches in Krishiv and not in Spark.
+
+## Comparing arrays and structs of collated strings
+
+Equality (`=`, `<=>`) of an array or struct that holds a collated string is supported where every operand carries
+one collation (or none, deferring to the other's): the values are compared by their collation keys, as Spark does
+(`array(c COLLATE UTF8_LCASE) = array('A')` is true for `c = 'a'`). Operands that mix collations leaf by leaf are
+refused, since Spark's leaf-by-leaf merge of collations is not built. An ordering (`<`, `<=`, `>`, `>=`, `BETWEEN`)
+or an `IN` of such arrays and structs is refused with `KRISHIV_UNSUPPORTED_FEATURE` ("collated comparison"), in a
+filter, a join condition and an `ASOF JOIN` match condition alike: Spark orders the nested strings by their
+collation, and Krishiv does not yet order nested keys. A comparison of collated strings themselves is supported,
+the as-of match condition included (both sides of one collation; two collations are
+`ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE`, as in Spark). Krishiv never compares such values by bytes.
+
+A map is not comparable in Spark at all, whatever the collation of its strings, and Krishiv refuses it with the
+same class and the declared types (Spark 4.2.0 run): `=`, `<=>`, the orderings and `IN` over maps of one type are
+`DATATYPE_MISMATCH.INVALID_ORDERING_TYPE`; over maps whose strings differ in collation
+(`map('a' COLLATE UTF8_LCASE, 1) < map('A', 1)`) they are `DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES` (`IN`:
+`DATA_DIFF_TYPES`). So maps are no part of this difference.
 
 ## `NEAREST BY` joins run as a ranked cross join
 
@@ -990,6 +1382,34 @@ top-k per left row. The `CROSS_JOIN_NOT_ENABLED` check runs when the statement i
 optimizer, so `CREATE VIEW v AS SELECT ... NEAREST BY ...` under `spark.sql.crossJoin.enabled=false` fails here and
 succeeds in Spark.
 
+## Malformed records in `from_json` and `from_xml`
+
+The corrupt-record column, partial results and `FAILFAST` follow Spark. These differ:
+
+- The session setting `spark.sql.columnNameOfCorruptRecord` is not read by the functions; pass the
+  `columnNameOfCorruptRecord` option.
+- A `FAILFAST` error of `from_json` quotes the record's text; Spark quotes the row it read from it.
+- `spark.sql.json.enablePartialResults` is not read: partial results are always kept.
+- A `CHAR`, `VARCHAR` or collated type in a `from_json` schema is `PARSE_SYNTAX_ERROR`; Spark refuses `CHAR` and
+  `VARCHAR` as `UNSUPPORTED_CHAR_OR_VARCHAR_AS_STRING` and reads a collated string.
+- A `VOID` field whose JSON value is an object: Spark then reads the fields after it as NULL, Krishiv reads them.
+
+## `xpath` functions: refused documents, paths and evaluations
+
+The `xpath` family raises `KRISHIV_XPATH_FAILED` in these cases, so that one row cannot use unbounded memory or time,
+or read a file. A limit is always an error, never a shortened result.
+
+- A document with an external DTD (`<!DOCTYPE a SYSTEM ...>`) is refused and nothing is opened.
+- An internal DTD subset that references a parameter entity, and an entity whose replacement text holds markup, are
+  refused.
+- A document nested deeper than 1,000 elements, with more than 4,000,000 nodes, with more than 64,000 entity
+  expansions or entities nested deeper than 16 levels, or whose entity expansions, default attributes or namespace
+  nodes exceed 16 MiB.
+- A path longer than 1 MiB, nested deeper than 100 levels, or with more than 256 operators or 4,096 location steps.
+- An evaluation that visits more than 50 million nodes, builds more than 1 GiB of string-values, or compares a
+  node-set with a right-hand node-set whose string-values exceed 64 MiB.
+- A batch whose results pass Arrow's 2 GiB offset limit.
+
 ## A killed write leaves finished files that a Spark reader counts
 Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
 write killed (`kill -9`) after some files were finished leaves those files in the directory without a `_SUCCESS`
@@ -997,3 +1417,123 @@ marker. Krishiv ignores them (its log does not list them) and deletes them in th
 Spark reader that reads the directory before that next write counts them, so a count can be larger there than
 Krishiv's. A file that was still being uploaded is staged under a name starting with `.` and Spark skips it. Fix the
 state by writing the directory again, or check for `_SUCCESS` before reading a directory a writer may have died on.
+
+## Found in the 0.3.0 acceptance tests
+
+Each line is a difference checked against Spark 4.3.0, with the workaround that was run. <!-- RELEASE-DAY: delete each line whose fix is in the 0.3.1 changelog (research/qa/2026-11-26-acceptance-0.3.1-issues.md, FINAL TRIAGE: rows 1-18 of ops/release-0.3.1-plan.md). -->
+
+- **A spill directory under `$HOME` in a read-only container** (QA3-1). The default `krishiv.spill.dir` is
+  `~/.cache/krishiv/spill`; with only `/tmp` writable a query that spills fails with `KRISHIV_SPILL_IO_ERROR`
+  (Spark spills under `/tmp`). Set `krishiv.spill.dir=/tmp/spill`.
+- **A group-writable `krishiv.spill.dir`** (QA3-3) is refused with `KRISHIV_SPILL_IO_ERROR` ("writable by group or
+  others"; deliberate hardening, Spark accepts it). `chmod go-w` the directory.
+- **`_krishiv_log` is never pruned** (QA3-4). Every write and read of a directory that was overwritten thousands of
+  times slows with the log's length (about 0.3 s per write after 12,000 overwrites of one directory, against 0.1 s
+  on a fresh one). Spark keeps no log. Write to a new directory for a table that is rewritten in a loop; never
+  delete the log of a table that is still written.
+- **`split` and `str_to_map` over a collated string** (QA3-6) are refused, as `rlike` and `regexp_*` are. Cast
+  the string to the binary collation first: `split(s collate utf8_binary, ',')`. The error message names ICU, not
+  only the operation.
+
+- **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** (R1-D-5) is refused. Set
+  `spark.sql.sources.partitionOverwriteMode=dynamic` and write `insert overwrite t select ..` without the clause,
+  or use the DataFrame writer. Dynamic overwrite replaces every partition present in the input, not the one the
+  clause names, and an empty input replaces nothing (the static clause would empty `k='a'`). It matches the
+  clause only when the input holds rows for the target partition alone.
+- **When both operands of a division raise** (QA3-17), the error class can differ from Spark's. For
+  `cast(s as int) % (a / b)` Spark reports `DIVIDE_BY_ZERO` and Krishiv `CAST_INVALID_INPUT`; for `(a/b) % cast(s as int)`
+  the reverse. Both fail. A NULL divisor behaves as Spark.
+- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested, variant or NULL values** (QA3-22) are refused
+  with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
+  before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
+  retained row.
+- **`mode(col)` when several values are equally frequent.** For numbers, strings, booleans, dates and timestamps
+  Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer than 128 groups that Spark runs in two
+  phases over one input partition. The pick can differ from Spark's in these cases:
+  - the input has several partitions: Spark's own pick depends on which partition arrives first;
+  - the input has one partition and the profile is Spark 4.3, which then aggregates in one phase if the plan needs no
+    shuffle;
+  - a Spark task aggregates 128 groups or more (`spark.sql.objectHashAggregate.sortBased.fallbackThreshold`): Spark
+    then falls back to sorting, and the picks of some groups change with the order of the input;
+  - the values are decimals, structs or arrays (Krishiv keeps the first struct or array it read);
+  - the values are binaries on Spark 4.2 and earlier, where Spark's own pick differs from run to run.
+
+  `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` pick by value and have no such case.
+- **Two columns of one name in `createDataFrame` over Spark Connect** (FX1-1) are an `INTERNAL_ERROR`; this blocks
+  `describe` and `summary` of a column named `summary`. Rename the column.
+- **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` in the acceptance run of
+  a client over the release wheel; check the result of your own call.
+- **zstd-compressed or UTF-16 CSV and JSON files** (S4-R-2, S4-R-3) are refused with a clear error; decompress or
+  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) fails the whole read, where Spark skips it:
+  delete the empty file or list the non-empty paths.
+- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the
+  0.3.0 file readers, so every file was read. Filter the file list yourself (pass the paths, or a glob in the
+  path). A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
+- **Inference time of a JSON file** (QA2-13): schema inference reads the file; a day of GH Archive
+  took 12 minutes. Pass a schema.
+- **Python UDTFs over Spark Connect** (R1-D-11): not reachable; use `mapInPandas`, `mapInArrow` or a UDF.
+- **Choosing the Spark 3.5 profile on a server** (S4M-3): set `krishiv server --spark-profile 3.5` or
+  `krishiv.connect.sparkProfile=3.5` to run every session as Spark 3.5. Under the default `auto`, a PySpark 3.5 client gets
+  Spark 3.5 behaviour with ANSI mode off.
+- **Two ASOF JOIN examples over a DST zone** (S2-6) are refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+- **A Spark Connect as-of join on a string compared to a date or timestamp without ANSI mode** is refused with
+  `KRISHIV_UNSUPPORTED_FEATURE` (implicit string casts are refused engine-wide outside ANSI mode), also where Spark
+  raises an analysis error such as `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` on `date_sub`.
+- **`vector_sum` and `vector_avg` of float vectors** (QA3-23 f) differ from Spark from the 7th significant digit on
+  about 200 rows per group (`6.349999905` against Spark's `6.350003242`).
+
+## Not in 0.3
+
+Each line names what does not work and what to use instead.
+
+- **`spark.newSession()` in an embedded Python session** sees no table, view or database of the first session; Spark
+  shares the catalog. Keep one session, or read the first session's data by its file path.
+- **`createDataFrame` with a `VARIANT` column** is refused. Create a string column of JSON and apply
+  `parse_json` (`df.selectExpr("parse_json(j) AS v")`).
+- **Artifacts in an embedded Python session:** `spark.addArtifact`, `addArtifacts` and `copyFromLocalToFs` raise
+  `NOT_IMPLEMENTED`. Make the module importable by the Python process itself. For a server, see
+  [Python artifacts in server mode](#python-artifacts-in-server-mode). (`addTag` works; see
+  [Tags and global views](#tags-and-global-views).)
+- **`spark.tvf`, `df.inputFiles()` (the Python API) and the XML and JDBC readers and writers** raise an error. Call
+  table functions in SQL, keep your own list of input paths, and exchange data through Parquet, CSV or JSON files.
+  A Spark Connect client's `inputFiles()` works: the server's `AnalyzePlan` `input_files` returns the scan paths as
+  written (not the files under them) and needs `Select` on them.
+- **Streaming** (`spark.readStream`, `spark.streams`, `df.writeStream`, `withWatermark`,
+  `dropDuplicatesWithinWatermark`) raises `NOT_IMPLEMENTED`. Run batch queries over the data that has arrived.
+- **Python time functions** (`make_time`, `to_time`, `try_to_time`, `current_time` and the `time_*` functions) are
+  not available. Use timestamp columns, or format a time of day with `date_format`.
+- **Python spatial functions** (`st_asbinary`, `st_geomfromwkb`, `st_srid` and the other `st_*` functions) are not
+  available. Keep geometries as WKB in a `BINARY` column.
+
+## `UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)
+
+Spark has no soft delete. Krishiv parses Databricks' forms (`UNDROP TABLE|SCHEMA|CATALOG { name | WITH ID 'id' }`,
+`SHOW TABLES|SCHEMAS|CATALOGS DROPPED [{ FROM | IN } name] [LIMIT n]`); only a catalog that keeps dropped objects
+answers them, every other catalog `KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`. `SHOW .. DROPPED` returns `id`,
+`name`, `kind`, `dropped_at` (a timestamp), `dropped_by`, not the columns Databricks documents (`catalogName`,
+`schemaName`, `tableName`, `tableId`, `tableType`, `deletedAt`, ...). `SHOW TABLES DROPPED` without `IN` lists the
+current schema, as Databricks does.
+
+`DESCRIBE HISTORY name [LIMIT n]` is Delta's statement. When it is the whole statement it is the history of `name`:
+`DESCRIBE history c` is the history of the table `c`, where Spark describes the column `c` of the table `history`
+(`DESCRIBE history`, `DESCRIBE history PARTITION (..)`, `DESCRIBE EXTENDED history AS JSON` and `DESCRIBE history.t` still
+describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax error.
+
+`Catalog.createTable` over Spark Connect answers a lazy read of the table by the name given. A client that keeps the
+result and runs it again after a `USE` that changes the current schema reads the table of that name in the new schema;
+Spark keeps the table it created.
+
+## `nullif`'s first argument and short circuits
+
+Spark rewrites `nullif(a, b)` to `if(a = b, null, a)` with `a` as a common expression it computes for every row before
+an enclosing `AND`, `OR` or `BETWEEN` decides anything. Under ANSI mode an error in `a` therefore surfaces in Spark
+even when the short circuit would have skipped it. Observed on Spark 4.2.0 (a real run, 2026-12-16; Spark 3.5 and 4.0/4.1 were not checked and may not evaluate the argument early). With a table whose column `m` is 0 on some row:
+
+```sql
+SELECT (false AND nullif(m % m, m % i) = 0) FROM t;   -- Spark: REMAINDER_BY_ZERO; Krishiv: false
+SELECT (false AND (m % m) = 0) FROM t;                -- both: false
+```
+
+Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
+(`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
+and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.

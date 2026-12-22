@@ -22,6 +22,7 @@ use krishiv_memory::{
 use krishiv_types::batch::{Batch, Weights};
 
 use super::keys::KeyEncoder;
+use super::run_limit::{RowLimit, RunLimit};
 use crate::context::QueryContext;
 use crate::error::{Result, internal};
 use crate::hash::HashSeed;
@@ -180,9 +181,12 @@ pub(crate) fn data_bytes(batch: &Batch) -> usize {
     SpillWriter::frame_bytes(batch)
 }
 
+/// Rows a limit drops between two checks for cancellation.
+const CANCEL_CHECK_ROWS: usize = 1024;
+
 /// Buffer slack a held batch may carry over its rows' bytes before
 /// [`owned_rows`] copies it.
-const SLICE_SLACK_BYTES: usize = 16 << 10;
+pub(crate) const SLICE_SLACK_BYTES: usize = 16 << 10;
 
 /// `batch`, or a copy of its rows when its buffers are far larger than they
 /// are ([`data_bytes`]): a small slice of a large batch (a scan's morsel of
@@ -213,13 +217,110 @@ pub(crate) struct SpillRun {
     pub(crate) max_batch_bytes: usize,
     /// The most memory bytes per row of a written batch.
     pub(crate) row_bytes: usize,
+    /// The largest key rows of a written batch, in memory bytes: what a
+    /// merge's reader holds beside the batch.
+    pub(crate) max_key_bytes: usize,
 }
 
 impl SpillRun {
     /// Memory a merge needs per open run: the reader's frame (encoded and
-    /// decoded batch) and the batch's key rows.
+    /// decoded batch) and the batch's key rows, at least the batch's size.
+    /// A narrow key encodes larger than its data (an `i64` is 8 bytes, its
+    /// row 9 plus an 8-byte offset), so the keys are counted as measured.
     pub(crate) fn merge_bytes(&self) -> usize {
-        self.max_batch_bytes.saturating_mul(3)
+        self.max_batch_bytes
+            .saturating_mul(2)
+            .saturating_add(self.max_key_bytes.max(self.max_batch_bytes))
+    }
+}
+
+/// The sizes of a run's batches, measured as they are written (see
+/// [`SpillRun`]).
+pub(crate) struct RunSizes {
+    max_batch_bytes: usize,
+    row_bytes: usize,
+    max_key_bytes: usize,
+    /// Accounts a batch's key rows while they are encoded to be measured
+    /// (see [`RunSizes::add`]); empty between batches.
+    keys: Reservation,
+}
+
+impl RunSizes {
+    /// Sizes measured with `keys` holding the key rows encoded to measure
+    /// them: a reservation of the writing consumer, empty.
+    pub(crate) fn new(keys: Reservation) -> Self {
+        Self {
+            max_batch_bytes: 0,
+            row_bytes: 1,
+            max_key_bytes: 0,
+            keys,
+        }
+    }
+
+    /// Counts `batch`, `merger`'s last output, about to be written, with
+    /// its key rows as a merge reading it back encodes them. A loser-tree
+    /// merge sums the key rows it picked ([`Merger::key_bytes`]); a merge
+    /// that sorted its rows holds none, so the batch is encoded once more
+    /// ([`RunSizes::add_encoded`]). `Ok(Err(_))`: the pool refused the
+    /// memory of that encode.
+    pub(crate) fn add(
+        &mut self,
+        merger: &Merger,
+        batch: &Batch,
+    ) -> Result<Result<(), MemoryError>> {
+        let Some(data) = merger.key_bytes else {
+            return self.add_encoded(&merger.encoder, batch);
+        };
+        self.count(batch, KeyEncoder::rows_size(batch.num_rows(), data));
+        Ok(Ok(()))
+    }
+
+    /// Counts `batch` with its key rows encoded by `encoder` to measure
+    /// them: one more row encode, its memory reserved while the rows
+    /// exist. The rows are encoded before the reservation, since their
+    /// size is known only then, so for that moment they are unreserved;
+    /// they are dropped at once if the pool refuses. `Ok(Err(_))`: the
+    /// pool refused that memory.
+    pub(crate) fn add_encoded(
+        &mut self,
+        encoder: &KeyEncoder,
+        batch: &Batch,
+    ) -> Result<Result<(), MemoryError>> {
+        let rows = encoder.encode(batch.data())?;
+        let size = rows.size();
+        let reserved = self.keys.try_grow(size);
+        drop(rows);
+        self.keys.shrink(self.keys.size());
+        if let Err(e) = reserved {
+            return Ok(Err(e));
+        }
+        self.count(batch, size);
+        Ok(Ok(()))
+    }
+
+    fn count(&mut self, batch: &Batch, keys: usize) {
+        // As read back: the writer compacts view columns, which here may
+        // still share their inputs' buffers.
+        let bytes = SpillWriter::frame_bytes(batch);
+        self.max_batch_bytes = self.max_batch_bytes.max(bytes);
+        self.row_bytes = self.row_bytes.max(bytes.div_ceil(batch.num_rows().max(1)));
+        self.max_key_bytes = self.max_key_bytes.max(keys);
+    }
+
+    /// The largest key rows counted so far.
+    #[cfg(test)]
+    pub(crate) fn max_key_bytes(&self) -> usize {
+        self.max_key_bytes
+    }
+
+    /// The run of `file`, written with these batches.
+    pub(crate) fn run(self, file: SpillFile) -> SpillRun {
+        SpillRun {
+            file,
+            max_batch_bytes: self.max_batch_bytes,
+            row_bytes: self.row_bytes,
+            max_key_bytes: self.max_key_bytes,
+        }
     }
 }
 
@@ -336,6 +437,14 @@ pub(crate) struct Merger {
     /// A merge of many in-memory slices done as one sort of their rows
     /// (see [`Merger::bucket`]): no cursors, the rows in output order.
     sorted: Option<SortedRows>,
+    /// The key-row data bytes of the last output batch, summed from the
+    /// cursors' rows it picked; `None` after a sorted merge's output, whose
+    /// rows are not at hand.
+    key_bytes: Option<usize>,
+    /// See [`Merger::limited`].
+    limited: (usize, usize),
+    /// The limit of a loser tree over in-memory slices.
+    row_limit: Option<RowLimit>,
 }
 
 /// The rows of a sorted merge, in output order, and the memory they hold.
@@ -405,7 +514,7 @@ fn shared_prefix_len(memory: &[Slice]) -> usize {
 }
 
 /// `(16-byte prefix, slice, row)`: a row of a merge, with its [`merge_cmp`] key.
-type Keyed = (u128, u32, u32);
+pub(super) type Keyed = (u128, u32, u32);
 
 /// The total order of `merge_cmp`, deciding on the prefixes when they differ.
 fn keyed_cmp(memory: &[Slice], a: &Keyed, b: &Keyed) -> std::cmp::Ordering {
@@ -475,7 +584,8 @@ fn merge_runs(
 /// The rows of `memory`, as `(index into memory, row)`, in the merge's order.
 /// Each slice is already sorted, so this takes about `log2(slices)` passes
 /// over the rows, where sorting them whole would take `log2(rows)`.
-pub(super) fn sort_slices(memory: &[Slice]) -> Result<Vec<(u32, u32)>> {
+/// Without those past `limit`, if any.
+pub(super) fn sort_slices(memory: &[Slice], limit: Option<&RunLimit>) -> Result<Vec<(u32, u32)>> {
     let too_many = || internal("a sort merge of more than u32::MAX rows".to_owned());
     let rows: usize = memory.iter().map(|(_, r)| r.len()).sum();
     let shared = shared_prefix_len(memory);
@@ -494,6 +604,10 @@ pub(super) fn sort_slices(memory: &[Slice]) -> Result<Vec<(u32, u32)>> {
     }
     let mut buf = Vec::with_capacity(rows / 2);
     merge_runs(memory, &mut keyed, &ends, 0, &mut buf);
+    drop(buf);
+    if let Some(limit) = limit {
+        limit.retain(memory, shared, &mut keyed);
+    }
     Ok(keyed.into_iter().map(|(_, s, r)| (s, r)).collect())
 }
 
@@ -708,12 +822,14 @@ impl Merger {
 
     /// A merge of bucket `bucket` of each of `memory`'s batches: with hash
     /// buckets and many slices a sort of the rows, else the loser tree of
-    /// [`Merger::new`].
+    /// [`Merger::new`]. Either leaves out the rows past `limit`, if any
+    /// ([`Merger::limited`]).
     pub(crate) fn bucket(
         schema: SchemaRef,
         encoder: Arc<KeyEncoder>,
         memory: &[Arc<SortedBatch>],
         bucket: usize,
+        limit: Option<&RunLimit>,
         handle: &Arc<ConsumerHandle>,
     ) -> Result<Self> {
         let memory: Vec<_> = memory
@@ -721,6 +837,8 @@ impl Merger {
             .map(|s| (Arc::clone(s), s.bucket(bucket)))
             .filter(|(_, r)| !r.is_empty())
             .collect();
+        let limit =
+            limit.filter(|l| !l.off() && memory.iter().all(|(s, _)| s.batch.is_unweighted()));
         let bucketed = memory.iter().any(|(s, _)| s.bounds.len() > 2);
         if bucketed && memory.len() > SORT_MIN_SLICES {
             let rows: usize = memory.iter().map(|(_, r)| r.len()).sum();
@@ -731,10 +849,17 @@ impl Merger {
                 .try_grow(rows.saturating_mul(KEYED_ROW_BYTES + ORDER_ROW_BYTES))
                 .is_ok()
             {
-                return Self::sorted(schema, encoder, &memory, scratch);
+                let mut merger = Self::sorted(schema, encoder, &memory, limit, scratch)?;
+                if limit.is_some() {
+                    let kept = merger.sorted.as_ref().map_or(rows, |s| s.order.len());
+                    merger.limited = (rows, rows - kept);
+                }
+                return Ok(merger);
             }
         }
-        Self::slices(schema, encoder, memory, &[], handle)
+        let mut merger = Self::slices(schema, encoder, memory, &[], handle)?;
+        merger.row_limit = limit.map(RowLimit::new);
+        Ok(merger)
     }
 
     /// The merge of `memory`'s slices as one stable sort of their rows by
@@ -743,9 +868,10 @@ impl Merger {
         schema: SchemaRef,
         encoder: Arc<KeyEncoder>,
         memory: &[Slice],
+        limit: Option<&RunLimit>,
         scratch: Reservation,
     ) -> Result<Self> {
-        let order = sort_slices(memory)?;
+        let order = sort_slices(memory, limit)?;
         Ok(Self::from_order(
             schema,
             encoder,
@@ -789,7 +915,15 @@ impl Merger {
                 gather,
                 _scratch: scratch,
             }),
+            key_bytes: None,
+            limited: (0, 0),
+            row_limit: None,
         }
+    }
+
+    /// The rows a [`RunLimit`] looked at so far and those it dropped.
+    pub(crate) fn limited(&self) -> (usize, usize) {
+        self.limited
     }
 
     /// Whether this merge sorts its rows instead of running the loser tree.
@@ -889,6 +1023,9 @@ impl Merger {
             stamp: Vec::new(),
             generation: 0,
             sorted: None,
+            key_bytes: None,
+            limited: (0, 0),
+            row_limit: None,
         };
         for i in 0..merger.cursors.len() {
             // Plays `i` up until it meets an empty node (initial build).
@@ -960,6 +1097,16 @@ impl Merger {
     /// `None` once every run is exhausted. Reading a spilled run is blocking
     /// I/O.
     pub(crate) fn next(&mut self, max_rows: usize) -> Result<Option<Batch>> {
+        self.next_of(max_rows, None)
+    }
+
+    /// [`next`](Self::next), failing once `query` is cancelled: rows past a
+    /// limit fill no batch, so one call may read a whole buffer.
+    pub(crate) fn next_of(
+        &mut self,
+        max_rows: usize,
+        query: Option<&QueryContext>,
+    ) -> Result<Option<Batch>> {
         if let Some(s) = &mut self.sorted {
             // Batches gathered ahead are the reader's size. A caller wanting
             // fewer rows (a spill's small batches) gathers them again.
@@ -972,10 +1119,12 @@ impl Merger {
                 s.ready.clear();
             }
         }
+        self.key_bytes = None;
         if let Some(batch) = self.pop_ready() {
             return Ok(Some(batch));
         }
         let mut out = Vec::with_capacity(max_rows.min(1 << 16));
+        let mut picked = 0usize;
         if let Some(sorted) = &mut self.sorted {
             let end = sorted.order.len().min(sorted.pos + max_rows.max(1));
             out.extend(
@@ -993,12 +1142,38 @@ impl Merger {
             if cursor.pos >= cursor.len {
                 break;
             }
+            if let Some(limit) = &mut self.row_limit {
+                // The slices stay in memory for the merge's life, so the last
+                // row's key can be read where it is.
+                let cursors = &self.cursors;
+                let key_of = |(c, r): (usize, usize)| match &cursors[c].input {
+                    Input::Memory(s) => s.rows.row(r).data(),
+                    Input::Spill(s) => s.rows.row(r).data(),
+                };
+                let keep = limit.keep((top, cursor.row_index()), cursor.key().data(), key_of);
+                self.limited.0 += 1;
+                if !keep {
+                    self.limited.1 += 1;
+                    if let Some(query) = query
+                        && self.limited.1.is_multiple_of(CANCEL_CHECK_ROWS)
+                    {
+                        query.check_cancelled()?;
+                    }
+                    self.advance(top)?;
+                    self.replay();
+                    continue;
+                }
+            }
             out.push((cursor.source, cursor.row_index()));
+            picked = picked.saturating_add(cursor.key().data().len());
             self.advance(top)?;
             self.replay();
         }
         if out.is_empty() {
             return Ok(None);
+        }
+        if self.sorted.is_none() {
+            self.key_bytes = Some(picked);
         }
         // Interleave only the batches this output uses: an in-memory merge
         // has one source per buffered batch, and passing them all would
@@ -1089,7 +1264,7 @@ pub(crate) fn interleave_batches<B: std::borrow::Borrow<Batch>>(
 pub(crate) fn write_run(
     merger: &mut Merger,
     scope: &SpillScope,
-    scratch: Reservation,
+    mut scratch: Reservation,
     batch_rows: usize,
     query: &QueryContext,
 ) -> Result<Result<SpillRun, MemoryError>> {
@@ -1097,28 +1272,22 @@ pub(crate) fn write_run(
         SpillError::Memory(m) => Ok(Err(m)),
         other => Err(other.into()),
     };
+    let mut sizes = RunSizes::new(scratch.split(0));
     let mut writer = match scope.writer(Arc::clone(&merger.schema), scratch) {
         Ok(w) => w,
         Err(e) => return refused(e),
     };
-    let (mut max_batch_bytes, mut row_bytes) = (0, 1);
-    while let Some(batch) = merger.next(batch_rows)? {
+    while let Some(batch) = merger.next_of(batch_rows, Some(query))? {
         query.check_cancelled()?;
-        // As read back: the writer compacts view columns, which here still
-        // share their inputs' buffers.
-        let bytes = SpillWriter::frame_bytes(&batch);
-        max_batch_bytes = max_batch_bytes.max(bytes);
-        row_bytes = row_bytes.max(bytes.div_ceil(batch.num_rows().max(1)));
+        if let Err(e) = sizes.add(merger, &batch)? {
+            return Ok(Err(e));
+        }
         if let Err(e) = writer.write(&batch) {
             return refused(e);
         }
     }
     match writer.finish() {
-        Ok(file) => Ok(Ok(SpillRun {
-            file,
-            max_batch_bytes,
-            row_bytes,
-        })),
+        Ok(file) => Ok(Ok(sizes.run(file))),
         Err(e) => refused(e),
     }
 }

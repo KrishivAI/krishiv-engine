@@ -190,3 +190,14 @@ fn a_field_of_an_array_of_structs_is_named_like_a_field() {
     let schema = block_on(df.schema()).unwrap();
     assert_eq!(schema.field(0).name(), "x.a");
 }
+
+#[test]
+fn an_unreached_dotted_map_key_does_not_fail_analysis() {
+    let s = Session::new().unwrap();
+    let rows = run(
+        &s,
+        "SELECT IF(false, m.bad, 0) FROM (SELECT map(1L, 2) AS m)",
+    )
+    .unwrap();
+    assert_eq!(rows, ["0"]);
+}

@@ -83,6 +83,9 @@ fn constructs_lower_or_are_named_as_unsupported() {
         "SELECT f(a).b FROM t",
         "SELECT transform(a, x -> x) FROM t",
         "SELECT (a, b) FROM t",
+        "SELECT (f(a).b, 2) FROM t",
+        "SELECT ((a), b) FROM t",
+        "SELECT (m['k'], 1) FROM t",
         "SELECT a LIKE ANY ('x', 'y') FROM t",
         "SELECT ? FROM t",
         "SELECT INTERVAL 1 DAY FROM t",
@@ -752,6 +755,19 @@ fn generators_in_from_are_generate_nodes_and_other_table_functions_are_not() {
             "SELECT * FROM explode_outer(array(1, 2))",
             "Generate explode_outer(array(1, 2)), true, []",
         ),
+        // Spark 4.3 names each generator's one parameter.
+        (
+            "SELECT * FROM explode(collection => array(1, 2))",
+            "Generate explode(array(1, 2)), false, []",
+        ),
+        (
+            "SELECT * FROM posexplode_outer(collection => array(1, 2))",
+            "Generate posexplode_outer(array(1, 2)), true, []",
+        ),
+        (
+            "SELECT * FROM inline(input => array(struct(1, 2)))",
+            "Generate inline(array(struct(1, 2))), false, []",
+        ),
     ] {
         assert_eq!(
             line(sql),
@@ -764,22 +780,18 @@ fn generators_in_from_are_generate_nodes_and_other_table_functions_are_not() {
         line("SELECT * FROM stack_outer(2, 1, 2)"),
         "Project [*] | +- TableFunction stack_outer [2, 1, 2] | "
     );
-    // a table argument lowers (the analyzer gives it to a Python table function only); a four-part name is
-    // refused, and so is a table argument of a generator
+    // a table argument lowers (the analyzer gives it to a Python table function only, and refuses a
+    // generator's as Spark does); a four-part name is refused here
     assert_eq!(
         line("SELECT * FROM f(TABLE(t))"),
         "Project [*] | +- TableFunction f [table-argument] |    :  +- Read t | "
     );
-    for sql in [
-        "SELECT * FROM explode(TABLE(t))",
-        "SELECT * FROM a.b.c.d(1)",
-    ] {
-        assert!(
-            line(sql).contains("table-valued functions"),
-            "{sql}: {}",
-            line(sql)
-        );
-    }
+    assert_eq!(
+        line("SELECT * FROM explode(TABLE(t))"),
+        "Project [*] | +- Generate explode(table-argument), false, [] |    :  +- Read t |    +- OneRowRelation | "
+    );
+    let refused = line("SELECT * FROM a.b.c.d(1)");
+    assert!(refused.contains("table-valued functions"), "{refused}");
 }
 
 #[test]
@@ -812,4 +824,46 @@ fn a_statement_nested_past_the_inline_limit_still_parses() {
         "{}",
         line(&deep).chars().take(200).collect::<String>()
     );
+}
+
+/// Each time-travel form of design `0.4-iceberg-branches-tags` §2.1 lowers to its typed clause on
+/// the read (D1 part B): a version as its text (an integer stringified, a string as written, `+5`
+/// left to the catalog), a timestamp as its expression for analysis to evaluate.
+#[test]
+fn time_travel_clauses_lower_to_their_typed_spec() {
+    use krishiv_plan::{ReadSource, TableVersionSpec, TimeTravel};
+    let travel = |sql: &str| {
+        let plan = lower(sql).unwrap();
+        let PlanNode::Project { input, .. } = &plan.root().node else {
+            panic!("{sql}: expected a Project, got {}", plan.root());
+        };
+        let PlanNode::Read(ReadSource::Table { time_travel, .. }) = &input.node else {
+            panic!("{sql}: expected a table read, got {input}");
+        };
+        time_travel.clone()
+    };
+    for (sql, version) in [
+        ("SELECT * FROM t VERSION AS OF 5", "5"),
+        ("SELECT * FROM t FOR SYSTEM_VERSION AS OF 5", "5"),
+        ("SELECT * FROM t VERSION AS OF 'main'", "main"),
+        ("SELECT * FROM t VERSION AS OF '+5'", "+5"),
+    ] {
+        assert_eq!(
+            travel(sql),
+            Some(TimeTravel::Spec(TableVersionSpec::Version(version.into()))),
+            "{sql}"
+        );
+    }
+    for sql in [
+        "SELECT * FROM t TIMESTAMP AS OF '2024-01-01 00:00:00'",
+        "SELECT * FROM t FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-01 00:00:00'",
+        "SELECT * FROM t TIMESTAMP AS OF date_sub(DATE '2024-01-02', 1)",
+    ] {
+        assert!(
+            matches!(travel(sql), Some(TimeTravel::Timestamp(_))),
+            "{sql}: {:?}",
+            travel(sql)
+        );
+    }
+    assert_eq!(travel("SELECT * FROM t"), None);
 }

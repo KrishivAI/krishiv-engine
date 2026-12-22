@@ -166,10 +166,8 @@ The databases, filtered by the `|`-separated glob `pattern`.
 def listFunctions(self, dbName: str | None=None, pattern: str | None=None) -> list[Function]
 ```
 
-The functions, filtered by `pattern`.
-
-.. note:: Functions live in no database here; a `dbName` must name an existing database and
-    does not narrow the list.
+The built-in and temporary functions and the stored ones of `dbName` (the current
+database when omitted), filtered by `pattern`.
 
 ### `listTables`
 
@@ -329,7 +327,7 @@ def createDataFrame(self, data: Any, schema: Any=None, samplingRatio: float | No
 
 A DataFrame of `data`: an object with `__arrow_c_stream__` or
 `__arrow_c_array__` (a pyarrow Table, a Polars or DuckDB result, ...),
-a pandas DataFrame, or rows (tuples, lists, dicts, `Row`) with
+a pandas DataFrame, a one- or two-dimensional NumPy array, or rows (tuples, lists, dicts, `Row`) with
 an explicit `schema`.
 
 `schema` is a `StructType`, a DDL string (`"a int, b string"`),
@@ -452,7 +450,9 @@ def newSession(self) -> SparkSession
 
 A new session with separate SQL configuration and temporary views,
 as `pyspark.sql.SparkSession.newSession`: it starts from the options
-this session was built with, not from later `conf.set` changes.
+this session was built with, not from later `conf.set` changes, and
+shares this session's engine: its catalog, warehouse and global
+temporary views.
 
 ### `profile`
 
@@ -514,7 +514,7 @@ def read(self) -> DataFrameReader
 def readStream(self) -> Any
 ```
 
-Not available: streaming reads are not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming reads are not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `removeTag`
 
@@ -536,10 +536,28 @@ Not supported: Krishiv has no SparkContext or RDDs; use the DataFrame API.
 ### `sql`
 
 ```python
-def sql(self, sqlQuery: str, args: Any=None, **kwargs: Any) -> DataFrame
+def sql(self, sqlQuery: str, args: dict[str, Any] | list[Any] | None=None, **kwargs: Any) -> DataFrame
 ```
 
 Parses and analyzes `sqlQuery` now.
+
+`args` binds parameter markers: a `dict` the named ones (`:name`), a `list` the positional ones
+(`?`). Each value is a literal, or a Column of literals and `array`/`map`/`struct` calls.
+Keyword arguments fill the replacement fields of the text first: a DataFrame (a temporary view for
+this call), a plain column (its name), a `str` (a quoted literal), any other value as `str.format`
+writes it.
+
+**Examples**
+
+```python
+>>> spark.sql("select :a + id as x from {t}", args={"a": 10}, t=spark.range(2)).show()
++---+
+|  x|
++---+
+| 10|
+| 11|
++---+
+```
 
 ### `stop`
 
@@ -556,7 +574,7 @@ Ends this session; the next `getOrCreate` makes a new one.
 def streams(self) -> Any
 ```
 
-Not available: streaming queries are not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming queries are not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `table`
 
@@ -589,7 +607,7 @@ The `UDFRegistration` of this session (`spark.udf.register(name, f, returnType)`
 def udtf(self) -> Any
 ```
 
-Not available: user-defined table functions (`NOT_IMPLEMENTED`).
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `version`
 

@@ -2,6 +2,7 @@
 //! Result building: exact and approximate percentiles, narrowing and the struct extremum batch fold.
 
 use super::*;
+pub(super) use crate::views::compact_views;
 
 /// Spark's `NEGATIVE_VALUES_IN_FREQUENCY_EXPRESSION` for a negative
 /// per-row frequency of an exact percentile.
@@ -308,53 +309,6 @@ pub(crate) fn narrow(it: impl Iterator<Item = Option<i128>>, t: &DataType) -> Re
     }
 }
 
-/// `a` with the string and binary views it holds copied out of the shared
-/// buffers of the batch it was taken from: a one-row winner would otherwise
-/// keep every buffer of that batch alive, and the reservation would count
-/// them once per group. Nested structs and arrays are compacted field by field; other
-/// types already own what `take` copied.
-pub(super) fn compact_views(a: ArrayRef) -> ArrayRef {
-    match a.data_type() {
-        DataType::Utf8View => Arc::new(a.as_string_view().gc()),
-        DataType::BinaryView => Arc::new(a.as_binary_view().gc()),
-        DataType::Struct(fields) => {
-            let s = a.as_struct();
-            let children: Vec<ArrayRef> = s.columns().iter().cloned().map(compact_views).collect();
-            match arrow_array::StructArray::try_new(fields.clone(), children, s.nulls().cloned()) {
-                Ok(compacted) => Arc::new(compacted),
-                Err(_) => a,
-            }
-        }
-        DataType::List(field) => {
-            let l = a.as_list::<i32>();
-            let values = compact_views(Arc::clone(l.values()));
-            match arrow_array::ListArray::try_new(
-                Arc::clone(field),
-                l.offsets().clone(),
-                values,
-                l.nulls().cloned(),
-            ) {
-                Ok(compacted) => Arc::new(compacted),
-                Err(_) => a,
-            }
-        }
-        DataType::LargeList(field) => {
-            let l = a.as_list::<i64>();
-            let values = compact_views(Arc::clone(l.values()));
-            match arrow_array::LargeListArray::try_new(
-                Arc::clone(field),
-                l.offsets().clone(),
-                values,
-                l.nulls().cloned(),
-            ) {
-                Ok(compacted) => Arc::new(compacted),
-                Err(_) => a,
-            }
-        }
-        _ => a,
-    }
-}
-
 /// Folds one batch of a struct `MIN`/`MAX` into the per-group extrema
 /// without a comparison per row. Per group, the candidate rows (in input
 /// order, NULL structs skipped) meet in rounds: neighbours are compared in
@@ -363,19 +317,13 @@ pub(super) fn compact_views(a: ArrayRef) -> ArrayRef {
 /// does). The winner of each group then meets the group's current extremum
 /// in one more comparison, and each group that improved takes its winning
 /// row once.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the accumulator's fields travel together"
-)]
 pub(super) fn struct_extremum_batch(
     a: &ArrayRef,
     groups: &[u32],
     valid: &dyn Fn(usize) -> bool,
     order: CompareKind,
-    values: &mut [Option<ArrayRef>],
-    bytes: &mut [usize],
+    rows: &mut super::rows::Rows<'_>,
     set: &mut [bool],
-    heap: &mut usize,
     kernels: &KernelCtx,
 ) -> Result<()> {
     let wins = |candidate: &ArrayRef, current: &ArrayRef| -> Result<Vec<bool>> {
@@ -454,7 +402,7 @@ pub(super) fn struct_extremum_batch(
     let winners: Vec<u32> = candidates.iter().map(|(_, row)| *row).collect();
     let winner_rows = take_rows(&winners)?;
     let held: Vec<usize> = (0..candidates.len())
-        .filter(|k| values[candidates[*k].0 as usize].is_some())
+        .filter(|k| rows.values[candidates[*k].0 as usize].is_some())
         .collect();
     let mut improves = vec![true; candidates.len()];
     if !held.is_empty() {
@@ -470,7 +418,7 @@ pub(super) fn struct_extremum_batch(
         .map_err(|e| internal(e.to_string()))?;
         let currents: Vec<ArrayRef> = held
             .iter()
-            .filter_map(|k| values[candidates[*k].0 as usize].clone())
+            .filter_map(|k| rows.values[candidates[*k].0 as usize].clone())
             .collect();
         let refs: Vec<&dyn Array> = currents.iter().map(AsRef::as_ref).collect();
         let current = arrow_select::concat::concat(&refs).map_err(|e| internal(e.to_string()))?;
@@ -486,9 +434,7 @@ pub(super) fn struct_extremum_batch(
         let g = *g as usize;
         let taken = compact_views(take_rows(&[*row])?);
         let size = taken.get_buffer_memory_size();
-        *heap = heap.saturating_sub(bytes[g]) + size;
-        bytes[g] = size;
-        values[g] = Some(taken);
+        rows.put(g, Some(taken), size);
         set[g] = true;
     }
     Ok(())

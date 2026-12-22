@@ -113,20 +113,27 @@ fn object_paths_qualify_without_building_stores() {
     );
 }
 
-/// Without the `cloud` feature a cloud path locates to the unsupported
-/// error rather than a store, with or without per-read options.
+/// Without the cloud store builders a cloud path locates to the unsupported error rather than a
+/// store, with or without per-read options. Another crate in the build (`krishiv-catalogs`) can
+/// turn the builders on without this crate's `cloud` feature; then the path locates to its bucket.
 #[cfg(not(feature = "cloud"))]
 #[test]
 fn cloud_paths_need_the_cloud_feature_to_locate() {
     let paths = object_paths();
     let options = BTreeMap::new();
-    for e in [
-        paths.locate("s3://bucket/k").unwrap_err(),
-        paths
-            .locate_with_options("s3://bucket/k", &options)
-            .unwrap_err(),
-    ] {
-        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    let located = [
+        paths.locate("s3://bucket/k"),
+        paths.locate_with_options("s3://bucket/k", &options),
+    ];
+    for result in located {
+        if krishiv_io::CLOUD_BUILDERS {
+            assert_eq!(result.unwrap().display, "s3://bucket/k");
+        } else {
+            assert_eq!(
+                result.unwrap_err().error_class().name(),
+                "KRISHIV_UNSUPPORTED_FEATURE"
+            );
+        }
     }
 }
 
@@ -349,4 +356,80 @@ fn merging_timestamp_fields_of_two_precisions_is_refused() {
     // Equal precisions merge and keep it.
     let merged = merge_field(&ntz(7, "t"), &ntz(7, "t"), true).map_err(|e| e.to_string());
     assert_eq!(merged.map(|f| nanos_precision(&f)), Ok(Some(7)),);
+}
+
+#[test]
+fn merged_decimals_of_one_scale_take_the_larger_precision_and_its_carrier() {
+    use arrow_schema::DataType as Arrow;
+    let merged = |a: Arrow, b: Arrow| {
+        let field = |t| Arc::new(arrow_schema::Field::new("c", t, true));
+        merge_field(&field(a), &field(b), true)
+            .map(|f| f.data_type().clone())
+            .map_err(|e| e.error_class().name())
+    };
+    let (narrow, wide) = (Arrow::Decimal64(9, 2), Arrow::Decimal128(20, 2));
+    assert_eq!(merged(narrow.clone(), wide.clone()), Ok(wide.clone()));
+    assert_eq!(merged(wide.clone(), narrow.clone()), Ok(wide));
+    assert_eq!(
+        merged(narrow, Arrow::Decimal64(9, 3)),
+        Err("CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE")
+    );
+}
+
+fn reads_with(session: Config) -> FileReads {
+    let config = Config::new();
+    FileReads::new(
+        IoScheduler::new(krishiv_io::IoConfig::from_config(&config)).context(),
+        Arc::new(FormatRegistry::new()),
+        Arc::new(LocalPaths::new(StoreId::new("file"), "/work/dir")),
+        Arc::new(session),
+    )
+}
+
+fn merge_option(value: &str) -> BTreeMap<String, OptionValue> {
+    BTreeMap::from([(
+        "MergeSchema".to_owned(),
+        OptionValue::Plain(value.to_owned()),
+    )])
+}
+
+/// Parquet and ORC read the `mergeSchema` option with `toBoolean` (not
+/// trimmed, another value fails); other formats trim it and take anything
+/// else as false; without the option the trimmed session conf decides.
+#[test]
+fn merge_schema_reads_the_option_then_the_session_conf() {
+    let reads = reads_with(Config::new());
+    for format in ["parquet", "orc"] {
+        assert!(reads.merges_schemas(format, &merge_option("TRUE")).unwrap());
+        assert!(
+            !reads
+                .merges_schemas(format, &merge_option("false"))
+                .unwrap()
+        );
+        assert!(
+            reads
+                .merges_schemas(format, &merge_option(" true"))
+                .is_err()
+        );
+    }
+    assert!(
+        reads
+            .merges_schemas("csv", &merge_option(" True "))
+            .unwrap()
+    );
+    assert!(!reads.merges_schemas("csv", &merge_option("yes")).unwrap());
+    assert!(!reads.merges_schemas("parquet", &BTreeMap::new()).unwrap());
+
+    let mut session = Config::new();
+    session
+        .set("spark.sql.parquet.mergeSchema", " true ")
+        .unwrap();
+    let reads = reads_with(session);
+    assert!(reads.merges_schemas("parquet", &BTreeMap::new()).unwrap());
+    assert!(!reads.merges_schemas("orc", &BTreeMap::new()).unwrap());
+    assert!(
+        !reads
+            .merges_schemas("parquet", &merge_option("false"))
+            .unwrap()
+    );
 }

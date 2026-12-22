@@ -181,6 +181,15 @@ pub(crate) struct Actions {
 }
 
 impl Actions {
+    /// The number of registered actions.
+    #[cfg(test)]
+    pub(crate) fn live_count(&self) -> usize {
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
     /// Registers an action of session `session`, named `operation` when the
     /// caller gave an id, inside the current action if there is one (so call
     /// it on the caller's task); it leaves the registry when the guard drops.

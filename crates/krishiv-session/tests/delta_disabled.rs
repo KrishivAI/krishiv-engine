@@ -3,7 +3,7 @@
 //! before P3-T021 PR-08b part 2: Spark's `DATA_SOURCE_NOT_FOUND` (42K02) naming it.
 #![cfg(all(test, not(feature = "delta")))]
 
-mod literal_path;
+use crate::literal_path;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_session::Session;

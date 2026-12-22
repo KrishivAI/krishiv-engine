@@ -2,7 +2,7 @@
 //! The advisor hints (P3-T073) on planted and clean queries: the profile `EXPLAIN ANALYZE` prints and the
 //! `system.queries.hints` row of the same run carry the same hints.
 #![cfg(test)]
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 
 use std::sync::Arc;
@@ -376,7 +376,7 @@ fn hints_agree_across_surfaces() {
 }
 
 /// Every hint the 22 TPC-H queries raise over the SF1 files in `KRISHIV_TPCH_SF1` (the PR's review list):
-/// `cargo nextest run -p krishiv-session --test advisor_hints --run-ignored only tpch_sf1_hint_review
+/// `cargo nextest run -p krishiv-session --test it --run-ignored only advisor_hints::tpch_sf1_hint_review
 /// --no-capture`. Prints one line per hint; asserts nothing, a reviewer reads the list.
 #[test]
 #[ignore = "needs TPC-H SF1 files in KRISHIV_TPCH_SF1; prints the review list"]

@@ -67,7 +67,10 @@ jobs:
           context: .
           file: docker/Dockerfile
           platforms: linux/amd64
-          build-args: KRISHIV_GIT_SHA=${{ github.sha }}
+          # A published amd64 image must get the PGO profile (docker/Dockerfile).
+          build-args: |
+            KRISHIV_GIT_SHA=${{ github.sha }}
+            KRISHIV_PGO_CHECK=strict
           sbom: true
           provenance: mode=max
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true

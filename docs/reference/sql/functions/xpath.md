@@ -8,7 +8,7 @@ description: "Returns a string array of values within the nodes of xml that matc
 
 Returns a string array of values within the nodes of xml that match the XPath expression.
 
-**Applies to:** not available in Krishiv yet. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.4.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -20,7 +20,7 @@ xpath(xml, xpath)
 
 | | |
 |---|---|
-| Krishiv | Not implemented yet |
+| Krishiv | Implemented |
 | Group | `xml_funcs` |
 | Kind | scalar (function) |
 | Added in Spark | 2.0.0 |
@@ -33,18 +33,19 @@ xpath(xml, xpath)
 ```sql
 -- xpath, example 1
 > SELECT xpath('<a><b>b1</b><b>b2</b><b>b3</b><c>c1</c><c>c2</c></a>','a/b/text()');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+["b1","b2","b3"]
 ```
 
 ```sql
 -- xpath, example 2
 > SELECT xpath('<a><b>b1</b><b>b2</b><b>b3</b><c>c1</c><c>c2</c></a>','a/b');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+[null,null,null]
 ```
 
 ## Version history
 
 - Added in Spark 2.0.0.
+- Added in Krishiv 0.4.0.
 
 ## Related
 

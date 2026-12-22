@@ -197,7 +197,7 @@ fn from_csv(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
                 .into());
             }
             let nullable = c.args().first().is_some_and(|a| a.nullable);
-            Ok(ArgType::new(struct_type, nullable))
+            Ok(ArgType::new(struct_type.as_nullable(), nullable))
         }
         _ => {
             // NULL, a non-string literal, or a plain literal the folder has

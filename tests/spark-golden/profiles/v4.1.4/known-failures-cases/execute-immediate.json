@@ -1,12 +1,7 @@
 {
   "cases": {
     "sql-commands": [
-      86,
-      111,
-      112,
-      113,
-      114,
-      115
+      86
     ]
   },
   "file": "execute-immediate",

@@ -31,7 +31,8 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     GroupingColumnMismatch, GroupingIdColumnMismatch, GroupingSizeLimitExceeded,
-    UnresolvedAllInGroupBy, UnsupportedGroupingExpression, WrongNumArgsWithoutSuggestion,
+    UnresolvedAllInGroupBy, UnsupportedFeatureLateralColumnAliasInGroupBy,
+    UnsupportedGroupingExpression, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_types::DataType;
 
@@ -41,8 +42,8 @@ use super::ops::{col_expr, contains_aggregate, contains_bare, has_generator, out
 use super::resolve::{Attr, Env, Rel, Resolver};
 use super::{AnalysisError, ArgType};
 use crate::{
-    BoundColumn, CastMode, Expr, ExprNode, FunctionCall, FunctionId, FunctionKind, Grouping,
-    Literal, LogicalPlan, Origin, PlanNode, ResolvedExpr,
+    AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionCall, FunctionId, FunctionKind,
+    Grouping, Literal, LogicalPlan, Origin, PlanNode, ResolvedExpr,
 };
 
 /// The most grouping expressions one `GROUP BY` takes: the grouping id is a
@@ -90,6 +91,8 @@ impl GroupingFn {
 pub(super) struct GroupExpr {
     /// Its semantic key.
     key: u128,
+    /// The input column it copies, when it is a bare column.
+    column: Option<AttrId>,
     /// Its attribute in the expansion: a nullable copy.
     pub(super) attr: Attr,
 }
@@ -123,6 +126,26 @@ impl Analytics {
             .map(|g| g.attr.clone())
             .chain(self.gid.iter().cloned())
             .collect()
+    }
+
+    /// `e` with every aggregate call's reads of a grouping column pointed
+    /// at the column's copy, which is NULL in the sets that leave it out:
+    /// Spark's `ORDER BY sum(b)` over `ROLLUP(a, b)`.
+    pub(super) fn over_copies(&self, e: &Arc<Expr>) -> Result<Arc<Expr>, AnalysisError> {
+        Arc::clone(e).transform_down(&mut |x: Arc<Expr>| match &x.node {
+            ExprNode::Resolved(ResolvedExpr::Function(f)) if f.kind == FunctionKind::Aggregate => {
+                Arc::clone(&x).transform_down(&mut |y: Arc<Expr>| {
+                    let ExprNode::Resolved(ResolvedExpr::Column(c)) = &y.node else {
+                        return Ok(y);
+                    };
+                    Ok(match self.exprs.iter().find(|g| g.column == Some(c.id)) {
+                        Some(g) => col_expr(&g.attr.col, y.origin),
+                        None => y,
+                    })
+                })
+            }
+            _ => Ok(x),
+        })
     }
 
     /// `HAVING` and `ORDER BY` over numbered sets: Spark reads the last
@@ -291,6 +314,7 @@ impl Resolver<'_> {
             ));
         }
         let call = FunctionCall {
+            sql_operator: None,
             name: which.name().to_owned(),
             qualifier: Vec::new(),
             arg_names: Vec::new(),
@@ -416,6 +440,7 @@ impl Resolver<'_> {
             ));
         }
         let bound = self.group_keys(&c, &flat, &items, env)?;
+        self.refuse_session_range(bound.iter().map(|b| &*b.expr), p.origin)?;
         let mut memo = HashMap::new();
         // The distinct expressions, and the sets as positions among them.
         let mut distinct: Vec<usize> = Vec::new();
@@ -527,6 +552,7 @@ impl Resolver<'_> {
             self.carry_column_meta(v.id, copy.id);
             copies.push(GroupExpr {
                 key: keys_of[j],
+                column: column.as_ref().map(|a| a.col.id),
                 attr: Attr {
                     col: copy,
                     qual: column
@@ -747,6 +773,7 @@ impl Resolver<'_> {
                 };
                 let call = Arc::new(
                     Expr::new(ExprNode::Function(FunctionCall {
+                        sql_operator: None,
                         name,
                         qualifier,
                         arg_names: Vec::new(),
@@ -960,7 +987,15 @@ impl Resolver<'_> {
                 _ => Arc::clone(&b.expr),
             };
             if contains_aggregate(&expr) {
-                bare = bare || contains_bare(&expr);
+                // A lateral alias reference is not a bare column (Spark).
+                bare = bare || (b.lateral.is_empty() && contains_bare(&expr));
+            } else if !b.lateral.is_empty() {
+                // Grouped by, an item reading a lateral alias is unsupported
+                // (one with an aggregate is computed above the aggregation).
+                return Err(AnalysisError::new(
+                    UnsupportedFeatureLateralColumnAliasInGroupBy {},
+                    Origin::UNKNOWN,
+                ));
             } else {
                 group.push(Bound { expr, ..b.clone() });
             }

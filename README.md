@@ -24,13 +24,19 @@
 
 <h3 align="center">Spark in Rust, no JVM. Your PySpark and Spark SQL, 10× faster on one machine<sup>*</sup>.</h3>
 
-<p align="center"><sub>* TPC-H SF100 on one laptop, 0.2: see the <a href="https://krishiv.ai/blog/krishiv-0-2-10x-faster-than-spark">benchmark post</a>.</sub></p>
+<p align="center"><sub>* TPC-H SF100 on one laptop, 0.2: see the <a href="https://krishiv.ai/blog/krishiv-0-2-10x-faster-than-spark">benchmark post</a> and the <a href="#benchmarks">method</a>.</sub></p>
 
 <p align="center"><img src="docs/assets/console-query-profile.png" alt="The krishiv server web console on a finished query: the SQL, wall time, CPU time, peak memory, rows produced and spilled bytes, and a plan heatmap that shades each operator by its share of compute time (the hash aggregate takes 75.6%)" width="900"></p>
 
 **Krishiv** is an Apache Spark™ alternative written in Rust: run the PySpark and Spark SQL you already write without
 the JVM, on a vectorized, Arrow-native engine. It runs in your own process or as a single-node server (`krishiv server`, Spark Connect), and on a cluster as the
 next releases land, with one engine for batch, streaming and always-fresh views.
+
+| | |
+|---|---|
+| **What** | A Spark-compatible engine in Rust. Your PySpark and Spark SQL run without the JVM: in your own process, or as a server over Spark Connect, with [known differences](docs/concepts/compatibility.md). |
+| **Why** | Spark needs the JVM even for jobs that fit on one machine. Krishiv keeps your code and runs it on a vectorized, Arrow-native core: 10× faster than Spark on TPC-H SF100 on one laptop ([method](#benchmarks)). |
+| **How** | `pip install krishiv`, then run the PySpark you already have ([Quickstart](#quickstart)), or start `krishiv server` from a server-enabled CLI build (a release binary, or `cargo install krishiv-cli --features server`) and connect any Spark Connect client. |
 
 > [!NOTE]
 > **Krishiv 0.3 is out** ([release notes](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.0)): the
@@ -60,9 +66,16 @@ cargo install krishiv-cli   # needs Rust 1.97 or newer
 
 That default build is the embedded CLI: it has no `krishiv server` subcommand. For the server with the web console, Flight
 SQL, Spark Connect, cloud stores and lakehouse tables, build with
-`cargo install krishiv-cli --features ui,flight-sql,connect,cloud,delta,iceberg,catalog-iceberg-rest`, or skip the build:
+`cargo install krishiv-cli --features ui,flight-sql,connect,cloud,delta,catalog-iceberg-rest`, or skip the build:
 the prebuilt binaries on the [0.3.0 release page](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.0) (Linux
 x86_64 and aarch64, macOS arm64) and the Docker image `ghcr.io/krishivai/krishiv:0.3.0` include all of these.
+
+From 0.3.1, a one-line script will install a prebuilt binary (Linux x86-64 and aarch64, macOS arm64, and macOS x86-64
+when the release has it; the checksum is verified before anything is installed). Until that release, krishiv.ai does not serve the script:
+
+```bash
+curl -fsSL https://krishiv.ai/install.sh | sh
+```
 
 Install with the `pyarrow` extra: `collect()` returns a list of `Row` objects, `toArrow()` a PyArrow `Table`, and `show()` prints and returns `None`. Wheels cover Linux x86_64
 and aarch64 (manylinux and musllinux x86_64) and macOS arm64. For an x86-64 CPU without AVX2 use
@@ -77,7 +90,7 @@ spark.sql("SELECT 1 AS answer").show()
 
 ## Benchmarks
 
-**10.4× faster than Apache Spark 4.2.0 on one machine** (TPC-H SF100 on one laptop, 0.2; [the post](https://krishiv.ai/blog/krishiv-0-2-10x-faster-than-spark)): geometric mean over 22 queries derived from TPC-H at
+**10.4× faster than Apache Spark 4.2.0 on one machine** (TPC-H SF100 on one laptop, 0.2; [the post](https://krishiv.ai/blog/krishiv-0-2-10x-faster-than-spark); method and commands below, in [bench/README.md](bench/README.md#spark-baseline-of-the-benchmarks-page-method)): geometric mean over 22 queries derived from TPC-H at
 scale factor 100, on the same Parquet files and the same laptop.
 
 | | Krishiv (0.2 build) | Spark 4.2.0 |
@@ -109,8 +122,8 @@ published TPC results. TPC-H is a trademark of the Transaction Processing Perfor
 ## What is in 0.3
 
 - **Embedded Spark-compatible engine.** `krishiv.session()` gives a PySpark-style session in your process, from
-  Python or Rust, with no JVM. Spark-observable behaviour is checked against real Spark runs.
-- **Memory-bounded and fast.** A vectorized Arrow executor that spills aggregations, joins, sorts and window frames to
+  Python or Rust, with no JVM. Spark-observable behaviour is checked against real Spark runs; the [compatibility page](docs/concepts/compatibility.md) has the pass rates per area, the known differences and what is not covered.
+- **Memory-bounded and fast** ([numbers and method](#benchmarks)). A vectorized Arrow executor that spills aggregations, joins, sorts and window frames to
   disk instead of failing, with runtime filters, Parquet row-group and dictionary pruning and a cost-based join order.
 - **Broad SQL.** Windows (`ROWS`/`RANGE`), `GROUPING SETS`, lateral joins, recursive CTEs, SQL scripting,
   `CHAR`/`VARCHAR`, collations, `VARIANT`, calendar intervals, `GEOMETRY`/`GEOGRAPHY`, `PIVOT`, `TABLESAMPLE`, SQL
@@ -217,8 +230,8 @@ assert plan.startswith("== Physical Plan (analyzed) ==")
 
 <!-- quickstart:end -->
 
-Krishiv follows Spark's SQL and DataFrame semantics and error classes; the differences that remain are listed as
-they are found. "Spark-compatible" describes that goal and the API shape, not a certification: Krishiv is not Apache
+Krishiv follows Spark's SQL and DataFrame semantics and error classes; the differences that remain are listed on
+[the compatibility page](docs/concepts/compatibility.md) and [known differences](docs/concepts/known-differences.md). "Spark-compatible" describes that goal and the API shape, not a certification: Krishiv is not Apache
 Spark.
 
 ## Why Krishiv

@@ -734,9 +734,11 @@ fn a_merge_cancelled_through_the_session_changes_nothing() {
     let session = Session::builder()
         .runtime(runtime)
         .config("krishiv.session.memoryLimit", "64m")
+        // In the builder, not a `SET`: the `SET`'s own result would run under the new limit and
+        // can pass it on a busy runner.
+        .config("krishiv.query.maxExecutionTime", "300ms")
         .build()
         .unwrap();
-    sql(&session, "SET krishiv.query.maxExecutionTime = 300ms").unwrap();
     let before = (commits_from(&dir, 0).len(), parquet_files(&dir));
     let text = format!(
         "MERGE INTO delta.`{}` t USING (SELECT id, repeat('x', 200) AS v, CAST(id AS INT) AS n \

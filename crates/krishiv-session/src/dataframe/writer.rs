@@ -22,9 +22,17 @@ pub struct DataFrameWriter {
     /// The write is into a bucketed table ([`Self::for_table_bucket`]): `bucket_by` and `sort_by` are the table's, and
     /// the files are laid out by them. A plain `save` or `insertInto` of a bucketed writer is still refused, as in Spark.
     pub(super) bucket_table: bool,
+    /// `INSERT OVERWRITE DIRECTORY ... USING csv` writes duplicate column names (Spark's command
+    /// path has no name check for csv). `df.write.csv` still refuses them here, which differs from
+    /// Spark (it writes them too); the check moves onto the csv format when that is fixed.
+    pub(crate) skip_duplicate_check: bool,
     /// Whether [`Self::format`] was called: a table writer without one uses
     /// `spark.sql.sources.default`.
     pub(super) format_set: bool,
+    /// [`WriteTarget::replace_under`](crate::session::WriteTarget).
+    pub(crate) replace_under: Option<String>,
+    /// [`WriteTarget::overwrite_dynamic`](crate::session::WriteTarget).
+    pub(crate) overwrite_dynamic: Option<bool>,
 }
 
 impl DataFrameWriter {
@@ -213,6 +221,9 @@ impl DataFrameWriter {
             options: self.options,
             table_options: self.table_options,
             partition_by: self.partition_by,
+            skip_duplicate_check: self.skip_duplicate_check,
+            replace_under: self.replace_under,
+            overwrite_dynamic: self.overwrite_dynamic,
         };
         let df = match &target.bucket {
             Some(b) => b.with_bucket_id(&self.df).await?,
@@ -226,8 +237,14 @@ impl DataFrameWriter {
                     let a = df.action_analysis().await?;
                     geo_gate::check(&a.analyzed.output, &target.format)?;
                     // A write reads the cache like any other action.
-                    let (physical, fill) = df.physical_cached(&a).await?;
+                    let (physical, fill) = df.physical_cached(&a, false).await?;
                     let _lease = fill.into_lease();
+                    // `coalesce(1)` / `repartition(1)`: one task writes, so one file.
+                    let physical = if a.analyzed.single_partition {
+                        physical.map(krishiv_exec::planner::PhysicalPlan::gathered)
+                    } else {
+                        physical
+                    };
                     let types: Vec<_> = a
                         .analyzed
                         .output
@@ -389,6 +406,11 @@ impl DataFrameWriter {
             .on_executor(async move {
                 let s = &df.session;
                 let env = s.query_env();
+                // A declared catalog's table is never created here, so it gets no owner: and
+                // the ownership step would ask the catalog before the access check does.
+                if s.writer_declared_parts(&spec.table, &env)?.is_some() {
+                    return Box::pin(s.exec_save_as_table(&df, spec, mode)).await;
+                }
                 match s.created_table(&spec.table, &env) {
                     // A table it creates gets its creator as owner (review m5).
                     Some(change) => {
@@ -506,6 +528,26 @@ impl DataFrameWriter {
     pub async fn json(self, path: &str) -> Result<(), KrishivError> {
         self.format("json").save(path).await
     }
+
+    /// Writes the rows as XML files under `path` (PySpark's `write.xml`;
+    /// options `rowTag`, `rootTag`, `declaration`, `nullValue`, ...).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// let out = dir.path().join("t");
+    /// futures::executor::block_on(s.table("t").write().option("rowTag", "row").xml(out.to_str().unwrap()))?;
+    /// assert!(out.is_dir());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::save`].
+    pub async fn xml(self, path: &str) -> Result<(), KrishivError> {
+        self.format("xml").save(path).await
+    }
 }
 
 /// Writes a DataFrame's rows to a table ([`DataFrame::write_to_table`];
@@ -516,11 +558,11 @@ impl DataFrameWriter {
 /// `CREATE TABLE ... AS SELECT` (`Session::exec_write_v2`),
 /// so `writeTo("t").create()` and `CREATE TABLE t AS SELECT ...` run one
 /// code path. The table's schema is the DataFrame's; a failed write leaves
-/// no table and no files behind. `append` is `INSERT INTO` by position;
-/// `replace` and `create_or_replace` fail as `REPLACE TABLE AS SELECT` does
-/// on file-source tables; `overwrite` and `overwrite_partitions` fail with
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `partitioned_by`
-/// and `cluster_by` fail at the write with `KRISHIV_UNSUPPORTED_FEATURE`.
+/// no table and no files behind. `append` is `INSERT INTO .. BY NAME`;
+/// `replace` and `create_or_replace` need `using("delta")` and replace a
+/// Delta table in place; `overwrite` and `overwrite_partitions` fail with
+/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `cluster_by`
+/// fails the same way at the write, except for `append`, which ignores it.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct DataFrameWriterV2 {
@@ -682,15 +724,13 @@ impl DataFrameWriterV2 {
     /// # Errors
     /// Analysis and planning errors; `TABLE_OR_VIEW_ALREADY_EXISTS`;
     /// `SCHEMA_NOT_FOUND`; `DATA_SOURCE_NOT_FOUND`; write failures;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` when partitioning or clustering was
-    /// requested.
+    /// `KRISHIV_UNSUPPORTED_FEATURE` when clustering was requested.
     pub async fn create(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::Create).await
     }
 
-    /// Replaces the table. File-source tables cannot be replaced, so this
-    /// fails as `REPLACE TABLE AS SELECT` does, with
-    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION`.
+    /// Replaces a Delta table in place, as `REPLACE TABLE ... USING delta AS
+    /// SELECT` does. Other providers' tables cannot be replaced:
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -702,21 +742,24 @@ impl DataFrameWriterV2 {
     /// ```
     ///
     /// # Errors
-    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION`.
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` without `using("delta")`;
+    /// `TABLE_OR_VIEW_NOT_FOUND`; `DELTA_NOT_A_DELTA_TABLE` over another
+    /// provider's table; `DELTA_CANNOT_WRITE_INTO_VIEW`; analysis,
+    /// planning and write errors.
     pub async fn replace(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::Replace).await
     }
 
-    /// Creates the table or replaces it: fails like [`Self::replace`].
+    /// Creates the Delta table, or replaces it as [`Self::replace`] does.
     ///
     /// # Errors
-    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION`.
+    /// Those of [`Self::replace`], but a missing table is created.
     pub async fn create_or_replace(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::CreateOrReplace)
             .await
     }
 
-    /// Appends the rows to the existing table (`INSERT INTO`, by position).
+    /// Appends the rows to the existing table (`INSERT INTO .. BY NAME`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;

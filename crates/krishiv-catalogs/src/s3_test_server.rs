@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A loopback S3 stand-in for tests (vended credentials, design P3-T067 §4.1): path-style objects in memory behind
 //! real HTTP/1.1 over TCP, a thread per connection, `Connection: close` on every answer. It takes `PUT` (with
-//! `If-None-Match: *`), `GET` (whole or one `Range`), `HEAD` and `DELETE`; anything else is a 501 the test sees.
+//! `If-None-Match: *`), `GET` (whole or one `Range`), ListObjectsV2 (`GET ?list-type=2`: `prefix`, `delimiter`,
+//! `start-after`, one page), `HEAD` and `DELETE`; anything else is a 501 the test sees.
 //! It checks no signature: it records the SigV4 access key id (`Credential=<id>/`) of every request, so a test can
 //! say which credential each request was signed with. `deny` makes a key id get 403 `AccessDenied`, `expire` 403
 //! `ExpiredToken` (what S3 answers for a revoked or expired session credential; the store retries it once).
@@ -65,6 +66,22 @@ impl S3Server {
     #[must_use]
     pub fn key_ids(&self) -> BTreeSet<Option<String>> {
         self.seen().into_iter().map(|s| s.key_id).collect()
+    }
+
+    /// Holds `bytes` at `object` (`bucket/key`), as an unsigned `PUT` would, without a request.
+    #[cfg_attr(
+        all(test, not(feature = "unity-session"), not(feature = "testing")),
+        expect(
+            dead_code,
+            reason = "only the Unity vended read tests put objects directly"
+        )
+    )]
+    pub fn put(&self, object: &str, bytes: Vec<u8>) {
+        self.state
+            .lock()
+            .unwrap()
+            .objects
+            .insert(object.to_owned(), bytes);
     }
 
     /// The `bucket/key` of every object held.
@@ -214,6 +231,16 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) {
         answer(&mut stream, "403 Forbidden", &[], body);
         return;
     }
+    if r.method == "GET"
+        && let Some(query) = r.target.split_once('?').map(|(_, q)| q)
+        && query.split('&').any(|p| p == "list-type=2")
+    {
+        let body = list_v2(&st.objects, &object, query);
+        drop(st);
+        let headers = [("Content-Type".to_owned(), "application/xml".to_owned())];
+        answer(&mut stream, "200 OK", &headers, body.as_bytes());
+        return;
+    }
     match r.method.as_str() {
         "PUT" => {
             if r.header("if-none-match") == Some("*") && st.objects.contains_key(&object) {
@@ -274,6 +301,80 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) {
             answer(&mut stream, "501 Not Implemented", &[], b"");
         }
     }
+}
+
+/// `%XX` decoding of a query value (`+` is not a space in S3's query).
+fn decoded(v: &str) -> String {
+    let bytes = v.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(b)) => {
+                out.push(b);
+                i += 3;
+            }
+            (b, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn xml_text(v: &str) -> String {
+    v.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// A ListObjectsV2 answer for `bucket` (`prefix`, `delimiter`, `start-after`; one page, never truncated).
+fn list_v2(objects: &BTreeMap<String, Vec<u8>>, bucket: &str, query: &str) -> String {
+    let param = |name: &str| {
+        query
+            .split('&')
+            .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+            .map(decoded)
+    };
+    let prefix = param("prefix").unwrap_or_default();
+    let delimiter = param("delimiter").filter(|d| !d.is_empty());
+    let after = param("start-after").unwrap_or_default();
+    let own = format!("{bucket}/");
+    let keys: Vec<(&str, usize)> = objects
+        .iter()
+        .filter_map(|(k, v)| Some((k.strip_prefix(&own)?, v.len())))
+        .filter(|(k, _)| k.starts_with(&prefix) && *k > after.as_str())
+        .collect();
+    let mut contents = String::new();
+    let mut common = BTreeSet::new();
+    for (key, size) in keys {
+        if let Some(d) = &delimiter
+            && let Some(at) = key[prefix.len()..].find(d.as_str())
+        {
+            common.insert(key[..prefix.len() + at + d.len()].to_owned());
+            continue;
+        }
+        contents.push_str(&format!(
+            "<Contents><Key>{}</Key><LastModified>2026-11-18T00:00:00.000Z</LastModified><ETag>\"e\"</ETag><Size>{size}</Size><StorageClass>STANDARD</StorageClass></Contents>",
+            xml_text(key)
+        ));
+    }
+    for p in common {
+        contents.push_str(&format!(
+            "<CommonPrefixes><Prefix>{}</Prefix></CommonPrefixes>",
+            xml_text(&p)
+        ));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><Name>{}</Name><Prefix>{}</Prefix><KeyCount>0</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>",
+        xml_text(bucket),
+        xml_text(&prefix)
+    )
 }
 
 /// Starts a stand-in on a loopback port that serves until the process ends.

@@ -70,6 +70,7 @@ mod constraints;
 mod cse;
 mod dag;
 mod derived_keys;
+mod dpp;
 mod eager;
 mod empty;
 mod estimate;
@@ -78,6 +79,7 @@ mod fold;
 mod group_code;
 mod group_limit;
 mod inline_cte;
+pub mod ivm;
 mod join_order;
 mod late_payload;
 mod limit;
@@ -92,11 +94,13 @@ mod repartition;
 mod restrict;
 mod rollup_chain;
 mod semi_order;
+mod semi_through_join;
 mod share_cte;
 mod share_literal;
 mod share_scan;
 mod stats;
 mod sum_rewrite;
+mod variant_pushdown;
 mod win_magic;
 
 use std::sync::Arc;
@@ -105,9 +109,10 @@ use krishiv_common::config::{
     ANSI_ENABLED, AUTO_BROADCAST_JOIN_THRESHOLD, Config, ConfigValue, DERIVED_KEYS_ABOVE,
     DETERMINISTIC_ORDER, EAGER_AGGREGATION, GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION,
     JOIN_COST, JOIN_DP_LIMIT, JOIN_ENUMERATOR, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
-    PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FROM_PARENT,
-    SEMI_ANTI_JOIN_ORDER, SESSION_TIME_ZONE, SHARE_CTE_INSTANCES, SHARE_FILTERED_SCANS,
-    SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN,
+    ROLLUP_FINALIZE_PER_SET, ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN,
+    SESSION_TIME_ZONE, SHARE_CTE_INSTANCES, SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES,
+    SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
 };
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_plan::{
@@ -117,6 +122,7 @@ use krishiv_plan::{
 use krishiv_udf_sdk::UdfLibrary;
 
 pub use collation_keys::key_if_collated as collation_key;
+pub use dpp::{has_selective_predicate, is_likely_selective};
 pub use expr::AddrHasher;
 pub use group_code::{could_code_group_keys, is_group_code_dictionary};
 pub use group_limit::{
@@ -201,9 +207,10 @@ pub struct RuleStep {
 /// configuration value is set (on since the P3 W1 flip, unit 6).
 const SHARE_REPEATED_SUBTREES_DEFAULT: bool = true;
 
-/// A test-only switch per optimizer rule: which rewrites run. All are on
+/// A switch per optimizer rule: which rewrites run. All are on
 /// by default; the differential harnesses turn one off at a time and
-/// compare results with it on.
+/// compare results with it on, and [`Options::for_incremental`] is the
+/// subset an incremental refresh plans with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Options {
@@ -273,6 +280,21 @@ pub struct Options {
     /// session configuration, when given, can switch it off
     /// (`krishiv.optimizer.preservedSideSemiJoin`).
     pub preserved_side_semi_join: bool,
+    /// Semi and anti joins through inner joins (`semi_through_join`, TPC-DS q70, TPC-H q18): a
+    /// semi or anti join moves to the input below it that it reads, when statistics say that
+    /// input holds at most half its rows. Needs statistics; a session configuration, when given,
+    /// can switch it off (`krishiv.optimizer.semiJoinThroughJoin`).
+    pub semi_join_through_join: bool,
+    /// Shared subtrees and literal instances (`ShareCte`,
+    /// `ShareLiteralInstances`) and the passes that read them (`ShareFilteredScan`,
+    /// `RollupFromParent`). Runs only with a session configuration where
+    /// `krishiv.sql.optimizer.shareCteInstances` is on (on by default).
+    pub share_cte_instances: bool,
+    /// Restriction (`restrict`): a grouped aggregate's input is reduced by a
+    /// semi join with the domain of the join above it (and, with
+    /// [`Options::preserved_side_semi_join`], an outer join's preserved side).
+    /// Off, neither runs.
+    pub restrict_aggregates: bool,
 }
 
 impl Default for Options {
@@ -292,6 +314,49 @@ impl Default for Options {
             derived_keys_above: true,
             inferred_join_filters: true,
             preserved_side_semi_join: true,
+            semi_join_through_join: true,
+            share_cte_instances: true,
+            restrict_aggregates: true,
+        }
+    }
+}
+
+impl Options {
+    /// The pass subset for a plan that refreshes incrementally (P4-T040,
+    /// design `0.4-M1-incrementalization.md` §1): pushdown, pruning,
+    /// constant folding, CSE, project narrowing and inferred join filters
+    /// stay on; every rewrite that adds an operator or a shape the IVM rule
+    /// table has no rule for (eager and pre-expansion aggregation, the
+    /// window form of a subquery, shared subtrees and scans, rollup chains,
+    /// group-key codes, derived keys, late and above-aggregate payload joins,
+    /// the semi joins of restriction and moved semi joins) is off. With shared CTE
+    /// instances off, the plan holds a `WITH` reference only where a
+    /// nondeterministic definition is read twice, which `ivm::classify`
+    /// refuses as nondeterministic.
+    ///
+    /// Every field is written out, so a rule added later stays off for IVM
+    /// until it is named here with the pass-subset test (`ivm_classify`)
+    /// green.
+    #[must_use]
+    pub fn for_incremental() -> Self {
+        Self {
+            cse: true,
+            stats_propagation: true,
+            eager_aggregation: false,
+            pre_aggregate_expand: false,
+            late_payload_join: false,
+            payload_above_aggregate: false,
+            subquery_as_window: false,
+            share_repeated_subtrees: false,
+            share_filtered_scans: false,
+            rollup_from_parent: false,
+            group_key_code: false,
+            derived_keys_above: false,
+            inferred_join_filters: true,
+            preserved_side_semi_join: false,
+            semi_join_through_join: false,
+            share_cte_instances: false,
+            restrict_aggregates: false,
         }
     }
 }
@@ -343,14 +408,22 @@ pub fn optimize_with_udfs(
     udfs: &UdfLibrary,
     config: &Config,
 ) -> Result<Plan, KrishivError> {
-    Ok(run(
-        plan,
-        Some(stats),
-        false,
-        Some((udfs, config)),
-        &Options::default(),
-    )?
-    .0)
+    optimize_with_udfs_options(plan, stats, udfs, config, &Options::default())
+}
+
+/// [`optimize_with_udfs`] with only the rules `options` leaves on (the
+/// incremental subset is [`Options::for_incremental`]).
+///
+/// # Errors
+/// As [`optimize_with`].
+pub fn optimize_with_udfs_options(
+    plan: &Plan,
+    stats: &dyn Statistics,
+    udfs: &UdfLibrary,
+    config: &Config,
+    options: &Options,
+) -> Result<Plan, KrishivError> {
+    Ok(run(plan, Some(stats), false, Some((udfs, config)), options)?.0)
 }
 
 /// As [`optimize_with`], also returning every rule application that
@@ -426,6 +499,14 @@ struct Trace {
 }
 
 impl Trace {
+    /// A trace that records nothing, for a step that may be discarded.
+    fn off() -> Self {
+        Self {
+            on: false,
+            steps: Vec::new(),
+        }
+    }
+
     fn step(
         &mut self,
         batch: &'static str,
@@ -582,15 +663,19 @@ fn run(
         // decides its domain), and an outer join their filters make inner
         // is ordered with its tree, so a second optimization finds nothing new.
         let estimates = stats.unwrap_or(&NoStatistics);
-        let mut root = t.once("Restrict", &root, |r| {
-            restrict::restrict(
-                Arc::clone(r),
-                estimates,
-                options.stats_propagation,
-                stats.is_some() && options.preserved_side_semi_join && joins.preserved_side,
-                &mut estimate::Memo::default(),
-            )
-        })?;
+        let mut root = if options.restrict_aggregates {
+            t.once("Restrict", &root, |r| {
+                restrict::restrict(
+                    Arc::clone(r),
+                    estimates,
+                    options.stats_propagation,
+                    stats.is_some() && options.preserved_side_semi_join && joins.preserved_side,
+                    &mut estimate::Memo::default(),
+                )
+            })?
+        } else {
+            root
+        };
         if let Some(stats) = stats {
             root = order_and_restrict(root, stats, options, joins, &mut t)?;
         }
@@ -876,6 +961,23 @@ fn run(
             })?,
             _ => root,
         };
+        // Variant extractions move into Parquet scans (design 0.4-VS1 §3,
+        // Spark's `PushVariantIntoScan`, which runs after the operator
+        // optimizations too): only with a session configuration, under
+        // `spark.sql.variant.pushVariantIntoScan` (on unless set false).
+        let root = match udfs.map(|(_, config)| config) {
+            Some(config) if variant_pushdown_enabled(config) => {
+                let zone = config
+                    .get(&SESSION_TIME_ZONE)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UTC")
+                    .to_owned();
+                t.once("VariantPushdown", &root, |p| {
+                    variant_pushdown::push(Arc::clone(p), &zone, stats)
+                })?
+            }
+            _ => root,
+        };
         // Common-subexpression elimination runs once after the final
         // rewrite batch: the conjunct order of filters above is then the
         // order that executes, so "first operand" is execution order.
@@ -887,12 +989,13 @@ fn run(
         // Identical deterministic CTE instances share one computation
         // (P2-T198): only where a session configuration is given, and the
         // switch is on.
-        let share = udfs.is_some_and(|(_, config)| {
-            config
-                .get(&SHARE_CTE_INSTANCES)
-                .and_then(ConfigValue::as_bool)
-                .unwrap_or(true)
-        });
+        let share = options.share_cte_instances
+            && udfs.is_some_and(|(_, config)| {
+                config
+                    .get(&SHARE_CTE_INSTANCES)
+                    .and_then(ConfigValue::as_bool)
+                    .unwrap_or(true)
+            });
         // P3 W1 shape (b): the places that read a shared body directly
         // count as members too (`krishiv.optimizer.shareRepeatedSubtrees`).
         let direct = options.share_repeated_subtrees
@@ -1001,9 +1104,25 @@ fn run(
                     .unwrap_or(true)
             });
         let root = if rollups {
-            t.once("RollupFromParent", &root, |r| {
-                rollup_chain::chain(Arc::clone(r), stats.unwrap_or(&NoStatistics))
-            })?
+            // F-C2b: finalise each set's rows instead of merging them above.
+            let finalize = udfs.is_some_and(|(_, config)| {
+                config
+                    .get(&ROLLUP_FINALIZE_PER_SET)
+                    .and_then(ConfigValue::as_bool)
+                    .unwrap_or(true)
+            });
+            let chained = t.once("RollupFromParent", &root, |r| {
+                rollup_chain::chain(Arc::clone(r), stats.unwrap_or(&NoStatistics), finalize)
+            })?;
+            // Finalised (F-C2b), the aggregate's outputs are a projection's
+            // items, where a second optimization would extract their common
+            // subexpressions (TPC-DS q70's grouping-id arithmetic): extract
+            // them now.
+            if finalize && options.cse && !Arc::ptr_eq(&chained, &root) {
+                cse_and_prune(chained, stats, &mut t)?
+            } else {
+                chained
+            }
         } else {
             root
         };
@@ -1080,6 +1199,12 @@ fn join_settings(config: Option<&Config>, trace: bool) -> join_order::Settings {
             .and_then(ConfigValue::as_bool)
         {
             s.preserved_side = on;
+        }
+        if let Some(on) = config
+            .get(&SEMI_JOIN_THROUGH_JOIN)
+            .and_then(ConfigValue::as_bool)
+        {
+            s.semi_through_join = on;
         }
     }
     s
@@ -1205,6 +1330,19 @@ fn order_and_restrict(
     let mut memo = estimate::Memo::default();
     for round in 1..=MAX_ITERATIONS {
         let input = Arc::clone(&root);
+        // A semi or anti join over an inner-join tree moves to the input it reads before the tree
+        // is ordered (the input is then one leaf of it), also the restrictions the last round
+        // added.
+        let moved_semi = if options.semi_join_through_join && joins.semi_through_join {
+            let moved = semi_through_join::rewrite(Arc::clone(&root), stats, propagate)?;
+            t.step("JoinOrder", round, "SemiJoinThroughJoin", &root, &moved);
+            let changed = !Arc::ptr_eq(&moved, &root);
+            root = moved;
+            changed
+        } else {
+            false
+        };
+        let unordered = Arc::clone(&root);
         let (ordered, trees) = join_order::reorder(&root, stats, propagate, joins, &mut memo);
         notes = trees;
         t.step("JoinOrder", round, "JoinOrder", &root, &ordered);
@@ -1220,13 +1358,17 @@ fn order_and_restrict(
         } else {
             ordered
         };
-        let restricted = restrict::restrict(
-            Arc::clone(&ordered),
-            stats,
-            propagate,
-            options.preserved_side_semi_join && joins.preserved_side,
-            &mut memo,
-        )?;
+        let restricted = if options.restrict_aggregates {
+            restrict::restrict(
+                Arc::clone(&ordered),
+                stats,
+                propagate,
+                options.preserved_side_semi_join && joins.preserved_side,
+                &mut memo,
+            )?
+        } else {
+            Arc::clone(&ordered)
+        };
         t.step("JoinOrder", round, "Restrict", &ordered, &restricted);
         // A filter ordering or restriction leaves can reject the NULL rows of an outer join's
         // null-supplied side (an equality implied across two joins, `a = c` from `a = b` and
@@ -1257,6 +1399,10 @@ fn order_and_restrict(
         } else {
             Arc::clone(&rewritten)
         };
+        // What a join's disjunctions imply on its inputs, over the inputs ordering made: a join
+        // whose input grew (`x2 join x3` where `x3` stood) implies more on it, and a second
+        // optimization would add that (seed 8099053376257679818). Pushdown drops what an input holds.
+        let inferred = dag::rewrite_up(inferred, &mut |p| Ok(pushdown::imply_join_condition(p)))?;
         t.step(
             "JoinOrder",
             round,
@@ -1264,9 +1410,10 @@ fn order_and_restrict(
             &rewritten,
             &inferred,
         );
-        let mut done = Arc::ptr_eq(&inferred, &ordered) && !sorted_stack;
+        let mut done = Arc::ptr_eq(&inferred, &ordered) && !sorted_stack && !moved_semi;
         // Pushed down and merged before ordering reads them again, so the
         // next round sees the inputs a second `optimize` would see.
+        let mut handed_back = false;
         root = if Arc::ptr_eq(&inferred, &rewritten) {
             inferred
         } else {
@@ -1275,11 +1422,42 @@ fn order_and_restrict(
             // already there, spelled another way): nothing to do again.
             if same_plan(&tidied, &input) {
                 done = true;
-                input
+                handed_back = true;
+                Arc::clone(&input)
             } else {
                 tidied
             }
         };
+        // Ordering can leave a filter above a leaf that the tidy after this loop pushes into it,
+        // where it is estimated by what it then reads (`c1 = c2` over a computed `c2` becomes
+        // `a = a + 1`) and a second optimization would order the join the other way. So the last
+        // round looks ahead: when ordering the tidied plan would move a join, it goes on from
+        // there; otherwise the plan stays as it is.
+        if done && !handed_back && !Arc::ptr_eq(&root, &unordered) {
+            let tidied = batch(Arc::clone(&root), "Tidy", &mut Trace::off())?;
+            if !same_plan(&tidied, &root) && !same_plan(&tidied, &input) {
+                let (again, _) = join_order::reorder(&tidied, stats, propagate, joins, &mut memo);
+                if !same_plan(&again, &tidied) {
+                    t.step("JoinOrder", round, "Tidy", &root, &tidied);
+                    done = false;
+                    root = tidied;
+                }
+            }
+        }
+        // Ordering can form the tree a semi or anti join moves through (`(A x B) join C` ordered
+        // into `A x (B join C)` gives the join an input holding every column it reads): the round
+        // is then not the last, or a second optimization would make the move. Not when tidying
+        // handed back the round's input: the probe would find the round's own move again and
+        // repeat the round to the iteration limit.
+        if done
+            && options.semi_join_through_join
+            && joins.semi_through_join
+            && !Arc::ptr_eq(&root, &unordered)
+            && !handed_back
+        {
+            let moved = semi_through_join::rewrite(Arc::clone(&root), stats, propagate)?;
+            done = Arc::ptr_eq(&moved, &root);
+        }
         if done {
             break;
         }
@@ -1318,6 +1496,16 @@ fn has_false_filter(root: &Arc<LogicalPlan>) -> bool {
         p.for_each_child(&mut |c| stack.push(Arc::clone(c)));
     }
     false
+}
+
+/// Whether `spark.sql.variant.pushVariantIntoScan` is on (unset: on, the
+/// Spark 4.1+ default; a Spark 4.0 session sets it to its own default, false,
+/// in each query's configuration).
+fn variant_pushdown_enabled(config: &Config) -> bool {
+    config
+        .get(&krishiv_common::config::VARIANT_PUSH_INTO_SCAN)
+        .and_then(krishiv_common::config::ConfigValue::as_bool)
+        .unwrap_or(true)
 }
 
 /// The UDF folding context of one optimization: the session's library and

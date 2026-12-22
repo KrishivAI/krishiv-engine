@@ -28,6 +28,7 @@ pub(super) const ALREADY_THE_BEHAVIOUR: &[(&str, &str, &str)] = &[];
 /// check them at the point they matter, some by refusing one value), so `SET` of them is left to that code.
 /// `handled_keys_are_the_ones_the_sources_name` keeps this list equal to the keys the crates' sources name.
 pub(super) const HANDLED_IN_CODE: &[&str] = &[
+    "spark.sql.legacy.allowHashOnMapType",
     "spark.sql.legacy.allowParameterlessCount",
     "spark.sql.legacy.allowStarWithSingleTableIdentifierInCount",
     "spark.sql.legacy.allowUdfParameterToShadowParameterlessFunction",
@@ -36,6 +37,8 @@ pub(super) const HANDLED_IN_CODE: &[&str] = &[
     "spark.sql.legacy.collationAwareHashFunctions",
     "spark.sql.legacy.consecutiveStringLiterals.enabled",
     "spark.sql.legacy.execution.pandas.groupedMap.assignColumnsByName",
+    "spark.sql.legacy.execution.pythonUDF.pandas.conversion.enabled",
+    "spark.sql.legacy.execution.pythonUDTF.pandas.conversion.enabled",
     "spark.sql.legacy.extraOptionsBehavior.enabled",
     "spark.sql.legacy.identifierClause",
     "spark.sql.legacy.interval.enabled",
@@ -48,7 +51,17 @@ pub(super) const HANDLED_IN_CODE: &[&str] = &[
     "spark.sql.legacy.percentileDiscCalculation",
     "spark.sql.legacy.scalarSubqueryAllowGroupByNonEqualityCorrelatedPredicate",
     "spark.sql.legacy.scalarSubqueryCountBugBehavior",
+    "spark.sql.legacy.setCommandRejectsSparkCoreConfs",
     "spark.sql.legacy.setopsPrecedence.enabled",
+];
+
+/// The [`HANDLED_IN_CODE`] keys checked as booleans (boolean entries in Spark): a `SET` to another text is
+/// refused. The other handled keys take any text for now.
+pub(super) const BOOLEAN_HANDLED: &[&str] = &[
+    "spark.sql.legacy.allowHashOnMapType",
+    "spark.sql.legacy.execution.pythonUDF.pandas.conversion.enabled",
+    "spark.sql.legacy.execution.pythonUDTF.pandas.conversion.enabled",
+    "spark.sql.legacy.setCommandRejectsSparkCoreConfs",
 ];
 
 /// Spark `spark.sql.legacy.*` names that are alternatives of a non-legacy key (`withAlternative`): setting one
@@ -150,6 +163,9 @@ mod tests {
                 } else if p.extension().is_some_and(|x| x == "rs")
                     && !p.ends_with("config/legacy_table.rs")
                     && !p.ends_with("config/legacy.rs")
+                    // The generated table of Spark's defaults lists every entry the release registers.
+                    && !p.ends_with("config/spark_defaults_table.rs")
+                    && !p.ends_with("config/spark_empty_text_table.rs")
                     && !p.ends_with("tests.rs")
                     // Spark Connect's deprecation-warning table names keys to warn about, not to handle.
                     && !p.ends_with("krishiv-connect-server/src/config.rs")

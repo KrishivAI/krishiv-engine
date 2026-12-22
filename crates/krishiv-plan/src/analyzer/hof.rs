@@ -278,6 +278,7 @@ impl Resolver<'_> {
             at(i).unwrap_or(Ctx {
                 agg: false,
                 window_fn: false,
+                cond: false,
             })
         };
         let key = |i: usize| addr(&*f.args[i]);

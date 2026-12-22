@@ -75,7 +75,7 @@ fn array_length(args: &[BindArg]) -> Result<Binding, KrishivError> {
         return Err(bad_types("json_array_length", args));
     }
     Ok(Binding::new(ArrowDataType::Int32, |x: &Inputs<'_>| {
-        Ok(json_array_length(&x.strings(0)?))
+        json_array_length(&x.strings(0)?)
     }))
 }
 
@@ -128,7 +128,7 @@ fn table_value(args: &[BindArg]) -> Result<Binding, KrishivError> {
         return Err(bad_types("__json_table_value", args));
     }
     Ok(Binding::new(ArrowDataType::Utf8, |x: &Inputs<'_>| {
-        Ok(json_table_value(&x.strings(0)?, &x.strings(1)?))
+        json_table_value(&x.strings(0)?, &x.strings(1)?)
     }))
 }
 
@@ -142,7 +142,7 @@ fn table_exists(args: &[BindArg]) -> Result<Binding, KrishivError> {
         return Err(bad_types("__json_table_exists", args));
     }
     Ok(Binding::new(ArrowDataType::Boolean, |x: &Inputs<'_>| {
-        Ok(json_table_exists(&x.strings(0)?, &x.strings(1)?))
+        json_table_exists(&x.strings(0)?, &x.strings(1)?)
     }))
 }
 
@@ -155,7 +155,7 @@ fn get_object(args: &[BindArg]) -> Result<Binding, KrishivError> {
         return Err(bad_types("get_json_object", args));
     }
     Ok(Binding::new(ArrowDataType::Utf8, |x: &Inputs<'_>| {
-        Ok(get_json_object(&x.strings(0)?, &x.strings(1)?))
+        get_json_object(&x.strings(0)?, &x.strings(1)?)
     }))
 }
 
@@ -175,7 +175,7 @@ fn schema_of(args: &[BindArg], _opts: &BindOptions) -> Result<Binding, KrishivEr
     }
     // Inference reads no date pattern unless asked (`inferTimestamp`), and
     // then the corrected one, as Spark's inference does.
-    let options = read_options(options, false)?;
+    let options = read_options(options, false, false)?;
     let drop = options.drop_field_if_all_null;
     Ok(Binding::new(ArrowDataType::Utf8, move |x: &Inputs<'_>| {
         let inferred = infer_json(&x.strings(0)?, &options)?;
@@ -213,6 +213,7 @@ pub fn schema_of_json_ddl(
     pairs: &[(String, String)],
     legacy: bool,
     session: &krishiv_kernels::json::InferSession<'_>,
+    names: krishiv_common::names::NameRule,
 ) -> Result<Option<String>, KrishivError> {
     let options = JsonOptions::from_map_with(&pairs.iter().cloned().collect(), legacy)?;
     let drop = options.drop_field_if_all_null;
@@ -224,7 +225,7 @@ pub fn schema_of_json_ddl(
         .flatten()
         .and_then(|ty| render_schema(&ty, drop))
         .and_then(|rendered| DataType::from_arrow(&rendered).ok())
-        .map(|parsed| parsed.sql()))
+        .map(|parsed| parsed.sql_with(names)))
 }
 
 /// The schema `schema_of_json` renders: a `VOID` reads as `STRING`,
@@ -280,7 +281,8 @@ fn render_element(f: &arrow_schema::Field, drop: bool) -> arrow_schema::Field {
 
 /// `from_json(json, schema[, options])`: the schema's Arrow type per row.
 /// `PERMISSIVE` (the default) maps malformed input to `NULL` (a struct
-/// field to `NULL`); `FAILFAST` fails with
+/// field to `NULL`; a struct target keeps a row of the values that read and
+/// the record's text in its corrupt-record column); `FAILFAST` fails with
 /// `MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION`; `DROPMALFORMED` is
 /// rejected with `PARSE_MODE_UNSUPPORTED` (Spark only supports
 /// `PERMISSIVE` and `FAILFAST` here).
@@ -293,9 +295,9 @@ fn from(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
     if !is_string(&json.data_type()) {
         return Err(bad_types("from_json", args));
     }
-    let declared = read_schema(schema)?;
+    let declared = read_schema(schema)?.as_nullable();
     let target = krishiv_types::arrow::client_arrow_type(&declared.to_arrow());
-    let options = read_options(options, opts.legacy_time_parser)?;
+    let options = read_options(options, opts.legacy_time_parser, opts.exception_time_parser)?;
     if matches!(
         options.mode,
         krishiv_kernels::json::ParseMode::DropMalformed
@@ -307,6 +309,12 @@ fn from(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
         }
         .into());
     }
+    if let DataType::Struct(fields) = &declared {
+        let name = options.corrupt_column_name();
+        if let Some(field) = fields.fields().iter().rfind(|f| f.name() == name) {
+            check_corrupt_column(name, field.data_type())?;
+        }
+    }
     let zone = Arc::clone(&opts.time_zone);
     let start = opts.query_start_micros;
     // The reader never cuts a value to the declared `TIME(p)` (lane runs of Spark 4.2.0 and
@@ -317,6 +325,19 @@ fn from(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
     Ok(Binding::new(target.clone(), move |x: &Inputs<'_>| {
         read_json(&x.strings(0)?, &target, &options, zone.as_ref(), start)
     }))
+}
+
+/// Fails unless the corrupt-record column `name` is a string
+/// (`INVALID_CORRUPT_RECORD_TYPE`).
+pub(super) fn check_corrupt_column(name: &str, data_type: &DataType) -> Result<(), KrishivError> {
+    if matches!(data_type, DataType::String | DataType::CollatedString(_)) {
+        return Ok(());
+    }
+    Err(krishiv_common::error::InvalidCorruptRecordType {
+        column_name: format!("`{}`", name.replace('`', "``")),
+        actual_type: format!("\"{}\"", data_type.sql()),
+    }
+    .into())
 }
 
 /// `to_json(value[, options])`: compact JSON text per row.
@@ -345,7 +366,7 @@ fn to(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
     ) {
         return Err(bad_types("to_json", args));
     }
-    let mut options = read_options_with(options, opts.legacy_time_parser, true)?;
+    let mut options = read_options_with(options, opts.legacy_time_parser, false, true)?;
     if options.timestamp_output.is_none() {
         // Unset outside LEGACY: the session's default (`commonTimestampFormat`).
         options.timestamp_output = Some(krishiv_kernels::datetime_pattern::DateTimePattern::new(
@@ -377,20 +398,28 @@ fn read_schema(arg: &BindArg) -> Result<DataType, KrishivError> {
         .map_err(|e| internal(format!("a JSON schema the analyzer accepted: {e}")))
 }
 
-/// The options argument's compiled form (absent is the defaults).
-fn read_options(arg: Option<&BindArg>, legacy: bool) -> Result<JsonOptions, KrishivError> {
-    read_options_with(arg, legacy, false)
+/// The options argument's compiled form (absent is the defaults), checked under
+/// `timeParserPolicy=EXCEPTION` when `exception` ([`JsonOptions::with_exception_check`]).
+fn read_options(
+    arg: Option<&BindArg>,
+    legacy: bool,
+    exception: bool,
+) -> Result<JsonOptions, KrishivError> {
+    read_options_with(arg, legacy, exception, false)
 }
 
 /// [`read_options`], compiled for `to_json` when `writing` (formatting patterns only).
 fn read_options_with(
     arg: Option<&BindArg>,
     legacy: bool,
+    exception: bool,
     writing: bool,
 ) -> Result<JsonOptions, KrishivError> {
     let build = |map: &BTreeMap<String, String>| {
         if writing {
             JsonOptions::from_map_for_write(map, legacy)
+        } else if exception {
+            JsonOptions::from_map_with(map, legacy).map(|o| o.with_exception_check(map))
         } else {
             JsonOptions::from_map_with(map, legacy)
         }

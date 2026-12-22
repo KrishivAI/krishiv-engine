@@ -35,6 +35,7 @@ Open <http://127.0.0.1:8888/lab?token=krishiv> and run `lakehouse.ipynb` from to
 It connects with no arguments. The compose file sets `SPARK_REMOTE` in the `jupyter` container to the server's
 address and token, and the container trusts the server's self-signed certificate:
 
+<!-- no-run: needs PySpark -->
 ```python
 from pyspark.sql import SparkSession
 
@@ -44,6 +45,7 @@ spark = SparkSession.builder.getOrCreate()
 The notebook holds no storage keys either. The `krishiv` container reaches MinIO with its own credentials and
 endpoint, the standard `AWS_*` variables in the compose file. So a table is just a path:
 
+<!-- no-run: needs a running lakehouse at s3://lakehouse -->
 ```python
 path = "s3://lakehouse/trips"
 
@@ -62,6 +64,7 @@ spark.read.format("delta").load(path).orderBy("trip_id").toPandas()
 The write creates a Delta table: Parquet data files and a `_delta_log/` directory of commits under
 `s3://lakehouse/trips`. The notebook then registers it by name and changes it with SQL, one commit per statement:
 
+<!-- no-run: needs a running lakehouse at s3://lakehouse -->
 ```python
 spark.sql(f"CREATE TABLE IF NOT EXISTS trips USING delta LOCATION '{path}'")
 spark.sql("INSERT INTO trips VALUES (6, 'Nashik', 8.9, 185.0)")
@@ -126,5 +129,5 @@ docker compose down -v     # also deletes them
 ## Next steps
 
 - Point Krishiv at your own bucket: change the `AWS_*` variables and the allowed prefix of the `krishiv` service, and
-  use `s3://your-bucket/path` ([Data sources](data-sources.md)).
+  use `s3://your-bucket/path` ([Connectors](../connectors/index.md)).
 - JDBC and ADBC clients connect to port `15002` with the Flight SQL driver ([Arrow Flight SQL](flight-sql.md)).

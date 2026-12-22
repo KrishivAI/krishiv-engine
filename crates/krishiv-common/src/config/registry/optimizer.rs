@@ -2,6 +2,8 @@
 //! The config entries of the subquery shared-scan rules (P3 W1), the group-key code (P2b D2) and the
 //! payload joins (P2b S5, A5).
 
+use std::borrow::Cow;
+
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Whether a correlated aggregate subquery over the outer block's own join runs as a window.
@@ -33,6 +35,23 @@ pub static SEMI_ANTI_JOIN_ORDER: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
+    spark_alias: None,
+};
+
+/// Whether a semi or anti join moves through inner joins to the input it reads.
+pub static SEMI_JOIN_THROUGH_JOIN: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.semiJoinThroughJoin",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Move a `LEFT SEMI` or `LEFT ANTI` join (an `IN`, `NOT IN`, `EXISTS` or `NOT EXISTS` \
+          subquery) whose condition reads one input of the inner joins below it to that input \
+          (TPC-DS q70: `s_state IN (...)` runs on `store` instead of on the joined sales rows), \
+          as Spark places it, but only when statistics say that input holds at most half the \
+          rows the join reads where it is written. Results are the same either way; `false` \
+          turns it off.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
     spark_alias: None,
 };
 
@@ -126,6 +145,24 @@ pub static ROLLUP_FROM_PARENT: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Each grouping set computed from its parent set is finalised on its own
+/// rows, with no aggregate above the union of the sets
+/// (`krishiv.optimizer.rollupFinalizePerSet`, perf lever F-C2b).
+pub static ROLLUP_FINALIZE_PER_SET: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.rollupFinalizePerSet",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "When `krishiv.optimizer.rollupFromParent` computes the grouping sets from their parent \
+          sets, aggregate each set to one row per group and compute the results row by row, \
+          instead of merging the union of all sets again by every grouping key (TPC-DS q67). \
+          Results are the same either way; `false` turns it off. The plan it builds needs workers \
+          of 0.3.1 or later: set it to false while workers older than 0.3.1 are live.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
 /// Instances of one CTE that differ only in a group key compared with a
 /// literal share one computation over all the literals
 /// (`krishiv.optimizer.shareLiteralInstances`, perf-1 lever A).
@@ -195,6 +232,25 @@ pub static PAYLOAD_ABOVE_AGGREGATE: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.2.0",
+    spark_alias: None,
+};
+
+/// Whether `count`, `min` and `max` over a whole table are answered from its metadata
+/// (`krishiv.optimizer.metadataAnswers`, design 0.4 F5-MD).
+pub static METADATA_ANSWERS: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.metadataAnswers",
+    value_type: ValueType::Enum(&["off", "spark", "all"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("spark"))),
+    doc: "Whether a query such as `SELECT count(*) FROM t`, without GROUP BY, is answered from the \
+          table's metadata instead of a scan. `off`: always scan. `spark`: answer what Spark \
+          with the same table format answers too. `all`: also other shapes the metadata can \
+          answer, so a missing or damaged data file that Spark would report may go unnoticed. \
+          The rows are the same for every value. It covers Parquet, Delta and Iceberg tables; \
+          the queries answered per format and value are in the guide \
+          (docs/guides/metadata-answers.md).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

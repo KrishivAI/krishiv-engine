@@ -1,0 +1,90 @@
+{
+ "before": {
+  "current_manifests": [],
+  "current_snapshot": -1,
+  "current_summary": null,
+  "default_spec_id": 0,
+  "file_kinds": {
+   "data": 0,
+   "manifest": 0,
+   "manifest_list": 0,
+   "metadata_json": 1,
+   "other": 1,
+   "puffin": 0
+  },
+  "files": [
+   "metadata/v1.metadata.json",
+   "metadata/version-hint.text"
+  ],
+  "format_version": 2,
+  "metadata_file": "metadata/v1.metadata.json",
+  "next_row_id": null,
+  "refs": [],
+  "schema_ids": [
+   0
+  ],
+  "snapshots": [],
+  "spec_ids": [
+   0
+  ]
+ },
+ "planted": [],
+ "steps": [
+  {
+   "after": {
+    "current_manifests": [],
+    "current_snapshot": -1,
+    "current_summary": null,
+    "default_spec_id": 0,
+    "file_kinds": {
+     "data": 0,
+     "manifest": 0,
+     "manifest_list": 0,
+     "metadata_json": 1,
+     "other": 1,
+     "puffin": 0
+    },
+    "files": [
+     "metadata/v1.metadata.json",
+     "metadata/version-hint.text"
+    ],
+    "format_version": 2,
+    "metadata_file": "metadata/v1.metadata.json",
+    "next_row_id": null,
+    "refs": [],
+    "schema_ids": [
+     0
+    ],
+    "snapshots": [],
+    "spec_ids": [
+     0
+    ]
+   },
+   "rows": [
+    [
+     0,
+     0
+    ]
+   ],
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "rewritten_manifests_count",
+      "nullable": false,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "added_manifests_count",
+      "nullable": false,
+      "type": "integer"
+     }
+    ],
+    "type": "struct"
+   },
+   "sql": "CALL cat.system.rewrite_manifests('ns.rewrite_empty')"
+  }
+ ],
+ "table": "ns.rewrite_empty"
+}

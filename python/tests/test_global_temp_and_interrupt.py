@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +25,24 @@ def test_a_global_temp_view_is_read_as_global_temp_name(spark: krishiv.SparkSess
     assert spark.table("global_temp.gv").count() == 3
 
 
+@pytest.mark.parametrize("reader", ["parquet", "csv", "json"])
+def test_a_global_temp_view_of_a_file_read_is_read_as_global_temp_name(
+    spark: krishiv.SparkSession, tmp_path: Path, reader: str
+) -> None:
+    """S2-2: the view of a DataFrame read straight from a file was listed but not found."""
+    path = str(tmp_path / f"f_{reader}")
+    getattr(spark.range(3).write, reader)(path)
+    frame = getattr(spark.read, reader)(path)
+    frame.createGlobalTempView(f"gf_{reader}")
+    assert spark.table(f"global_temp.gf_{reader}").count() == 3
+    assert spark.sql(f"SELECT count(*) AS n FROM global_temp.gf_{reader}").collect()[0]["n"] == 3
+    other = str(tmp_path / f"g_{reader}")
+    getattr(spark.range(5).write, reader)(other)
+    getattr(spark.read, reader)(other).createOrReplaceGlobalTempView(f"gf_{reader}")
+    assert spark.table(f"global_temp.gf_{reader}").count() == 5
+    assert any(t.name == f"gf_{reader}" for t in spark.catalog.listTables("global_temp"))
+
+
 def test_a_global_temp_view_is_not_a_local_one(spark: krishiv.SparkSession) -> None:
     spark.range(3).createGlobalTempView("gv2")
     with pytest.raises(AnalysisException):
@@ -35,17 +54,40 @@ def test_creating_an_existing_global_view_fails_and_replace_replaces(spark: kris
     with pytest.raises(AnalysisException) as info:
         spark.range(5).createGlobalTempView("gv3")
     assert info.value.getCondition() == "TEMP_TABLE_OR_VIEW_ALREADY_EXISTS"
-    assert "`global_temp`.`gv3`" in str(info.value)
+    # Spark 4.2.0 names the view bare: "Cannot create the temporary view `gv3` ...".
+    assert "Cannot create the temporary view `gv3` because it already exists" in str(info.value)
     spark.range(5).createOrReplaceGlobalTempView("gv3")
     assert spark.table("global_temp.gv3").count() == 5
 
 
-def test_a_global_view_belongs_to_its_session(spark: krishiv.SparkSession) -> None:
-    # Spark shares `global_temp` across an application's sessions; Krishiv keeps it per session
-    # (docs/concepts/known-differences.md, "Tags and global views").
-    spark.range(2).createGlobalTempView("gv4")
+def test_a_global_view_is_shared_with_a_new_session(spark: krishiv.SparkSession) -> None:
+    # As Spark 4.2.0: `newSession()` reads, replaces and drops the views of `global_temp`.
+    # A `createDataFrame` table, so the view pins in-memory data the other session must read.
+    spark.createDataFrame([(1, "a"), (2, "b")], ["id", "v"]).createGlobalTempView("gv4")
+    other = spark.newSession()
+    assert sorted(r["id"] for r in other.table("global_temp.gv4").collect()) == [1, 2]
+    other.range(4).createOrReplaceGlobalTempView("gv4")
+    assert spark.table("global_temp.gv4").count() == 4
+    assert other.catalog.dropGlobalTempView("gv4")
     with pytest.raises(AnalysisException):
-        spark.newSession().table("global_temp.gv4").count()
+        spark.table("global_temp.gv4").count()
+
+
+@pytest.mark.filterwarnings("ignore:Krishiv runs Python UDFs on the Arrow path")
+def test_a_global_view_over_a_python_udf_reads_from_a_new_session(spark: krishiv.SparkSession) -> None:
+    # As Spark 4.2.0: a DataFrame view carries its UDF; a SQL view names a session function,
+    # which the new session does not have (UNRESOLVED_ROUTINE).
+    from krishiv.sql import functions as F
+
+    plus1 = F.udf(lambda x: x + 1, "long")
+    spark.range(3).select(plus1("id").alias("y")).createGlobalTempView("gvu1")
+    spark.udf.register("gvu_plus2", lambda x: x + 2, "long")
+    spark.sql("CREATE GLOBAL TEMPORARY VIEW gvu2 AS SELECT gvu_plus2(id) AS z FROM range(2)")
+    other = spark.newSession()
+    assert [r["y"] for r in other.table("global_temp.gvu1").collect()] == [1, 2, 3]
+    with pytest.raises(AnalysisException, match="UNRESOLVED_ROUTINE"):
+        other.sql("SELECT * FROM global_temp.gvu2").collect()
+    assert [r["z"] for r in spark.table("global_temp.gvu2").collect()] == [2, 3]
 
 
 def test_a_bad_query_is_reported_before_an_existing_name(spark: krishiv.SparkSession) -> None:

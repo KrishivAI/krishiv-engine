@@ -5,6 +5,7 @@
 //! |---|---|
 //! | footer / metadata cannot be decoded | `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` |
 //! | data cannot be decoded | `FAILED_READ_FILE.NO_HINT` |
+//! | a compressed chunk inflates past the reader's limit | `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` |
 //! | a `STRING` value is not valid UTF-8 | `INVALID_UTF8_STRING` |
 //! | the store failed (after retries, or with a non-retryable error) | `KRISHIV_OBJECT_STORE_REQUEST_FAILED` |
 //! | the file was deleted after listing | `FAILED_READ_FILE.FILE_NOT_EXIST` |
@@ -23,11 +24,13 @@
 
 use std::fmt;
 
+use crate::scan_path;
+
 use krishiv_common::error::{
     FailedReadFileCannotReadFileFooter, FailedReadFileFileNotExist, FailedReadFileNoHint,
-    FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String, KrishivError,
-    KrishivFileChangedDuringRead, KrishivObjectStoreRequestFailed, KrishivUnsupportedFeature,
-    OperationCanceled, TaskWriteFailed,
+    FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String,
+    KrishivCompressedChunkTooLarge, KrishivError, KrishivFileChangedDuringRead,
+    KrishivObjectStoreRequestFailed, KrishivUnsupportedFeature, OperationCanceled, TaskWriteFailed,
 };
 
 /// Result alias for this crate.
@@ -47,6 +50,15 @@ pub enum FormatError {
     CorruptFooter(String),
     /// Data cannot be decoded (truncated column chunk, bad checksum).
     Corrupt(String),
+    /// One chunk of a compressed file inflates past what the reader holds at
+    /// once: a resource limit, not [`Self::Corrupt`] (the file may be valid),
+    /// so `ignoreCorruptFiles` does not skip it.
+    ChunkTooLarge {
+        /// The codec's file suffix without the dot, e.g. `zst`.
+        codec: String,
+        /// The most bytes held.
+        limit: usize,
+    },
     /// A column's stored type cannot be read as the requested type.
     TypeMismatch {
         /// The column, e.g. `[a, b]`.
@@ -85,17 +97,23 @@ impl FormatError {
             Self::Corrupt(reason) => {
                 tracing::warn!(path, reason, "cannot decode file");
                 FailedReadFileNoHint {
-                    path: path.to_owned(),
+                    path: scan_path(path).into_owned(),
                 }
                 .into()
             }
+            Self::ChunkTooLarge { codec, limit } => KrishivCompressedChunkTooLarge {
+                codec,
+                path: path.to_owned(),
+                limit: limit.to_string(),
+            }
+            .into(),
             Self::InvalidUtf8(reason) => InvalidUtf8String {
                 str: format!("a STRING value in {path} ({reason})"),
             }
             .into(),
             Self::WriteFailed(reason) => write_failed(path, &reason),
             Self::Failed(cause) => KrishivError::from(FailedReadFileNoHint {
-                path: path.to_owned(),
+                path: scan_path(path).into_owned(),
             })
             .with_cause(cause),
             Self::TypeMismatch {
@@ -103,7 +121,7 @@ impl FormatError {
                 expected,
                 actual,
             } => FailedReadFileParquetColumnDataTypeMismatch {
-                path: path.to_owned(),
+                path: scan_path(path).into_owned(),
                 column,
                 expected_type: expected,
                 actual_type: actual,
@@ -130,6 +148,9 @@ impl fmt::Display for FormatError {
         match self {
             Self::CorruptFooter(r) => write!(f, "cannot read footer: {r}"),
             Self::Corrupt(r) => write!(f, "corrupt data: {r}"),
+            Self::ChunkTooLarge { codec, limit } => {
+                write!(f, "a {codec} chunk inflates past {limit} bytes")
+            }
             Self::InvalidUtf8(r) => write!(f, "invalid UTF-8 in a string: {r}"),
             Self::WriteFailed(r) => write!(f, "cannot write: {r}"),
             Self::Failed(e) => write!(f, "cannot read: {e}"),
@@ -153,7 +174,8 @@ impl From<KrishivError> for FormatError {
 
 /// `FAILED_READ_FILE.NO_HINT` with the reason logged.
 pub(crate) fn read_failed(path: &str, reason: &str) -> KrishivError {
-    tracing::warn!(path, reason, "file read failed");
+    let reason = krishiv_common::redact::redact(reason);
+    tracing::warn!(path, reason = &*reason, "file read failed");
     FailedReadFileNoHint {
         path: path.to_owned(),
     }
@@ -161,12 +183,23 @@ pub(crate) fn read_failed(path: &str, reason: &str) -> KrishivError {
 }
 
 /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED`: a storage failure, never treated
-/// as corruption (`ignoreCorruptFiles` does not skip it).
+/// as corruption (`ignoreCorruptFiles` does not skip it). The reason is
+/// logged: the class is operator-only, so a client sees its parameters
+/// redacted, and the server log is where the operator finds why (SK3 E2). The reason is object_store's
+/// own text, which can hold the request URL with a presigned query (an Azure SAS `sig=`), so it goes
+/// through [`krishiv_common::redact::redact`] before it is logged or kept.
 pub(crate) fn store_failed(path: &str, attempts: u32, reason: &str) -> KrishivError {
+    let reason = krishiv_common::redact::redact(reason);
+    tracing::warn!(
+        path,
+        attempts,
+        reason = &*reason,
+        "object store request failed"
+    );
     KrishivObjectStoreRequestFailed {
         path: path.to_owned(),
         attempts: attempts.to_string(),
-        reason: reason.to_owned(),
+        reason: reason.into_owned(),
     }
     .into()
 }
@@ -174,7 +207,7 @@ pub(crate) fn store_failed(path: &str, attempts: u32, reason: &str) -> KrishivEr
 /// `FAILED_READ_FILE.FILE_NOT_EXIST`.
 pub(crate) fn not_found(path: &str) -> KrishivError {
     FailedReadFileFileNotExist {
-        path: path.to_owned(),
+        path: scan_path(path).into_owned(),
     }
     .into()
 }

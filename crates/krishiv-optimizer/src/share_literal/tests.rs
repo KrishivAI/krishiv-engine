@@ -225,11 +225,17 @@ fn long(id: u64, name: &str) -> BoundColumn {
 /// id `state`, the aggregate above outputting the state as `out`. The group
 /// key's id is returned too.
 fn eager(state: u64, out: u64) -> (Arc<LogicalPlan>, AttrId) {
+    eager_with(state, out, false)
+}
+
+/// [`eager`] with the partial's `merged` flag given.
+fn eager_with(state: u64, out: u64, merged: bool) -> (Arc<LogicalPlan>, AttrId) {
     let (top, g) = aggregate(&resolve("SELECT g, sum(x) FROM t WHERE g = 1L GROUP BY g"));
     let PlanNode::Aggregate {
         input,
         grouping: Grouping::GroupBy(keys),
         aggregates,
+        unsorted_map_keys_from: _,
     } = &top.node
     else {
         panic!("not a grouped aggregate: {top}");
@@ -240,6 +246,7 @@ fn eager(state: u64, out: u64) -> (Arc<LogicalPlan>, AttrId) {
         keys: keys.clone(),
         aggregates: vec![Arc::clone(strip_alias(&aggregates[1]))],
         states: vec![s.clone()],
+        merged,
     }));
     let merged = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Alias {
         expr: column(&s),
@@ -249,6 +256,7 @@ fn eager(state: u64, out: u64) -> (Arc<LogicalPlan>, AttrId) {
         input: partial,
         grouping: Grouping::GroupBy(keys.clone()),
         aggregates: vec![Arc::clone(&aggregates[0]), merged],
+        unsorted_map_keys_from: None,
     }));
     (plan, g)
 }
@@ -296,6 +304,16 @@ fn instances_differing_in_state_ids_are_one_computation() {
     // A column the map does not hold is kept.
     let g = column(&long(7, "g"));
     assert!(Arc::ptr_eq(&renamed(&g, &ma), &g));
+}
+
+/// A merged partial (one row per key over the whole input) and an unmerged
+/// one (one row per key per task) are different computations, also after
+/// the states are renamed canonically.
+#[test]
+fn a_merged_and_an_unmerged_partial_are_not_one_computation() {
+    let (a, _) = eager_with(1_000, 2_000, false);
+    let (b, _) = eager_with(1_001, 2_000, true);
+    assert_ne!(canonical_states(&a).0, canonical_states(&b).0);
 }
 
 /// A reader of a definition with other state ids reads the definition's item

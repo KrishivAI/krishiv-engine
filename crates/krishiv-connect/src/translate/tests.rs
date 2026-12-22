@@ -346,17 +346,19 @@ fn a_sql_command_translates_as_the_sql_relation_of_a_query() {
         ..Default::default()
     };
     assert_eq!(sql_command_relation(&with_input).expect("input"), input);
-    // The `WithRelations` form is refused as an unsupported field.
+    // So does the `WithRelations` form (SQL over DataFrame arguments).
+    let relations = pb::Relation {
+        common: None,
+        rel_type: Some(pb::relation::RelType::WithRelations(Box::default())),
+    };
     let with_relations = pb::SqlCommand {
-        input: Some(pb::Relation {
-            common: None,
-            rel_type: Some(pb::relation::RelType::WithRelations(Box::default())),
-        }),
+        input: Some(relations.clone()),
         ..Default::default()
     };
-    let e = sql_command_relation(&with_relations).expect_err("refused");
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.message().contains("SqlCommand.input"), "{}", e.message());
+    assert_eq!(
+        sql_command_relation(&with_relations).expect("accepted"),
+        relations
+    );
     // Any other relation is Spark's `SQL_COMMAND_EXPECTS_SQL_OR_WITH_RELATIONS`.
     let other = pb::SqlCommand {
         input: Some(pb::Relation::default()),
@@ -367,4 +369,44 @@ fn a_sql_command_translates_as_the_sql_relation_of_a_query() {
         e.error_class(),
         ErrorClass::ConnectInvalidPlanSqlCommandExpectsSqlOrWithRelations
     );
+}
+
+#[test]
+fn variables_are_equal_only_when_they_are_the_same_substitution() {
+    let upper = Variables::new(|text: &str| Ok(text.to_uppercase()));
+    assert_eq!(upper, upper.clone());
+    assert_ne!(upper, Variables::new(|text: &str| Ok(text.to_uppercase())));
+    assert_ne!(upper, Variables::default());
+    assert_eq!(Variables::default(), Variables::default());
+    assert_eq!(format!("{upper:?}"), "Variables(true)");
+    assert_eq!(format!("{:?}", Variables::default()), "Variables(false)");
+}
+
+#[test]
+fn variables_can_leave_the_text_of_a_sql_relation_as_written() {
+    let sql = pb::Relation {
+        common: None,
+        rel_type: Some(pb::relation::RelType::Sql(pb::Sql {
+            query: "SELECT '${x}'".to_owned(),
+            ..Default::default()
+        })),
+    };
+    let query = |variables: Variables| {
+        let conf = TranslateConf {
+            variables,
+            ..TranslateConf::default()
+        };
+        let plan = translate_relation(&sql, &conf).expect("translates");
+        match &plan.root().node {
+            PlanNode::Sql { query, .. } => query.clone(),
+            other => panic!("not a SQL relation: {other:?}"),
+        }
+    };
+    let upper = Variables::new(|text: &str| Ok(text.to_uppercase()));
+    assert_eq!(query(upper.clone()), "SELECT '${X}'");
+    let kept = upper.clone().keeping_sql_text();
+    assert_eq!(query(kept.clone()), "SELECT '${x}'");
+    // The two are different substitutions, whatever function they hold.
+    assert_ne!(upper, kept);
+    assert_eq!(kept, kept.clone());
 }

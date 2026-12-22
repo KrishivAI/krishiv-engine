@@ -64,6 +64,12 @@ impl Rewriter {
         {
             return self.scalar(base, input);
         }
+        // An order that reads the outer query: Spark's `CORRELATED_REFERENCE`.
+        if let PlanNode::Sort { order, .. } = &plan.node
+            && order.iter().any(|o| has_outer(Node::Expr(&o.expr)))
+        {
+            return Err(correlated_order(order, plan.origin));
+        }
         if let Some((agg, predicate, value)) = having_over_global(plan) {
             return self.scalar_having(base, &agg, &predicate, &value);
         }
@@ -74,6 +80,8 @@ impl Rewriter {
             input,
             grouping: Grouping::GroupBy(keys),
             aggregates,
+            // Decided again where the aggregate is rebuilt (`scalar_join`).
+            unsorted_map_keys_from: _,
         } = &plan.node
         else {
             self.check_single(plan)?;
@@ -272,11 +280,16 @@ impl Rewriter {
             };
             key_cols.push(col);
         }
+        // The rebuilt aggregate keeps the entry-order decision its calls ask for.
+        let unsorted_map_keys_from = self
+            .keeps_map_order(&grouping, &aggregates)
+            .then_some(grouping.len());
         let agg = node(
             PlanNode::Aggregate {
                 input: inner,
                 grouping: Grouping::GroupBy(grouping),
                 aggregates,
+                unsorted_map_keys_from,
             },
             plan.origin,
         );
@@ -376,12 +389,46 @@ impl Rewriter {
                 plan.origin,
             ));
         }
+        // A key that is no column (`WHERE 1 = max(outer)`) is computed by a
+        // projection over the inner query and read as that column.
+        let mut inner = inner;
         let mut key_cols = Vec::new();
+        let mut extra: Vec<Arc<Expr>> = Vec::new();
         for k in &inner_keys {
-            let ExprNode::Resolved(ResolvedExpr::Column(c)) = &k.node else {
-                return Err(unsupported("a correlation key of this form", k.origin));
+            if let ExprNode::Resolved(ResolvedExpr::Column(c)) = &k.node {
+                key_cols.push(c.clone());
+                continue;
+            }
+            let (data_type, nullable) = typed(k);
+            let data_type =
+                data_type.ok_or_else(|| unsupported("a correlation key of this form", k.origin))?;
+            let output = BoundColumn {
+                id: self.fresh(),
+                name: pretty(k, None),
+                data_type,
+                nullable,
             };
-            key_cols.push(c.clone());
+            extra.push(Arc::new(Expr::new(ExprNode::Resolved(
+                ResolvedExpr::Alias {
+                    expr: Arc::clone(k),
+                    output: output.clone(),
+                },
+            ))));
+            key_cols.push(output);
+        }
+        if !extra.is_empty() {
+            let mut exprs: Vec<Arc<Expr>> = output(&inner)?
+                .iter()
+                .map(|c| col_expr(c, Origin::UNKNOWN))
+                .collect();
+            exprs.extend(extra);
+            inner = node(
+                PlanNode::Project {
+                    input: inner,
+                    exprs,
+                },
+                plan.origin,
+            );
         }
         let (right, renumber) = self.disjoint(&base, inner)?;
         let cond = outer_keys

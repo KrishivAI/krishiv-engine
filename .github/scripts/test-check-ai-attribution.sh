@@ -41,6 +41,7 @@ for name in Claude Anthropic noreply@anthropic.com opencode GPT OpenAI Copilot G
 done
 expect_blocked "lower-case co-author trailer" "Subject\n\nco-authored-by: claude <x@example.com>\n"
 expect_blocked "bot co-author" "Subject\n\nCo-authored-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>\n"
+expect_allowed "Dependabot sign-off" "Bump vite\n\nSigned-off-by: dependabot[bot] <support@github.com>\n"
 expect_blocked "Claude-Session trailer" "Subject\n\nClaude-Session: https://claude.ai/code/session_x\n"
 expect_blocked "lower-case Claude-Session" "Subject\n\nclaude-session: abc\n"
 expect_blocked "Generated with line" "Subject\n\nGenerated with [Claude Code](https://claude.com/claude-code)\n"
@@ -113,7 +114,10 @@ echo "ok: clean PR title and body accepted"
 # The commit-msg hook wiring: a commit with an AI trailer is refused by git itself.
 hooks="$tmp/hooks"
 mkdir -p "$tmp/w/.githooks" "$tmp/w/.github/scripts"
-cp "$hook" "$tmp/w/.githooks/commit-msg"
+cp "$hook" "$(dirname "$hook")/check-identity.sh" "$tmp/w/.githooks/"
+# the identity check runs in the same hook: allow the addresses this test uses
+printf '%s\n' t@example.com jane@example.com ops@example.com x@example.com 44522021+techgopal@users.noreply.github.com > "$tmp/allowed-emails.txt"
+export KRISHIV_ALLOWED_EMAILS_FILE="$tmp/allowed-emails.txt"
 cp "$script" "$tmp/w/.github/scripts/"
 git config core.hooksPath .githooks
 echo 5 >> f && git add f

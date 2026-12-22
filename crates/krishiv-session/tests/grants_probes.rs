@@ -3,8 +3,8 @@
 //! the reviewer's probes P1-P14, each asserting the secure outcome, and the further shapes the
 //! review lists for B1 (column reads derived from the resolved plan).
 #![cfg(test)]
-mod file_url;
-mod literal_path;
+use crate::file_url;
+use crate::literal_path;
 use file_url::file_url;
 use literal_path::sql_path;
 

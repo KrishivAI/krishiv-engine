@@ -4,7 +4,7 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 21] = [
+pub(super) const PARSER_KEYS: [&str; 23] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
@@ -26,6 +26,8 @@ pub(super) const PARSER_KEYS: [&str; 21] = [
     "spark.sql.join.asofJoin.enabled",
     "spark.sql.timeTravel.atSyntax.enabled",
     "spark.sql.crossJoin.enabled",
+    "krishiv.experimental.streaming.temporalJoin.enabled",
+    "krishiv.experimental.streaming.lookupJoin.enabled",
 ];
 
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a statement `Session::sql` cannot run yet.
@@ -80,6 +82,8 @@ pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOp
     ParserOptions {
         spark_4_3,
         spark_4_3_grammar: spark_4_3,
+        spark_3_5_grammar: profile < SparkProfile::V4_0,
+        qualified_temp_functions: profile >= SparkProfile::V4_2,
         ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
     }
 }
@@ -167,6 +171,9 @@ pub(crate) struct QueryEnv {
     /// parse, the analysis and an action's physical planning add to one clock that the run reads
     /// into `system.queries.planning_ns`.
     pub(crate) planning: Arc<PlanningClock>,
+    /// The engine runs this query for itself (a cache fill, a checkpoint, a row-level command's
+    /// find query): its rows never reach a caller, so no result cap applies to it.
+    pub(crate) internal: bool,
 }
 
 /// The planning time of one statement's query: from the start of its parse (or of its analysis, for
@@ -179,6 +186,10 @@ pub(crate) struct PlanningClock {
     parse_started: std::sync::OnceLock<std::time::Instant>,
     /// Nanoseconds planned and not yet taken by a run.
     pending_ns: std::sync::atomic::AtomicU64,
+    /// The env's I/O read counter as far as runs have counted it: a run's `bytes_read` starts here, so
+    /// the reads of its analysis and planning (schema inference, footers, distinct-value samples)
+    /// count, and a later run of the same analysis does not count them again.
+    bytes_counted: std::sync::atomic::AtomicU64,
 }
 
 impl PlanningClock {
@@ -193,6 +204,18 @@ impl PlanningClock {
     pub(crate) fn analysis_done(&self, began: std::time::Instant) {
         let from = self.parse_started.get().copied().unwrap_or(began);
         self.add(from.elapsed());
+    }
+
+    /// The bytes of the env's I/O context no run has counted yet start after this value.
+    pub(crate) fn bytes_counted(&self) -> u64 {
+        self.bytes_counted
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// A run counted the env's reads up to `read` bytes.
+    pub(crate) fn count_bytes(&self, read: u64) {
+        self.bytes_counted
+            .fetch_max(read, std::sync::atomic::Ordering::AcqRel);
     }
 
     /// Adds `spent` (one physical planning of a run).
@@ -455,4 +478,13 @@ mod planning_clock_tests {
         clock.analysis_done(began);
         assert!(clock.take() >= 2_000_000);
     }
+}
+
+/// Whether queries fold into the metrics registry: `krishiv.metrics.enabled`
+/// (default false).
+pub(crate) fn metrics_enabled(config: &Config) -> bool {
+    config
+        .get(&METRICS_ENABLED)
+        .and_then(ConfigValue::as_bool)
+        .unwrap_or(false)
 }

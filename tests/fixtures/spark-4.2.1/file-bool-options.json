@@ -1,0 +1,543 @@
+{
+ "version": "4.2.1",
+ "text": {
+  "wholetext=None": {
+   "schema": "struct<value:string>",
+   "rows": [
+    [
+     "x"
+    ],
+    [
+     "y"
+    ]
+   ]
+  },
+  "wholetext=true": {
+   "schema": "struct<value:string>",
+   "rows": [
+    [
+     "x\ny\n"
+    ]
+   ]
+  },
+  "wholetext=TRUE": {
+   "schema": "struct<value:string>",
+   "rows": [
+    [
+     "x\ny\n"
+    ]
+   ]
+  },
+  "wholetext= true": {
+   "error": null,
+   "message": "For input string: \" true\""
+  },
+  "wholetext=true ": {
+   "error": null,
+   "message": "For input string: \"true \""
+  },
+  "wholetext=yes": {
+   "error": null,
+   "message": "For input string: \"yes\""
+  },
+  "wholetext=1": {
+   "error": null,
+   "message": "For input string: \"1\""
+  },
+  "wholetext=false": {
+   "schema": "struct<value:string>",
+   "rows": [
+    [
+     "x"
+    ],
+    [
+     "y"
+    ]
+   ]
+  },
+  "wholetext= false": {
+   "error": null,
+   "message": "For input string: \" false\""
+  },
+  "wholetext=falſe": {
+   "schema": "struct<value:string>",
+   "rows": [
+    [
+     "x"
+    ],
+    [
+     "y"
+    ]
+   ]
+  }
+ },
+ "parquet": {
+  "mergeSchema=None": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "mergeSchema=true": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "mergeSchema=TRUE": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "mergeSchema= true": {
+   "error": null,
+   "message": "For input string: \" true\""
+  },
+  "mergeSchema=true ": {
+   "error": null,
+   "message": "For input string: \"true \""
+  },
+  "mergeSchema=yes": {
+   "error": null,
+   "message": "For input string: \"yes\""
+  },
+  "mergeSchema=1": {
+   "error": null,
+   "message": "For input string: \"1\""
+  },
+  "mergeSchema=false": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "mergeSchema= false": {
+   "error": null,
+   "message": "For input string: \" false\""
+  },
+  "mergeSchema=falſe": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString=None": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString=true": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString=TRUE": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString= true": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString=true ": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString=yes": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString=1": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString=false": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString= false": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "binaryAsString=falſe": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp=None": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp=true": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp=TRUE": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp= true": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp=true ": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp=yes": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp=1": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp=false": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp= false": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "int96AsTimestamp=falſe": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong=None": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong=true": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong=TRUE": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong= true": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong=true ": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong=yes": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong=1": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong=false": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong= false": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "nanosAsLong=falſe": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  }
+ },
+ "avro": {
+  "ignoreExtension=None": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "ignoreExtension=true": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "ignoreExtension=TRUE": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "ignoreExtension= true": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'ignoreExtension': Cannot cast value ' true' to Boolean. SQLSTATE: 42616"
+  },
+  "ignoreExtension=true ": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'ignoreExtension': Cannot cast value 'true ' to Boolean. SQLSTATE: 42616"
+  },
+  "ignoreExtension=yes": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'ignoreExtension': Cannot cast value 'yes' to Boolean. SQLSTATE: 42616"
+  },
+  "ignoreExtension=1": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'ignoreExtension': Cannot cast value '1' to Boolean. SQLSTATE: 42616"
+  },
+  "ignoreExtension=false": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "ignoreExtension= false": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'ignoreExtension': Cannot cast value ' false' to Boolean. SQLSTATE: 42616"
+  },
+  "ignoreExtension=falſe": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "positionalFieldMatching=None": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "positionalFieldMatching=true": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "positionalFieldMatching=TRUE": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "positionalFieldMatching= true": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'positionalFieldMatching': Cannot cast value ' true' to Boolean. SQLSTATE: 42616"
+  },
+  "positionalFieldMatching=true ": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'positionalFieldMatching': Cannot cast value 'true ' to Boolean. SQLSTATE: 42616"
+  },
+  "positionalFieldMatching=yes": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'positionalFieldMatching': Cannot cast value 'yes' to Boolean. SQLSTATE: 42616"
+  },
+  "positionalFieldMatching=1": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'positionalFieldMatching': Cannot cast value '1' to Boolean. SQLSTATE: 42616"
+  },
+  "positionalFieldMatching=false": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  },
+  "positionalFieldMatching= false": {
+   "error": "STDS_INVALID_OPTION_VALUE.WITH_MESSAGE",
+   "message": "[STDS_INVALID_OPTION_VALUE.WITH_MESSAGE] Invalid value for source option 'positionalFieldMatching': Cannot cast value ' false' to Boolean. SQLSTATE: 42616"
+  },
+  "positionalFieldMatching=falſe": {
+   "schema": "struct<a:int,b:binary>",
+   "rows": [
+    [
+     "1",
+     "b's'"
+    ]
+   ]
+  }
+ }
+}

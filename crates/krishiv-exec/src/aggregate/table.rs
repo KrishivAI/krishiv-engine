@@ -40,6 +40,9 @@ pub(crate) struct AggCore {
     /// A `HAVING` over the values, evaluated before the keys are decoded
     /// (`output_filter.rs`); set by instantiation, `None` by default.
     pub(crate) output_filter: Option<super::output_filter::OutputFilter>,
+    /// The bound of a top-N above on one value, tested before the keys are
+    /// decoded (`output_filter.rs`); set by instantiation, `None` by default.
+    pub(crate) output_bound: Option<super::output_filter::OutputBound>,
 }
 
 impl AggCore {
@@ -54,7 +57,7 @@ impl AggCore {
             })
             .collect::<Result<_>>()?;
         let types: Vec<_> = fields.iter().map(|f| f.data_type().clone()).collect();
-        let encoder = KeyEncoder::new(&types)?;
+        let encoder = KeyEncoder::new(&types)?.sorting_maps_before(spec.unsorted_map_keys_from);
         // Every key gets a validity bit: batches may hold NULLs in a field
         // the spec's schema declares non-nullable (the arrow-row path
         // accepts them), and the row path must do what it does.
@@ -85,6 +88,7 @@ impl AggCore {
             rows,
             pairs,
             output_filter: None,
+            output_bound: None,
         })
     }
 
@@ -98,7 +102,8 @@ impl AggCore {
             let acc = UdfAcc::new(call, self.spec.udafs.as_ref(), self.spec.ansi)?;
             return Accumulator::udf(a, acc);
         }
-        Ok(Accumulator::new(a, self.spec.ansi)?.legacy_statistical(self.spec.legacy_statistical))
+        let acc = Accumulator::new(a, self.spec.ansi)?;
+        Ok(acc.moment_rules(self.spec.moments).in_phases())
     }
 
     /// Row indices of a state batch per spill partition at `level` (level 0
@@ -290,7 +295,7 @@ impl AggTable {
                 .iter()
                 .zip(&self.core.ranges)
                 .map(|(a, r)| {
-                    // The value column, then (`max_by`/`min_by`) the key.
+                    // The value column, then the ordering keys.
                     let at = |n: usize| {
                         let i = if p.states {
                             Some(r.start + n)
@@ -299,7 +304,7 @@ impl AggTable {
                         };
                         i.and_then(|i| p.cols.get(i))
                     };
-                    a.projected(new, at(0), at(1), p.states)
+                    a.projected(new, &at, p.states)
                 })
                 .sum::<usize>()
     }
@@ -380,6 +385,15 @@ impl AggTable {
             .decode(&self.keys, ids.iter().map(|&i| i as usize))
     }
 
+    /// The bytes `states_of_rows` builds per input row beyond the batch: the sketches of one-row groups.
+    pub(crate) fn bypass_row_bytes(core: &AggCore) -> Result<usize> {
+        let mut bytes = 0_usize;
+        for a in &core.spec.aggregates {
+            bytes = bytes.saturating_add(core.accumulator(a)?.bypass_group_bytes());
+        }
+        Ok(bytes)
+    }
+
     /// The partial states of each row of `batch` as its own group: a
     /// partial aggregate's pass-through (bypass) output.
     pub(crate) fn states_of_rows(core: &AggCore, batch: &Batch) -> Result<RecordBatch> {
@@ -397,6 +411,7 @@ impl AggTable {
             (0..u32::try_from(n).map_err(|_| internal("batch too large".to_owned()))?).collect();
         for a in &core.spec.aggregates {
             let mut acc = core.accumulator(a)?;
+            acc.reserve(n);
             acc.resize(n);
             acc.update(&ids, cols, batch.weights())?;
             out.extend(acc.state(&ids)?);
@@ -448,6 +463,23 @@ pub(crate) enum TablePrepared {
 }
 
 impl Table {
+    /// The hash [`record_exchange`](Self::record_exchange) reports for each
+    /// row of `keys` (the grouping key columns): what this table would
+    /// store for them, so groups kept out of it (committed sorted runs)
+    /// count in a fused aggregate's exchange report as its own do.
+    pub(crate) fn key_hashes(&self, keys: &[ArrayRef], n: usize) -> Result<Vec<u64>> {
+        Ok(match self {
+            Self::Keys(t) if t.core.keys() == 0 => vec![0; n],
+            Self::Keys(t) => t
+                .core
+                .encode(keys, n)?
+                .iter()
+                .map(|r| t.seed.hash(r))
+                .collect(),
+            Self::Rows(t) => t.key_hashes(keys)?,
+        })
+    }
+
     /// Widens a narrow row table that is due to (`early`: while its input
     /// is still being folded, see [`RowTable::wants_widen_early`]), if
     /// `reserve` grants the bytes it needs while it runs (returned to the
@@ -471,6 +503,15 @@ impl Table {
             return Ok(Some(rows));
         }
         Ok(None)
+    }
+
+    /// Frees a row table's direct-path scratch (`RowTable::release_direct`);
+    /// `true` when it freed something.
+    pub(crate) fn release_direct(&self) -> bool {
+        match self {
+            Self::Keys(_) => false,
+            Self::Rows(t) => t.release_direct(),
+        }
     }
 
     pub(crate) fn not_worth_spilling(&self) -> bool {
@@ -613,6 +654,23 @@ impl Table {
                 super::accumulator::STATE_BATCH_BYTES,
             ),
             Self::Rows(t) => t.state_cut(ids),
+        }
+    }
+
+    /// The summed bound bytes of the partial states of groups `ids` ([`Accumulator::state_bound`]): what
+    /// [`state_batch`](Self::state_batch) builds, about twice over (the rows, then the column's copy).
+    pub(crate) fn state_bound(&self, ids: &[u32]) -> usize {
+        match self {
+            Self::Keys(t) => ids
+                .iter()
+                .map(|&g| {
+                    t.accs
+                        .iter()
+                        .map(|a| a.state_bound(g))
+                        .fold(0, usize::saturating_add)
+                })
+                .fold(0, usize::saturating_add),
+            Self::Rows(t) => t.state_bound(ids),
         }
     }
 

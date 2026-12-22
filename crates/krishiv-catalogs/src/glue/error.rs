@@ -46,6 +46,15 @@ pub enum GlueError {
     Protocol(String),
     /// Connecting or reading failed.
     Transport(String),
+    /// The HTTP client could not be built, so nothing was ever sent (SK3 E1, as Iceberg REST's).
+    Client {
+        /// The builder's reason, for the log.
+        detail: String,
+        /// The system trust store is empty (`krishiv_store::is_missing_tls_roots`).
+        no_tls_roots: bool,
+    },
+    /// The egress policy refused the host, before anything was sent (SK3 E1).
+    Egress(krishiv_store::egress::EgressRefusal),
 }
 
 /// Longest detail a log line carries.
@@ -82,6 +91,29 @@ impl GlueError {
             )),
             Self::Protocol(d) => format!("protocol: {}", shortened(d)),
             Self::Transport(d) => format!("transport: {}", shortened(d)),
+            Self::Client { detail, .. } => format!("HTTP client: {}", shortened(detail)),
+            Self::Egress(refusal) => format!("egress policy: {refusal}"),
+        }
+    }
+
+    /// The reason a user is told: the kind when nothing was sent (the client, the egress policy), so
+    /// a missing trust store or a refused host is not read as a server failure; else only where the
+    /// detail is.
+    fn reason(&self) -> String {
+        match self {
+            Self::Client {
+                no_tls_roots: true, ..
+            } => "the HTTP client could not be built: no TLS root certificates were found \
+                  (install the CA certificates, or point SSL_CERT_FILE at a bundle)"
+                .to_owned(),
+            Self::Client { .. } => {
+                "the HTTP client could not be built; the server log has the detail (target \
+                 `krishiv::catalog`)"
+                    .to_owned()
+            }
+            Self::Egress(_) => "the egress policy refused the host".to_owned(),
+            _ => "the call failed; the server log has the detail (target `krishiv::catalog`)"
+                .to_owned(),
         }
     }
 
@@ -138,8 +170,7 @@ impl GlueError {
         KrishivCatalogFailure {
             catalog: quoted(catalog),
             relation_name: relation.to_owned(),
-            reason: "the call failed; the server log has the detail (target `krishiv::catalog`)"
-                .to_owned(),
+            reason: self.reason(),
         }
         .into()
     }
@@ -170,6 +201,11 @@ mod tests {
             },
             GlueError::Protocol("p".into()),
             GlueError::Transport("t".into()),
+            GlueError::Client {
+                detail: "d".into(),
+                no_tls_roots: false,
+            },
+            GlueError::Egress(krishiv_store::egress::EgressRefusal::NoAllowedAddress),
         ] {
             let e = err.into_error("glue", "`s`.`t`", &limits);
             assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure);
@@ -180,6 +216,25 @@ mod tests {
             );
             assert!(!text.contains("hunter2"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_call_that_never_left_says_why() {
+        let limits = GlueLimits::default();
+        let text = |err: GlueError| err.into_error("c", "`s`.`t`", &limits).to_string();
+        let roots = text(GlueError::Client {
+            detail: "No CA certificates were loaded from the system".into(),
+            no_tls_roots: true,
+        });
+        assert!(roots.contains("no TLS root certificates"), "{roots}");
+        let egress = text(GlueError::Egress(
+            krishiv_store::egress::EgressRefusal::PrivateAddress,
+        ));
+        assert!(
+            egress.contains("the egress policy refused the host"),
+            "{egress}"
+        );
+        assert!(!egress.contains("private"), "{egress}");
     }
 
     #[test]

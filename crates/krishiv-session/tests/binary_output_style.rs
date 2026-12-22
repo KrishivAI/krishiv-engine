@@ -107,8 +107,8 @@ fn error_class_of(s: &Session, sql: &str) -> krishiv_common::error::ErrorClass {
     }
 }
 
-/// Spark 4.2.0 (source-derived): `Eason` is not a hex/basic/base64 text, so the field is a miss
-/// (NULL, siblings kept) in every style but UTF-8, where it is its 5 bytes.
+/// Spark 4.2.0: `Eason` is not a hex/basic/base64 text, so the field is a miss (NULL, and the
+/// fields after it are not read) in every style but UTF-8, where it is its 5 bytes.
 #[test]
 fn from_xml_eason_only_reads_in_utf8_style() {
     for (style, len) in [
@@ -125,10 +125,10 @@ fn from_xml_eason_only_reads_in_utf8_style() {
             "length(from_xml('<ROW><name>Eason</name></ROW>', 'name binary').name)",
         );
         assert_eq!(got.as_deref(), len, "{style:?}");
-        // The miss keeps the siblings and the struct itself.
+        // The miss ends the reading; the struct is kept.
         assert_eq!(
             cell(&s, &format!("{}.n", from_xml_b("Eason", ""))).as_deref(),
-            Some("7"),
+            len.map(|_| "7"),
             "{style:?}"
         );
     }
@@ -176,7 +176,7 @@ fn from_xml_binary_miss_by_mode() {
     let permissive =
         "from_xml('<ROW><b>Eason</b><n>7</n></ROW>', 'b binary, n int, _corrupt_record string')";
     assert_eq!(cell(&s, &format!("{permissive}.b")), None);
-    assert_eq!(cell(&s, &format!("{permissive}.n")).as_deref(), Some("7"));
+    assert_eq!(cell(&s, &format!("{permissive}.n")), None);
     let failfast = format!(
         "SELECT {}",
         from_xml_b("Eason", ", map('mode', 'FAILFAST')")

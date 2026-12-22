@@ -147,6 +147,7 @@ fn query_results_are_written_committed_and_read_back() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            exception_time_parser: false,
             no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
@@ -196,6 +197,7 @@ fn query_results_are_written_committed_and_read_back() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            exception_time_parser: false,
             no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
@@ -315,7 +317,9 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
     let mut all = Vec::new();
     for partition in [0_u32, 1_u32] {
         let scan = krishiv_plan::Scan {
+            variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec![
                     "spark_catalog".to_owned(),
                     "default".to_owned(),
@@ -371,6 +375,7 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                exception_time_parser: false,
                 no_second_offsets: false,
                 binary_output_style: None,
                 spark_version: None,
@@ -505,7 +510,9 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
     let config = Arc::new(Config::new());
     let run_attempt = |attempt: u32| {
         let scan = krishiv_plan::Scan {
+            variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec![
                     "spark_catalog".to_owned(),
                     "default".to_owned(),
@@ -561,6 +568,7 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                exception_time_parser: false,
                 no_second_offsets: false,
                 binary_output_style: None,
                 spark_version: None,
@@ -712,7 +720,9 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
     let config = Arc::new(Config::new());
     let run_partition = |partition: u32| {
         let scan = krishiv_plan::Scan {
+            variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec![
                     "spark_catalog".to_owned(),
                     "default".to_owned(),
@@ -768,6 +778,7 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
                 legacy_java_charsets: false,
                 legacy_coding_error_action: false,
                 legacy_time_parser: false,
+                exception_time_parser: false,
                 no_second_offsets: false,
                 binary_output_style: None,
                 spark_version: None,
@@ -853,6 +864,7 @@ fn a_write_without_a_write_plan_is_refused() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            exception_time_parser: false,
             no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
@@ -910,6 +922,7 @@ fn a_write_without_a_configuration_is_refused() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            exception_time_parser: false,
             no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
@@ -1026,6 +1039,7 @@ fn a_write_with_an_out_of_range_partition_column_is_refused() {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            exception_time_parser: false,
             no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,

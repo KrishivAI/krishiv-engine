@@ -61,8 +61,8 @@ use futures::StreamExt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::physical::{PhysNode, TableWriteRequest};
 use krishiv_exec::planner::{
-    CardinalityRule, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, RowLevelCounts, RowLevelOperation,
-    RowLevelWrite, TableProviderResolver as _,
+    CardinalityRule, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext, ReadFiles,
+    RowLevelCounts, RowLevelOperation, RowLevelWrite, TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
@@ -390,7 +390,7 @@ impl Session {
             // counts `numSourceRows` in the same pass (`incrSourceRowCountExpr`).
             None if insert_only => None,
             // Only the metric needs it.
-            None => Some(held.frame.count().await?),
+            None => Some(held.frame.clone().internal().count().await?),
         };
         let materialize_ms = if held.kind == super::merge_source::SourceKind::Spilled {
             materialize_started.elapsed().as_millis()
@@ -491,7 +491,7 @@ impl Session {
             ]);
             // Folded a batch at a time: the summary (a row per file and action) is not held.
             let mut fold = FoundFold::new(resolved.len());
-            let mut stream = per_file.execute_stream().await?;
+            let mut stream = per_file.internal().execute_stream().await?;
             while let Some(batch) = stream.next().await {
                 fold.add(&batch?)?;
             }
@@ -643,8 +643,9 @@ impl Session {
             m.target.clone(),
             Arc::clone(physical.schema()),
             found.touched.clone(),
-            read_filter,
-        );
+            read_filter.clone(),
+        )
+        .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
         request.write_id = Some(crate::session::job_uuid());
         let count_of = |pick: &dyn Fn(&Resolved) -> bool| -> u64 {
             resolved
@@ -703,9 +704,10 @@ impl Session {
             std::mem::take(&mut request.options),
             &analysis.env.config,
         );
-        let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
+        let plan =
+            physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
-            let mut stream = self.run(&plan, &analysis.env).await?;
+            let mut stream = self.run_internal(&plan, &analysis.env).await?;
             while let Some(batch) = stream.next().await {
                 batch?;
             }

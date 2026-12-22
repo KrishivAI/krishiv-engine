@@ -442,6 +442,35 @@ print("rows", len(ok))
     assert out == "rows 5"
 
 
+def test_a_time_limit_during_a_long_group_stops_the_udf_and_frees_the_pool() -> None:
+    # AGN1: `krishiv.query.maxExecutionTime` cancels the Python work as an interrupt does; the
+    # worker is free for the next query (300 groups of 0.2 s would take a minute).
+    out = _run_isolated(
+        1,
+        """
+import time
+def slow(pdf):
+    time.sleep(0.2)
+    return pdf
+
+spark.conf.set("krishiv.query.maxExecutionTime", "1s")
+res = spark.range(300).repartition(1).groupBy("id").applyInPandas(slow, "id long")
+start = time.monotonic()
+try:
+    res.collect()
+except Exception as e:
+    assert "KRISHIV_QUERY_TIMEOUT" in str(e), str(e)
+else:
+    raise AssertionError("the query ran past its time limit")
+assert time.monotonic() - start < 30, "the query did not stop at its time limit"
+spark.conf.set("krishiv.query.maxExecutionTime", "0")
+ok = spark.range(5).mapInPandas(lambda it: it, "id long").collect()
+print("rows", len(ok))
+""",
+    )
+    assert out == "rows 5"
+
+
 def test_a_zero_column_frame_keeps_its_row_count_into_a_map() -> None:
     spark = _spark()
     df = spark.range(5).select()
@@ -534,12 +563,24 @@ def test_map_in_arrow_without_validate_schema_relabels_a_misnamed_result() -> No
     assert _rows(off) == [(0,), (1,), (2,)]
 
 
-def test_a_windowed_grouped_aggregate_pandas_udf_in_sql_is_refused() -> None:
+def test_a_windowed_grouped_aggregate_pandas_udf_in_sql() -> None:
     from krishiv.sql.functions import pandas_udf
 
     spark = _spark()
     total = pandas_udf(lambda v: v.sum(), "long", 202)  # SQL_GROUPED_AGG_PANDAS_UDF
     spark.udf.register("total_udf", total)
     spark.range(4).createOrReplaceTempView("t")
-    with pytest.raises(Exception, match=r"KRISHIV_UNSUPPORTED_FEATURE|NOT_IMPLEMENTED"):
-        spark.sql("SELECT total_udf(id) OVER (PARTITION BY id % 2) FROM t").collect()
+    out = spark.sql("SELECT id, total_udf(id) OVER (PARTITION BY id % 2) FROM t")
+    assert _rows(out) == [(0, 2), (1, 4), (2, 2), (3, 4)]
+
+
+def test_a_grouped_aggregate_iterator_udf_over_a_window_is_refused() -> None:
+    # Spark 4.2.0 fails planning it too (INTERNAL_ERROR in a local run, eval type 217 over a window).
+    from krishiv.sql.functions import pandas_udf
+    from krishiv.sql.window import Window
+
+    total = pandas_udf(lambda it: float(sum(s.sum() for s in it)), "double", 217)  # SQL_GROUPED_AGG_PANDAS_ITER_UDF
+
+    df = _spark().createDataFrame([(1, 1.0), (1, 2.0)], ["g", "v"])
+    with pytest.raises(Exception, match=r"KRISHIV_UNSUPPORTED_FEATURE"):
+        df.select(total(df["v"]).over(Window.partitionBy("g"))).collect()

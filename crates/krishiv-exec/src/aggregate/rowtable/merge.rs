@@ -13,6 +13,21 @@ impl RowTable {
         ids
     }
 
+    /// The summed bound bytes of the partial states of rows `ids` (0 when no accumulator holds a large state).
+    pub(crate) fn state_bound(&self, ids: &[u32]) -> usize {
+        ids.iter()
+            .map(|&r| {
+                self.parts.get(self.refs.part(r)).map_or(0, |part| {
+                    let row = self.refs.row(r);
+                    part.accs
+                        .iter()
+                        .map(|a| a.state_bound(row))
+                        .fold(0, usize::saturating_add)
+                })
+            })
+            .fold(0, usize::saturating_add)
+    }
+
     /// How many of the row references `ids`, from the front, one batch of partial states takes, cut by
     /// [`STATE_BATCH_BYTES`](super::super::accumulator::STATE_BATCH_BYTES): at least one when `ids` is not empty.
     pub(crate) fn state_cut(&self, ids: &[u32]) -> usize {

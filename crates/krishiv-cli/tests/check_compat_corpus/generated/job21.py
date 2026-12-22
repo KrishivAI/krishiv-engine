@@ -2,6 +2,8 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = spark.sql("SELECT legacy_fn_35(a) FROM t21")
-df = df.select(F.legacy_fn_12("a"), F.col("b"))
-df = df.select(F.regr_sxx("a"), F.col("b"))
+df = df.select(F.schema_of_avro("a"), F.col("b"))
+df = df.select(F.months_between("a"), F.col("b"))
+df = df.select(F.schema_of_avro("a"), F.col("b"))
+df = df.select(F.levenshtein("a"), F.col("b"))
+df = df.select(F.sentences("a"), F.col("b"))

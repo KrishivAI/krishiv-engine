@@ -81,12 +81,18 @@ pub(super) fn rewrite(
     functions: &dyn FunctionRegistry,
     profile: SparkProfile,
     conf: &ResolutionConf,
+    folded_limits: &[Arc<Expr>],
 ) -> R<Arc<LogicalPlan>> {
     if !has_subquery(Node::Plan(root)) && !has_outer(Node::Plan(root)) {
         return Ok(Arc::clone(root));
     }
     let mut r = Rewriter {
         next_id: *next_id,
+        ctes: split::cte_definitions(root),
+        folded_limits: folded_limits
+            .iter()
+            .map(|e| Arc::as_ptr(e) as usize)
+            .collect(),
         done: HashMap::new(),
         correlated: HashMap::new(),
         depth: 0,
@@ -95,6 +101,7 @@ pub(super) fn rewrite(
         legacy_null_in_empty: conf.legacy_null_in_empty_list,
         in_join_as_join: conf.in_join_condition_as_join,
         legacy_scalar_count: conf.legacy_scalar_count,
+        maps_keep_order: profile < SparkProfile::V4_3 || !conf.insert_map_sort_in_distinct,
         nested_count_fix: conf.nested_count_fix(),
         single_join: conf.scalar_single_join && profile != SparkProfile::V3_5,
         legacy_group_by: conf.legacy_group_by_non_equality,
@@ -113,6 +120,12 @@ pub(super) fn rewrite(
 
 pub(super) struct Rewriter {
     next_id: u64,
+    /// The `WITH` definitions of the plan, by the ids a reference names
+    /// (a subquery's row bound reads a reference's definition).
+    ctes: HashMap<Vec<crate::AttrId>, Arc<LogicalPlan>>,
+    /// The addresses of the `LIMIT`/`OFFSET` literals the resolver folded from
+    /// other expressions (`Resolver::folded_limits`, alive for this pass).
+    folded_limits: std::collections::HashSet<usize>,
     /// Each relation rewritten, by address (the original kept alive), so a
     /// relation shared by several parents or subqueries is rewritten once.
     done: HashMap<usize, (Arc<LogicalPlan>, Arc<LogicalPlan>)>,
@@ -131,6 +144,8 @@ pub(super) struct Rewriter {
     in_join_as_join: bool,
     /// `spark.sql.optimizer.decorrelateSubqueryLegacyIncorrectCountHandling.enabled`.
     legacy_scalar_count: bool,
+    /// Distinct map arguments keep their entry order (before 4.3, or the sort setting off).
+    maps_keep_order: bool,
     nested_count_fix: bool,
     /// `spark.sql.optimizer.scalarSubqueryUseSingleJoin` (always off for 3.5).
     single_join: bool,
@@ -268,7 +283,7 @@ pub(super) fn subqueries(e: &Arc<Expr>) -> Vec<Arc<Expr>> {
 
 /// `e` without the origins of its nodes, so equal expressions written in
 /// two places compare equal.
-fn without_origins(e: &Arc<Expr>) -> Arc<Expr> {
+pub(super) fn without_origins(e: &Arc<Expr>) -> Arc<Expr> {
     let out = Arc::clone(e).transform_up(&mut |x: Arc<Expr>| {
         Ok::<_, std::convert::Infallible>(Arc::new(Expr::new(x.node.clone())))
     });
@@ -422,7 +437,17 @@ pub(super) fn typed(e: &Expr) -> (Option<DataType>, bool) {
         ) => (Some(c.data_type.clone()), c.nullable),
         ExprNode::Resolved(ResolvedExpr::Function(f)) => (Some(f.data_type.clone()), f.nullable),
         ExprNode::Literal(v) => (literal_type(v), matches!(v, Literal::Null(_))),
-        ExprNode::Cast { expr, to, .. } => (Some(to.clone()), typed(expr).1),
+        ExprNode::Cast { expr, to, mode } => {
+            let (from, nullable) = typed(expr);
+            let adds = from.is_some_and(|from| {
+                if *mode == crate::CastMode::Try {
+                    super::coerce::try_nullable(&from, to)
+                } else {
+                    super::coerce::force_nullable(&from, to)
+                }
+            });
+            (Some(to.clone()), nullable || adds)
+        }
         ExprNode::Window(w) => typed(&w.function),
         _ => (None, true),
     }
@@ -605,7 +630,14 @@ impl Rewriter {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
-            } => self.aggregate(&p, Arc::clone(input), keys, aggregates),
+                unsorted_map_keys_from,
+            } => self.aggregate(
+                &p,
+                Arc::clone(input),
+                keys,
+                aggregates,
+                *unsorted_map_keys_from,
+            ),
             PlanNode::Join {
                 left,
                 right,
@@ -642,6 +674,14 @@ impl Rewriter {
                 // After the inlining: Spark checks the plan with its CTEs
                 // inlined, so a bound behind a `WITH` reference counts.
                 let inlined = super::subquery_cte::inline(plan, &mut self.next_id)?;
+                // Spark's `checkSubqueryExpression` refuses a correlated
+                // scalar subquery that may have several rows before it checks
+                // the correlation's operators: Spark 3.5.7 answers
+                // `(select a from values (1) v(a) where a = c1 limit 5)` with
+                // `MUST_AGGREGATE_CORRELATED_SCALAR_SUBQUERY`.
+                if matches!(kind, SubqueryKind::Scalar) && has_outer(Node::Plan(&inlined)) {
+                    self.check_single(&inlined)?;
+                }
                 self.check_bounds(&inlined)?;
                 let mut rewritten = self.plan(&inlined)?;
                 if self.legacy_exists_in_count
@@ -1079,6 +1119,7 @@ impl Rewriter {
         input: Arc<LogicalPlan>,
         keys: &[Arc<Expr>],
         aggregates: &[Arc<Expr>],
+        unsorted_map_keys_from: Option<usize>,
     ) -> R<Arc<LogicalPlan>> {
         let aggregates = &split::share_keys(keys, aggregates);
         let all: Vec<Arc<Expr>> = keys.iter().chain(aggregates).cloned().collect();
@@ -1121,6 +1162,7 @@ impl Rewriter {
                 input: base,
                 grouping: Grouping::GroupBy(split::group_joined(all, &aggregates, &before)),
                 aggregates,
+                unsorted_map_keys_from,
             },
             p.origin,
         ))
@@ -1438,6 +1480,7 @@ impl Rewriter {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from,
             } if keep && !keys.is_empty() && !keys.iter().any(|k| has_outer(Node::Expr(k))) => {
                 let (inner, corr) = self.pull(input, true)?;
                 if !corr.iter().all(|c| is_outer_equality(c) || outer_only(c)) {
@@ -1473,6 +1516,7 @@ impl Rewriter {
                     input: inner,
                     grouping: Grouping::GroupBy(keys),
                     aggregates,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
                 };
                 Ok((node(agg, plan.origin), corr))
             }
@@ -1572,3 +1616,10 @@ pub(in crate::analyzer) use support::*;
 mod domain;
 
 mod scalar;
+
+impl Rewriter {
+    /// [`Analyzer::distinct_keeps_map_order`] for an aggregate this pass rebuilds.
+    pub(super) fn keeps_map_order(&self, grouping: &[Arc<Expr>], aggregates: &[Arc<Expr>]) -> bool {
+        super::ops::distinct::keeps_map_order(self.maps_keep_order, grouping, aggregates)
+    }
+}

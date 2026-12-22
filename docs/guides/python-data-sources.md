@@ -92,10 +92,12 @@ df.write.format("sink").mode("append").save()
 ```
 
 The write runs as one task over every row of the DataFrame and then calls `commit`; if the task fails it calls `abort`
-instead, with `None` for the failed task's message. `mode("overwrite")` passes `overwrite=True` to `writer`.
+instead, with `None` for the failed task's message. If `commit` raises, `abort` runs with the messages `commit` was
+given. `write` must return a `WriterCommitMessage` (or a subclass); anything else fails the task. `mode("overwrite")` passes `overwrite=True` to `writer`.
 
 ## Limits
 
+- Embedded sessions only. A Spark Connect client cannot register or use a Python data source yet.
 - Batch only. `streamReader` and `streamWriter` raise `NOT_IMPLEMENTED`; the streaming classes arrive after 0.3.
 - Partitions run one after the other in the calling process, not in parallel.
 - The rows of a read are held in memory while the scan runs. The cap is a fixed 1 GiB; a read that holds
@@ -103,9 +105,16 @@ instead, with `None` for the failed task's message. `mode("overwrite")` passes `
 - Filter pushdown is off, as in Spark 4.3 (`spark.sql.python.filterPushdown.enabled`). A reader that overrides
   `pushFilters` fails with `DATA_SOURCE_PUSHDOWN_DISABLED`; with the key on, `pushFilters` is still not called and
   Krishiv applies every filter itself.
-- One `DataSource` object is created per `load` and reused by every action on that DataFrame. Spark pickles it after
-  `schema()` and unpickles that copy for every planning: state set in `__init__` or `schema()` reaches the reader,
-  state set during one action does not reach the next. Do not rely on such state; Krishiv will behave the same once
-  readers run on workers.
+- One `DataSource` object is created per `load` and reused by every action on that DataFrame.
+  - In Spark, the object is pickled once `load` has its schema (after `schema()` when the schema is inferred; with
+    `.schema(...)` neither Spark nor Krishiv calls `schema()`, so state set there does not exist) and that copy is
+    unpickled for every planning. State set in `__init__` (or in `schema()` when it ran) reaches the reader, and so
+    does state set in the reader's own constructor. State set in `partitions()` does not reach `read()`, because
+    Spark pickles the reader before it calls `partitions()`, and state set during one planning or action does not
+    reach the next.
+  - In Krishiv today, everything runs in one process on one reader object per planning, so state set in
+    `partitions()` does reach `read()`, and the `DataSource` object keeps state from one action to the next.
+  - Write readers for Spark's rules: pass state from `partitions()` in the partition value, and do not carry state
+    from one action to the next. Krishiv will follow Spark's rules once readers run on workers.
 
 The full API is in the [Python reference](../reference/python/krishiv.sql.datasource.md).

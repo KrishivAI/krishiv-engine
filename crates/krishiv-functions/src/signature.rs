@@ -24,6 +24,17 @@ pub enum FunctionKind {
 }
 
 impl FunctionKind {
+    /// The kind's name as data (`"Scalar"`, `"Aggregate"`, `"Window"`, `"Generator"`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Scalar => "Scalar",
+            Self::Aggregate => "Aggregate",
+            Self::Window => "Window",
+            Self::Generator => "Generator",
+        }
+    }
+
     /// A stable code per kind, for canonical encodings.
     #[must_use]
     pub const fn code(self) -> u8 {
@@ -78,6 +89,17 @@ impl SparkProfile {
             Self::V4_1 => "4.1",
             Self::V4_2 => "4.2",
             Self::V4_3 => "4.3",
+        }
+    }
+
+    /// Which `quoteIfNeeded` this line writes names with.
+    #[must_use]
+    pub const fn name_rule(self) -> krishiv_common::names::NameRule {
+        match self {
+            Self::V3_5 => krishiv_common::names::NameRule::Spark35,
+            Self::V4_0 | Self::V4_1 | Self::V4_2 | Self::V4_3 => {
+                krishiv_common::names::NameRule::Spark4
+            }
         }
     }
 
@@ -167,6 +189,7 @@ pub struct CallTypes<'a> {
     concat_binary_as_string: bool,
     profile: SparkProfile,
     nanos_types: bool,
+    allow_hash_on_map: bool,
 }
 
 impl fmt::Debug for CallTypes<'_> {
@@ -200,6 +223,7 @@ impl<'a> CallTypes<'a> {
             concat_binary_as_string: false,
             profile: SparkProfile::V4_3,
             nanos_types: false,
+            allow_hash_on_map: false,
         }
     }
 
@@ -309,6 +333,20 @@ impl<'a> CallTypes<'a> {
         self.concat_binary_as_string
     }
 
+    /// With `spark.sql.legacy.allowHashOnMapType` (default off): `hash` and
+    /// `xxhash64` accept an argument holding a map.
+    #[must_use]
+    pub const fn with_allow_hash_on_map(mut self, on: bool) -> Self {
+        self.allow_hash_on_map = on;
+        self
+    }
+
+    /// `spark.sql.legacy.allowHashOnMapType`.
+    #[must_use]
+    pub const fn allow_hash_on_map(&self) -> bool {
+        self.allow_hash_on_map
+    }
+
     /// `spark.sql.caseSensitive`.
     #[must_use]
     pub const fn case_sensitive(&self) -> bool {
@@ -412,6 +450,9 @@ pub enum InputType {
     /// `TIME` is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE`, not the refused cast other `DATE`
     /// parameters report (Spark 4.2.0 source and run: `date_add(TIME'12:00:00', 1)`).
     StartDate,
+    /// A bound of a temporal `sequence`: a `DATE`, `TIMESTAMP` or `TIMESTAMP_NTZ` is cast to this
+    /// datetime type (Spark's common type of the two bounds); any other argument as for [`Self::Exact`].
+    DatetimeBound(DataType),
     /// This type and no other: an untyped `NULL` becomes it, any other
     /// type is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` (Spark's `if`
     /// checks its condition's type instead of casting it).
@@ -422,6 +463,9 @@ pub enum InputType {
     /// `TypeCollection`: `unix_timestamp` takes a string, date or
     /// timestamp, never a number).
     StrictOneOf(Vec<DataType>),
+    /// An integral, `STRING` or `BINARY` type, as it is (`count_min_sketch`'s value, which Spark names
+    /// `("INTEGRAL" or "STRING" or "BINARY")`); an untyped `NULL` becomes `INT`.
+    StrictIntegralStringOrBinary,
     /// Any `TIME(p)`, or a string (read as `TIME(6)`): Spark's `AnyTimeType` with its implicit cast from a
     /// string, as `time_trunc` takes it. Other time functions take [`Self::StrictOneOf`] times.
     AnyTimeOrString,
@@ -474,7 +518,7 @@ impl InputType {
     pub fn sql(&self) -> String {
         match self {
             Self::Any => "\"ANY\"".to_owned(),
-            Self::Exact(t) | Self::Strict(t) => format!("\"{}\"", t.sql()),
+            Self::Exact(t) | Self::Strict(t) | Self::DatetimeBound(t) => format!("\"{}\"", t.sql()),
             Self::StartDate => format!("\"{}\"", DataType::Date.sql()),
             Self::Map => "\"MAP\"".to_owned(),
             Self::Array => "\"ARRAY\"".to_owned(),
@@ -506,6 +550,9 @@ impl InputType {
             Self::OneOf(types) | Self::StrictOneOf(types) => {
                 let names: Vec<String> = types.iter().map(|t| format!("\"{}\"", t.sql())).collect();
                 format!("({})", names.join(" or "))
+            }
+            Self::StrictIntegralStringOrBinary => {
+                "(\"INTEGRAL\" or \"STRING\" or \"BINARY\")".to_owned()
             }
             Self::AnyTimeOrString => {
                 let names: Vec<String> = [6_u8, 0, 1, 2, 3, 4, 5]

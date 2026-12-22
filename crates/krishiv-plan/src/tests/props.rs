@@ -210,7 +210,7 @@ impl Gen<'_> {
 
     fn expr(&mut self, depth: u8) -> Expr {
         let origin = self.origin();
-        let kinds = if depth == 0 { 5 } else { 21 };
+        let kinds = if depth == 0 { 5 } else { 22 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => ExprNode::Column(ColumnRef {
@@ -233,6 +233,7 @@ impl Gen<'_> {
                 let name = ["+", "sum", "and", "in"][usize::from(self.pick(4))].to_owned();
                 let (args, distinct, filter) = self.args(d);
                 ExprNode::Function(FunctionCall {
+                    sql_operator: None,
                     within_group: Vec::new(),
                     name,
                     qualifier: Vec::new(),
@@ -359,6 +360,24 @@ impl Gen<'_> {
                 data_type: self.data_type(),
                 nullable: self.flag(),
             }),
+            21 => ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function: Box::new(ResolvedFunction {
+                    id: FunctionId::Registry {
+                        name: self.name(),
+                        id: u32::from(self.pick(9)),
+                    },
+                    kind: FunctionKind::Aggregate,
+                    args: Vec::new(),
+                    distinct: self.flag(),
+                    filter: None,
+                    within_group: Vec::new(),
+                    data_type: self.data_type(),
+                    nullable: self.flag(),
+                    deterministic: true,
+                }),
+                columns: self.exprs(),
+                raw_type: self.data_type(),
+            }),
             19 => ExprNode::StoredField {
                 expr: Arc::new(self.expr(d)),
                 comment: self.flag().then(|| self.name()),
@@ -411,11 +430,13 @@ impl Gen<'_> {
             .collect();
         if self.flag() {
             ReadSource::Table {
+                time_travel: None,
                 name: self.many(1, 2, Gen::name),
                 options,
             }
         } else {
             ReadSource::Files {
+                time_travel: None,
                 format: self.name(),
                 paths: self.many(1, 2, Gen::option),
                 options,
@@ -468,6 +489,7 @@ impl Gen<'_> {
                 keys: self.exprs(),
                 aggregates: self.exprs(),
                 states: self.many(0, 2, Gen::bound),
+                merged: self.flag(),
             },
             1 => PlanNode::Sql {
                 query: self.name(),
@@ -482,6 +504,7 @@ impl Gen<'_> {
                 },
             },
             2 => PlanNode::Scan(Scan {
+                variant_requests: Vec::new(),
                 source: self.source(),
                 output: self.many(0, 2, Gen::bound),
                 version: self.flag().then(|| TableVersion(i64::from(self.pick(9)))),
@@ -520,6 +543,7 @@ impl Gen<'_> {
                     },
                 },
                 aggregates: self.exprs(),
+                unsorted_map_keys_from: None,
             },
             7 => PlanNode::Join {
                 left: self.input(d),
@@ -561,6 +585,9 @@ impl Gen<'_> {
                     distance: self.flag().then(|| Arc::new(self.expr(1))),
                     distance_on_every_pair: self.flag(),
                     as_written: self.flag(),
+                    sort: self
+                        .flag()
+                        .then(|| (Arc::new(self.expr(1)), Arc::new(self.expr(1)))),
                 }),
             },
             8 => PlanNode::Sort {
@@ -974,9 +1001,17 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
             arg_names,
             distinct,
             filter,
+            sql_operator,
         }) => {
             site!(w, name.push('x'));
             site!(w, *distinct = !*distinct);
+            site!(
+                w,
+                *sql_operator = match sql_operator {
+                    Some(_) => None,
+                    None => Some("greaterthan".to_owned()),
+                }
+            );
             m_strings(qualifier, w)
                 || m_arg_names(arg_names, args.len(), w)
                 || m_exprs(args, w)
@@ -1142,6 +1177,18 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
             ResolvedExpr::StateInput { columns, raw_type } => {
                 m_exprs(columns, w) || m_type(raw_type, w)
             }
+            ResolvedExpr::FinalizeState {
+                function,
+                columns,
+                raw_type,
+            } => {
+                if let FunctionId::Registry { name, .. } = &mut function.id {
+                    site!(w, name.push('x'));
+                }
+                site!(w, function.distinct = !function.distinct);
+                site!(w, function.nullable = !function.nullable);
+                m_type(&mut function.data_type, w) || m_exprs(columns, w) || m_type(raw_type, w)
+            }
             ResolvedExpr::Field {
                 base,
                 ordinal,
@@ -1198,13 +1245,19 @@ fn m_window_spec(spec: &mut WindowSpec, w: &mut Walk) -> bool {
 
 fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
     let other = match s {
-        ReadSource::Table { name, options } => ReadSource::Files {
+        ReadSource::Table {
+            time_travel: _,
+            name,
+            options,
+        } => ReadSource::Files {
+            time_travel: None,
             format: "parquet".to_owned(),
             paths: name.iter().cloned().map(OptionValue::Plain).collect(),
             options: options.clone(),
             schema: None,
         },
         ReadSource::Files { paths, options, .. } => ReadSource::Table {
+            time_travel: None,
             name: paths.iter().map(ToString::to_string).collect(),
             options: options.clone(),
         },
@@ -1218,8 +1271,13 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
     };
     site!(w, *s = other);
     match s {
-        ReadSource::Table { name, options } => m_strings(name, w) || m_options(options, w),
+        ReadSource::Table {
+            time_travel: _,
+            name,
+            options,
+        } => m_strings(name, w) || m_options(options, w),
         ReadSource::Files {
+            time_travel: _,
             format,
             paths,
             options,
@@ -1349,7 +1407,9 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             keys,
             aggregates,
             states,
+            merged,
         } => {
+            site!(w, *merged = !*merged);
             m_plan(input, w)
                 || m_exprs(keys, w)
                 || m_exprs(aggregates, w)
@@ -1381,10 +1441,26 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             source,
             output,
             version,
+            variant_requests,
         }) => {
             site!(
                 w,
                 *version = Some(TableVersion(version.map_or(0, |v| v.0 + 1)))
+            );
+            site!(
+                w,
+                variant_requests.push(krishiv_io::VariantRequest {
+                    column: krishiv_io::ColumnPath(vec!["v".to_owned()]),
+                    // A field with every part set off its default, so an encoding that
+                    // drops the path, type, error mode or zone is caught by the hash.
+                    fields: vec![krishiv_io::VariantField {
+                        kind: krishiv_io::VariantFieldKind::Value,
+                        path: "$.a".to_owned(),
+                        data_type: DataType::Long,
+                        fail_on_error: true,
+                        time_zone: "UTC".to_owned(),
+                    }],
+                })
             );
             site!(
                 w,
@@ -1579,7 +1655,17 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             input,
             grouping,
             aggregates,
-        } => m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w),
+            unsorted_map_keys_from,
+        } => {
+            site!(
+                w,
+                *unsorted_map_keys_from = match unsorted_map_keys_from {
+                    None => Some(0),
+                    Some(_) => None,
+                }
+            );
+            m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w)
+        }
         PlanNode::Join {
             left,
             right,

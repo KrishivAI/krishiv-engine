@@ -32,10 +32,12 @@ const COMPRESSIONS: &[&str] = &[
     "zstd",
 ];
 
+/// A flag as Spark's Avro source reads it: not trimmed, a value that is
+/// neither `true` nor `false` is `STDS_INVALID_OPTION_VALUE.WITH_MESSAGE`.
 fn flag(name: &'static str, default: bool, doc: &'static str) -> OptionSpec {
     OptionSpec {
         name,
-        kind: OptionKind::Bool,
+        kind: OptionKind::SourceBoolean,
         default: OptionDefault::Bool(default),
         conf_fallback: None,
         metadata_key: false,

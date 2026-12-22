@@ -8,7 +8,7 @@ description: "Converts a binary Avro value into a Catalyst value."
 
 Converts a binary Avro value into a Catalyst value.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.0 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.0 and later.
 
 ## Syntax
 
@@ -38,7 +38,7 @@ Error: DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
 ## Version history
 
 - Added in Spark 4.0.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

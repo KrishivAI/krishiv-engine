@@ -86,6 +86,7 @@ fn shared_expression_dags_are_walked_once() {
 fn and_dag(e: Expr, n: usize) -> Arc<Expr> {
     (0..n).fold(Arc::new(e), |e, _| {
         Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: Builtin::And.name().to_owned(),
             qualifier: Vec::new(),
@@ -153,10 +154,12 @@ fn nodes_an_analyzed_plan_never_holds_are_internal_errors() {
             keys: Vec::new(),
             aggregates: Vec::new(),
             states: Vec::new(),
+            merged: false,
         })
     });
     let unresolved = with_root(&a, |_| {
         LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options: std::collections::BTreeMap::new(),
         }))

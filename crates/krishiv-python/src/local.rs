@@ -6,7 +6,7 @@
 use std::sync::Mutex;
 
 use krishiv_common::secret::SecretString;
-use krishiv_connect_server::LocalServer;
+use krishiv_connect_server::{LocalServer, ProfileChoice};
 use krishiv_session::Session;
 use pyo3::prelude::*;
 
@@ -41,10 +41,22 @@ impl PyLocalConnectServer {
         for (key, value) in pairs.clone() {
             builder = builder.config(key, value);
         }
+        // `krishiv.connect.sparkProfile`: `auto` follows each client's declared release, a release line
+        // pins every session (the base session too, which serves a client that declares none). The
+        // session builder has refused a value that is neither.
+        let choice = pairs
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "krishiv.connect.sparkProfile")
+            .and_then(|(_, v)| ProfileChoice::parse(v))
+            .unwrap_or_default();
+        if let ProfileChoice::Pinned(profile) = choice {
+            builder = builder.profile(profile);
+        }
         let base = builder.build().map_err(|e| to_py(py, &e))?;
         let pool_pairs = pairs_for_pool(&pairs);
         let server = py
-            .detach(|| start_server(base, &pool_pairs))
+            .detach(|| start_server(base, &pool_pairs, choice))
             .map_err(|e| to_py(py, &e))?;
         Ok(Self {
             port: server.addr().port(),
@@ -109,6 +121,7 @@ fn pairs_for_pool(pairs: &[(String, String)]) -> Vec<(String, String)> {
 fn start_server(
     base: Session,
     pool_pairs: &[(String, String)],
+    choice: ProfileChoice,
 ) -> Result<LocalServer, krishiv_common::error::KrishivError> {
     use std::sync::Arc;
 
@@ -145,8 +158,8 @@ fn start_server(
         };
     }
     match Pool::new(pool_config) {
-        Ok(pool) => LocalServer::start_with_udf_host(base, Arc::new(pool)),
-        Err(_) => LocalServer::start(base),
+        Ok(pool) => LocalServer::start_with_profile(base, Some(Arc::new(pool)), choice),
+        Err(_) => LocalServer::start_with_profile(base, None, choice),
     }
 }
 
@@ -154,8 +167,9 @@ fn start_server(
 fn start_server(
     base: Session,
     _pool_pairs: &[(String, String)],
+    choice: ProfileChoice,
 ) -> Result<LocalServer, krishiv_common::error::KrishivError> {
-    LocalServer::start(base)
+    LocalServer::start_with_profile(base, None, choice)
 }
 
 /// The worker launcher's entry (`python -c ...`): runs the sandbox trampoline, which replaces the process

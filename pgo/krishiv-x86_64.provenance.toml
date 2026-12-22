@@ -1,0 +1,36 @@
+# Written by `cargo xtask pgo train` beside pgo/krishiv-x86_64.profdata.zst; `cargo xtask pgo use` checks sha256.
+commit = "0847b6ce0c9ba649cd005598841c1d4249fb510c+dirty"
+toolchain = "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+host_cpu = "Intel(R) Xeon(R) Silver 4314 CPU @ 2.40GHz"
+command = "cargo xtask pgo train --sf 1"
+sha256 = "66fd6c680b66a5fa313938e9b0a3ebb18f9e96ace9a0f11fdb6e82ff268ce12f"
+crate_ids = [
+    "CscuJjPk8WJUR_20krishiv_access_proto",
+    "Cs2Lm7qIip03p_13krishiv_alloc",
+    "Cs4fL63p742Lq_20krishiv_arrow_bridge",
+    "CslQ1vbcWybUo_20krishiv_bench_runner",
+    "Csj8Bawst5w3W_16krishiv_catalogs",
+    "Cs1NHRYbdQBYm_14krishiv_common",
+    "Cs2HsNK3ml3BF_15krishiv_connect",
+    "Csd4l3ZTFbk4p_22krishiv_connect_server",
+    "CssrGisqiVRf_24krishiv_connectors_delta",
+    "Cs3aB5w1RCqiM_26krishiv_connectors_iceberg",
+    "Cs8Hq7OlwVo2a_12krishiv_exec",
+    "Csb225ZXfexAf_18krishiv_flight_sql",
+    "Csk1w9FHFzkA6_17krishiv_functions",
+    "Cs4BAkFVsBC0J_10krishiv_io",
+    "Cs206XIF9ZYA4_15krishiv_kernels",
+    "Cs9AiOnzV9LcY_14krishiv_memory",
+    "CsfhNrkeiLGlz_17krishiv_optimizer",
+    "CsdjpuvGzOQI_12krishiv_plan",
+    "Csbc1oOnYrrTb_18krishiv_plan_codec",
+    "CsbsivvH4QzGO_14krishiv_server",
+    "CscWTFHal3PF5_15krishiv_session",
+    "Cs8esrnSaLpCg_11krishiv_sql",
+    "Cs3F1rZX5yrYs_13krishiv_store",
+    "Cs9kzNDBqCWmR_13krishiv_types",
+    "Cscm8VEMAWAgi_16krishiv_udf_pool",
+    "Cs3vxjEfD8dZm_19krishiv_udf_sandbox",
+    "Cs6T7kAvjKuID_15krishiv_udf_sdk",
+    "CshEHXZjLfQJr_17krishiv_ui_assets",
+]
