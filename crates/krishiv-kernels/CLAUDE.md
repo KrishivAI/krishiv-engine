@@ -13,12 +13,12 @@ the entries hold rules and limits that the lines here leave out. Add or change a
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - `vector`: `vector_inner_product`/`l2_distance`/`cosine_similarity`/`l1,l2,inf` norms over `&[f32]`, bit for bit Spark 4.2.0's `VectorFunctionImplUtils`
-- `policy`, `ops`, `dispatch` (`tests/target_cap.rs`)
+- `policy`, `ops`, `dispatch`: overflow policies, operations, and the CPU target choice (its cap is tested in `tests/target_cap.rs`)
 - `chunk`: the generic 64-row chunk engine; monomorphs `<L_SCALAR, R_SCALAR>` × policy, chosen once per batch
 - `Dispatch`: `KernelCtx` picks the CPU target at run time
-- `unsafe_dispatch` and `unsafe_utf8`: the only `unsafe` (`rows/layout.rs`)
+- `unsafe_dispatch` and `unsafe_utf8`: the only modules of this crate with `unsafe` (`src/unsafe_dispatch.rs`, `src/unsafe_utf8.rs`)
 - `version`: the Spark version profile; error classes/messages differ by version
-- Kernels: `integer`, `decimal`, `float`, `compare`, `cast` (`cast/text.rs`)
+- Kernels: `integer`, `decimal`, `float`, `compare`, `cast` (its text parsers are in `cast/text.rs`)
 - `string`: Spark string functions on `Utf8`/`LargeUtf8`
 - `hash`: `hash`, `xxhash64`, `md5`/`sha1`/`sha2`/`crc32`
 - `map`: the map functions over `MapArray`/`ListArray`/`StructArray`

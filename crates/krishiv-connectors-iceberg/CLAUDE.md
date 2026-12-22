@@ -136,7 +136,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Manifest probe memory: a probe holds its cloned entries and the encoded bytes, and the search keeps the reaching probe's bytes (`rolling.rs`)
 - Row lineage: a lineage scan reading a lineage column refuses `_metadata` columns
 - Row-level DML: the session's planner does not select the lineage columns, so DML on a v3 table through SQL is refused until it carries them (`table_commands/row_level.rs`)
-- Merge-on-read memory: `MorTask` charges the `iceberg-mor` consumer 8 bytes per deleted position, the absorbed positions (`delete_write.rs`)
+- Merge-on-read memory: `MorTask` charges the `iceberg-mor` consumer 8 bytes per deleted position, the absorbed positions, and each delete file before it is built; an estimate, as `delete_write.rs` builds each file whole in memory
 - Row-level DML through merge-on-read: the statement reports a hit count of 0
 - Merge-on-read v2 → v3 first attempt: the first commit attempt is built on the base pinned at open and `check_rebase` runs only on a rebase
 - Merge-on-read drops: a `MorTask::finish` dropped midway deletes its delete files and finished data files in the background (`write.rs`)
