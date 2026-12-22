@@ -1,0 +1,36 @@
+[package]
+name = "krishiv-connectors-lance"
+description = "Lance connector"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+futures = { workspace = true, features = ["std"] }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
+krishiv-store = { path = "../krishiv-store", version = "=0.3.0" }
+lance-core.workspace = true
+lance-io.workspace = true
+lance-table-runtime.workspace = true
+object_store.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+url.workspace = true
+
+[dev-dependencies]
+arrow-array-59.workspace = true
+arrow-schema-59.workspace = true
+lance-file.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The stores Lance opens: ours, for every scheme.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use krishiv_common::error::KrishivError;
+use krishiv_common::secret::OptionValue;
+use krishiv_io::{IoContext, StoreId, StoreRegistry, register_with_options};
+use lance_core::cache::LanceCache;
+use lance_io::object_store::{
+    ObjectStore, ObjectStoreParams, ObjectStoreProvider, ObjectStoreRegistry,
+};
+use lance_table_runtime::session::{TableSession, UnregisteredExternalBlobPolicy};
+use url::Url;
+
+use crate::places::{ElsewhereCheck, Places};
+use crate::store::IoStore;
+
+/// The schemes a Lance table, or a file it refers to, may use. Any other is refused by Lance's
+/// registry, which holds only these.
+const SCHEMES: [&str; 7] = ["file", "s3", "s3a", "gs", "az", "abfs", "abfss"];
+
+/// The location Lance is told for every store. Lance writes a `file` location itself, past the
+/// store it was given, so local tables need another; this one is known to Lance and has no such
+/// shortcut.
+const LOCATION: &str = "file-object-store:///";
+
+/// Requests Lance runs at once on one store. The I/O scheduler paces them; this only bounds how
+/// many wait there.
+const IO_PARALLELISM: usize = 64;
+
+/// Opens Lance's stores over one query's [`IoContext`].
+///
+/// One per query: it holds the query's credentials and counters.
+struct StoreProvider {
+    ctx: IoContext,
+    registry: Arc<StoreRegistry>,
+    options: BTreeMap<String, OptionValue>,
+    /// The table's folder.
+    root: Url,
+    elsewhere: ElsewhereCheck,
+}
+
+impl StoreProvider {
+    /// The registered store `url` is in.
+    fn store_id(&self, url: &Url) -> Result<StoreId, KrishivError> {
+        if url.scheme() == "file" {
+            // The session registers it. It limits listings only; `Places` checks each path.
+            return Ok(StoreId::new("file"));
+        }
+        let (id, _, _) = register_with_options(
+            self.ctx.scheduler(),
+            &self.registry,
+            url.as_str(),
+            &self.options,
+        )?;
+        Ok(id)
+    }
+
+    /// What Lance keys its caches by: the store and whoever reads it, since a cached entry is
+    /// served without asking the store. The id of a remote store already names the principal.
+    fn cache_prefix(&self, id: &StoreId, url: &Url) -> String {
+        if url.scheme() == "file" {
+            return format!("{}:{}", id.key(), self.ctx.principal().id());
+        }
+        id.key().to_owned()
+    }
+
+    /// What the table may use in the store `id`, which `url` is in.
+    fn places(&self, url: &Url, id: &StoreId) -> lance_core::Result<Places> {
+        let holds_root = self.store_id(&self.root).map_err(external)? == *id;
+        let root = holds_root.then(|| self.extract_path(&self.root));
+        Ok(Places::new(
+            url,
+            root.transpose()?,
+            Arc::clone(&self.elsewhere),
+        ))
+    }
+}
+
+impl fmt::Debug for StoreProvider {
+    /// Names no option: they can hold credentials.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoreProvider").finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl ObjectStoreProvider for StoreProvider {
+    async fn new_store(
+        &self,
+        base_path: Url,
+        params: &ObjectStoreParams,
+    ) -> lance_core::Result<ObjectStore> {
+        let id = self.store_id(&base_path).map_err(external)?;
+        let location = Url::parse(LOCATION).map_err(external)?;
+        let prefix = self.cache_prefix(&id, &base_path);
+        let places = self.places(&base_path, &id)?;
+        let mut store = ObjectStore::try_new(
+            Arc::new(IoStore::new(self.ctx.clone(), id, places)),
+            location,
+            params.block_size,
+            None,
+            // The upload sizes its own parts.
+            false,
+            false,
+            IO_PARALLELISM,
+            // The I/O scheduler retries.
+            0,
+            None,
+        )?;
+        store.store_prefix = prefix;
+        Ok(store)
+    }
+
+    fn calculate_object_store_prefix(
+        &self,
+        url: &Url,
+        _storage_options: Option<&HashMap<String, String>>,
+    ) -> lance_core::Result<String> {
+        let id = self.store_id(url).map_err(external)?;
+        Ok(self.cache_prefix(&id, url))
+    }
+}
+
+/// Lance's metadata and index caches. They outlive a query and may be shared by every
+/// session of a process: an entry is found only by the principal that stored it. Each has a fixed
+/// limit in bytes.
+#[derive(Clone)]
+pub struct LanceCaches {
+    index: LanceCache,
+    metadata: LanceCache,
+}
+
+impl LanceCaches {
+    /// Caches of at most `index_bytes` and `metadata_bytes`.
+    #[must_use]
+    pub fn with_capacity(index_bytes: usize, metadata_bytes: usize) -> Self {
+        Self {
+            index: LanceCache::with_capacity(index_bytes),
+            metadata: LanceCache::with_capacity(metadata_bytes),
+        }
+    }
+}
+
+impl fmt::Debug for LanceCaches {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LanceCaches").finish_non_exhaustive()
+    }
+}
+
+/// What Lance needs to open tables for one query. It holds the query's credentials and counters,
+/// so it must not outlive the query.
+pub struct LanceSession {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the scan and the write, which open tables with it, come next"
+        )
+    )]
+    pub(crate) inner: Arc<TableSession>,
+}
+
+impl LanceSession {
+    /// A session that resolves URLs with `registry` (credentials, egress policy) and the table's
+    /// `options`, and sends every request through `ctx`.
+    ///
+    /// The session is for the one table in the folder `root`, which the caller has checked. Any
+    /// other place the table's metadata names is used only if `elsewhere` allows it.
+    #[must_use]
+    pub fn new(
+        ctx: IoContext,
+        registry: Arc<StoreRegistry>,
+        options: BTreeMap<String, OptionValue>,
+        root: Url,
+        elsewhere: ElsewhereCheck,
+        caches: &LanceCaches,
+    ) -> Self {
+        let provider: Arc<dyn ObjectStoreProvider> = Arc::new(StoreProvider {
+            ctx,
+            registry,
+            options,
+            root,
+            elsewhere,
+        });
+        let stores = ObjectStoreRegistry::empty();
+        for scheme in SCHEMES {
+            stores.insert(scheme, Arc::clone(&provider));
+        }
+        let session = TableSession::with_caches(
+            caches.index.clone(),
+            caches.metadata.clone(),
+            Arc::new(stores),
+        )
+        .with_unregistered_external_blob_policy(UnregisteredExternalBlobPolicy::Deny);
+        Self {
+            inner: Arc::new(session),
+        }
+    }
+}
+
+impl fmt::Debug for LanceSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LanceSession").finish_non_exhaustive()
+    }
+}
+
+fn external<E: std::error::Error + Send + Sync + 'static>(error: E) -> lance_core::Error {
+    lance_core::Error::io_source(Box::new(error))
+}
