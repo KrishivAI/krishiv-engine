@@ -338,6 +338,9 @@ impl<'s> Parser<'s> {
             if self.eat_kw("COLUMN") || self.eat_kw("COLUMNS") {
                 return self.alter_add_columns();
             }
+            if self.opts.table_constraints && self.at_table_constraint() {
+                return Ok(AlterTableAction::AddConstraint(self.table_constraint()?));
+            }
             let if_not_exists = self.eat_if_not_exists();
             let mut parts = Vec::new();
             loop {
@@ -388,6 +391,18 @@ impl<'s> Parser<'s> {
             if self.eat_kw("COLUMN") || self.eat_kw("COLUMNS") {
                 return self.alter_drop_columns();
             }
+            if self.opts.table_constraints && self.eat_kw("CONSTRAINT") {
+                let if_exists = self.eat_if_exists();
+                let name = self.ident()?;
+                if !self.eat_kw("RESTRICT") {
+                    self.eat_kw("CASCADE");
+                }
+                return Ok(AlterTableAction::DropConstraint {
+                    name,
+                    if_exists,
+                    span: self.span_from(start),
+                });
+            }
             let if_exists = self.eat_if_exists();
             let specs = self.comma_sep(Self::partition_spec)?;
             let purge = self.eat_kw("PURGE");
@@ -417,110 +432,8 @@ impl<'s> Parser<'s> {
                 span: self.span_from(start),
             });
         }
-        if self.eat_kw("CHANGE") {
-            // `CHANGE [COLUMN] name ...`: a bare name is
-            // `_LEGACY_ERROR_TEMP_0035`, as in Spark.
-            self.eat_kw("COLUMN");
-            let name = self.column_path()?;
-            if self.eat_kw("TYPE") {
-                let data_type = self.data_type()?;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::Type(data_type),
-                    span: self.span_from(start),
-                });
-            }
-            if self.eat_kw("COMMENT") {
-                let comment = self.string_after()?;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::Comment(comment),
-                    span: self.span_from(start),
-                });
-            }
-            if self.eat_kw("FIRST") {
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::First,
-                    span: self.span_from(start),
-                });
-            }
-            if self.eat_kw("AFTER") {
-                let column = self.column_name()?;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::After(column),
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "SET") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::SetNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "DROP") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::DropNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            return Self::fatal(error::legacy_error_temp_0035(
-                "ALTER TABLE table CHANGE COLUMN requires a TYPE, a SET/DROP, a COMMENT, or a FIRST/AFTER"
-                    .to_owned(),
-                self.span_from(statement_start),
-            ));
-        }
-        if self.eat_kw("ALTER") {
-            // `ALTER [COLUMN] name ...`.
-            self.eat_kw("COLUMN");
-            let name = self.column_path()?;
-            if self.eat_kw("COMMENT") {
-                let comment = self.string_after()?;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::Comment(comment),
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "SET") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::SetNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "DROP") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::DropNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "SET") && self.kw_at(1, "DEFAULT") {
-                self.pos += 2;
-                let default = self.expr()?;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::SetDefault(default),
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "DROP") && self.kw_at(1, "DEFAULT") {
-                self.pos += 2;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::DropDefault,
-                    span: self.span_from(start),
-                });
-            }
-            return self.fail();
+        if self.kw_at(0, "CHANGE") || self.kw_at(0, "ALTER") {
+            return self.alter_columns(start, statement_start);
         }
         if self.eat_kw("SET") {
             if self.eat_kw("TBLPROPERTIES") {
@@ -1936,4 +1849,5 @@ fn resource_paths(raw: &str) -> Vec<String> {
     out
 }
 
+mod alter_columns;
 mod data;

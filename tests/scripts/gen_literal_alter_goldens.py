@@ -68,7 +68,35 @@ ALTERS = [
         "ADD CONSTRAINT c CHECK (zz > 0)",
         "ADD CONSTRAINT c CHECK (a > 0) ENFORCED",
         "ADD CONSTRAINT c CHECK (a > 0) NOT ENFORCED",
+        "CHANGE COLUMN a a INT",
+        "CHANGE a a INT COMMENT 'x'",
+        "CHANGE COLUMN a A INT",
+        "CHANGE COLUMN a new_a INT",
+        "CHANGE COLUMN a a INT FIRST",
+        "CHANGE COLUMN a a INT AFTER b",
+        "CHANGE COLUMN s.x x BIGINT",
+        "CHANGE COLUMN s.x s.x BIGINT",
+        "CHANGE COLUMN zz zz INT",
+        "CHANGE COLUMN a a INT NOT NULL",
+        "CHANGE COLUMN a a INT DEFAULT 3",
+        "CHANGE COLUMN a a BIGINT, b b INT",
+        "CHANGE COLUMN a TYPE BIGINT, b TYPE INT",
+        "CHANGE COLUMN a SET DEFAULT 1",
+        "CHANGE COLUMN a a",
+        "ALTER COLUMN a a BIGINT",
+        "ALTER COLUMN a",
+        "ALTER COLUMN a COMMENT 'x', b COMMENT 'y'",
+        "ALTER COLUMN a COMMENT 'x', a COMMENT 'y'",
+        "ALTER COLUMN a TYPE BIGINT, zz TYPE INT",
+        "DROP CONSTRAINT c RESTRICT",
+        "DROP CONSTRAINT c CASCADE",
+        "DROP CONSTRAINT",
+        "ADD CONSTRAINT",
     )
+] + [
+    f"ALTER TABLE {t} {change}"
+    for t in ("tv", "pv", "nope")
+    for change in ("CHANGE COLUMN a a BIGINT", "CHANGE COLUMN a TYPE BIGINT", "ALTER COLUMN a COMMENT 'x', b COMMENT 'y'")
 ]
 MODES = [(legacy, escaped) for escaped in (None, "true") for legacy in (None, "true", "false")]
 RUNNER = r"""

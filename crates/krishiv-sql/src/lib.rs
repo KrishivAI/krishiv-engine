@@ -184,6 +184,9 @@ pub struct ParserOptions {
     /// [`Function::builtin`](ast::Function) (a generator so named lowers as one). Not a Spark config: the session sets it from its
     /// profile.
     pub qualified_temp_functions: bool,
+    /// Spark 4.1's `ALTER TABLE ... ADD CONSTRAINT` and `DROP CONSTRAINT`. Off (Spark 3.5 and 4.0), they
+    /// fail with `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
+    pub table_constraints: bool,
 }
 
 impl Default for ParserOptions {
@@ -242,6 +245,7 @@ impl ParserOptions {
             cross_join: on("spark.sql.crossJoin.enabled", true),
             spark_4_3_grammar: false,
             qualified_temp_functions: true,
+            table_constraints: true,
         }
     }
 }
