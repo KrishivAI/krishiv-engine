@@ -35,8 +35,8 @@ pub struct JoinState {
 /// conditions (`krishiv_exec::physical::stream_join_predicates`) and `conf` the run's fixed confs.
 ///
 /// # Errors
-/// An internal error for a plan that is no join ([`StreamSymmetricJoinPlan::fault`]), is not an inner join, or is bounded
-/// by a key that is not both sides' event time; `KRISHIV_INVALID_CONFIG_VALUE` for a bad `stateBucketMs`.
+/// An internal error for a plan that is no join ([`StreamSymmetricJoinPlan::fault`]) or is bounded by a
+/// key that is not both sides' event time; `KRISHIV_INVALID_CONFIG_VALUE` for a bad `stateBucketMs`.
 pub fn join_spec(
     plan: &StreamSymmetricJoinPlan,
     left: SchemaRef,

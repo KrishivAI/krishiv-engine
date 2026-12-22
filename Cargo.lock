@@ -4015,6 +4015,7 @@ dependencies = [
  "krishiv-scheduler",
  "krishiv-shuffle",
  "krishiv-sql",
+ "krishiv-state",
  "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sdk",

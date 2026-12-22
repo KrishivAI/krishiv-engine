@@ -133,7 +133,8 @@ pub struct StreamJoinTime {
     pub window: bool,
     /// Whether the side declares a watermark, so that its late rows are dropped.
     pub late: bool,
-    /// Whether a row with a NULL event time is kept (it can still match, or the side is preserved).
+    /// Whether a row with a NULL event time is kept (it can still match, or the side is preserved). Not for a column
+    /// that `window()` made over the side itself: Spark filters its NULL times out before the join.
     pub keep_null: bool,
 }
 
