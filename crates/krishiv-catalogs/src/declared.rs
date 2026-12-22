@@ -412,4 +412,6 @@ mod unity_write_tests;
 #[cfg(test)]
 mod vended_read_tests;
 #[cfg(test)]
+mod vended_write_tests;
+#[cfg(test)]
 mod write_tests;

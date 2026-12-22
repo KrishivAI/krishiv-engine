@@ -20,8 +20,8 @@
 //!   grant is seen within the TTL; `REFRESH TABLE` drops the table's entries for every identity
 //!   and moves the catalog's epoch.
 //! - **Reads.** `storage = allowed-prefixes`: the query's I/O and path placement (confined by the
-//!   session in server mode). `storage = vended` is refused when the table is read (unit 3); no
-//!   ambient fallback is tried.
+//!   session in server mode). `storage = vended`: only the vended credentials, only under their prefixes
+//!   (`vended.rs`); no ambient fallback is tried.
 //! - **Writes (PR-36c part 2).** Only with `option.write = true` (default `false`: read-only, as
 //!   before): a table loaded at its current version opens with a committer, a [`RestCommitter`]
 //!   (the connector's `RestCommitTransport`) sending each commit through
@@ -29,6 +29,8 @@
 //!   `snapshots=all` straight from the catalog (never this cache). The provider then accepts
 //!   appends, overwrites and copy-on-write row-level changes; its data and metadata files go
 //!   through the same I/O and path placement as its reads. A time-travelled table never writes.
+//! - **Procedures.** `CALL cat.system.*` opens its table with the same committer; with `storage = vended` it asks for
+//!   a write credential first ([`VendedOp::ReadWrite`]) and reads, writes and deletes files with it alone.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -321,6 +323,41 @@ impl RestCatalog {
         })
     }
 
+    /// What opening `namespace.name`, loaded for `caller` as `loaded`, for `op` needs to ask for credentials; `None`
+    /// unless `storage = vended`.
+    fn vended_access(
+        &self,
+        caller: &CatalogCaller,
+        namespace: &[String],
+        name: &str,
+        loaded: &Loaded,
+        op: VendedOp,
+    ) -> Option<VendedRead> {
+        (self.storage == CatalogStorage::Vended).then(|| VendedRead {
+            cache: Arc::clone(&self.vended),
+            key: {
+                let (identity, namespace, name) = self.key(caller, namespace, name);
+                (self.instance, identity, namespace, name, op)
+            },
+            identity: caller.identity.clone(),
+            delegated: self.delegated,
+            refetch: Arc::new(Refetch {
+                client: Arc::clone(&self.client),
+                caller: rest_caller(caller),
+                namespace: namespace.to_vec(),
+                table: name.to_owned(),
+                catalog: self.name.clone(),
+                relation: self.relation(namespace, name),
+                location: loaded
+                    .vended
+                    .as_ref()
+                    .map(|a| a.location().to_owned())
+                    .unwrap_or_default(),
+                op,
+            }),
+        })
+    }
+
     fn relation(&self, namespace: &[String], name: &str) -> String {
         std::iter::once(self.name.as_str())
             .chain(namespace.iter().map(String::as_str))
@@ -345,7 +382,7 @@ impl RestCatalog {
 
 /// Whether a `loadTable` answer asks for remote signing (§4.5): the S3 signing flag, or signer
 /// keys with no credential to read with.
-fn asks_for_signing(t: &LoadedTable) -> bool {
+pub(super) fn asks_for_signing(t: &LoadedTable) -> bool {
     let flag = t
         .config
         .get(SIGNING)
@@ -432,28 +469,8 @@ impl CallerCatalog for RestCatalog {
                 column_comments,
             };
             let relation = self.relation(&id.namespace, &id.name);
-            let vended = (self.storage == CatalogStorage::Vended).then(|| VendedRead {
-                cache: Arc::clone(&self.vended),
-                key: {
-                    let (identity, namespace, name) = self.key(caller, &id.namespace, &id.name);
-                    (self.instance, identity, namespace, name, VendedOp::Read)
-                },
-                identity: caller.identity.clone(),
-                delegated: self.delegated,
-                refetch: Arc::new(Refetch {
-                    client: Arc::clone(&self.client),
-                    caller: rest_caller(caller),
-                    namespace: id.namespace.clone(),
-                    table: id.name.clone(),
-                    catalog: self.name.clone(),
-                    relation: relation.clone(),
-                    location: loaded
-                        .vended
-                        .as_ref()
-                        .map(|a| a.location().to_owned())
-                        .unwrap_or_default(),
-                }),
-            });
+            let vended =
+                self.vended_access(caller, &id.namespace, &id.name, &loaded, VendedOp::Read);
             // Only the current version writes: its commits are based on this answer's metadata.
             let committer = (self.writes && !time_travel).then(|| RestCommitter {
                 client: Arc::clone(&self.client),
@@ -464,9 +481,19 @@ impl CallerCatalog for RestCatalog {
                 cache: Arc::clone(&self.cache),
                 epoch: Arc::clone(&self.epoch),
             });
+            let vended_write = committer.as_ref().and_then(|_| {
+                self.vended_access(
+                    caller,
+                    &id.namespace,
+                    &id.name,
+                    &loaded,
+                    VendedOp::ReadWrite,
+                )
+            });
             let table = RestTable {
                 relation,
                 vended,
+                vended_write,
                 namespace: id.namespace.clone(),
                 name: id.name.clone(),
                 loaded,
@@ -653,24 +680,35 @@ impl ProcedureTables for RestProcedureTables {
                     catalog.relation(&namespace, &table)
                 )));
             }
-            if catalog.storage == CatalogStorage::Vended || loaded.signing {
+            let relation = catalog.relation(&namespace, &table);
+            if loaded.signing {
                 return Err(unsupported(format!(
-                    "an Iceberg procedure on the REST table {} with vended credentials or \
-                     remote signing",
-                    catalog.relation(&namespace, &table)
+                    "an Iceberg procedure on the REST table {relation} with remote signing"
                 )));
             }
+            // `storage = vended`: a write credential, asked for before any file is read, so a caller who may not
+            // write the table is refused before the work, not after it.
+            let access = catalog.vended_access(
+                &self.caller,
+                &namespace,
+                &table,
+                &loaded,
+                VendedOp::ReadWrite,
+            );
+            let paths = match &access {
+                Some(v) => vended_paths(v, &loaded, &self.inputs, &relation).await?,
+                None => Arc::clone(&self.inputs.paths),
+            };
             let committer = Arc::new(RestCommitter {
                 client: Arc::clone(&catalog.client),
                 caller: rest_caller(&self.caller),
                 namespace: namespace.clone(),
                 table: table.clone(),
-                relation: catalog.relation(&namespace, &table),
+                relation,
                 cache: Arc::clone(&catalog.cache),
                 epoch: Arc::clone(&catalog.epoch),
             });
-            let registration =
-                StorageRegistration::new(self.inputs.io.clone(), Arc::clone(&self.inputs.paths));
+            let registration = StorageRegistration::new(self.inputs.io.clone(), paths);
             let built = IcebergTable::from_metadata(
                 &registration,
                 &loaded.metadata,
@@ -694,6 +732,9 @@ struct RestTable {
     relation: String,
     /// What a `storage = vended` read needs (`None` for `allowed-prefixes`).
     vended: Option<VendedRead>,
+    /// The same with the write credential, for [`DeclaredTable::open_for_write`]: `None` when the
+    /// table takes no commit (`committer`).
+    vended_write: Option<VendedRead>,
     namespace: Vec<String>,
     name: String,
     loaded: Arc<Loaded>,
@@ -713,34 +754,54 @@ impl std::fmt::Debug for RestTable {
     }
 }
 
-impl RestTable {
-    /// The path locator of a vended read (module docs of `vended.rs`): an answer with no credential is refused.
-    async fn vended_paths(
-        &self,
-        v: &VendedRead,
-        inputs: &ScanInputs,
-    ) -> Result<Arc<dyn krishiv_exec::files::PathLocator>, KrishivError> {
-        v.paths(
+/// The path locator of `loaded`'s files with the credentials of `access` (module docs of `vended.rs`): an answer with
+/// no credential is refused.
+async fn vended_paths(
+    access: &VendedRead,
+    loaded: &Loaded,
+    inputs: &ScanInputs,
+    relation: &str,
+) -> Result<Arc<dyn krishiv_exec::files::PathLocator>, KrishivError> {
+    access
+        .paths(
             inputs,
-            self.loaded.vended.clone(),
-            &self.loaded.metadata_location,
-            &self.relation,
+            loaded.vended.clone(),
+            &loaded.metadata_location,
+            relation,
         )
         .await?
         .ok_or_else(|| {
             refused(
-                v.refetch.catalog(),
-                &self.relation,
+                access.refetch.catalog(),
+                relation,
                 LocationRule::NoVendedCredential,
             )
         })
-    }
 }
 
 impl DeclaredTable for RestTable {
     fn open(
         self: Arc<Self>,
         inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
+        self.open_with(inputs, false)
+    }
+
+    fn open_for_write(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
+        self.open_with(inputs, true)
+    }
+}
+
+impl RestTable {
+    /// The provider, on a vended table read (and, for a `write`, written) with the credential
+    /// of that operation.
+    fn open_with(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+        write: bool,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
             if self.loaded.signing {
@@ -768,8 +829,9 @@ impl DeclaredTable for RestTable {
             }
             // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
             // storage request otherwise; never the server's own or ambient credentials.
-            let paths = match &self.vended {
-                Some(v) => self.vended_paths(v, &inputs).await?,
+            let access = self.vended_write.as_ref().filter(|_| write);
+            let paths = match access.or(self.vended.as_ref()) {
+                Some(v) => vended_paths(v, &self.loaded, &inputs, &self.relation).await?,
                 None => Arc::clone(&inputs.paths),
             };
             let registration = StorageRegistration::new(inputs.io.clone(), paths);
