@@ -149,7 +149,10 @@ impl Write for Job {
             "late-ok" | "late-fail" => {
                 let (log, fail) = (Arc::clone(&self.0), self.1 == "late-fail");
                 return Box::pin(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    // The answer is released only once the cancel has happened.
+                    while log.count("cancelled") == 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
                     log.push("commit answered");
                     if fail {
                         Err(CommitError::Failed(ConnectorError::io("rejected late")))
@@ -320,6 +323,7 @@ fn run_keeping_executor(
                     tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                 }
                 query.cancel();
+                log.push("cancelled");
             }));
         }
         let mut stream = match runner.execute(node, Arc::clone(&query)).await {
@@ -479,8 +483,11 @@ fn the_read_host_serves_cancellation_blocking_jobs_metrics_and_memory() {
         }
 
         // A lease holds query memory until it drops.
+        let before = query.pool().reserved();
         let lease = host.reserve(1024).unwrap();
+        assert!(query.pool().reserved() >= before + 1024);
         drop(lease);
+        assert_eq!(query.pool().reserved(), before);
 
         // Cancelling the query resolves the connector's cancellation future.
         let cancelled = host.cancelled();

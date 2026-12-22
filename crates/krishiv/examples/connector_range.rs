@@ -79,21 +79,29 @@ impl Table for RangeTable {
         let bytes = task.partition.bytes.clone();
         Box::pin(async move {
             let (from, to) = from_bounds(&bytes)?;
-            let ids: Vec<i64> = (from..to).collect();
-            let twice: Vec<i64> = ids.iter().map(|i| i * 2).collect();
-            let batch = RecordBatch::try_new(
-                schema(),
-                vec![
-                    Arc::new(Int64Array::from(ids)),
-                    Arc::new(Int64Array::from(twice)),
-                ],
-            )
-            .map_err(|e| ConnectorError::io(e.to_string()))?;
-            let stream: BoxStream<'static, _> = Box::pin(futures::stream::iter(vec![Ok(batch)]));
+            // One batch per BATCH_ROWS ids, built as the stream is read: memory stays bounded
+            // however large `n` is.
+            let batches = (from..to).step_by(BATCH_ROWS).map(move |start| {
+                let end = (start + BATCH_ROWS as i64).min(to);
+                let ids: Vec<i64> = (start..end).collect();
+                let twice: Vec<i64> = ids.iter().map(|i| i * 2).collect();
+                RecordBatch::try_new(
+                    schema(),
+                    vec![
+                        Arc::new(Int64Array::from(ids)),
+                        Arc::new(Int64Array::from(twice)),
+                    ],
+                )
+                .map_err(|e| ConnectorError::io(e.to_string()))
+            });
+            let stream: BoxStream<'static, _> = Box::pin(futures::stream::iter(batches));
             Ok(stream)
         })
     }
 }
+
+/// Rows in one batch of a range partition.
+const BATCH_ROWS: usize = 8192;
 
 /// A partition's bytes: its first id and its end, little-endian.
 fn bounds(from: i64, to: i64) -> Vec<u8> {
