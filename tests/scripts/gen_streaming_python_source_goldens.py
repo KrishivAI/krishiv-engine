@@ -302,8 +302,9 @@ class Probe:
         return out
 
     def read(self, df=None, trigger=None, on_batch=None) -> dict:
-        """One run of the source into `foreachBatch`."""
+        """One run of the source into `foreachBatch`. `schema` is the stream's: name, type and nullability."""
         batches: list = []
+        schema: list = []
 
         def sink(batch, batch_id):
             batches.append([batch_id, sorted((list(r) for r in batch.collect()), key=repr)])
@@ -311,12 +312,14 @@ class Probe:
                 on_batch(batch_id)
 
         def start():
-            w = (self.stream() if df is None else df()).writeStream.foreachBatch(sink)
+            stream = self.stream() if df is None else df()
+            schema.extend([f.name, f.dataType.simpleString(), f.nullable] for f in stream.schema.fields)
+            w = stream.writeStream.foreachBatch(sink)
             w = w.option("checkpointLocation", self.env.ckpt)
             return w.trigger(**(trigger or {"availableNow": True})).start()
 
         out = self.finish(start)
-        return {"batches": batches, **out}
+        return {"schema": schema, "batches": batches, **out}
 
     def write(self, df=None, mode="append") -> dict:
         """One run of the JSON file source into the Python sink."""
@@ -508,7 +511,10 @@ def reader_stopped(env):
         w = p.stream().writeStream.foreachBatch(lambda batch, batch_id: batch.collect() and None)
         q = w.option("checkpointLocation", env.ckpt).trigger(processingTime="0 seconds").start()
         until = time.monotonic() + 30
-        while not any(x["numInputRows"] for x in q.recentProgress) and time.monotonic() < until:
+        while not any(x["numInputRows"] for x in q.recentProgress):
+            if time.monotonic() > until:
+                q.stop()
+                raise SystemExit("no batch finished within 30 s; no golden was written")
             time.sleep(0.1)
         time.sleep(1)
         q.stop()
@@ -602,9 +608,9 @@ def grouped(env):
 
 @case
 def writer_complete(env):
-    """Complete mode over a grouped count."""
+    """Complete mode over a grouped count, ordered by the key."""
     env.add_file([1, 2, 3])
-    return Probe(env, kind="writer").write(grouped(env), "complete")
+    return Probe(env, kind="writer").write(grouped(env).orderBy("k").coalesce(1), "complete")
 
 
 @case

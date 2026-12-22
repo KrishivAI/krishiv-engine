@@ -9,6 +9,13 @@
    "id": "reader-one-run",
    "what": "One AvailableNow run: calls, rows, offset log and commit log.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -86,6 +93,13 @@
    "id": "reader-partitions",
    "what": "Several partitions in one batch.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -169,6 +183,13 @@
    "id": "reader-no-partitions",
    "what": "`partitions` returns an empty list while the offset advances.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -215,6 +236,13 @@
    "id": "reader-no-data",
    "what": "The latest offset equals the initial offset.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -262,6 +290,13 @@
    "what": "A second run after new data, and a third with none.",
    "observed": [
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        0,
@@ -321,6 +356,13 @@
      ]
     },
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        1,
@@ -389,6 +431,13 @@
      ]
     },
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [],
      "terminated": true,
      "sources": [
@@ -425,6 +474,13 @@
    "what": "The sink fails in batch 0; the next run repeats the batch from the offset log although new data exist.",
    "observed": [
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        0,
@@ -476,6 +532,13 @@
      ]
     },
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        0,
@@ -546,6 +609,13 @@
    "id": "reader-once",
    "what": "Trigger.Once.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -610,6 +680,13 @@
    "what": "A restart whose latest offset is below the committed one.",
    "observed": [
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        0,
@@ -669,6 +746,13 @@
      ]
     },
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        1,
@@ -728,6 +812,13 @@
    "id": "reader-user-schema",
    "what": "A schema given by the user reaches `streamReader`.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "bigint",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -791,6 +882,13 @@
    "id": "reader-limited",
    "what": "`latestOffset(start, limit)` with ReadMaxRows(2), AvailableNow, no SupportsTriggerAvailableNow.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -870,6 +968,13 @@
    "id": "reader-limited-available-now",
    "what": "As `reader-limited`, with SupportsTriggerAvailableNow.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -1039,6 +1144,13 @@
    "id": "reader-limited-once",
    "what": "As `reader-limited`, with Trigger.Once.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -1118,6 +1230,13 @@
    "id": "reader-initialOffset-raises",
    "what": "`initialOffset` raises ValueError.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1152,6 +1271,13 @@
    "id": "reader-latestOffset-raises",
    "what": "`latestOffset` raises ValueError.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1183,6 +1309,13 @@
    "id": "reader-partitions-raises",
    "what": "`partitions` raises ValueError.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1226,6 +1359,13 @@
    "id": "reader-read-raises",
    "what": "`read` raises ValueError.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1277,6 +1417,13 @@
    "id": "reader-commit-raises",
    "what": "`commit` raises ValueError.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -1340,6 +1487,13 @@
    "id": "reader-stop-raises",
    "what": "`stop` raises ValueError.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -1404,6 +1558,13 @@
    "what": "`commit` raises, seen by a second run that has new data.",
    "observed": [
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        0,
@@ -1463,6 +1624,13 @@
      ]
     },
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [],
      "error": {
       "kind": "error",
@@ -1510,6 +1678,13 @@
    "id": "reader-offset-not-dict",
    "what": "`latestOffset` returns a string.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1551,6 +1726,13 @@
    "id": "reader-offset-not-json",
    "what": "`latestOffset` returns a dict that holds a set.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1582,6 +1764,13 @@
    "id": "reader-offset-none",
    "what": "`latestOffset` returns None.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1623,6 +1812,13 @@
    "id": "reader-partitions-none",
    "what": "`partitions` returns None.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1666,6 +1862,13 @@
    "id": "reader-partitions-plain-values",
    "what": "`partitions` returns integers, not InputPartition objects.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1710,6 +1913,13 @@
    "id": "reader-partition-none",
    "what": "`partitions` returns [None].",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1754,6 +1964,13 @@
    "id": "reader-read-arrow",
    "what": "`read` yields a RecordBatch.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -1814,6 +2031,13 @@
    "id": "reader-read-rows",
    "what": "`read` yields Row objects, one with a null.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -1874,6 +2098,13 @@
    "id": "reader-read-wrong-width",
    "what": "`read` yields a tuple with two values for one column.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1925,6 +2156,13 @@
    "id": "reader-read-wrong-type",
    "what": "`read` yields a string for an INT column.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -1976,6 +2214,13 @@
    "id": "reader-read-not-tuple",
    "what": "`read` yields a plain integer.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -2027,6 +2272,13 @@
    "id": "reader-read-none",
    "what": "`read` returns None.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -2078,6 +2330,13 @@
    "id": "reader-missing",
    "what": "The source defines neither streamReader nor simpleStreamReader.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -2098,6 +2357,13 @@
    "id": "reader-both",
    "what": "The source defines both readers.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -2153,6 +2419,13 @@
    "id": "reader-offset-nested",
    "what": "An offset with a nested dict, a boolean and a non-ASCII string, for its JSON form in the offset log.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -2267,6 +2540,13 @@
    "id": "simple-one-run",
    "what": "One AvailableNow run of a simple reader.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [
      [
       0,
@@ -2335,6 +2615,13 @@
    "what": "A second run after new data, and a third with none.",
    "observed": [
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        0,
@@ -2384,6 +2671,13 @@
      ]
     },
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        1,
@@ -2430,6 +2724,13 @@
      ]
     },
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [],
      "terminated": true,
      "sources": [
@@ -2460,6 +2761,13 @@
    "what": "The sink fails in batch 0; the next run reads that batch through `readBetweenOffsets`.",
    "observed": [
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        0,
@@ -2501,6 +2809,13 @@
      ]
     },
     {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
      "batches": [
       [
        0,
@@ -2555,6 +2870,13 @@
    "id": "reader-simple-offset-stuck",
    "what": "A simple `read` returns rows but the start offset as its end.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -2589,6 +2911,13 @@
    "id": "reader-simple-not-pair",
    "what": "A simple `read` returns only an iterator.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -2623,6 +2952,13 @@
    "id": "reader-simple-read-raises",
    "what": "A simple `read` raises ValueError.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -2657,6 +2993,13 @@
    "id": "reader-simple-wrong-width",
    "what": "A simple `read` returns a row with two values for one column.",
    "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
     "batches": [],
     "error": {
      "kind": "error",
@@ -2814,7 +3157,7 @@
   },
   {
    "id": "writer-complete",
-   "what": "Complete mode over a grouped count.",
+   "what": "Complete mode over a grouped count, ordered by the key.",
    "observed": {
     "terminated": true,
     "sources": [
@@ -2837,15 +3180,15 @@
        [
         "Row",
         {
-         "k": 1,
-         "count": 2
+         "k": 0,
+         "count": 1
         }
        ],
        [
         "Row",
         {
-         "k": 0,
-         "count": 1
+         "k": 1,
+         "count": 2
         }
        ]
       ]

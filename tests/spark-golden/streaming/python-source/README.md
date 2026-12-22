@@ -7,7 +7,8 @@ Observed on real Spark runs in local mode; each `spark-<ver>.json` is written wh
 `runner/` = `sql/core/src/main/scala/org/apache/spark/sql/execution/python/streaming/`.
 
 Krishiv runs none of these yet: `streamReader` and `streamWriter` raise `NOT_IMPLEMENTED`. `calls` lists what Spark called on
-the user's classes, in order, in the planner and in the worker. Rules are for 4.2.0; the last section lists other versions.
+the user's classes, in order, in the planner and in the worker. `schema` is the schema of the streaming DataFrame:
+name, type and nullability per field. Rules are for 4.2.0; the last section lists other versions.
 
 ## Reader rules the run shows
 
