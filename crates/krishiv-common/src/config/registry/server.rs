@@ -420,7 +420,7 @@ pub static SERVER_MEMBER_ID: ConfigEntry = ConfigEntry {
           no meaning.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
-    version_added: "0.3.1",
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

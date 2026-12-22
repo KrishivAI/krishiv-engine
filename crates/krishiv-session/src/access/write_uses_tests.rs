@@ -40,7 +40,21 @@ fn a_sessions_own_temporary_view_is_no_write() {
         .unwrap();
     let view = "CREATE TEMPORARY VIEW v AS SELECT 1 AS x";
     block_on(block_on(s.sql(view)).unwrap().collect()).unwrap();
-    for sql in ["DROP VIEW session.v", "DROP VIEW system.session.v"] {
+    for sql in [
+        "DROP TABLE v",
+        "DROP TABLE session.V",
+        "DROP VIEW session.v",
+        "DROP VIEW system.session.v",
+        "INSERT INTO session.v SELECT 1",
+    ] {
         assert_eq!(writes(&s, sql), Vec::<String>::new(), "{sql}");
+    }
+    // The same names with no such view are stored objects.
+    for sql in [
+        "DROP TABLE w",
+        "DROP TABLE session.w",
+        "DROP VIEW session.w",
+    ] {
+        assert_eq!(writes(&s, sql).len(), 1, "{sql}");
     }
 }

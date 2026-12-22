@@ -642,11 +642,12 @@ impl Session {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
             // The last one is the folded name when folding changes it: one write, not one per spelling.
             let last = securables.len().saturating_sub(1);
+            // A session's own view is no catalog object: only the others are writes.
+            let own_view = self.targets_own_view(statement, target.object, env);
             for (i, securable) in securables.into_iter().enumerate() {
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
                     reject_system_write(&securable, target.privilege).map_err(denied)?;
-                    // A session's own view is no catalog object: only the others are writes.
-                    if class.is_some() && i == last {
+                    if class.is_some() && i == last && !own_view {
                         env.used.note_write(&securable, target.privilege);
                     }
                 }
@@ -1198,6 +1199,35 @@ impl Session {
             && matches!(t.namespace.as_slice(), [n] if n.eq_ignore_ascii_case("session"))
             && !crate::catalog::is_reserved_view_name(&t.name)
             && self.is_temp_name(&t.name, env)
+    }
+
+    /// Whether `statement` (`INSERT`, `DROP TABLE`, `DROP VIEW`) takes `object` as a temporary view of the
+    /// session: by its bare name, or as `session.view` or `system.session.view` (4.2 on).
+    fn targets_own_view(
+        &self,
+        statement: &Statement,
+        object: TargetObject<'_>,
+        env: &QueryEnv,
+    ) -> bool {
+        let takes_the_name = matches!(
+            statement,
+            Statement::Insert(_) | Statement::DropTable(_) | Statement::DropPermanentView(_)
+        );
+        let (TargetObject::Table(name) | TargetObject::View(name)) = object else {
+            return false;
+        };
+        let Ok(parts) = ddl_parts(name, env) else {
+            return false;
+        };
+        let view = match parts.as_slice() {
+            [bare] => Some(bare.as_str()),
+            parts if self.session_qualifier() => crate::catalog::session_view_name(parts),
+            _ => None,
+        };
+        takes_the_name
+            && view.is_some_and(|v| {
+                !crate::catalog::is_unwritable_view_name(v) && self.is_temp_name(v, env)
+            })
     }
 
     /// The securables `object` stands for: as written, then folded.

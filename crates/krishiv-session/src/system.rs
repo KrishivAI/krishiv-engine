@@ -1179,15 +1179,18 @@ impl QueryLog {
     }
 
     /// Records a query answered from the result cache: a finished row of its own (with the
-    /// session's current tags and trace id) that took no execution.
+    /// session's current tags and trace id) that took no execution. `used` is what its analysis
+    /// read, as for a query that runs.
     pub(crate) fn record_replayed(
         &self,
         policy: TextPolicy,
         text: Option<&str>,
         class: Option<&'static str>,
         operation: Option<&crate::QueryId>,
+        used: crate::events::RowUses,
     ) -> String {
         let id = self.record(policy, text, class, operation);
+        self.set_used(&id, used);
         self.history
             .update(&self.session_id, &id, |row| row.result_cache_hit = true);
         self.finish(

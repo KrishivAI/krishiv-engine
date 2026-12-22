@@ -192,6 +192,31 @@ fn a_query_reads_only_what_its_own_analysis_read() {
 }
 
 #[test]
+fn an_answer_from_the_result_cache_names_what_it_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sink) = runtime(dir.path());
+    let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+    s.conf().set("krishiv.resultCache.enabled", "true").unwrap();
+    run(&s, "CREATE TABLE t (a INT, b INT) USING parquet");
+    run(&s, "INSERT INTO t SELECT 1, 2");
+    run(&s, "SELECT a FROM t");
+    run(&s, "SELECT a FROM t");
+    let ends: Vec<_> = sink
+        .finished("READ", 2)
+        .into_iter()
+        .filter(|f| f.statement_class.as_deref() == Some("READ"))
+        .collect();
+    let (hits, runs): (Vec<_>, Vec<_>) = ends.iter().partition(|f| f.result_cache_hit);
+    let ([hit], [ran]) = (hits.as_slice(), runs.as_slice()) else {
+        panic!("{ends:#?}");
+    };
+    assert_eq!(read_names(ran).len(), 1, "{ran:#?}");
+    assert_eq!(hit.reads, ran.reads);
+    assert_eq!(hit.reads[0].columns, ["a"]);
+    assert!(hit.writes.is_empty(), "{hit:#?}");
+}
+
+#[test]
 fn a_refused_read_is_an_access_denied_audit_event() {
     let dir = tempfile::tempdir().unwrap();
     let (rt, sink) = runtime(dir.path());
