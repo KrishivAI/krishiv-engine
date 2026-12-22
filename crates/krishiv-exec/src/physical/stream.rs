@@ -8,6 +8,7 @@
 //! The rows between those nodes are weighted changes (design §2); the plan holds no weight column of its own.
 //!
 //! [`StreamSymmetricJoinPlan`] is the join of two append-only streams (S13), under the `stream_join_v1` feature.
+//! [`StreamDedupPlan`] is the deduplication of one (P4-T032), under the `stream_dedup_v1` feature.
 
 use krishiv_plan::TableVersion;
 use krishiv_types::DataType;
@@ -226,6 +227,74 @@ impl StreamSymmetricJoinPlan {
     }
 }
 
+/// One column of a stream deduplication's key. A window key is two of them, its start and its end, as the exchange in
+/// front of the operator is keyed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamDedupKey {
+    /// The input column.
+    pub column: usize,
+    /// The field of the struct column, if the key is one.
+    pub field: Option<usize>,
+    /// The key's Spark type (the field's, if the key is one).
+    pub data_type: DataType,
+}
+
+/// The event time of a stream deduplication's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamDedupTime {
+    /// The input column.
+    pub column: usize,
+    /// Whether the column is a window (`struct<start, end>`), whose end is the event time.
+    pub window: bool,
+}
+
+/// How long a stream deduplication remembers a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamDedupKind {
+    /// `dropDuplicates`: until the watermark reaches the event time in the key, or for ever if the key has none.
+    Keys,
+    /// `dropDuplicatesWithinWatermark`: until the watermark reaches the first row's event time plus the delay.
+    WithinWatermark {
+        /// The watermark's delay in microseconds.
+        delay_us: i64,
+    },
+}
+
+/// The first row of each key of an append-only stream (P4-T032). The output is the input's columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamDedupPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The input stream: append-only, exchanged by the key.
+    pub input: Box<PhysNode>,
+    /// The key, at least one column. NULL equals NULL.
+    pub keys: Vec<StreamDedupKey>,
+    /// The input's event time, if it has a watermark.
+    pub time: Option<StreamDedupTime>,
+    /// How long a key is remembered.
+    pub kind: StreamDedupKind,
+}
+
+impl StreamDedupPlan {
+    /// Why the plan is no deduplication an operator can run, if it is not: it has no key, or it is within the
+    /// watermark and has no event time or a negative delay. The plan codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        if self.keys.is_empty() {
+            return Some("a stream deduplication without a key");
+        }
+        match self.kind {
+            StreamDedupKind::WithinWatermark { .. } if self.time.is_none() => {
+                Some("a deduplication within the watermark without an event time")
+            }
+            StreamDedupKind::WithinWatermark { delay_us } if delay_us < 0 => {
+                Some("a deduplication within the watermark with a negative delay")
+            }
+            StreamDedupKind::Keys | StreamDedupKind::WithinWatermark { .. } => None,
+        }
+    }
+}
+
 plan_data!(tuple OperatorId(id));
 plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
@@ -249,3 +318,7 @@ plan_data!(struct StreamJoinRange { lower, upper });
 plan_data!(enum StreamJoinBound { Key(key), Time { left, right } });
 plan_data!(struct StreamJoinSide { input, time, predicate });
 plan_data!(struct StreamSymmetricJoinPlan { operator_id, join_type, left, right, keys, bound, residual });
+plan_data!(struct StreamDedupKey { column, field, data_type });
+plan_data!(struct StreamDedupTime { column, window });
+plan_data!(enum StreamDedupKind { Keys, WithinWatermark { delay_us } });
+plan_data!(struct StreamDedupPlan { operator_id, input, keys, time, kind });

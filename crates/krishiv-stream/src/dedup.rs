@@ -12,6 +12,8 @@
 //! Rows are compared before the watermark of their own epoch evicts anything, as Spark does: the barrier evicts.
 //! Writes stay in the [`Overlay`] until a checkpoint barrier commits them, so between checkpoints an evicted entry may
 //! still be in the committed state; `evicted_us` tells it from a live one.
+//!
+//! [`lower`] makes the operator's [`StreamDedupSpec`] from its plan node.
 
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
@@ -41,6 +43,7 @@ use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN, expired_buckets};
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
+pub mod lower;
 #[cfg(test)]
 mod tests;
 

@@ -20,9 +20,10 @@ use krishiv_exec::physical::{
     SubqueryValueKind, TableWriteRequest, WritePlan,
 };
 use krishiv_exec::physical::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
-    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
+    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
+    StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+    StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange,
+    StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1094,6 +1095,51 @@ pub(crate) fn stream_join_unbounded(join_type: StreamJoinType) -> StreamSymmetri
     join
 }
 
+/// A stream deduplication by a long column and a window, whose end is the event time.
+pub(crate) fn stream_dedup() -> StreamDedupPlan {
+    let key = |column, field, data_type| StreamDedupKey {
+        column,
+        field,
+        data_type,
+    };
+    StreamDedupPlan {
+        operator_id: OperatorId(7),
+        input: boxed(scan()),
+        keys: vec![
+            key(0, None, DataType::Long),
+            key(1, Some(0), DataType::Timestamp),
+            key(1, Some(1), DataType::Timestamp),
+        ],
+        time: Some(StreamDedupTime {
+            column: 1,
+            window: true,
+        }),
+        kind: StreamDedupKind::Keys,
+    }
+}
+
+/// A stream deduplication within a watermark of ten seconds.
+pub(crate) fn stream_dedup_within() -> StreamDedupPlan {
+    let mut dedup = stream_dedup();
+    dedup.keys.truncate(1);
+    dedup.time = Some(StreamDedupTime {
+        column: 2,
+        window: false,
+    });
+    dedup.kind = StreamDedupKind::WithinWatermark {
+        delay_us: 10_000_000,
+    };
+    dedup
+}
+
+/// A stream deduplication without a watermark: its state is unbounded.
+pub(crate) fn stream_dedup_unbounded() -> StreamDedupPlan {
+    let mut dedup = stream_dedup();
+    dedup.keys.truncate(1);
+    dedup.time = None;
+    dedup
+}
+
 /// A three-input delta join (two change feeds and a table) on a two-column key, one key null-safe, with a residual.
 pub(crate) fn delta_join() -> StreamDeltaJoinPlan {
     let feed = |from| {
@@ -1691,6 +1737,15 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             })),
         ),
         ("ivm_delta_join", PhysNode::StreamDeltaJoin(delta_join())),
+        ("stream_dedup_window", PhysNode::StreamDedup(stream_dedup())),
+        (
+            "stream_dedup_within",
+            PhysNode::StreamDedup(stream_dedup_within()),
+        ),
+        (
+            "stream_dedup_unbounded",
+            PhysNode::StreamDedup(stream_dedup_unbounded()),
+        ),
         (
             "stream_join_time",
             PhysNode::StreamSymmetricJoin(Box::new(stream_join())),

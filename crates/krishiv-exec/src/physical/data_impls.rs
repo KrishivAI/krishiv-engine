@@ -141,6 +141,7 @@ plan_data!(enum PhysNode {
     StreamDeltaScan(plan),
     StreamDeltaJoin(plan),
     StreamSymmetricJoin(plan),
+    StreamDedup(plan),
     StreamIncAggregate(plan),
     StreamDistinct(plan),
     StreamRecomputeGroups(plan),

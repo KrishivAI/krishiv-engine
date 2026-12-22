@@ -400,9 +400,10 @@ fn unique_keys_only_run_as_one_hash_aggregate() {
 #[test]
 fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
     use crate::physical::{
-        DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
-        StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinKey,
-        StreamJoinRange, StreamJoinSide, StreamJoinType, StreamSymmetricJoinPlan,
+        DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
+        StreamDedupPlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+        StreamJoinBound, StreamJoinColumn, StreamJoinKey, StreamJoinRange, StreamJoinSide,
+        StreamJoinType, StreamSymmetricJoinPlan,
     };
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
@@ -486,6 +487,20 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
             vec![0, 1, 2],
         ),
         (PhysNode::StreamSymmetricJoin(Box::new(join)), vec![0, 1]),
+        (
+            PhysNode::StreamDedup(StreamDedupPlan {
+                operator_id: OperatorId(1),
+                input: Box::new(feed(0)),
+                keys: vec![StreamDedupKey {
+                    column: 0,
+                    field: None,
+                    data_type: krishiv_types::DataType::Long,
+                }],
+                time: None,
+                kind: StreamDedupKind::Keys,
+            }),
+            vec![0],
+        ),
         (PhysNode::StreamIncAggregate(aggregate()), vec![0]),
         (PhysNode::StreamRecomputeGroups(aggregate()), vec![0]),
         (

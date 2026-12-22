@@ -521,6 +521,7 @@ impl Encoder {
             PhysNode::HashJoin(join) => Kind::HashJoin(self.hash_join(join)?),
             PhysNode::StreamDeltaScan(s) => Kind::StreamDeltaScan(self.stream_delta_scan(s)?),
             PhysNode::StreamDeltaJoin(j) => Kind::StreamDeltaJoin(self.stream_delta_join(j)?),
+            PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
             PhysNode::StreamSymmetricJoin(j) => {
                 Kind::StreamSymmetricJoin(self.stream_symmetric_join(j)?)
             }

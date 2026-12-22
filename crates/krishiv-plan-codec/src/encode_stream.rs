@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) and of a stream join
-//! (`stream_join_v1`), kept out of
-//! `encode.rs`, which is near the file-size cap.
+//! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) of a stream join
+//! (`stream_join_v1`) and of a stream deduplication (`stream_dedup_v1`), kept out of `encode.rs`, which is near the file-size cap.
 
 use krishiv_exec::physical::{
-    OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
-    StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinRange, StreamJoinSide,
-    StreamJoinType, StreamSymmetricJoinPlan,
+    OperatorId, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan, StreamDeltaJoinPlan,
+    StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
+    StreamJoinRange, StreamJoinSide, StreamJoinType, StreamSymmetricJoinPlan,
 };
 
 use crate::decode_stream::batch_only_setting;
@@ -122,6 +121,37 @@ impl Encoder {
             operator_id: operator_id(d.operator_id)?,
             keys: indexes(&d.keys),
             args: indexes(&d.args),
+        })
+    }
+
+    /// A stream deduplication. One the decoder would call corrupt ([`StreamDedupPlan::fault`]) is refused.
+    pub(crate) fn stream_dedup(&mut self, d: &StreamDedupPlan) -> Result<pb::StreamDedupNode> {
+        if let Some(fault) = d.fault() {
+            return Err(CodecError::Unsupported(fault.to_owned()));
+        }
+        let keys = d
+            .keys
+            .iter()
+            .map(|k| {
+                Ok(pb::StreamDedupKey {
+                    column: k.column as u64,
+                    field: k.field.map(|f| f as u64),
+                    data_type: Some(spark_type(&k.data_type, &self.nested)?),
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(pb::StreamDedupNode {
+            operator_id: operator_id(d.operator_id)?,
+            input: self.node_index(&d.input)?,
+            keys,
+            time: d.time.map(|t| pb::StreamDedupTime {
+                column: t.column as u64,
+                window: t.window,
+            }),
+            within_watermark_us: match d.kind {
+                StreamDedupKind::Keys => None,
+                StreamDedupKind::WithinWatermark { delay_us } => Some(delay_us),
+            },
         })
     }
 

@@ -170,6 +170,7 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("spark_version").features, ["spark_version"]);
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
+    assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
     assert_eq!(
         message("stream_exchange_global").features,
         ["stream_exchange"]
@@ -871,11 +872,12 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
     );
     // A reader without `stream_exchange` refuses a stream plan's exchange
     // and its source (batch instantiation would refuse them anyway), and one
-    // without `stream_join_v1` a stream join.
+    // without `stream_join_v1` a stream join, and without `stream_dedup_v1` a stream deduplication.
     for (name, feature) in [
         ("stream_exchange", "stream_exchange"),
         ("stream_exchange_source", "stream_exchange"),
         ("stream_join_window", "stream_join_v1"),
+        ("stream_dedup_window", "stream_dedup_v1"),
     ] {
         let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
         let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
@@ -3086,6 +3088,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                 pb::node::Kind::StreamDeltaScan(_)
                     | pb::node::Kind::StreamDeltaJoin(_)
                     | pb::node::Kind::StreamSymmetricJoin(_)
+                    | pb::node::Kind::StreamDedup(_)
                     | pb::node::Kind::StreamIncAggregate(_)
                     | pb::node::Kind::StreamDistinct(_)
                     | pb::node::Kind::StreamRecomputeGroups(_)
@@ -3398,6 +3401,53 @@ fn malformed_stream_joins_are_refused() {
             }
         },
         "a stream join's time bound without a side",
+    );
+}
+
+/// A stream deduplication no operator can run is refused both ways, by the same rule: no key, or within the watermark
+/// without an event time or with a negative delay.
+#[test]
+fn malformed_stream_dedups_are_refused() {
+    use krishiv_exec::physical::{StreamDedupKind, StreamDedupPlan};
+    type Wire = pb::StreamDedupNode;
+    let wire = |name: &str, change: fn(&mut Wire), expected: &str| {
+        let e = corrupted(name, |k| match k {
+            pb::node::Kind::StreamDedup(d) => change(d),
+            other => panic!("not a stream deduplication: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |change: fn(&mut StreamDedupPlan), expected: &str| {
+        let mut d = inventory::stream_dedup_within();
+        change(&mut d);
+        let e = encode(&plan_of(PhysNode::StreamDedup(d))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    let no_key = "a stream deduplication without a key";
+    wire("stream_dedup_window", |d| d.keys.clear(), no_key);
+    wire("stream_dedup_within", |d| d.keys.clear(), no_key);
+    plan(|d| d.keys.clear(), no_key);
+
+    let no_time = "a deduplication within the watermark without an event time";
+    wire("stream_dedup_within", |d| d.time = None, no_time);
+    plan(|d| d.time = None, no_time);
+
+    let negative = "a deduplication within the watermark with a negative delay";
+    wire(
+        "stream_dedup_within",
+        |d| d.within_watermark_us = Some(-1),
+        negative,
+    );
+    plan(
+        |d| d.kind = StreamDedupKind::WithinWatermark { delay_us: -1 },
+        negative,
+    );
+
+    wire(
+        "stream_dedup_window",
+        |d| d.operator_id = 0,
+        "a stream operator with id 0",
     );
 }
 

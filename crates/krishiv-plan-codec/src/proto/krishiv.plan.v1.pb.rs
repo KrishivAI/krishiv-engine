@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -292,6 +292,9 @@ pub mod node {
         /// feature: stream_join_v1
         #[prost(message, tag = "43")]
         StreamSymmetricJoin(super::StreamSymmetricJoinNode),
+        /// feature: stream_dedup_v1
+        #[prost(message, tag = "44")]
+        StreamDedup(super::StreamDedupNode),
     }
 }
 /// feature: table_write
@@ -659,6 +662,46 @@ pub mod stream_symmetric_join_node {
         #[prost(message, tag = "7")]
         Time(super::StreamJoinTimeBound),
     }
+}
+/// feature: stream_dedup_v1
+/// One column of a stream deduplication's key: an input column, or a field of a struct column (a window's start or end).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamDedupKey {
+    #[prost(uint64, tag = "1")]
+    pub column: u64,
+    #[prost(uint64, optional, tag = "2")]
+    pub field: ::core::option::Option<u64>,
+    #[prost(message, optional, tag = "3")]
+    pub data_type: ::core::option::Option<DataType>,
+}
+/// feature: stream_dedup_v1
+/// The event time of a stream deduplication's input.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamDedupTime {
+    #[prost(uint64, tag = "1")]
+    pub column: u64,
+    /// The column is a window (`struct<start, end>`), whose end is the event time.
+    #[prost(bool, tag = "2")]
+    pub window: bool,
+}
+/// feature: stream_dedup_v1
+/// `dropDuplicates` or `dropDuplicatesWithinWatermark` of an append-only stream (0.4 P4-T032).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamDedupNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    /// At least one.
+    #[prost(message, repeated, tag = "3")]
+    pub keys: ::prost::alloc::vec::Vec<StreamDedupKey>,
+    /// Absent: the input has no watermark, so no row is late.
+    #[prost(message, optional, tag = "4")]
+    pub time: ::core::option::Option<StreamDedupTime>,
+    /// Present: `dropDuplicatesWithinWatermark` with this watermark delay (at least 0), which needs `time`.
+    #[prost(sint64, optional, tag = "5")]
+    pub within_watermark_us: ::core::option::Option<i64>,
 }
 /// feature: observe
 /// `Dataset.observe`: the rows of `input` pass through unchanged while the

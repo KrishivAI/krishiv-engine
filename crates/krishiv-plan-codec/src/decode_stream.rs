@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8) and of a stream join
-//! (`stream_join_v1`), checked on
-//! decode (kept out of `decode.rs`, which is near the file-size cap).
+//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8) of a stream join
+//! (`stream_join_v1`) and of a stream deduplication (`stream_dedup_v1`), checked on decode (kept out of `decode.rs`, which is near the file-size cap).
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
-    AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
-    StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
-    StreamJoinKey, StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType,
-    StreamSymmetricJoinPlan,
+    AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDedupKey,
+    StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
+    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
 };
 use krishiv_plan::TableVersion;
 
@@ -134,6 +133,46 @@ impl Decoder {
             keys: usizes(&d.keys)?,
             args: usizes(&d.args)?,
         }))
+    }
+
+    /// A stream deduplication ([`StreamDedupPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_dedup(&mut self, d: &pb::StreamDedupNode) -> Result<PhysNode> {
+        let keys = d
+            .keys
+            .iter()
+            .map(|k| {
+                let data_type = required(&k.data_type, "a stream deduplication key's type")?;
+                Ok(StreamDedupKey {
+                    column: position(k.column)?,
+                    field: k.field.map(position).transpose()?,
+                    data_type: spark_type(data_type)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let time = d
+            .time
+            .as_ref()
+            .map(|t| {
+                Ok(StreamDedupTime {
+                    column: position(t.column)?,
+                    window: t.window,
+                })
+            })
+            .transpose()?;
+        let plan = StreamDedupPlan {
+            operator_id: operator_id(d.operator_id)?,
+            input: self.boxed(d.input)?,
+            keys,
+            time,
+            kind: match d.within_watermark_us {
+                None => StreamDedupKind::Keys,
+                Some(delay_us) => StreamDedupKind::WithinWatermark { delay_us },
+            },
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamDedup(plan))
     }
 
     /// A stream join ([`StreamSymmetricJoinPlan::fault`] says which are corrupt).
