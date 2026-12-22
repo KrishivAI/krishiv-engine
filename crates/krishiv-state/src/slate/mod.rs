@@ -21,6 +21,7 @@
 //! - The flushed objects of an epoch that never commits stay in the old instance; the restore never reads them
 //!   (it clones a checkpoint into a new instance), and S7's retention removes the instance.
 
+mod compaction_store;
 mod handle_bytes;
 
 use std::collections::VecDeque;
@@ -33,7 +34,10 @@ use ::slatedb::admin::Admin;
 use ::slatedb::config::{CheckpointOptions, CheckpointScope, FlushOptions, FlushType, Settings};
 use ::slatedb::db_cache::DbCache;
 use ::slatedb::db_cache::moka::{MokaCache, MokaCacheOptions};
-use ::slatedb::{CloneSourceSpec, CloseReason, Db, DbIterator, DbSnapshot, ErrorKind, WriteBatch};
+use ::slatedb::{
+    CloneSourceSpec, CloseReason, CompactorBuilder, Db, DbIterator, DbSnapshot, ErrorKind,
+    WriteBatch,
+};
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _};
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
@@ -48,6 +52,7 @@ use object_store::ObjectStore;
 use object_store::path::Path;
 use uuid::Uuid;
 
+use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::SLATEDB_FORMAT_VERSION;
 use self::handle_bytes::SlateHandle;
 use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, internal};
@@ -76,11 +81,18 @@ const L0_SST_BYTES: usize = 16 << 20;
 
 /// Compactions an instance runs at once, and key ranges one compaction is split into. A compaction reads ahead
 /// [`COMPACTION_FETCH_BYTES`] in each of up to 8 input runs per range, so an instance reads ahead at most
-/// 2 x 2 x 8 x 2 MiB = 64 MiB; SlateDB's defaults (4 x 4 x 8 inputs x 4 requests of 2 MiB) allow 1 GiB.
+/// 2 x 2 x 8 x 1 MiB = 32 MiB; SlateDB's defaults (4 x 4 x 8 inputs x 4 requests of 2 MiB) allow 1 GiB. Its output
+/// waiting to be uploaded is limited by [`CompactionStore`].
 const COMPACTIONS: usize = 2;
 
 /// Bytes of one compaction read; one request per input is outstanding.
-const COMPACTION_FETCH_BYTES: usize = 2 << 20;
+const COMPACTION_FETCH_BYTES: usize = 1 << 20;
+
+/// Size at which a compaction starts a new output file. A file being written keeps 8 bytes per key for its bloom
+/// filter and its whole index in memory until it is closed, and each of the 2 x 2 key ranges can have one file open and
+/// one closing. At SlateDB's default of 256 MiB that was 16 MiB of key hashes per file with 200-byte rows and 32 MiB
+/// with tombstones.
+const COMPACTION_SST_BYTES: usize = 64 << 20;
 
 /// Keys deleted per write batch by `delete_range`.
 const DELETE_BATCH: usize = 1024;
@@ -208,19 +220,27 @@ impl SlateDbBackend {
                 worker.max_subcompactions = COMPACTIONS;
                 worker.max_fetch_tasks = 1;
                 worker.bytes_to_fetch = COMPACTION_FETCH_BYTES;
+                worker.max_sst_size = COMPACTION_SST_BYTES;
             }
         }
         if let Some(tune) = self.tune {
             tune(&mut settings);
         }
-        Db::builder(self.full(rel), Arc::clone(&self.store))
+        // The compactor gets a store of its own, so its options go to its builder and not into the settings.
+        let compactor = settings.compactor_options.take();
+        let mut db = Db::builder(self.full(rel), Arc::clone(&self.store))
             .with_settings(settings)
             .with_db_cache(
                 Arc::clone(&self.cache),
                 self.next_cache_id.fetch_add(1, Ordering::Relaxed),
-            )
-            .build()
-            .await
+            );
+        if let Some(options) = compactor {
+            let store = Arc::new(CompactionStore::new(Arc::clone(&self.store)));
+            db = db.with_compactor_builder(
+                CompactorBuilder::new(self.full(rel), store).with_options(options),
+            );
+        }
+        db.build().await
     }
 
     async fn open_handle(
