@@ -574,6 +574,25 @@ impl ScanStream {
         Ok(())
     }
 
+    /// Whether the decoder gave its bytes back ([`Decoder::give_back`]) because what it will build on
+    /// them does not fit beside the other streams' shares now. The stream then holds nothing while it
+    /// waits for room for both.
+    fn gave_back(&mut self) -> bool {
+        let (Some((gate, id)), Some(decoder)) = (&self.gate, self.decoder.as_mut()) else {
+            return false;
+        };
+        let more = decoder.buffered_bytes().saturating_sub(gate.share(*id));
+        if !decoder.holds_batches() || more == 0 || gate.try_acquire_held(*id, more) {
+            return false;
+        }
+        if !decoder.give_back() {
+            return false;
+        }
+        gate.shrink(*id, 0);
+        self.pinned = 0;
+        true
+    }
+
     /// Ends the open unit once its reader has, and shrinks the gate share
     /// to what the decoder holds.
     fn settle_share(&mut self) {
@@ -649,6 +668,9 @@ impl ScanStream {
                     if !self.reading {
                         self.unit_open = true;
                     }
+                    if ranges.is_empty() && self.gave_back() {
+                        continue;
+                    }
                     let data = self.gather(ranges).await?;
                     self.decoder
                         .as_mut()
@@ -695,14 +717,19 @@ impl ScanStream {
         }
         // With a gate, everything pushed into the decoder is the share's,
         // asked for before anything is fetched.
-        let incoming = ranges.iter().map(|r| r.end - r.start).sum();
+        let incoming: u64 = ranges.iter().map(|r| r.end - r.start).sum();
         let holds = self.decoder.as_ref().is_some_and(|d| d.holds_batches());
         if holds {
             // A step without ranges announces what the decoder will build on top of the bytes it
             // holds (`Decoder::buffered_bytes`, as for a decoder that does not hold batches).
-            let incoming = match (ranges.is_empty(), self.decoder.as_ref()) {
-                (true, Some(d)) => u64::try_from(d.buffered_bytes()).unwrap_or(u64::MAX),
-                _ => incoming,
+            // With ranges it is both: a file asked for again (`Decoder::give_back`) comes with what will
+            // be built on it.
+            let buffered = self.decoder.as_ref().map_or(0, |d| d.buffered_bytes());
+            let buffered = u64::try_from(buffered).unwrap_or(u64::MAX);
+            let incoming = if ranges.is_empty() {
+                buffered
+            } else {
+                incoming.saturating_add(buffered)
             };
             self.hold(incoming).await?;
         } else {

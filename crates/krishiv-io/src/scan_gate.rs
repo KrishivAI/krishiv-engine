@@ -381,6 +381,13 @@ impl ScanGate {
         Self::grant_now(inner, &mut st, id, bytes, false)
     }
 
+    /// [`try_acquire`](Self::try_acquire) for bytes that become a batch's.
+    pub(crate) fn try_acquire_held(&self, id: u64, bytes: usize) -> bool {
+        let inner = &self.inner;
+        let mut st = inner.state();
+        Self::grant_now(inner, &mut st, id, bytes, true)
+    }
+
     /// The fast path of [`acquire`](Self::acquire) under the state lock.
     fn grant_now(inner: &Inner, st: &mut State, id: u64, bytes: usize, held: bool) -> bool {
         let mut share = st.get(id);
@@ -457,14 +464,7 @@ impl ScanGate {
                 let mut share = st.get(id);
                 let on = turn.is_some_and(ScanTurn::is_on);
                 let on_held = held && st.others_all_held(id);
-                // A held stream that already holds its unit's bytes and asks for the rest (the image source:
-                // the file, then what its decode builds) waits for another stream's share as a fresh one
-                // does; it cannot be what another waits on, since it has no batch yet.
-                let growing_held = held && share.held && share.bytes() > 0;
-                if st.busy_other(id, on)
-                    && (share.bytes() == 0 || growing_held)
-                    && !(on_held && expired)
-                {
+                if st.busy_other(id, on) && share.bytes() == 0 && !(on_held && expired) {
                     waits_on_held = on_held;
                     false
                 } else {

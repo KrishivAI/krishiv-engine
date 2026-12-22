@@ -196,6 +196,11 @@ impl Decoder for ImageDecoder {
         true
     }
 
+    fn give_back(&mut self) -> bool {
+        // The probe's result stays: the next request knows the peak before the file is fetched.
+        !self.granted && self.probed.is_some() && self.file.take().is_some()
+    }
+
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
     }

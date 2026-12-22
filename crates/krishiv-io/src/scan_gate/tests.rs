@@ -665,28 +665,3 @@ fn a_held_request_with_the_turn_passes_a_parked_held_share() {
         assert_eq!((gate.active(), gate.reserved()), (0, 0));
     });
 }
-
-/// A held stream that holds its file's bytes and asks for what its decode builds waits for another stream's share
-/// instead of failing at once (the image source, review of 9452dfa21 P2-1).
-#[test]
-fn a_held_stream_growing_its_share_waits_for_another_streams_share() {
-    let env = Env::new();
-    env.rt.block_on(async {
-        let (_root, pool) = query_pool(Some(2 << 20));
-        let gate = ScanGate::new(&pool, 1 << 20);
-        let (a, b) = (gate.stream_id(), gate.stream_id());
-        gate.acquire_held(a, 3 << 19, None).await.unwrap();
-        // `b` holds a file's bytes, then asks for the decode on top of them: the pool has room for the
-        // file, not for the decode, while `a` holds its share.
-        gate.acquire_held(b, 64 << 10, None).await.unwrap();
-        let ask = gate.acquire_held(b, 1 << 20, None);
-        tokio::pin!(ask);
-        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(ask.as_mut().poll(cx))).await;
-        assert!(first.is_pending(), "b waits for a's share: {first:?}");
-        gate.shrink(a, 0);
-        ask.await.unwrap();
-        assert_eq!(gate.share(b), (64 << 10) + (1 << 20));
-        gate.shrink(b, 0);
-        assert_eq!((gate.active(), gate.reserved()), (0, 0));
-    });
-}

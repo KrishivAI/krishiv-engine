@@ -59,34 +59,46 @@ pub(super) fn probe(file: &[u8], max_pixels: u64, max_bytes: u64) -> Option<Prob
     (pixel_count(w, h) <= max_pixels && decoded <= max_bytes).then_some((format, w, h, peak))
 }
 
-/// A JPEG up to the end of its first scan header, or all of it when the markers do not lead there.
-fn jpeg_header(file: &[u8]) -> &[u8] {
+/// Where a JPEG's first scan header ends and how many components its frame has (4, the most, when no frame
+/// was passed). Markers are found as the decoder finds them: bytes between segments are passed over, `FF` and
+/// `00` after a `FF` are fill, and every marker but EOI has a length. `None` when there is no scan.
+fn jpeg_scan(file: &[u8]) -> Option<(usize, u8)> {
     let mut i = 2; // past SOI
+    let mut components = 4;
     loop {
-        if file.get(i) != Some(&0xFF) {
-            return file;
-        }
-        while file.get(i) == Some(&0xFF) {
+        while *file.get(i)? != 0xFF {
             i += 1;
         }
-        let Some(&marker) = file.get(i) else {
-            return file;
-        };
+        let mut last = 0;
+        while matches!(file.get(i)?, 0x00 | 0xFF) {
+            last = file[i];
+            i += 1;
+        }
+        let marker = file[i];
         i += 1;
-        if matches!(marker, 0x01 | 0xD0..=0xD9) {
+        if last != 0xFF {
             continue;
         }
-        let Some(len) = file
-            .get(i..i + 2)
-            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
-        else {
-            return file;
-        };
-        i += len;
+        if marker == 0xD9 {
+            return None;
+        }
+        let len = file.get(i..i + 2)?;
+        if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            components = *file.get(i + 7)?;
+        }
+        i += usize::from(u16::from_be_bytes([len[0], len[1]])).max(2);
         if marker == 0xDA {
-            return file.get(..i).unwrap_or(file);
+            return Some((i, components));
         }
     }
+}
+
+/// A JPEG up to the end of its first scan header, or nothing when there is none (the file is then invalid, and
+/// the probe must not copy it).
+fn jpeg_header(file: &[u8]) -> &[u8] {
+    jpeg_scan(file)
+        .and_then(|(end, _)| file.get(..end))
+        .unwrap_or_default()
 }
 
 /// A grayscale PNG of 1, 2 or 4 bits a sample: IHDR's bit depth and colour type 0. Java gives it an indexed
@@ -99,73 +111,53 @@ fn pixel_count(w: u32, h: u32) -> u64 {
     u64::from(w) * u64::from(h)
 }
 
-/// Whether the JPEG decoder buffers the whole image's coefficients before it converts: a progressive frame, more
-/// than one scan, or a first scan that carries fewer components than the frame (a baseline file written
-/// non-interleaved). Read from the markers (SOF, SOS and the entropy data between them, in which a `FF` is
-/// followed by `00`, a restart or more fill). A file that does not parse to its end counts as buffering: the
-/// decode refuses it anyway, and the reservation errs high.
-fn jpeg_buffers_coefficients(file: &[u8]) -> bool {
-    let mut i = 2; // past SOI
-    let mut frame_components = None;
-    let mut scans = 0u32;
-    loop {
-        // The next marker: fill bytes `FF` may precede it.
-        if file.get(i) != Some(&0xFF) {
-            return true;
+/// Whether the JPEG decoder converts row by row. Said only of a file this walk understands whole, as the
+/// decoder and the walk may part ways at anything else: between SOI and the scan `APPn`, `COM`, `DQT`, `DHT`,
+/// `DRI` and one sequential Huffman frame (SOF0 or SOF1), each with its length and no fill bytes; then one scan
+/// of every component; then entropy data up to EOI. Any other file is reserved for as if the decoder buffered
+/// the whole image's coefficients.
+fn jpeg_streams(file: &[u8]) -> bool {
+    let walk = || -> Option<bool> {
+        let mut i = 2; // past SOI
+        let mut components = None;
+        loop {
+            let head = file.get(i..i + 4)?;
+            let len = usize::from(u16::from_be_bytes([head[2], head[3]]));
+            if head[0] != 0xFF || len < 2 {
+                return Some(false);
+            }
+            let segment = file.get(i + 4..i + 2 + len)?;
+            i += 2 + len;
+            match head[1] {
+                0xE0..=0xEF | 0xFE | 0xDB | 0xC4 | 0xDD => {}
+                0xC0 | 0xC1 if components.is_none() => components = Some(*segment.get(5)?),
+                0xDA => {
+                    if segment.first().copied() != components {
+                        return Some(false);
+                    }
+                    break;
+                }
+                _ => return Some(false),
+            }
         }
-        while file.get(i) == Some(&0xFF) {
+        // The entropy data: a `FF` in it is stuffed (`00`) or a restart, and the next marker ends the image.
+        loop {
+            if *file.get(i)? == 0xFF {
+                match *file.get(i + 1)? {
+                    0x00 | 0xD0..=0xD7 => i += 1,
+                    0xFF => {}
+                    marker => return Some(marker == 0xD9),
+                }
+            }
             i += 1;
         }
-        let Some(&marker) = file.get(i) else {
-            return true;
-        };
-        i += 1;
-        match marker {
-            0xD9 => return false, // EOI
-            0x01 | 0xD0..=0xD8 => continue,
-            _ => {}
-        }
-        let Some(len) = file
-            .get(i..i + 2)
-            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
-        else {
-            return true;
-        };
-        let Some(segment) = file.get(i..i + len) else {
-            return true;
-        };
-        match marker {
-            // Progressive SOF2, SOF6, SOF10, SOF14.
-            0xC2 | 0xC6 | 0xCA | 0xCE => return true,
-            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
-                frame_components = segment.get(7).copied();
-            }
-            0xDA => {
-                scans += 1;
-                if scans > 1 || segment.get(2).copied() != frame_components {
-                    return true;
-                }
-                // Skip the entropy-coded data to the next marker.
-                i += len;
-                while i < file.len() {
-                    if file[i] == 0xFF
-                        && !matches!(file.get(i + 1), Some(0x00 | 0xD0..=0xD7) | None)
-                    {
-                        break;
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-            _ => {}
-        }
-        i += len;
-    }
+    };
+    walk().unwrap_or(false)
 }
 
 /// What decoding a file holds at its peak, beyond the file: the decoder's own buffer (`decoded` bytes, held twice
 /// by the TIFF codec, which copies `tiff`'s result into its own), the 8-bit output the converted image takes
-/// (`w * h * 1, 3 or 4`), what a buffering JPEG (`jpeg_buffers_coefficients`) holds besides, and the JPEG
+/// (`w * h * 1, 3 or 4`), what a buffering JPEG (a file `jpeg_streams` does not accept) holds besides, and the JPEG
 /// decoder's copy of the file.
 /// Measured on the worst files of each format: 16-bit RGBA PNG 12 bytes a pixel, progressive JPEG 9, float RGBA
 /// TIFF 31, 8-bit baseline JPEG, BMP and WBMP 3.
@@ -188,10 +180,11 @@ fn peak_bytes(
         3
     };
     let copies = if format == ImageFormat::Tiff { 2 } else { 1 };
-    // A buffering JPEG holds the coefficient planes too (measured 14.4 bytes a pixel in all for a non-interleaved
-    // baseline file).
-    let extra = if format == ImageFormat::Jpeg && jpeg_buffers_coefficients(file) {
-        px.saturating_mul(9)
+    // A buffering JPEG holds the coefficient planes too: measured 14.4 bytes a pixel in all for three
+    // components written one scan each, and 19.3 for four.
+    let extra = if format == ImageFormat::Jpeg && !jpeg_streams(file) {
+        let four = jpeg_scan(file).is_none_or(|(_, components)| components > 3);
+        px.saturating_mul(if four { 14 } else { 9 })
     } else {
         0
     };
@@ -323,12 +316,14 @@ fn gif_is_transparent(file: &[u8]) -> bool {
             3 << ((flags & 7) + 1)
         };
         let mut at: usize = 13 + table;
+        // The last graphic control before the first frame applies to it.
+        let mut transparent = false;
         loop {
-            if *file.get(at)? != 0x21 {
-                return Some(false);
+            if file.get(at) != Some(&0x21) {
+                return Some(transparent);
             }
             if *file.get(at + 1)? == 0xF9 {
-                return Some(file.get(at + 3)? & 1 == 1);
+                transparent = *file.get(at + 2)? != 0 && file.get(at + 3)? & 1 == 1;
             }
             at += 2;
             loop {
@@ -476,13 +471,30 @@ mod tests {
 
     #[test]
     fn a_jpeg_that_buffers_its_coefficients_reserves_for_them() {
-        use super::jpeg_buffers_coefficients as buffers;
+        let buffers = |f: &[u8]| !super::jpeg_streams(f);
         // One interleaved baseline scan streams.
         assert!(!buffers(&jpeg(0xC0, 3, &[3])));
         // A progressive frame, a scan of fewer components than the frame, and more than one scan buffer.
         assert!(buffers(&jpeg(0xC2, 3, &[3])));
         assert!(buffers(&jpeg(0xC0, 3, &[1])));
         assert!(buffers(&jpeg(0xC0, 3, &[1, 1, 1])));
+        // `FF 00` between segments, which the decoder reads as fill: it takes the scan after it, of one
+        // component, where a walk that reads a length passes over it.
+        let mut hidden = jpeg(0xC0, 3, &[]);
+        hidden.truncate(hidden.len() - 2);
+        hidden.extend([
+            0xFF, 0x00, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 1, 2, 0xFF, 0xD9,
+        ]);
+        assert!(buffers(&hidden));
+        assert_eq!(super::jpeg_scan(&hidden).map(|(_, n)| n), Some(3));
+        assert_eq!(super::jpeg_header(&hidden).len(), hidden.len() - 4);
+        // Fill bytes, a restart before the scan and a segment of another kind are not understood.
+        for extra in [&[0xFF][..], &[0xFF, 0xD0], &[0xFF, 0xDC, 0, 4, 0, 8]] {
+            let plain = jpeg(0xC0, 3, &[3]);
+            assert!(buffers(&[&plain[..2], extra, &plain[2..]].concat()));
+        }
+        // No scan: the probe is given nothing to copy.
+        assert!(super::jpeg_header(&jpeg(0xC0, 3, &[])).is_empty());
         // A file that stops early or is not a JPEG errs high.
         assert!(buffers(&jpeg(0xC0, 3, &[3])[..20]));
         assert!(buffers(&[0xFF, 0xD8, 1, 2, 3]));
@@ -497,7 +509,11 @@ mod tests {
                 file,
             )
         };
-        for (file, per_pixel) in [(jpeg(0xC0, 3, &[3]), 6), (jpeg(0xC0, 3, &[1]), 15)] {
+        for (file, per_pixel) in [
+            (jpeg(0xC0, 3, &[3]), 6),
+            (jpeg(0xC0, 3, &[1]), 15),
+            (jpeg(0xC0, 4, &[1]), 20),
+        ] {
             let want = px * per_pixel + file.len() as u64;
             assert_eq!(at(&file, image::ImageFormat::Jpeg), want);
         }

@@ -150,3 +150,24 @@ async fn the_peak_is_charged_without_a_gate_too() {
     assert!(s.next_batch().await.expect("end").is_none());
     assert_eq!(pool.reserved(), 0);
 }
+
+/// Another stream holds all but the file's size: the stream must not keep the file while it waits for
+/// room for the decode, or streams fill the memory with files none of which can be decoded.
+#[tokio::test(start_paused = true)]
+async fn a_stream_waits_for_room_holding_nothing() {
+    let (io, file) = file().await;
+    let limit = 4 * held();
+    let (_root, pool) = query_pool(limit);
+    let gate = Arc::new(ScanGate::new(&pool, usize::MAX));
+    let other = gate.stream_id();
+    let taken = limit - bmp().len() - 10;
+    gate.acquire_held(other, taken, None).await.expect("fits");
+    let mut s = stream(&io, &file, &pool, Some(&gate)).await;
+    let (batch, ()) = tokio::join!(s.next_batch(), async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(pool.reserved(), taken);
+        gate.shrink(other, 0);
+    });
+    assert_eq!(batch.expect("batch").expect("a row").num_rows(), 1);
+    assert_eq!(pool.reserved(), held());
+}

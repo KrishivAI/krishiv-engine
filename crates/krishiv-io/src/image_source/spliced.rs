@@ -80,13 +80,22 @@ impl Seek for Spliced<'_> {
     }
 }
 
+/// The most runs of kept chunks a PNG is given to the decoder in.
+const MAX_PNG_PARTS: usize = 1024;
+
 /// The signature, the critical chunks (an upper-case first letter) and `tRNS`. A chunk that runs past the end of
 /// the file is passed on as it is when it is one of those, for the decoder to refuse.
 fn png(file: &[u8]) -> Vec<Cow<'_, [u8]>> {
     let mut kept: Vec<Range<usize>> = Vec::new();
-    let mut keep = |r: Range<usize>| match kept.last_mut() {
-        Some(last) if last.end == r.start => last.end = r.end,
-        _ => kept.push(r),
+    // The index of the parts is under no reservation, so it is bounded: a real file has a handful of runs
+    // (its `IDAT`s follow each other). What lies past the bound is dropped, and the decoder refuses the file.
+    let mut keep = |r: Range<usize>| {
+        let room = kept.len() < MAX_PNG_PARTS;
+        match kept.last_mut() {
+            Some(last) if last.end == r.start => last.end = r.end,
+            _ if room => kept.push(r),
+            _ => {}
+        }
     };
     keep(0..8);
     let mut at = 8;
@@ -98,6 +107,9 @@ fn png(file: &[u8]) -> Vec<Cow<'_, [u8]>> {
             .map_or(file.len(), |end| end.min(file.len()));
         if head[4].is_ascii_uppercase() || &head[4..] == b"tRNS" {
             keep(at..end);
+        }
+        if &head[4..] == b"IEND" {
+            break;
         }
         at = end;
     }
@@ -130,7 +142,9 @@ fn gif(file: &[u8]) -> Option<Vec<Cow<'_, [u8]>>> {
     let mut head: [u8; 13] = file.get(..13)?.try_into().ok()?;
     let mut at = 13 + table(head[10]);
     let palette = file.get(13..at)?;
-    let mut controls = Vec::new();
+    // Only the last graphic control before the frame applies to it: keeping one bounds the parts, which
+    // no reservation covers, whatever the file repeats.
+    let mut control: Option<Cow<'_, [u8]>> = None;
     loop {
         match file.get(at..at + 2) {
             Some(&[0x21, label]) => {
@@ -138,7 +152,7 @@ fn gif(file: &[u8]) -> Option<Vec<Cow<'_, [u8]>>> {
                     break;
                 };
                 if label == 0xF9 {
-                    controls.push(Cow::Borrowed(&file[at..end]));
+                    control = Some(Cow::Borrowed(&file[at..end]));
                 }
                 at = end;
             }
@@ -156,7 +170,7 @@ fn gif(file: &[u8]) -> Option<Vec<Cow<'_, [u8]>>> {
                 let data = at + 10;
                 let end = past_sub_blocks(file, data + table(image[9]) + 1).unwrap_or(file.len());
                 let mut parts = vec![Cow::Owned(head.to_vec()), Cow::Borrowed(palette)];
-                parts.append(&mut controls);
+                parts.extend(control.take());
                 parts.push(Cow::Owned(image.to_vec()));
                 parts.push(Cow::Borrowed(&file[data..end]));
                 parts.push(Cow::Borrowed(&b";"[..]));
@@ -167,7 +181,7 @@ fn gif(file: &[u8]) -> Option<Vec<Cow<'_, [u8]>>> {
     }
     // No frame: the decoder finds none.
     let mut parts = vec![Cow::Owned(head.to_vec()), Cow::Borrowed(palette)];
-    parts.append(&mut controls);
+    parts.extend(control.take());
     Some(parts)
 }
 
@@ -251,6 +265,25 @@ mod tests {
             [&screen(8, 6)[..], &palette].concat()
         );
         assert_eq!(all(&file[..15]), &file[..15]);
+    }
+
+    /// Whatever a file repeats, the index of its parts stays small.
+    #[test]
+    fn the_parts_are_bounded() {
+        let mut gif = b"GIF89a\x01\0\x01\0\0\0\0".to_vec();
+        gif.extend([0x21, 0xF9, 0].repeat(100_000));
+        assert!(Spliced::of(&gif).parts.len() <= 6);
+        gif.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, b';']);
+        assert!(Spliced::of(&gif).parts.len() <= 7);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for _ in 0..100_000 {
+            png.extend(chunk(b"IDAT", &[]));
+            png.extend(chunk(b"tEXt", &[]));
+        }
+        assert_eq!(Spliced::of(&png).parts.len(), super::MAX_PNG_PARTS);
+        // Nothing past the end chunk is read.
+        let ended = [&png[..8], &chunk(b"IEND", &[]), &chunk(b"IDAT", &[1])].concat();
+        assert_eq!(all(&ended), [&png[..8], &chunk(b"IEND", &[])].concat());
     }
 
     #[test]
