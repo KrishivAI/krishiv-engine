@@ -132,6 +132,9 @@ pub struct StreamInfo {
     pub late_rows_dropped: i64,
     /// Why it failed, when it did.
     pub error: Option<String>,
+    /// The error class of `error`, such as `KRISHIV_INTERNAL_ERROR`. It never quotes data, so a view that may not
+    /// show `error` shows this.
+    pub error_class: Option<String>,
     /// How old the newest committed result was when it was committed, in milliseconds: the commit
     /// time less the event time (or table snapshot time) of the newest input in the last
     /// committed epoch. The runtime measures it, see [`StreamInfo::record_commit`].
@@ -174,6 +177,7 @@ impl StreamInfo {
             state_size_bytes: None,
             late_rows_dropped: 0,
             error: None,
+            error_class: None,
             freshness_ms: None,
             backfill_ratio: None,
             state_hint: None,
@@ -434,6 +438,7 @@ pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
         long(rows.iter().map(|r| r.state_size_bytes)),
         long(rows.iter().map(|r| Some(r.late_rows_dropped))),
         text(rows.iter().map(|r| r.error.as_deref())),
+        text(rows.iter().map(|r| r.error_class.as_deref())),
         long(rows.iter().map(|r| r.freshness_ms)),
         double(&|r| r.backfill_ratio),
         text(rows.iter().map(|r| r.state_hint.as_deref())),
@@ -463,6 +468,7 @@ pub(crate) fn layout() -> Vec<(&'static str, Kind, bool)> {
         ("state_size_bytes", Long, true),
         ("late_rows_dropped", Long, false),
         ("error", Text, true),
+        ("error_class", Text, true),
         ("freshness_ms", Long, true),
         ("backfill_ratio", Double, true),
         ("state_hint", Text, true),
@@ -656,6 +662,6 @@ mod tests {
 
     #[test]
     fn the_layout_has_one_entry_per_field_shown() {
-        assert_eq!(layout().len(), 22);
+        assert_eq!(layout().len(), 23);
     }
 }

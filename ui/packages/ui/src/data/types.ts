@@ -134,7 +134,8 @@ export interface Session {
 export interface Stream {
   stream_id: string;
   name?: string | null;
-  principal: string;
+  /** The owner; absent in an embedded view, whose link does not name it. */
+  principal?: string | null;
   /** `starting`, `running`, `stopped` or `failed`. */
   state: string;
   started_at: number;
@@ -154,6 +155,8 @@ export interface Stream {
   state_size_bytes?: number | null;
   late_rows_dropped: number;
   error?: string | null;
+  /** The class of `error`; an embedded view gets it without the text. */
+  error_class?: string | null;
   /** How far the newest committed output is behind now, in milliseconds. */
   freshness_ms?: number | null;
   /** The share of the backfill that is done, 0 to 1; absent for a stream that is not backfilling. */

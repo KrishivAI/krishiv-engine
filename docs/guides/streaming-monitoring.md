@@ -21,7 +21,7 @@ Use the gauges to notice a problem and `system.streams` to find which stream has
 
 | Question | Gauge | Column in `system.streams` |
 |---|---|---|
-| Did a stream fail? | `krishiv_stream_queries{state="failed"}` | `state`, `error` |
+| Did a stream fail? | `krishiv_stream_queries{state="failed"}` | `state`, `error_class`, `error` |
 | How old are the results? | `krishiv_stream_freshness_max_ms` | `freshness_ms` |
 | Is event time moving? | `krishiv_stream_watermark_lag_max_ms` | `watermark_lag_ms` |
 | Is it keeping up with its source? | `krishiv_stream_source_lag_max` | `source_lag` |

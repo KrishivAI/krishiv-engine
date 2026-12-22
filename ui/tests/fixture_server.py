@@ -123,6 +123,37 @@ SESSION_XSS = "01932a40-2b00-7b01-8001-5e55100000d4"
 MINUTE = 60_000_000
 
 
+# What a signed link shows of a stream (krishiv-server's `EMBED_STREAM_COLUMNS` and `EMBED_STREAM_NUMBERS`): no
+# owner, pipeline, error text or state advice.
+EMBED_STREAM_FIELDS = (
+    "stream_id",
+    "name",
+    "state",
+    "started_at",
+    "last_progress_at",
+    "last_checkpoint_at",
+    "delivery_guarantee",
+    "error_class",
+    "source_lag",
+    "watermark_lag_ms",
+    "input_rows_per_sec",
+    "epoch_latency_ms",
+    "checkpoint_duration_ms",
+    "checkpoint_size_bytes",
+    "checkpoint_alignment_ms",
+    "backpressure_ratio",
+    "state_size_bytes",
+    "late_rows_dropped",
+    "freshness_ms",
+    "backfill_ratio",
+)
+
+
+def embedded(stream: dict) -> dict:
+    """The part of a stream's row a signed link shows."""
+    return {k: stream[k] for k in EMBED_STREAM_FIELDS if k in stream}
+
+
 def fresh_streams() -> list[dict]:
     """The streams of a server (`system.streams`) as `/api/internal/streams` orders them: the running ones
     first, each part newest first; times count back from now."""
@@ -148,6 +179,7 @@ def fresh_streams() -> list[dict]:
             "state_size_bytes": 4_194_304,
             "late_rows_dropped": 3,
             "error": None,
+            "error_class": None,
             "freshness_ms": 1750,
             "backfill_ratio": 0.429,
             "state_hint": "set a watermark delay to bound this state",
@@ -163,6 +195,7 @@ def fresh_streams() -> list[dict]:
             "delivery_guarantee": "at_least_once",
             "late_rows_dropped": 0,
             "error": "source unreachable: <b>broker-1</b>",
+            "error_class": "STREAM_FAILED",
         },
     ]
 
@@ -920,25 +953,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(401, {"error": "unauthorized"})
             return self.send_json(200, DATA["detail"])
         if url.path.startswith("/api/internal/embed/streams/"):
-            # `ok` opens the stream named in the path; `ok-pipeline` was signed for pipeline `etl` and opens only
-            # its members (any other stream is refused alike, as the server answers).
+            # `ok` opens the stream whose id is in the path (never by name); `ok-once` does so for one read and has
+            # then expired; `ok-pipeline` was signed for pipeline `etl` and opens only its members (any other
+            # stream is refused alike, as the server answers).
             asked = parse_qs(url.query, keep_blank_values=True)
             wanted = unquote(url.path.rsplit("/", 1)[1])
-            streams = fresh_streams()
-            found = next((s for s in streams if s["name"] == wanted), None) or next(
-                (s for s in streams if s["stream_id"] == wanted), None
-            )
-            if asked.get("sig") == ["ok"] and "pipeline" not in asked:
+            found = next((s for s in fresh_streams() if s["stream_id"] == wanted), None)
+            valid = asked.get("sig") == ["ok"]
+            if asked.get("sig") == ["ok-once"]:
+                valid = not self.server.expired_link  # type: ignore[attr-defined]
+                self.server.expired_link = True  # type: ignore[attr-defined]
+            if valid and "pipeline" not in asked:
                 if found is None:
                     return self.send_json(404, {"error": "no_such_query"})
-                return self.send_json(200, found)
+                return self.send_json(200, embedded(found))
             if (
                 asked.get("sig") == ["ok-pipeline"]
                 and asked.get("pipeline") == ["etl"]
                 and found is not None
                 and found.get("pipeline") == "etl"
             ):
-                return self.send_json(200, found)
+                return self.send_json(200, embedded(found))
             return self.send_json(401, {"error": "unauthorized"})
         if url.path.startswith("/api/internal/"):
             authorised = (
@@ -1144,6 +1179,7 @@ def serve(
     server.asked = []  # type: ignore[attr-defined]
     server.health_failures = health_failures  # type: ignore[attr-defined]
     server.sessions = fresh_sessions()  # type: ignore[attr-defined]
+    server.expired_link = False  # type: ignore[attr-defined]
     server.closed = []  # type: ignore[attr-defined]
     server.groups = GROUPS if groups else []  # type: ignore[attr-defined]
     server.advice = ADVICE if advice else []  # type: ignore[attr-defined]

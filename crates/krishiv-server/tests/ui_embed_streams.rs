@@ -8,7 +8,7 @@
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use krishiv_server::embed::{EmbedPolicy, Scope};
@@ -25,6 +25,27 @@ const TOKEN: &str = "embed-token";
 
 /// Three streams: two in pipeline `etl`, one in none.
 struct Streams;
+
+/// A source whose rows a test replaces while the server runs.
+struct Changing(Mutex<Value>);
+
+impl UiSource for Changing {
+    fn rows(&self, _table: SystemTable) -> UiFuture<'_, Vec<Row>> {
+        let rows = self.0.lock().unwrap().clone();
+        Box::pin(async move {
+            Ok(rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_object().unwrap().clone())
+                .collect())
+        })
+    }
+
+    fn cancel<'a>(&'a self, _query_id: &'a str) -> UiFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+}
 
 impl UiSource for Streams {
     fn rows(&self, table: SystemTable) -> UiFuture<'_, Vec<Row>> {
@@ -238,7 +259,6 @@ async fn a_pipeline_link_opens_its_members_only() {
         )
         .await;
         assert_eq!(status, 200, "{member}: {body}");
-        assert_eq!(body["pipeline"], "etl");
         assert_eq!(body["stream_id"], member);
     }
     // A stream outside the pipeline and an unknown one are refused alike: the link tells nothing of them.
@@ -280,4 +300,95 @@ async fn a_failed_read_through_a_pipeline_link_is_not_an_invalid_link() {
         assert_eq!(status, expected, "{body}");
         assert_eq!(body["error"], "source_failed");
     }
+}
+
+#[tokio::test]
+async fn a_link_asked_for_by_name_is_for_the_stream_that_has_the_name_now() {
+    let row = |id: &str, name: &str| json!({"stream_id": id, "name": name, "state": "running", "started_at": 1});
+    let source = Arc::new(Changing(Mutex::new(json!([row("s1", "orders")]))));
+    let (addr, _) = start_with(Arc::<Changing>::clone(&source)).await;
+    let (status, v) = get(
+        addr,
+        "/api/internal/streams/orders/embed-link?ttl=43200",
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["stream"], "s1");
+    let url = v["url"].as_str().unwrap();
+    assert!(url.starts_with("/streams/s1?embed=1&exp="), "{url}");
+    let query = url.split_once('?').unwrap().1;
+    let by_id = format!("/api/internal/embed/streams/s1?{query}");
+    let by_name = format!("/api/internal/embed/streams/orders?{query}");
+    assert_eq!(get(addr, &by_id, false).await.0, 200);
+    assert_eq!(get(addr, &by_name, false).await.0, 401);
+
+    // The stream ends; another takes its name and a third is named like its id: the link opens neither.
+    *source.0.lock().unwrap() = json!([row("s8", "orders"), row("s9", "s1")]);
+    let (status, body) = get(addr, &by_id, false).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(get(addr, &by_name, false).await.0, 401);
+}
+
+#[tokio::test]
+async fn no_link_is_issued_for_an_unknown_stream() {
+    let (addr, _) = start().await;
+    let (status, body) = get(addr, "/api/internal/streams/nope/embed-link", true).await;
+    assert_eq!(status, 404, "{body}");
+    assert!(body.get("url").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn a_link_shows_only_the_fields_named_for_it() {
+    let row = json!([{
+        "stream_id": "s1", "name": "orders", "principal": "ann", "state": "failed", "started_at": 1,
+        "last_progress_at": 2, "last_checkpoint_at": 3, "delivery_guarantee": "exactly_once",
+        "error": "cannot cast 'card 4111'", "error_class": "CAST_INVALID_INPUT", "state_hint": "agg on card",
+        "pipeline": "etl", "source_lag": "{\"topic\": 5}", "watermark_lag_ms": 7, "late_rows_dropped": 0,
+        "backpressure_ratio": null, "a_later_column": "private"
+    }]);
+    let (addr, embed) = start_with(Arc::new(Changing(Mutex::new(row)))).await;
+    let expected = json!({
+        "stream_id": "s1", "name": "orders", "state": "failed", "started_at": 1, "last_progress_at": 2,
+        "last_checkpoint_at": 3, "delivery_guarantee": "exactly_once", "error_class": "CAST_INVALID_INPUT",
+        "watermark_lag_ms": 7, "late_rows_dropped": 0
+    });
+    for (scope, rest) in [
+        (Scope::Stream("s1"), ""),
+        (Scope::Pipeline("etl"), "&pipeline=etl"),
+    ] {
+        let q = link(&embed, scope, soon());
+        let path = format!("/api/internal/embed/streams/s1?{q}{rest}");
+        assert_eq!(get(addr, &path, false).await, (200, expected.clone()));
+    }
+}
+
+/// Every link that does not open the stream gets one answer: it tells neither what the link was for nor whether
+/// the stream exists.
+#[tokio::test]
+async fn every_refusal_is_the_same_answer() {
+    let (addr, embed) = start().await;
+    let exp = soon();
+    let query = Scope::Query {
+        id: "s1",
+        session: None,
+    };
+    let mut answers = Vec::new();
+    for (scope, id, rest) in [
+        (query, "s1", ""),
+        (Scope::Mv("s1"), "s1", ""),
+        (Scope::Pipeline("s1"), "s1", ""),
+        (Scope::Pipeline("etl"), "s1", ""),
+        (Scope::Pipeline("etl"), "s3", "&pipeline=etl"),
+        (Scope::Pipeline("etl"), "nope", "&pipeline=etl"),
+        (Scope::Stream("s2"), "s1", ""),
+        (Scope::Stream("s1"), "s1", "&pipeline=etl"),
+        (Scope::Stream("s1"), "nope", ""),
+    ] {
+        let q = link(&embed, scope, exp);
+        let path = format!("/api/internal/embed/streams/{id}?{q}{rest}");
+        answers.push(get(addr, &path, false).await);
+    }
+    assert_eq!(answers[0].0, 401);
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
 }

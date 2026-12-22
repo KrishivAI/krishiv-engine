@@ -3347,6 +3347,7 @@ pub krishiv_session::StreamInfo::checkpoint_size_bytes: core::option::Option<i64
 pub krishiv_session::StreamInfo::delivery_guarantee: krishiv_session::DeliveryGuarantee
 pub krishiv_session::StreamInfo::epoch_latency_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::error: core::option::Option<alloc::string::String>
+pub krishiv_session::StreamInfo::error_class: core::option::Option<alloc::string::String>
 pub krishiv_session::StreamInfo::freshness_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::input_rows_per_sec: core::option::Option<f64>
 pub krishiv_session::StreamInfo::last_checkpoint_ms: core::option::Option<i64>

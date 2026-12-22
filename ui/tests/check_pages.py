@@ -267,7 +267,7 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
     allowed origin, also one sent as the frame loads; the embedded view has no header or navigation."""
     problems: list[str] = []
     link = f"{origin}/queries/{QID}/profile?embed=1&exp=9999999999&sig=ok"
-    stream_link = f"{origin}/streams/orders?embed=1&exp=9999999999&sig=ok"
+    stream_link = f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=ok"
 
     def parent_html(src: str, onload: str = "") -> str:
         return f'<!doctype html><iframe id="f" src="{src}" style="width:100%;height:700px;border:0" onload="{escape(onload)}"></iframe>'
@@ -382,15 +382,18 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
         # does not open it. Every refusal reads as an invalid link.
         for src, valid in (
             (
-                f"{origin}/streams/orders?embed=1&exp=9999999999&sig=ok-pipeline&pipeline=etl",
+                f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=ok-pipeline&pipeline=etl",
                 True,
             ),
             (
                 f"{origin}/streams/st-clicks-0002?embed=1&exp=9999999999&sig=ok-pipeline&pipeline=etl",
                 False,
             ),
-            (f"{origin}/streams/orders?embed=1&exp=9999999999&sig=ok-pipeline", False),
-            (f"{origin}/streams/orders?embed=1&exp=9999999999&sig=bad", False),
+            (
+                f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=ok-pipeline",
+                False,
+            ),
+            (f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=bad", False),
         ):
             ctx = browser.new_context(viewport={"width": 1440, "height": 900})
             ctx.route("http://parent.test/**", serve_html(parent_html(src)))
@@ -402,9 +405,45 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
                 frame.get_by_text(marker).first.wait_for(timeout=10000)
             except PlaywrightTimeout:
                 problems.append(f"embed stream {src}: expected {marker!r}")
+            private = "[data-stream-owner], [data-state-hint], [data-pipeline], [data-stream-error]"
+            if frame.locator(private).count() != 0:
+                problems.append(
+                    f"embed stream {src}: shows an owner, advice, pipeline or error text"
+                )
             if frame.locator(CONSOLE_CHROME).count() != 0:
                 problems.append(f"embed stream {src}: shows a header or navigation")
             ctx.close()
+
+        # 2a'. A failed stream's link shows the error's class; one that expires while it is open keeps the last
+        # values greyed, says so and stops asking.
+        failed = f"{origin}/streams/st-clicks-0002?embed=1&exp=9999999999&sig=ok"
+        expiring = f"{origin}/streams/st-orders-0001?embed=1&exp=9999999999&sig=ok-once"
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = ctx.new_page()
+        page.goto(failed)
+        try:
+            page.locator(
+                "[data-stream-error-class]", has_text="STREAM_FAILED"
+            ).wait_for(timeout=10000)
+        except PlaywrightTimeout:
+            problems.append("embed stream: a failed stream's error class is not shown")
+        reads: list[str] = []
+        page.on(
+            "request",
+            lambda r: reads.append(r.url) if "/embed/streams/" in r.url else None,
+        )
+        page.goto(expiring)
+        try:
+            page.locator("[data-expired]").wait_for(timeout=15000)
+            if page.locator("[data-stream-tiles]").count() != 1:
+                problems.append("embed stream: an expired link loses the last values")
+            asked = len(reads)
+            page.wait_for_timeout(6000)
+            if len(reads) != asked:
+                problems.append("embed stream: an expired link is still polled")
+        except PlaywrightTimeout:
+            problems.append("embed stream: an expired link is not said to have expired")
+        ctx.close()
 
         # 2b. A link that names its query's session: the view sends the session with its read (the server signed
         # the link with it), and the same link without the session is not valid.

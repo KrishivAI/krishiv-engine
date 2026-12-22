@@ -194,6 +194,22 @@ fn freshness_and_backfill_are_columns_and_null_until_measured() {
 }
 
 #[test]
+fn a_failed_stream_shows_its_error_class_beside_its_error() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    let s = session_of(&rt, "ann");
+    let query = "SELECT error_class FROM system.streams";
+    let mut info = started("st-1", "ann", 1_000);
+    rt.streams().upsert(info.clone());
+    assert!(batches(&s, query)[0].column(0).is_null(0));
+
+    info.state = StreamState::Failed;
+    info.error = Some("cannot read 'secret'".to_owned());
+    info.error_class = Some("CAST_INVALID_INPUT".to_owned());
+    rt.streams().upsert(info);
+    assert_eq!(texts(&s, query), ["CAST_INVALID_INPUT"]);
+}
+
+#[test]
 fn the_runtime_scrape_has_stream_aggregates_and_no_stream_identity() {
     let rt = EngineRuntime::builder().build().unwrap();
     let idle = rt.metrics();

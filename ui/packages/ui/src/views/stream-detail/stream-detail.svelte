@@ -77,7 +77,7 @@
   <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-muted-foreground">
     <Badge variant={variant(stream.state)}>{stream.state}</Badge>
     <span>{stream.delivery_guarantee.replaceAll("_", "-")}</span>
-    <span>by {stream.principal}</span>
+    {#if stream.principal}<span data-stream-owner>by {stream.principal}</span>{/if}
     {#if stream.name}<Id id={stream.stream_id} />{/if}
   </div>
   <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
@@ -107,6 +107,9 @@
   {#if stream.error}
     <!-- Text, never markup: an error may quote a source's data. -->
     <p class="mt-3 break-words whitespace-pre-wrap text-error" data-stream-error>{stream.error}</p>
+  {:else if stream.error_class}
+    <!-- An embedded view gets the class only: the text may quote data or name hosts. -->
+    <p class="mt-3 wrap-anywhere text-error" data-stream-error-class>Failed: <span class="mono">{stream.error_class}</span></p>
   {/if}
 </header>
 

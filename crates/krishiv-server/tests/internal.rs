@@ -179,7 +179,7 @@ impl UiSource for Fake {
                      "pipeline": "etl", "internal_note": "hunter2"},
                     {"stream_id": "st-new", "name": null, "principal": "ann", "state": "failed",
                      "started_at": 30, "delivery_guarantee": "exactly_once", "late_rows_dropped": 0,
-                     "error": "source gone"},
+                     "error": "source gone", "error_class": "SOURCE_GONE"},
                     // Named like another stream's id: the name wins a lookup.
                     {"stream_id": "st-shadow", "name": "st-old", "principal": "ann", "state": "stopped",
                      "started_at": 5, "delivery_guarantee": "at_least_once", "late_rows_dropped": 0,
@@ -1247,6 +1247,7 @@ async fn the_streams_page_lists_running_streams_first_with_only_allowlisted_colu
     );
     assert!(live.get("internal_note").is_none(), "{live}");
     assert_eq!(page["streams"][1]["error"], "source gone");
+    assert_eq!(page["streams"][1]["error_class"], "SOURCE_GONE");
 }
 
 #[tokio::test]

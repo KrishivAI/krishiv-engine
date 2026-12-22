@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Embedding the web UI in another page (P3-T071): the origins that may frame it, the signed read-only link that
-//! shows one query's profile without a token, and the theme an embedding console may pass.
+//! shows one query's profile, one stream, one materialized view or one pipeline's members without a token, and the
+//! theme an embedding console may pass.
 //!
-//! Threat model (P3 security notes, T-W3): a signed link has a bounded life and one scope (one query, read-only);
-//! it is an HMAC-SHA256 over the query id, the session when the link names one, and the expiry, with a key made at
-//! start-up, so it ends with the process and cannot be forged from another query's link. Only the embeddable
+//! Threat model (P3 security notes, T-W3): a signed link has a bounded life and one scope (see [`Scope`], read-only);
+//! it is an HMAC-SHA256 over the scope (a query with the session when the link names one) and the expiry, with a key
+//! made at start-up, so it ends with the process and cannot be forged from another scope's link. Only the embeddable
 //! views are ever framable, and only by the origins the operator lists (`frame-ancestors`; the default is
 //! `'none'`).
 
@@ -176,7 +177,7 @@ pub enum Scope<'a> {
         /// The session the query ran in, when two sessions may share the id.
         session: Option<&'a str>,
     },
-    /// One stream, by its name (or id when it has none).
+    /// One stream, by its `stream_id`.
     Stream(&'a str),
     /// One materialized view, by name.
     Mv(&'a str),

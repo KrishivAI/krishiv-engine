@@ -37,10 +37,41 @@ const STREAM_COLUMNS: &[&str] = &[
     "state_size_bytes",
     "late_rows_dropped",
     "error",
+    "error_class",
     "freshness_ms",
     "backfill_ratio",
     "state_hint",
     "pipeline",
+];
+
+/// What a signed link shows of a stream (P4-T056): an embedding console's readers are not the server's, so the
+/// owner, the pipeline, the error's text (it may quote a source's data) and the state advice are left out. A new
+/// column of `system.streams` is not shown until it is named here.
+const EMBED_STREAM_COLUMNS: &[&str] = &[
+    "stream_id",
+    "name",
+    "state",
+    "started_at",
+    "last_progress_at",
+    "last_checkpoint_at",
+    "delivery_guarantee",
+    "error_class",
+];
+
+/// The metrics a signed link shows, each only when it is a number (a source may report its lag as text of its own).
+const EMBED_STREAM_NUMBERS: &[&str] = &[
+    "source_lag",
+    "watermark_lag_ms",
+    "input_rows_per_sec",
+    "epoch_latency_ms",
+    "checkpoint_duration_ms",
+    "checkpoint_size_bytes",
+    "checkpoint_alignment_ms",
+    "backpressure_ratio",
+    "state_size_bytes",
+    "late_rows_dropped",
+    "freshness_ms",
+    "backfill_ratio",
 ];
 
 /// Whether a `system.streams` row is a stream that still runs.
@@ -89,17 +120,20 @@ fn find<'a>(rows: &'a [Row], id: &str) -> Option<&'a Row> {
         .copied()
 }
 
+/// The answer for an unknown stream: 404 with the class the query lookup uses.
+fn no_such_stream() -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        "no_such_query",
+        "no stream with that name or id",
+    )
+}
+
 /// One stream's columns, by name or id (see [`find`]), with the state advisor's `state_hint` and the `pipeline`
-/// it belongs to (null when none). An unknown stream is 404 with the class the query lookup uses.
+/// it belongs to (null when none).
 async fn stream_row(s: &UiState, id: &str) -> Result<Row, Box<Response>> {
     let rows = table(s, SystemTable::Streams).await?;
-    let Some(row) = find(&rows, id) else {
-        return Err(Box::new(error(
-            StatusCode::NOT_FOUND,
-            "no_such_query",
-            "no stream with that name or id",
-        )));
-    };
+    let row = find(&rows, id).ok_or_else(|| Box::new(no_such_stream()))?;
     let mut stream = pick(row, STREAM_COLUMNS);
     // A runtime without pipelines has no such column; the page hides the link on null.
     stream.entry("pipeline").or_insert(Value::Null);
@@ -115,27 +149,46 @@ pub(crate) async fn stream_detail(State(s): State<UiState>, Path(id): Path<Strin
 }
 
 /// `GET /api/internal/streams/{id}/embed-link[?ttl=seconds&theme=json]`: a signed read-only link to one stream's
-/// page (`stream:` scope, P4-T056) for an embedding console, as the query's link is issued. The stream need not
-/// exist yet: the link names it, and the page says when it is unknown.
+/// page (`stream:` scope, P4-T056) for an embedding console, as the query's link is issued. `id` is a name or an
+/// id, resolved here once: the link is signed for the `stream_id` it has now, so a later stream that takes the
+/// name is not opened by it. An unknown stream is 404.
 pub(crate) async fn stream_embed_link(
     State(s): State<UiState>,
     Path(id): Path<String>,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    let page = format!("/streams/{}", crate::embed::percent_encode(&id));
-    match signed_link(&s, Scope::Stream(&id), &page, raw.as_deref(), &[]) {
+    let rows = match table(&s, SystemTable::Streams).await {
+        Ok(r) => r,
+        Err(e) => return *e,
+    };
+    let Some(row) = find(&rows, &id) else {
+        return no_such_stream();
+    };
+    let stream_id = text(row, "stream_id");
+    let page = format!("/streams/{}", crate::embed::percent_encode(stream_id));
+    match signed_link(&s, Scope::Stream(stream_id), &page, raw.as_deref(), &[]) {
         Ok((url, expires)) => json_response(
             StatusCode::OK,
-            &json!({"url": url, "expires_at": expires, "stream": id}),
+            &json!({"url": url, "expires_at": expires, "stream": stream_id}),
         ),
         Err(e) => *e,
     }
 }
 
-/// `GET /api/internal/embed/streams/{id}?exp=&sig=[&pipeline=]`: the stream for a valid signed link, nothing
-/// else. A `stream:` link opens its own stream. A `pipeline:` link (with `pipeline` naming it) opens a stream
-/// whose `pipeline` is that one at the time of the request: a stream that left the pipeline, or never was in
-/// it, is refused as any other invalid link is, before anything about it is told.
+/// What a signed link shows of `row`: the columns named for it, the metrics only as numbers.
+fn embedded(row: &Row) -> Row {
+    let mut stream = pick(row, EMBED_STREAM_COLUMNS);
+    let mut numbers = pick(row, EMBED_STREAM_NUMBERS);
+    numbers.retain(|_, v| v.is_number());
+    stream.append(&mut numbers);
+    stream
+}
+
+/// `GET /api/internal/embed/streams/{id}?exp=&sig=[&pipeline=]`: the stream whose `stream_id` is `id` (never a
+/// name, which another stream may take) for a valid signed link, cut to what an embedding console may show. A
+/// `stream:` link opens its own stream. A `pipeline:` link (with `pipeline` naming it) opens a stream whose
+/// `pipeline` is that one at the time of the request: a stream that left the pipeline, or never was in it, is
+/// refused as any other invalid link is, before anything about it is told.
 pub(crate) async fn embed_stream(
     State(s): State<UiState>,
     Path(id): Path<String>,
@@ -150,19 +203,19 @@ pub(crate) async fn embed_stream(
     if !link_opens(&s, scope, raw) {
         return link_refused();
     }
-    let stream = match stream_row(&s, &id).await {
-        Ok(stream) => stream,
-        // An unknown stream in a pipeline's link is no member: refused, not 404. A failed or throttled read says
-        // nothing about the stream and stays what it is, so the page tries again.
-        Err(e) if pipeline.is_some() && e.status() == StatusCode::NOT_FOUND => {
-            return link_refused();
-        }
+    // A failed or throttled read says nothing about the stream and stays what it is, so the page tries again.
+    let rows = match table(&s, SystemTable::Streams).await {
+        Ok(r) => r,
         Err(e) => return *e,
     };
-    if let Some(p) = &pipeline
-        && stream.get("pipeline").and_then(Value::as_str) != Some(p.as_str())
-    {
-        return link_refused();
+    let row = rows.iter().find(|r| text(r, "stream_id") == id);
+    match (row, &pipeline) {
+        (Some(row), None) => json_response(StatusCode::OK, &Value::Object(embedded(row))),
+        (Some(row), Some(p)) if row.get("pipeline").and_then(Value::as_str) == Some(p) => {
+            json_response(StatusCode::OK, &Value::Object(embedded(row)))
+        }
+        // The stream this link was signed for is gone from the engine's memory.
+        (None, None) => no_such_stream(),
+        (_, Some(_)) => link_refused(),
     }
-    json_response(StatusCode::OK, &Value::Object(stream))
 }

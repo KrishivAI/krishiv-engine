@@ -1,5 +1,5 @@
 // The embedded view (P3-T071, T056): `?embed=1&exp=..&sig=..[&session=..][&theme=..]` on `/queries/{id}/profile`,
-// `?embed=1&exp=..&sig=..[&pipeline=..][&theme=..]` on `/streams/{id}`. The signed link is the only credential (one
+// `?embed=1&exp=..&sig=..[&pipeline=..][&theme=..]` on `/streams/{stream_id}`. The signed link is the only credential (one
 // query, of the session it names if any; one stream; or the streams of one pipeline; read-only, bounded life); the
 // page keeps no session. An embedding console may theme it with a `theme` parameter or a `postMessage` from an
 // allowed origin; both pass `validateTheme`, which
