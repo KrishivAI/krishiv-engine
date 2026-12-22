@@ -29,6 +29,11 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
   `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
   `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
+- `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
+- `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
+  of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
+  a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
+  restores, more tasks, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).

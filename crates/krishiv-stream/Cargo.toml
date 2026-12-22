@@ -40,4 +40,5 @@ arrow-array.workspace = true
 async-trait.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-plan = { path = "../krishiv-plan" }
+proptest = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

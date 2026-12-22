@@ -42,7 +42,8 @@ Shapes named `dd_*` use `dropDuplicates`, `ww_*` use `dropDuplicatesWithinWaterm
    the time, for late rows and for eviction.
 6. NULL keys are equal. A row with a NULL event time is never late. `dropDuplicates` never removes an entry with a NULL
    time. `dropDuplicatesWithinWatermark` reads a NULL time as the epoch, so the entry leaves at the next eviction
-   (`ww_key_wm-nulls`, `ww_all_wm-nulls`).
+   (`ww_key_wm-nulls`, `ww_all_wm-nulls`). `window(t, ...)` drops a row with a NULL `t` before the dedup, so such a row is
+   in none of the dedup's counts (`dd_window_wm-nulls`).
 7. A window as the event time of `dropDuplicatesWithinWatermark` (`ww_window_wm-basic`) also gives entries that leave at
    the next eviction, whatever the window. Late rows are still found by the window end.
 8. `0.0` and `-0.0` are one key, and all NaN values are one key (`dd_key-float`, `ww_key_wm-float`).

@@ -3,17 +3,15 @@
 
 use std::sync::Arc;
 
-use arrow_array::cast::AsArray;
-use arrow_array::types::TimestampMicrosecondType;
-use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch};
+use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_schema::SchemaRef;
-use arrow_select::nullif::nullif;
 use krishiv_exec::rows::norm_key::{NormKeyEncoder, is_null_value};
 use krishiv_exec::{Predicate, Result};
 use krishiv_state::KeyGroup;
 use krishiv_types::DataType;
 
 use super::internal;
+use crate::columns::{event_times, key_column};
 use crate::join::layout::NULL_TIME;
 
 /// One column of the join key.
@@ -35,23 +33,7 @@ pub struct JoinKeyPart {
 impl JoinKeyPart {
     /// The key's values in `batch`: a field of a NULL struct is NULL.
     fn column(&self, batch: &RecordBatch) -> Result<ArrayRef> {
-        let column = batch.column(self.ordinal);
-        let Some(field) = self.field else {
-            return Ok(Arc::clone(column));
-        };
-        let window = column.as_struct_opt();
-        let Some((window, values)) = window.and_then(|w| Some((w, w.columns().get(field)?))) else {
-            return Err(internal(format!(
-                "a stream join's key is field {field} of a {}",
-                column.data_type()
-            )));
-        };
-        if window.null_count() == 0 {
-            return Ok(Arc::clone(values));
-        }
-        let nulls: BooleanArray = (0..window.len()).map(|r| Some(window.is_null(r))).collect();
-        nullif(values.as_ref(), &nulls)
-            .map_err(|e| internal(format!("a stream join's window key: {e}")))
+        key_column(batch, self.ordinal, self.field)
     }
 }
 
@@ -145,7 +127,12 @@ impl JoinSideSpec {
         let count = batch.num_rows();
         let times = self
             .time
-            .map(|time| Ok::<_, krishiv_common::error::KrishivError>((time, times(batch, time)?)))
+            .map(|time| {
+                Ok::<_, krishiv_common::error::KrishivError>((
+                    time,
+                    event_times(batch, time.ordinal, time.window)?,
+                ))
+            })
             .transpose()?;
         let selected = self
             .predicate
@@ -210,30 +197,4 @@ impl JoinSideSpec {
             rejected,
         })
     }
-}
-
-/// Every row's event time.
-fn times(batch: &RecordBatch, time: SideTime) -> Result<Vec<Option<i64>>> {
-    let column = batch.column(time.ordinal);
-    let wrong = || {
-        internal(format!(
-            "a stream join's event time is a {}",
-            column.data_type()
-        ))
-    };
-    let (values, window) = if time.window {
-        let window = column.as_struct_opt().ok_or_else(wrong)?;
-        let end = window.column_by_name("end").ok_or_else(wrong)?;
-        (end, window.nulls())
-    } else {
-        (column, None)
-    };
-    let values = values
-        .as_primitive_opt::<TimestampMicrosecondType>()
-        .ok_or_else(wrong)?;
-    Ok(values
-        .iter()
-        .enumerate()
-        .map(|(row, value)| value.filter(|_| window.is_none_or(|nulls| nulls.is_valid(row))))
-        .collect())
 }
