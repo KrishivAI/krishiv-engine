@@ -119,13 +119,13 @@ impl JoinSideSpec {
         }
     }
 
-    /// The rows of `batch` that take part; those with an event time at or below `late_us` are late.
+    /// The rows of `batch` that take part, and how many were late: their event time is at or below `late_us`.
     pub(super) fn rows(
         &self,
         batch: &RecordBatch,
         encoder: &NormKeyEncoder,
         late_us: i64,
-    ) -> Result<Vec<InputRow>> {
+    ) -> Result<(Vec<InputRow>, u64)> {
         if batch.num_columns() != self.schema.fields().len() {
             return Err(internal("a stream join's input has other columns"));
         }
@@ -147,12 +147,16 @@ impl JoinSideSpec {
         let encoded = encoder.encode(&keys, count)?;
         let groups = encoder.key_groups(&keys, count)?;
         let mut rows = Vec::with_capacity(count);
+        let mut late = 0;
         for (row, (key, group)) in encoded.into_iter().zip(groups).enumerate() {
             let event_us = match &times {
                 None => NULL_TIME,
                 Some((time, values)) => match values.get(row).copied().flatten() {
                     // No watermark yet is i64::MIN, which no real time is at or below.
-                    Some(event) if time.late && event <= late_us => continue,
+                    Some(event) if time.late && event <= late_us => {
+                        late += 1;
+                        continue;
+                    }
                     Some(event) => event,
                     None if time.null == NullTime::Drop => continue,
                     None => NULL_TIME,
@@ -180,7 +184,7 @@ impl JoinSideSpec {
                 event_us,
             });
         }
-        Ok(rows)
+        Ok((rows, late))
     }
 }
 

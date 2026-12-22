@@ -71,6 +71,28 @@ pub struct SymmetricJoin {
     buckets: Buckets,
 }
 
+/// What one task's join did since it started: plain numbers that the driver reads and adds up.
+///
+/// How many rows are removed is not among them: eviction drops whole buckets without reading them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JoinCounters {
+    /// Left, then right.
+    pub sides: [SideCounters; 2],
+}
+
+/// [`JoinCounters`] of one side's input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SideCounters {
+    /// Rows at or below the late-event watermark, dropped (Spark's `numRowsDroppedByWatermark`).
+    pub late_rows: u64,
+    /// Rows put into this side's state (Spark's `numRowsUpdated`).
+    pub stored_rows: u64,
+    /// Reads of the other side's state for this side's rows. One bucket takes several when the budget splits it.
+    pub scans: u64,
+    /// Rows those reads returned, before the rest of the join condition.
+    pub probed_rows: u64,
+}
+
 /// One task's state.
 struct JoinTask {
     /// Left, then right.
@@ -80,6 +102,7 @@ struct JoinTask {
     epoch: Option<EpochId>,
     watermark: WatermarkView,
     cursor: Option<Cursor>,
+    counters: JoinCounters,
 }
 
 struct SideState {
@@ -191,6 +214,15 @@ impl SymmetricJoin {
         })
     }
 
+    /// What the task that owns `local` did so far.
+    ///
+    /// # Errors
+    ///
+    /// An internal error when `local` is another operator's.
+    pub fn counters(&self, local: &mut LocalState) -> Result<JoinCounters> {
+        Ok(task_of(local)?.counters)
+    }
+
     fn side(&self, side: JoinSide) -> &JoinSideSpec {
         match side {
             JoinSide::Left => &self.spec.left,
@@ -248,6 +280,7 @@ impl SymmetricJoin {
                 for_eviction_us: i64::MIN,
             },
             cursor: None,
+            counters: JoinCounters::default(),
         })
     }
 
@@ -362,19 +395,23 @@ impl SymmetricJoin {
         let mut cursor = match task.cursor.take() {
             Some(cursor) if cursor.side == side => cursor,
             Some(_) => return Err(internal("a stream join's batch changed between slices")),
-            None => Cursor {
-                side,
-                rows: self.side(side).rows(
+            None => {
+                let (rows, late) = self.side(side).rows(
                     batch.data(),
                     &self.encoder,
                     task.watermark.for_late_events_us,
-                )?,
-                at: 0,
-                buckets: None,
-                scan: None,
-                pinned: Vec::new(),
-                pinned_bytes: 0,
-            },
+                )?;
+                task.counters.sides[index(side)].late_rows += late;
+                Cursor {
+                    side,
+                    rows,
+                    at: 0,
+                    buckets: None,
+                    scan: None,
+                    pinned: Vec::new(),
+                    pinned_bytes: 0,
+                }
+            }
         };
         let step = self.fill(&mut cursor, budget, task).await;
         task.cursor = Some(cursor);
@@ -420,6 +457,9 @@ impl SymmetricJoin {
                     .read(state.handle.as_ref(), LAST_COMMIT, span, left)
             };
             let chunk = chunk.await?;
+            let counters = &mut task.counters.sides[index(cursor.side)];
+            counters.scans += 1;
+            counters.probed_rows += chunk.entries.len() as u64;
             for (key, value) in chunk.entries {
                 cursor.pinned_bytes += key.len() + value.len();
                 cursor.pinned.push((row, value));
@@ -627,6 +667,7 @@ impl StreamStateOp for SymmetricJoin {
             if task.memory.try_grow(bytes).is_err() {
                 return Ok(OperatorOutput::NeedMemory { bytes });
             }
+            task.counters.sides[own].stored_rows += entries.len() as u64;
             let state = &mut task.sides[own];
             state.stored = stored;
             for (key, value) in entries {

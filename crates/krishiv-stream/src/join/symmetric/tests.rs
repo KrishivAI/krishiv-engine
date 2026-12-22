@@ -252,6 +252,13 @@ impl Run {
         pairs
     }
 
+    /// Late, stored and probed rows of a side's input.
+    fn counted(&mut self, side: JoinSide) -> (u64, u64, u64) {
+        let counters = self.op.counters(&mut self.local).expect("the join's state");
+        let side = counters.sides[index(side)];
+        (side.late_rows, side.stored_rows, side.probed_rows)
+    }
+
     fn task(&mut self) -> &mut JoinTask {
         task_of(&mut self.local).expect("the join's state")
     }
@@ -340,6 +347,8 @@ async fn a_small_budget_joins_in_slices() {
     let expected: Vec<_> = (0..7).flat_map(|l| [(l, 100), (l, 101)]).collect();
     assert_eq!(all, expected);
     assert_eq!(run.stored(Right).await, 2);
+    // The slices of one batch count its rows once.
+    assert_eq!(run.counted(Right), (0, 2, 14));
 }
 
 #[tokio::test]
@@ -372,6 +381,9 @@ async fn late_null_and_filtered_rows_neither_join_nor_stay() {
     assert_eq!(run.push(Right, &right).await, [(10, 20)]);
     // 24 stays: another left row could satisfy the condition.
     assert_eq!(run.stored(Right).await, 2);
+    assert_eq!(run.counted(Left), (1, 1, 0));
+    // The condition over both sides runs after the probe.
+    assert_eq!(run.counted(Right), (0, 2, 2));
 }
 
 #[tokio::test]
@@ -553,6 +565,7 @@ async fn a_full_pool_leaves_the_batch_to_be_processed_again() {
         assert!(matches!(out, OperatorOutput::NeedMemory { bytes } if bytes > 0));
     }
     assert_eq!(run.stored(Left).await, 0);
+    assert_eq!(run.counted(Left), (0, 0, 0));
     assert!(run.task().cursor.is_some());
 }
 
