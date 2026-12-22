@@ -1303,3 +1303,44 @@ fn epoch_of(path: &str) -> EpochId {
     let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
     EpochId(digits.parse().unwrap_or_else(|e| panic!("{path}: {e}")))
 }
+
+/// A split that finished in e0's barrier ack is not handed over, nor read again, when its task
+/// ends in e1 before e0 aligned (#1464 review at 9e883f08b): the end does not list it, since a
+/// source reports a finished split once.
+#[tokio::test(start_paused = true)]
+async fn a_split_finished_in_an_unaligned_barrier_is_not_handed_over() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    io.auto_ack.store(false, Ordering::SeqCst);
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    let acks = async {
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let mut finished = ack(
+            EpochId(0),
+            task(1),
+            vec![(split(1), unit(&split(1), 0), off(9))],
+        );
+        finished.ended_splits.push(split(1));
+        let _sent = io.tx.send(CoordinatorEvent::Ack(finished));
+        let _sent = io.tx.send(CoordinatorEvent::Ended(ack(
+            EpochId(1),
+            task(1),
+            Vec::new(),
+        )));
+        let _sent = io.tx.send(CoordinatorEvent::Ack(ack(
+            EpochId(0),
+            task(0),
+            vec![(split(0), unit(&split(0), 0), off(9))],
+        )));
+    };
+    let ((), ()) = tokio::join!(run_for(&mut lp, Duration::from_millis(5_500)), acks);
+    let assigned = io.assigned.lock().map(|a| a.clone()).unwrap_or_default();
+    let reads = io.reads.lock().map(|r| r.clone()).unwrap_or_default();
+    assert!(io.requests() > 2, "e0 aligned and e1 was requested");
+    assert!(
+        assigned.iter().all(|(_, _, s)| s != &split(1)),
+        "s1 finished in e0, yet it was handed over: {assigned:?}, reads {reads:?}"
+    );
+}

@@ -522,8 +522,12 @@ impl<'a> LoopCore<'a> {
                     // released of that one.
                     self.released.retain(|(t, _)| *t != task);
                     self.note_takeover(task, epoch, &reported);
+                    // A split this task ended in an epoch that has not aligned yet is reported
+                    // once, in that ack, not in this end: it finished, so it is not moved (its
+                    // epoch's alignment retires it).
+                    let ended_before = self.tracker.ended_unaligned(task);
                     for split in self.assignment.remove_task(task) {
-                        if !ended.contains(&split) {
+                        if !ended.contains(&split) && !ended_before.contains(&split) {
                             let at = positions.remove(&split).unwrap_or_default();
                             self.handovers
                                 .entry(split.clone())

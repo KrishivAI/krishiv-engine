@@ -381,6 +381,17 @@ impl EpochTracker {
         self.epochs.get(&epoch).is_some_and(EpochEntry::complete)
     }
 
+    /// The splits that `task`'s acks of epochs not aligned yet list as ended: they finished, and
+    /// only their epoch's alignment retires them, so a later end of the task must not move them.
+    pub fn ended_unaligned(&self, task: TaskId) -> BTreeSet<SourceSplit> {
+        self.epochs
+            .values()
+            .filter(|e| e.phase < EpochPhase::Aligned)
+            .filter_map(|e| e.acks.get(&task))
+            .flat_map(|(ack, _)| ack.ended_splits.iter().cloned())
+            .collect()
+    }
+
     /// The acks of `epoch`, by task (the manifest's and the progress report's input).
     pub fn acks(&self, epoch: EpochId) -> impl Iterator<Item = &BarrierAck> {
         self.epochs
