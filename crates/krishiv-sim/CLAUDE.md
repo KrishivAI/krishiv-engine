@@ -21,7 +21,9 @@ Paths are relative to this crate.
   NULL times, crashes, 1 or 3 tasks) over `SymmetricJoin` equal the batch join; a new join type or bound joins `TYPES` / `On`
 - `tests/stream_dedup_oracle.rs` (P4-T032) the same for `StreamDedup`: keys alone, with the event time, with a window, and within the watermark, against
   the first id per key of a batch query over the rows that are not late
-- `tests/stream_oracle/mod.rs` what those two share: `Rng`, `batch_of`, `run_batch`
+- `tests/stream_topn_oracle.rs` (P4-T034) the same for `StreamTopN`: without a partition, by key, by key and event time or window; changes, the
+  whole result and closed partitions; ties, NULL, NaN and rows taken back, against the batch rank functions
+- `tests/stream_oracle/mod.rs` what those three share: `Rng`, `batch_of`, `run_batch`
 - `src/wire.rs` the length-prefixed request/reply messages (`Reply::Done` carries a map task's partials and the bytes it read; the worker counts them with a `ReadBudget` of the task's own set on the task's `QueryContext`, which its scans charge through `IoContext::charging`, and the coordinator charges them to the query's `QueryContext::read_budget`, AGN2); `src/task.rs` the `krishiv.task.v1alpha` task descriptor
   (with the file splits the coordinator dealt, `Coordinator::deal_scans`; relation batches are refused)
 - `tests/tpch_sim.rs` TPC-H on two workers with dealt scans equals one worker; same seed, same trace; a killed map
