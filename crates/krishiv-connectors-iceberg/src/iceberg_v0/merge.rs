@@ -58,13 +58,14 @@ use std::sync::Arc;
 
 use iceberg::io::FileIO;
 use iceberg::spec::{
-    DataContentType, DataFile, DataFileBuilder, FormatVersion, Manifest, ManifestContentType,
-    ManifestFile, ManifestStatus, ManifestWriter, ManifestWriterBuilder, TableMetadata,
+    DataContentType, DataFile, DataFileBuilder, FormatVersion, ManifestContentType, ManifestFile,
+    ManifestStatus, ManifestWriter, ManifestWriterBuilder, TableMetadata,
     UNASSIGNED_SEQUENCE_NUMBER,
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 
 use super::filter::widen_partition;
+use super::manifest_avro;
 use super::scan::read_capped;
 use super::storage::from_iceberg;
 
@@ -456,7 +457,7 @@ pub(crate) async fn read_copies(
         max_metadata_bytes,
     )
     .await?;
-    let (entries, _) = Manifest::parse_avro(&bytes)
+    let (entries, _) = manifest_avro::parse_avro(&bytes)
         .map_err(from_iceberg)?
         .into_parts();
     let lineage = version == FormatVersion::V3 && m.content == ManifestContentType::Data;
