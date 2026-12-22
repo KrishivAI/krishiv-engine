@@ -16,6 +16,14 @@ use krishiv_plan::analyzer::LocalFrame;
 use crate::session::Session;
 
 impl Session {
+    /// The handle a table rewrite reads through: no script variables, and declared tables opened
+    /// as write targets, so a catalog that grants storage access per operation is asked to write.
+    pub(crate) fn for_rewrite(&self) -> Session {
+        let mut session = self.with_locals(Vec::new());
+        session.write_open = true;
+        session
+    }
+
     /// A handle of this session whose queries also resolve `locals` (outermost frame first).
     pub(crate) fn with_locals(&self, locals: Vec<LocalFrame>) -> Session {
         Session {
@@ -25,6 +33,7 @@ impl Session {
             deadline: self.deadline,
             query_start: self.query_start,
             drain_exempt: self.drain_exempt,
+            write_open: self.write_open,
             request_tags: Arc::clone(&self.request_tags),
             inbound_trace: self.inbound_trace.clone(),
             inbound_baggage: Arc::clone(&self.inbound_baggage),
