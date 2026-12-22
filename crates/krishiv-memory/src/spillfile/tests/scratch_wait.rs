@@ -244,7 +244,8 @@ fn view_batch() -> Batch {
 }
 
 /// A view frame's copy and scratch come in one grant: two writers never
-/// each hold a copy and refuse each other's scratch.
+/// each hold a copy and refuse each other's scratch, and a floor of just the
+/// measured memory (`write_bytes`) is enough for all of them.
 #[test]
 fn view_writers_all_write_under_a_floor_of_one_or_two_writers() {
     let b = view_batch();
@@ -306,10 +307,10 @@ fn a_wait_kept_up_by_another_query_ends_at_the_spill_wait_timeout() {
     held.shrink(FLOOR);
 }
 
-/// A view batch's scratch is bounded before its copy exists. A limit that
-/// holds the copy and the measured scratch, but not the bound, still writes.
+/// A view batch is asked for by its measured memory, not by a bound on the
+/// copy not made yet: a limit that holds exactly that still writes.
 #[test]
-fn a_refused_bound_falls_back_to_the_measured_scratch() {
+fn a_limit_of_the_measured_memory_writes_a_view_batch() {
     let text: StringViewArray = (0..4000).map(|i| Some(format!("{i:0>64}"))).collect();
     let mut columns: Vec<(String, ArrayRef)> = vec![("s".into(), Arc::new(text.slice(0, 1000)))];
     for i in 0..8 {
@@ -318,8 +319,11 @@ fn a_refused_bound_falls_back_to_the_measured_scratch() {
     let record = RecordBatch::try_from_iter(columns).unwrap();
     let schema = record.schema();
     let batch = Batch::with_weights(record, Weights::Const(1)).unwrap();
-    let (measured, bound) = writer::frame_memory(&batch, true);
-    assert!(measured < bound, "{measured} {bound}");
+    let (_dir, _manager, scope, pool) = env(SpillCodec::Lz4);
+    let measured = scope
+        .writer(Arc::clone(&schema), pool.reservation())
+        .unwrap()
+        .write_bytes(&batch);
     for (limit, fits) in [(measured, true), (measured - 1, false)] {
         let (_dir, _manager, scope, _) = env(SpillCodec::Lz4);
         let root = TreePool::new(&MemoryConfig {
