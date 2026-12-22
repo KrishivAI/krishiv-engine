@@ -100,6 +100,17 @@ pub(super) struct InputRow {
     pub(super) event_us: i64,
 }
 
+/// A batch of one side, sorted out.
+#[derive(Debug)]
+pub(super) struct Input {
+    /// The rows that take part.
+    pub(super) rows: Vec<InputRow>,
+    /// How many rows were late.
+    pub(super) late: u64,
+    /// Rows of a preserved side that its own predicate refuses: they match nothing, so they are returned at once.
+    pub(super) rejected: Vec<u32>,
+}
+
 impl JoinSideSpec {
     pub(super) fn key_types(&self) -> Vec<DataType> {
         self.keys.iter().map(|k| k.data_type.clone()).collect()
@@ -119,13 +130,15 @@ impl JoinSideSpec {
         }
     }
 
-    /// The rows of `batch` that take part, and how many were late: their event time is at or below `late_us`.
+    /// The rows of `batch` that take part. A row is late when its event time is at or below `late_us`. `preserved`
+    /// says that the join returns this side's rows without a match too.
     pub(super) fn rows(
         &self,
         batch: &RecordBatch,
         encoder: &NormKeyEncoder,
         late_us: i64,
-    ) -> Result<(Vec<InputRow>, u64)> {
+        preserved: bool,
+    ) -> Result<Input> {
         if batch.num_columns() != self.schema.fields().len() {
             return Err(internal("a stream join's input has other columns"));
         }
@@ -148,7 +161,9 @@ impl JoinSideSpec {
         let groups = encoder.key_groups(&keys, count)?;
         let mut rows = Vec::with_capacity(count);
         let mut late = 0;
+        let mut rejected = Vec::new();
         for (row, (key, group)) in encoded.into_iter().zip(groups).enumerate() {
+            let number = u32::try_from(row).map_err(|_| internal("a batch of over 2^32 rows"))?;
             let event_us = match &times {
                 None => NULL_TIME,
                 Some((time, values)) => match values.get(row).copied().flatten() {
@@ -166,6 +181,9 @@ impl JoinSideSpec {
                 .as_ref()
                 .is_some_and(|s| s.is_null(row) || !s.value(row))
             {
+                if preserved {
+                    rejected.push(number);
+                }
                 continue;
             }
             let null_key = self
@@ -173,18 +191,24 @@ impl JoinSideSpec {
                 .iter()
                 .zip(&keys)
                 .any(|(part, column)| !part.null_safe && is_null_value(column.as_ref(), row));
-            if null_key {
+            // A preserved row with a NULL key waits for its eviction like any other. It meets a row of the other side
+            // only in a full outer join, where both sides keep theirs, and Spark matches those.
+            if null_key && !preserved {
                 continue;
             }
             rows.push(InputRow {
-                row: u32::try_from(row).map_err(|_| internal("a batch of over 2^32 rows"))?,
+                row: number,
                 group: KeyGroup::new(u32::from(group))
                     .ok_or_else(|| internal(format!("key group {group} does not exist")))?,
                 key,
                 event_us,
             });
         }
-        Ok((rows, late))
+        Ok(Input {
+            rows,
+            late,
+            rejected,
+        })
     }
 }
 

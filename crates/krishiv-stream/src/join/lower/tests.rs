@@ -7,6 +7,8 @@ use krishiv_exec::physical::{OperatorId, PhysNode, RangeNode, StreamJoinTime};
 use krishiv_state::MemoryBackend;
 
 use super::super::symmetric::SymmetricJoin;
+use krishiv_exec::physical::StreamJoinType;
+
 use super::*;
 
 /// `k BIGINT, t` with `t` a timestamp or a window of them.
@@ -243,11 +245,16 @@ fn a_key_that_is_not_the_event_time_of_both_sides_bounds_nothing() {
 }
 
 #[test]
-fn a_plan_that_is_no_inner_join_is_refused() {
+fn a_plan_without_keys_is_refused() {
     let mut plan = interval();
     plan.keys.clear();
     assert!(lower(&plan).is_err());
+}
+
+#[test]
+fn the_join_type_is_the_plans() {
     let mut plan = interval();
     plan.join_type = StreamJoinType::LeftOuter;
-    refused(&plan, "LeftOuter stream join has no operator");
+    let spec = lower(&plan).expect("an outer join");
+    assert_eq!(spec.join_type, StreamJoinType::LeftOuter);
 }

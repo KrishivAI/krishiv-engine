@@ -16,6 +16,7 @@ use super::super::bounds::TimeEnd;
 use super::*;
 
 mod goldens;
+mod outer;
 mod recovery;
 
 const S: i64 = 1_000_000;
@@ -108,6 +109,7 @@ fn side() -> JoinSideSpec {
 fn interval(backend: &Arc<MemoryBackend>) -> SymmetricJoinSpec {
     SymmetricJoinSpec {
         operator: StateOperatorId(3),
+        join_type: StreamJoinType::Inner,
         left: side(),
         right: side(),
         bounds: JoinStateBounds {
@@ -173,6 +175,8 @@ struct Run {
     local: LocalState,
     budget: usize,
     epoch: u64,
+    /// What the barriers returned, until a test takes it.
+    returned: Vec<Batch>,
 }
 
 impl Run {
@@ -188,6 +192,7 @@ impl Run {
             local,
             budget: usize::MAX,
             epoch: 0,
+            returned: Vec::new(),
         }
     }
 
@@ -216,9 +221,13 @@ impl Run {
             epoch: EpochId(self.epoch),
             kind,
         };
-        match self.emit(EmitTrigger::Barrier(frame)).await {
-            Ok(EmitStep::Done(snapshots)) => snapshots,
-            other => panic!("a barrier ended as {:?}", other.map(|_| ())),
+        loop {
+            match self.emit(EmitTrigger::Barrier(frame)).await {
+                Ok(EmitStep::Done(snapshots)) => return snapshots,
+                Ok(EmitStep::Batch(rows)) => self.returned.push(rows),
+                Ok(EmitStep::Continue) => {}
+                other => panic!("a barrier ended as {:?}", other.map(|_| ())),
+            }
         }
     }
 
@@ -266,7 +275,7 @@ impl Run {
         task_of(&mut self.local).expect("the join's state")
     }
 
-    /// How many rows with an event time a side holds: what a probe can still find.
+    /// How many rows a side holds, those of NULL time included and those of passed buckets not.
     async fn stored(&mut self, side: JoinSide) -> usize {
         let state = &self.task().sides[index(side)];
         let evicted = |key: &[u8]| {
@@ -274,11 +283,12 @@ impl Run {
             key < &expired_buckets(group_of(key), meta.evicted_us).1[..]
         };
         let held = scan(state, &state.overlay, false).await;
-        let committed = scan(state, &Overlay::default(), true).await;
-        held.len() + committed.iter().filter(|key| !evicted(key)).count()
+        let all = scan(state, &state.overlay, true).await;
+        let live = |key: &Bytes| held.contains(key) || !evicted(key);
+        all.iter().filter(|key| live(key)).count()
     }
 
-    /// How many rows with an event time the store holds of a side, evicted ones that wait for a checkpoint included.
+    /// How many rows the store holds of a side, evicted ones that wait for a checkpoint included.
     async fn committed(&mut self, side: JoinSide) -> usize {
         let state = &self.task().sides[index(side)];
         scan(state, &Overlay::default(), true).await.len()
@@ -289,30 +299,45 @@ fn group_of(key: &[u8]) -> KeyGroup {
     KeyGroup::new(u32::from_be_bytes([0, 0, key[0], key[1]])).expect("a key group")
 }
 
-/// The keys of the rows with an event time in `overlay` and, if `committed`, in the side's store.
+/// The keys of the rows in `overlay` and, if `committed`, in the side's store, without the matched markers.
 async fn scan(state: &SideState, overlay: &Overlay, committed: bool) -> Vec<Bytes> {
-    let timed = |group| expired_buckets(group, NULL_TIME - 1);
     let groups = state
         .meta
         .first_key_value()
         .zip(state.meta.last_key_value());
     let ((&first, _), (&last, _)) = groups.expect("an owned key group");
-    let (from, to) = (timed(first).0, timed(last).1);
+    let from = expired_buckets(first, 0).0;
+    // Up to the next key group, so that the bucket of NULL times is read too.
+    let last = expired_buckets(last, 0).0;
+    let to = Bytes::copy_from_slice(&(u16::from_be_bytes([last[0], last[1]]) + 1).to_be_bytes());
     let span = Span {
         from: &from,
         to: &to,
         committed_from: if committed { &from } else { &to },
     };
     let read = overlay.read(state.handle.as_ref(), LAST_COMMIT, span, usize::MAX);
-    let keys = read.await.expect("a scan").entries.into_iter();
-    let keys = keys.map(|(key, _)| key);
-    keys.filter(|key| *key < timed(group_of(key)).1).collect()
+    let mut keys: Vec<Bytes> = Vec::new();
+    for (key, _) in read.await.expect("a scan").entries {
+        // A marker is its row's key and one byte more.
+        if !keys.last().is_some_and(|row| key.starts_with(row)) {
+            keys.push(key);
+        }
+    }
+    keys
 }
 
+/// The id of a row that is NULL, or that the join does not return.
+const NONE: i64 = -1;
+
 fn pairs(batch: &Batch) -> Vec<(i64, i64)> {
-    let ids = |column: usize| batch.data().column(column).as_primitive::<Int64Type>();
-    let ids = ids(2).values().iter().zip(ids(5).values());
-    ids.map(|(&l, &r)| (l, r)).collect()
+    let ids = |column: usize| match batch.data().columns().get(column) {
+        Some(ids) => {
+            let ids = ids.as_primitive::<Int64Type>();
+            ids.iter().map(|id| id.unwrap_or(NONE)).collect()
+        }
+        None => vec![NONE; batch.data().num_rows()],
+    };
+    ids(2).into_iter().zip(ids(5)).collect()
 }
 
 fn error<T>(result: Result<T>) -> String {
@@ -443,7 +468,8 @@ async fn null_safe_keys_meet_and_kept_null_times_stay() {
         run.begin(1_000).await;
         run.checkpoint().await;
         run.begin(1_000).await;
-        assert_eq!(run.stored(Left).await, 0);
+        // The row of NULL time alone.
+        assert_eq!(run.stored(Left).await, 1);
         assert_eq!(
             run.push(Right, &rows(&[(Some(1), None, 20)])).await,
             [(10, 20)]

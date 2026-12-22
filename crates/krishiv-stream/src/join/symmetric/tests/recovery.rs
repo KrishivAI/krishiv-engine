@@ -10,7 +10,7 @@ fn routed(op: &SymmetricJoin, rows: &[Row]) -> Vec<u32> {
     groups.expect("groups").into_iter().map(u32::from).collect()
 }
 
-async fn task_over(spec: SymmetricJoinSpec, groups: Range<u32>, epoch: u64) -> Run {
+pub(super) async fn task_over(spec: SymmetricJoinSpec, groups: Range<u32>, epoch: u64) -> Run {
     let op = SymmetricJoin::new(spec).expect("a join");
     let mut context = context(None);
     context.key_groups = groups;
@@ -19,18 +19,19 @@ async fn task_over(spec: SymmetricJoinSpec, groups: Range<u32>, epoch: u64) -> R
         op,
         local,
         budget: 200,
+        returned: Vec::new(),
         epoch,
     }
 }
 
 /// `tasks` equal parts of the key groups.
-fn parts(tasks: u32) -> Vec<Range<u32>> {
+pub(super) fn parts(tasks: u32) -> Vec<Range<u32>> {
     let edge = |task| task * KEY_GROUPS / tasks;
     (0..tasks).map(|t| edge(t)..edge(t + 1)).collect()
 }
 
 /// Gives each task its rows, and returns what they join together.
-async fn push_routed(
+pub(super) async fn push_routed(
     tasks: &mut [(Range<u32>, Run)],
     side: JoinSide,
     rows: &[Row],
@@ -158,7 +159,7 @@ async fn a_hot_key_larger_than_memory_joins_within_the_budget() {
         let step = run.op.prefetch(1, &right, BUDGET, &mut run.local).await;
         let step = step.expect("prefetch");
         let cursor = run.task().cursor.as_ref().expect("a cursor");
-        let largest = cursor.pinned.iter().map(|(_, v)| v.len()).max();
+        let largest = cursor.pinned.iter().map(|row| row.value.len()).max();
         // The read stops at the entry that reaches the budget.
         assert!(cursor.pinned_bytes <= BUDGET + 2 * largest.unwrap_or(0) + 64);
         read += cursor.pinned_bytes;

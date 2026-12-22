@@ -8,7 +8,7 @@ use arrow_schema::SchemaRef;
 use krishiv_exec::Result;
 use krishiv_exec::physical::{
     StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinPredicates,
-    StreamJoinRange, StreamJoinSide, StreamJoinType, StreamSymmetricJoinPlan,
+    StreamJoinRange, StreamJoinSide, StreamSymmetricJoinPlan,
 };
 use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 use krishiv_types::DataType;
@@ -48,12 +48,6 @@ pub fn join_spec(
     if let Some(fault) = plan.fault() {
         return Err(internal(fault));
     }
-    if plan.join_type != StreamJoinType::Inner {
-        return Err(internal(format!(
-            "a {:?} stream join has no operator",
-            plan.join_type
-        )));
-    }
     let bounds = match plan.bound {
         StreamJoinBound::Key(ordinal) => {
             check_time_key(plan, ordinal)?;
@@ -71,6 +65,7 @@ pub fn join_spec(
         },
     };
     Ok(SymmetricJoinSpec {
+        join_type: plan.join_type,
         operator: StateOperatorId(plan.operator_id.0),
         left: JoinSideSpec {
             schema: left,

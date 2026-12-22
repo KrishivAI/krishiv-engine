@@ -21,6 +21,14 @@ const KEY_FIRST: [&str; 5] = [
     "upper_only",
 ];
 
+/// The outer runs of those conditions.
+const KEY_FIRST_UNMATCHED: [&str; 4] = [
+    "full_outer-lower_only",
+    "full_outer-upper_only",
+    "left_outer-lower_only",
+    "right_outer-upper_only",
+];
+
 /// Key, event time in microseconds (the end, for a window), value.
 type Text = (Option<String>, Option<i64>, Option<String>);
 
@@ -81,7 +89,12 @@ fn emitted(batch: &Value, window: bool) -> Vec<(Text, Text)> {
     };
     let rows = list(&batch["emitted"]).iter().map(|row| {
         let (left, right) = list(row).split_at(3);
-        (side(left), side(right))
+        let right = if right.is_empty() {
+            Text::default()
+        } else {
+            side(right)
+        };
+        (side(left), right)
     });
     sorted(rows.collect())
 }
@@ -139,13 +152,24 @@ fn from_batch(batch: &Batch, window: bool) -> Vec<(Text, Text)> {
         let end = (time.is_valid(row) && ends.is_valid(row)).then(|| ends.value(row));
         (string(at), end, string(at + 2))
     };
+    // A left semi join returns the left row alone.
+    let paired = batch.data().num_columns() > 3;
+    let right = |row| {
+        if paired {
+            side(3, row)
+        } else {
+            Text::default()
+        }
+    };
     (0..batch.data().num_rows())
-        .map(|row| (side(0, row), side(3, row)))
+        .map(|row| (side(0, row), right(row)))
         .collect()
 }
 
-/// The join of one of the golden file's conditions; `declared` is the only side with a watermark, if one has none.
-fn spec(condition: &str, declared: Option<&str>, bucket_us: Option<i64>) -> SymmetricJoinSpec {
+/// The join of one of the golden file's conditions and join types; `declared` is the only side with a watermark, if one has none.
+fn spec(golden: &Value, bucket_us: Option<i64>) -> SymmetricJoinSpec {
+    let condition = golden["cond"].as_str().expect("a condition");
+    let declared = golden["wm"].as_str();
     let backend = Arc::new(MemoryBackend::new());
     let window = condition == "window_key";
     let mut spec = if window || condition == "equal_time" {
@@ -154,7 +178,13 @@ fn spec(condition: &str, declared: Option<&str>, bucket_us: Option<i64>) -> Symm
         interval(&backend)
     };
     spec.bucket_us = bucket_us;
+    spec.join_type = join_type(golden);
+    let kept = preserved(spec.join_type);
     for (side, name) in [(&mut spec.left, "left"), (&mut spec.right, "right")] {
+        // The planner keeps the NULL times of a preserved side, except a window key's.
+        if kept[usize::from(name == "right")] && !window {
+            side.time.as_mut().expect("a time").null = NullTime::Keep;
+        }
         side.schema = schema(window);
         side.keys[0].data_type = DataType::String;
         side.keys[0].null_safe = condition == "null_safe_key";
@@ -190,6 +220,27 @@ fn spec(condition: &str, declared: Option<&str>, bucket_us: Option<i64>) -> Symm
     spec
 }
 
+fn join_type(golden: &Value) -> StreamJoinType {
+    match golden["how"].as_str() {
+        Some("inner") => StreamJoinType::Inner,
+        Some("left_outer") => StreamJoinType::LeftOuter,
+        Some("right_outer") => StreamJoinType::RightOuter,
+        Some("full_outer") => StreamJoinType::FullOuter,
+        Some("left_semi") => StreamJoinType::LeftSemi,
+        other => panic!("no join type for {other:?}"),
+    }
+}
+
+/// Whether the left and the right side's unmatched rows are returned.
+fn preserved(join_type: StreamJoinType) -> [bool; 2] {
+    match join_type {
+        StreamJoinType::LeftOuter => [true, false],
+        StreamJoinType::RightOuter => [false, true],
+        StreamJoinType::FullOuter => [true, true],
+        _ => [false, false],
+    }
+}
+
 async fn push(run: &mut Run, side: JoinSide, batch: &Batch, window: bool) -> Vec<(Text, Text)> {
     let mut rows = Vec::new();
     loop {
@@ -210,19 +261,21 @@ async fn push(run: &mut Run, side: JoinSide, batch: &Batch, window: bool) -> Vec
     }
 }
 
-/// Late and stored rows of both sides since the join started.
-fn counts(run: &mut Run) -> (u64, u64) {
+/// The late rows of both sides and the stored rows of each since the join started.
+fn counts(run: &mut Run) -> (u64, [u64; 2]) {
     let [left, right] = [Left, Right].map(|side| run.counted(side));
-    (left.0 + right.0, left.1 + right.1)
+    (left.0 + right.0, [left.1, right.1])
 }
 
 async fn replay(golden: &Value, how: Replay) {
     let id = golden["id"].as_str().expect("an id");
     let condition = golden["cond"].as_str().expect("a condition");
     let window = condition == "window_key";
-    let mut run = Run::new(spec(condition, golden["wm"].as_str(), how.bucket_us)).await;
+    let mut run = Run::new(spec(golden, how.bucket_us)).await;
     run.budget = how.budget;
-    let (mut before, mut held) = (0, 0);
+    let preserved = preserved(run.op.spec.join_type);
+    let semi = run.op.spec.join_type == StreamJoinType::LeftSemi;
+    let (mut before, mut held) = (0, [0, 0]);
     for step in list(&golden["observed"]["steps"]) {
         for (nth, batch) in list(&step["batches"]).iter().enumerate() {
             let at = format!("{id}, batch {}, {how:?}", batch["batchId"]);
@@ -241,7 +294,7 @@ async fn replay(golden: &Value, how: Replay) {
             let started = run.emit(EmitTrigger::EpochStart(Arc::new(context))).await;
             assert!(matches!(started, Ok(EmitStep::Done(None))), "{at}");
 
-            let (late, stored) = counts(&mut run);
+            let earlier = counts(&mut run);
             let mut rows = Vec::new();
             // The step's rows are in its first batch; the ones after it only move the watermark.
             if nth == 0 {
@@ -260,33 +313,71 @@ async fn replay(golden: &Value, how: Replay) {
                 run.barrier(BarrierKind::EpochOnly).await;
             }
 
+            for returned in std::mem::take(&mut run.returned) {
+                rows.extend(from_batch(&returned, window));
+            }
+
             let [spark] = list(&batch["stateOperators"]) else {
                 panic!("{at}: one stateful operator");
             };
             assert_eq!(sorted(rows), emitted(batch, window), "{at}: rows");
-            let (late, stored) = {
-                let now = counts(&mut run);
-                (now.0 - late, now.1 - stored)
-            };
-            assert_eq!(
-                late,
-                number(&spark["numRowsDroppedByWatermark"]),
-                "{at}: late"
-            );
-            assert_eq!(stored, number(&spark["numRowsUpdated"]), "{at}: stored");
-            let total = (run.stored(Left).await + run.stored(Right).await) as u64;
+            let now = counts(&mut run);
+            let late = now.0 - earlier.0;
+            let stored = [0, 1].map(|side| now.1[side] - earlier.1[side]);
+            let dropped = number(&spark["numRowsDroppedByWatermark"]);
+            assert_eq!(late, dropped, "{at}: late");
+            // Spark reads a left semi join's right side first, and a left row that finds its match at once is not stored.
+            if !semi || how.right_first {
+                let updated = number(&spark["numRowsUpdated"]);
+                assert_eq!(stored[0] + stored[1], updated, "{at}: stored");
+            }
+            let total = [run.stored(Left).await, run.stored(Right).await].map(|n| n as u64);
             let expected = number(&spark["numRowsTotal"]);
             if how.bucket_us == Some(S) {
                 // Every time is a whole second, so no bucket holds rows on both sides of a bound.
-                assert_eq!(total, expected, "{at}: state");
-                let removed = held + stored - total;
-                assert_eq!(removed, number(&spark["numRowsRemoved"]), "{at}: evicted");
+                assert_eq!(total[0] + total[1], expected, "{at}: state");
+                // Spark leaves the rows of a preserved side out of its count.
+                let removed: u64 = [0, 1]
+                    .into_iter()
+                    .filter(|&side| !preserved[side])
+                    .map(|side| held[side] + stored[side] - total[side])
+                    .sum();
+                if !semi || how.right_first {
+                    let spark = number(&spark["numRowsRemoved"]);
+                    assert_eq!(removed, spark, "{at}: evicted");
+                }
             } else {
-                assert!(total >= expected, "{at}: {total} rows of {expected} held");
+                assert!(
+                    total[0] + total[1] >= expected,
+                    "{at}: {total:?} rows of {expected} held"
+                );
             }
             held = total;
         }
     }
+}
+
+/// Replays every outer and left semi run that Spark ran over a bucket-first condition.
+async fn replay_all_unmatched(how: Replay) {
+    let golden: Value = serde_json::from_str(GOLDEN).expect("the golden file");
+    let (mut replayed, mut skipped) = (0, Vec::new());
+    for run in list(&golden["runs"]) {
+        let (Some(join), Some(condition)) = (run["how"].as_str(), run["cond"].as_str()) else {
+            continue;
+        };
+        if join == "inner" || run["observed"]["kind"] != "steps" {
+            continue;
+        }
+        if KEY_FIRST.contains(&condition) {
+            skipped.push(run["id"].as_str().expect("an id"));
+            continue;
+        }
+        replay(run, how).await;
+        replayed += 1;
+    }
+    skipped.sort_unstable();
+    assert_eq!(skipped, KEY_FIRST_UNMATCHED);
+    assert_eq!(replayed, 25);
 }
 
 /// Replays every inner run of a bucket-first condition; the key-first ones are skipped by name.
@@ -334,6 +425,32 @@ async fn the_inner_join_matches_spark_right_first_in_slices() {
 #[tokio::test]
 async fn the_inner_join_matches_spark_with_default_buckets() {
     replay_all(Replay {
+        bucket_us: None,
+        checkpoint_every: 2,
+        ..EXACT
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn outer_and_semi_joins_match_spark_batch_by_batch() {
+    replay_all_unmatched(EXACT).await;
+}
+
+#[tokio::test]
+async fn outer_and_semi_joins_match_spark_right_first_in_slices() {
+    replay_all_unmatched(Replay {
+        right_first: true,
+        budget: 1,
+        checkpoint_every: 3,
+        ..EXACT
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn outer_and_semi_joins_match_spark_with_default_buckets() {
+    replay_all_unmatched(Replay {
         bucket_us: None,
         checkpoint_every: 2,
         ..EXACT
