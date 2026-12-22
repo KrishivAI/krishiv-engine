@@ -4,7 +4,7 @@
 Runs lance-spark 0.9.0 (lance 14.0.3) on Spark 4.2.0. Run it inside the Spark image; it fetches the
 bundle from Maven Central:
 
-    docker run --rm --user "$(id -u)" -e HOME=/tmp -v "$OUT:/out" \
+    docker run --rm --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -v "$OUT:/out" \
         -v "$PWD/tests/scripts:/scripts:ro" --entrypoint /opt/spark/bin/spark-submit \
         apache/spark:4.2.0 --master 'local[2]' \
         --packages org.lance:lance-spark-bundle-4.2_2.13:0.9.0 --conf spark.jars.ivy=/tmp/ivy \

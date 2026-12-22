@@ -20,5 +20,9 @@ Each file maps a case to its steps. A step has the statement, then `schema` and 
 at random.
 
 `tables/<name>/` are the tables the `types` mode left on disk, as written, for tests that read a Lance table made by
-another writer. The step in `TYPES.json` that names `lance.db.<name>` tells what a table holds. Only the folder's
-name was changed, from `<hash>_db$<name>`. A table that `TYPES.json` names but that has no folder here was refused.
+another writer. The step in `TYPES.json` that names `lance.db.<name>` tells what a table holds. Only the folder's name
+was changed, from `<hash>_db$<name>`. `part` and `buck` were created and never filled: they have versions but no data
+files. A table that `TYPES.json` names but that has no folder here was refused, by Spark's analysis or by Lance; its
+step has the error. (`name1` was refused by Lance, which left a folder without a version; that folder is not copied.)
+
+The recorded messages contain `/out/wh`, so the script needs its output folder mounted at `/out`.
