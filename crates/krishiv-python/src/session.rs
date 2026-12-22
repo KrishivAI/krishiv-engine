@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use arrow_array::RecordBatch;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::SourceFilter;
+use krishiv_plan::ARROW_TABLE_PREFIX;
 use krishiv_session::{
     PartitionBatches, PartitionedSource, PlannedPartitions, PlannedRead, Session, SourcePlanner,
     SourceRead,
@@ -20,9 +21,6 @@ use crate::stream::ArrowStream;
 
 /// Numbers the tables `create_dataframe` registers.
 static ARROW_TABLES: AtomicU64 = AtomicU64::new(0);
-
-/// The name prefix of the tables `create_dataframe` registers.
-const ARROW_TABLE_PREFIX: &str = "__krishiv_arrow_";
 
 /// Whether `name` is a table `create_dataframe` registered (names match
 /// case-insensitively, as the catalog's do).
