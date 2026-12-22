@@ -54,6 +54,9 @@ use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path as StorePath;
 
+#[path = "tpch_sim/indexed.rs"]
+mod indexed;
+
 /// The TPC-H tables, then `vt`: the generated vectors of the top-k scenario (`vt_parquet`).
 const TABLES: [&str; 9] = [
     "customer", "lineitem", "nation", "orders", "part", "partsupp", "region", "supplier", "vt",
@@ -171,7 +174,7 @@ async fn open(store: Arc<dyn ObjectStore>) -> Result<Tpch, KrishivError> {
     let config = config();
     let mut catalog = MemoryCatalog::new("spark_catalog");
     let mut tables = MemoryTables::new();
-    let mut listed = BTreeMap::new();
+    let mut listed: BTreeMap<String, Vec<SplitFileRef>> = BTreeMap::new();
     for t in TABLES {
         let path = object_store::path::Path::from(format!("{t}.parquet").as_str());
         let meta = object_store::ObjectStoreExt::head(store.as_ref(), &path)
@@ -203,7 +206,7 @@ async fn open(store: Arc<dyn ObjectStore>) -> Result<Tpch, KrishivError> {
                 char_varchar: None,
             });
         }
-        catalog = catalog.with_table(&["default"], t, columns, None);
+        catalog = catalog.with_table(&["default"], t, columns.clone(), None);
         let table = FileTable::open(
             Arc::clone(&format),
             io.clone(),
@@ -214,7 +217,19 @@ async fn open(store: Arc<dyn ObjectStore>) -> Result<Tpch, KrishivError> {
             12,
         )
         .await?;
-        tables = tables.with_table(&["spark_catalog", "default", t], Arc::new(table));
+        let table = Arc::new(table);
+        if t == "vt" {
+            // The same file again as `vi`, whose scan serves a vector top-k.
+            catalog = catalog.with_table(&["default"], "vi", columns, None);
+            let files = listed["spark_catalog.default.vt"].clone();
+            listed.insert("spark_catalog.default.vi".to_owned(), files);
+            let served = indexed::Indexed {
+                table: Arc::clone(&table) as _,
+                rows: u64::try_from(VT_ROWS).unwrap(),
+            };
+            tables = tables.with_table(&["spark_catalog", "default", "vi"], Arc::new(served));
+        }
+        tables = tables.with_table(&["spark_catalog", "default", t], table);
     }
     Ok(Tpch {
         ctx: context(
@@ -541,10 +556,34 @@ fn tpch_on_two_workers_equals_one_worker() {
     }
 }
 
-/// Exact top-k vector search on two workers (design P3-T077, section 8.5): the partition-local top-k runs on both
-/// workers over their dealt splits, the gather and final top-k on the client, and the rows equal one worker's.
-#[test]
-fn a_vector_top_k_on_two_workers_equals_one_worker() {
+/// The nine top-k queries over `table`: each metric at three limits, labelled by metric and limit.
+fn vector_queries(table: &str) -> Vec<(String, String)> {
+    let q: Vec<String> = (0..VT_DIM)
+        .map(|i| format!("CAST({} AS FLOAT)", (i % 7) as f64 / 7.0 - 0.4))
+        .collect();
+    let q = format!("array({})", q.join(", "));
+    [
+        ("vector_l2_distance", "ASC NULLS LAST"),
+        ("vector_cosine_similarity", "DESC"),
+        ("vector_inner_product", "DESC"),
+    ]
+    .iter()
+    .flat_map(|(f, o)| {
+        [1, 10, 100].map(|k| {
+            let sql = format!(
+                "SELECT id, {f}(v, {q}) AS d FROM {table} ORDER BY {f}(v, {q}) {o} LIMIT {k}"
+            );
+            (format!("{f} LIMIT {k}"), sql)
+        })
+    })
+    .collect()
+}
+
+/// A vector query's label, the cluster's rows and one worker's, in order.
+type VectorResult = (String, Vec<String>, Vec<String>);
+
+/// Runs the nine queries over `table` on two workers and on one, and checks that both workers took part.
+fn run_vector_queries(table: &str) -> Vec<VectorResult> {
     let store = store();
     let config = ClusterConfig {
         sim: SimConfig::with_seed(7),
@@ -553,22 +592,7 @@ fn a_vector_top_k_on_two_workers_equals_one_worker() {
         slots: 2,
         fault: None,
     };
-    let q: Vec<String> = (0..VT_DIM)
-        .map(|i| format!("CAST({} AS FLOAT)", (i % 7) as f64 / 7.0 - 0.4))
-        .collect();
-    let q = format!("array({})", q.join(", "));
-    let queries: Vec<String> = [
-        ("vector_l2_distance", "ASC NULLS LAST"),
-        ("vector_cosine_similarity", "DESC"),
-        ("vector_inner_product", "DESC"),
-    ]
-    .iter()
-    .flat_map(|(f, o)| {
-        [1, 10, 100].map(|k| {
-            format!("SELECT id, {f}(v, {q}) AS d FROM vt ORDER BY {f}(v, {q}) {o} LIMIT {k}")
-        })
-    })
-    .collect();
+    let queries = vector_queries(table);
     let results = Arc::new(Mutex::new(Vec::new()));
     let out = Arc::clone(&results);
     let client_store = Arc::clone(&store);
@@ -582,30 +606,52 @@ fn a_vector_top_k_on_two_workers_equals_one_worker() {
             let plain = QueryRunner::new(executor);
             let pool: Arc<dyn MemoryPool> =
                 TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock));
-            for (i, sql) in queries.iter().enumerate() {
-                let plan = tpch.plan_sql_folded(sql).await?;
+            for (i, (label, sql)) in queries.into_iter().enumerate() {
+                let plan = tpch.plan_sql_folded(&sql).await?;
                 let id = 2 * i as u64;
                 let want = ordered_rows(7, &plain, &plan, &worker, &pool, id).await?;
                 let got = ordered_rows(7, &coordinator, &plan, &worker, &pool, id + 1).await?;
-                out.lock().unwrap().push((sql.clone(), got, want));
+                out.lock().unwrap().push((label, got, want));
             }
             Ok(())
         },
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let results = std::mem::take(&mut *results.lock().unwrap());
-    assert_eq!(results.len(), 9);
-    for (sql, got, want) in &results {
-        let label = sql
-            .rsplit(" ORDER BY ")
-            .next()
-            .map_or("", |t| t.rsplit(") ").next().unwrap_or(t));
-        assert!(!want.is_empty(), "{label}: no rows");
-        assert_eq!(got, want, "{label}");
-    }
     for w in ["worker-0", "worker-1"] {
         assert!(trace.iter().any(|e| e.contains(w)), "{w}: {trace:?}");
     }
+    let results = std::mem::take(&mut *results.lock().unwrap());
+    assert_eq!(results.len(), 9);
+    results
+}
+
+/// Exact top-k vector search on two workers (design P3-T077, section 8.5): the partition-local top-k runs on both
+/// workers over their dealt splits, the gather and final top-k on the client, and the rows equal one worker's.
+#[test]
+fn a_vector_top_k_on_two_workers_equals_one_worker() {
+    for (label, got, want) in run_vector_queries("vt") {
+        assert!(!want.is_empty(), "{label}: no rows");
+        assert_eq!(got, want, "{label}");
+    }
+}
+
+/// The same with a table that serves the top-k (design P3-T078, section 5): the request travels in each task's
+/// plan, every task returns candidates of its own splits, and the rows are those of the table read whole.
+#[test]
+fn a_served_vector_top_k_on_two_workers_equals_the_exact_one() {
+    let exact = run_vector_queries("vt");
+    let served = run_vector_queries("vi");
+    for ((label, got, one_worker), (_, _, want)) in served.iter().zip(&exact) {
+        assert!(!want.is_empty(), "{label}: no rows");
+        assert_eq!(one_worker, want, "{label} on one worker");
+        assert_eq!(got, want, "{label} on two workers");
+    }
+    // Nine queries, each run on one worker and on two, all through the ranked scan; most rows stay in it.
+    let rows = usize::try_from(VT_ROWS).unwrap();
+    let read = indexed::READ.load(Ordering::Relaxed);
+    let returned = indexed::RETURNED.load(Ordering::Relaxed);
+    assert_eq!(read, 18 * rows);
+    assert!(returned > 0 && returned < read / 2, "{returned} of {read}");
 }
 
 #[test]

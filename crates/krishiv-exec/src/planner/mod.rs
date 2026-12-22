@@ -58,6 +58,7 @@ mod source_filter;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
+mod vector_topk;
 mod window;
 mod write;
 

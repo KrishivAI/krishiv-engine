@@ -411,6 +411,7 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
             scan: crate::physical::ScanNode {
                 decided: None,
+                vector_top_k: None,
                 id: crate::physical::ScanId(id),
                 scan: Scan {
                     source: ReadSource::Table {
@@ -421,6 +422,7 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                     output: Vec::new(),
                     version: None,
                     variant_requests: Vec::new(),
+                    approx_nearest: None,
                 },
                 projection: Vec::new(),
                 filter: None,
@@ -581,6 +583,7 @@ fn a_scan_that_cannot_read_variant_extractions_is_refused() {
     let scan = |variant_requests| {
         PhysNode::Scan(ScanNode {
             decided: None,
+            vector_top_k: None,
             id: ScanId(0),
             scan: Scan {
                 source: ReadSource::Table {
@@ -590,6 +593,7 @@ fn a_scan_that_cannot_read_variant_extractions_is_refused() {
                 },
                 output: Vec::new(),
                 version: None,
+                approx_nearest: None,
                 variant_requests,
             },
             projection: vec![krishiv_io::ColumnPath::new("id")],

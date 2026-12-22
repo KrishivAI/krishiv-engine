@@ -141,6 +141,7 @@ impl Session {
                 let columns = delta_columns(&table)?;
                 let scan = Scan {
                     variant_requests: Vec::new(),
+                    approx_nearest: None,
                     source,
                     output: bound(&columns),
                     version: None,
@@ -258,6 +259,7 @@ impl Session {
             .put_hidden_provider(columns.clone(), Arc::new(new) as Arc<dyn TableProvider>);
         let scan = Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: ReadSource::Table {
                 time_travel: None,
                 name: vec![hidden],

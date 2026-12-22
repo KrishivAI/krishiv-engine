@@ -73,6 +73,13 @@ impl Planner<'_> {
         if !factory.supports_take() {
             return Ok(None);
         }
+        // A vector index reads fewer rows than any narrow scan.
+        if self
+            .vector_request(sorted, order, total, deterministic)?
+            .is_some()
+        {
+            return Ok(None);
+        }
         // A fetch costs every deferred chunk of each unit it touches, a plain
         // scan at most those of all units.
         let Some(units) = provider.scan_units() else {
@@ -149,6 +156,7 @@ impl Planner<'_> {
             row_stage: self.rf.row_stage(),
             row_id: false,
             decided: None,
+            vector_top_k: None,
         };
         let fetched = top.wrap(
             |input| PhysNode::LateFetch {

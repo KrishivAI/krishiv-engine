@@ -156,9 +156,11 @@ fn a_write_keeps_the_shared_plans() {
 fn filtered_scan(id: u64) -> PhysNode {
     PhysNode::Scan(ScanNode {
         decided: None,
+        vector_top_k: None,
         id: ScanId(0),
         scan: Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: ReadSource::Table {
                 time_travel: None,
                 name: vec!["t".to_owned()],

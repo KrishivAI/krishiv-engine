@@ -26,6 +26,7 @@ fn scan(name: &str) -> Arc<LogicalPlan> {
         output: Vec::new(),
         version: None,
         variant_requests: Vec::new(),
+        approx_nearest: None,
     })))
 }
 

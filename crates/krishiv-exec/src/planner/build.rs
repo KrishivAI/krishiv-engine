@@ -875,7 +875,7 @@ impl<'a> Planner<'a> {
             if let Some(fetched) = self.late_fetch(sorted, order, skip, n, deterministic)? {
                 return Ok(fetched);
             }
-            let sorted = self.plan(sorted)?;
+            let sorted = self.ranked_input(sorted, order, total, deterministic)?;
             let top = self.top_n(sorted, order, total, deterministic)?;
             if skip == 0 {
                 return Ok(top);
@@ -1391,6 +1391,7 @@ impl<'a> Planner<'a> {
                     }
                     None => None,
                 },
+                vector_top_k: None,
             }),
             layout,
             explain: ExplainNode::leaf("Scan", detail).with_facts(super::scan_facts::of(

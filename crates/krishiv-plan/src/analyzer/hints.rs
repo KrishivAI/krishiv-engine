@@ -15,6 +15,8 @@
 //! partitions to set. The exception is one partition ([`single_partition`]):
 //! a write of such a plan is one task, so one file.
 
+mod approx_nearest;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -175,6 +177,9 @@ impl Hints {
                     .push(format!("Hint {shown} has no effect in a single-node plan."));
             }
             return Ok(Arc::clone(input));
+        }
+        if name.eq_ignore_ascii_case(approx_nearest::NAME) {
+            return self.approx_nearest(input, params, &shown);
         }
         let Some(strategy) = JoinStrategy::from_hint(name) else {
             self.warnings.push(format!("Unrecognized hint: {shown}"));

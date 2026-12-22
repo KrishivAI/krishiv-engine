@@ -31,6 +31,7 @@ use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
     WindowFunctionPlan, WindowPlan,
 };
+use krishiv_exec::{ApproxOptions, RankOrder, VectorMetric, VectorTopK};
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_plan::{
@@ -150,6 +151,20 @@ pub(crate) fn write_plan() -> krishiv_exec::physical::WritePlan {
     }
 }
 
+/// `ORDER BY vector_l2_distance(v, q) NULLS LAST LIMIT 10`.
+pub(crate) fn vector_top_k() -> VectorTopK {
+    VectorTopK {
+        column: ColumnPath::new("v"),
+        query: vec![0.5, -1.25, 3.0],
+        metric: VectorMetric::L2,
+        order: RankOrder::Smallest,
+        k: 10,
+        nulls_first: false,
+        profile: krishiv_kernels::SparkVersion::V4_2,
+        approximate: None,
+    }
+}
+
 /// A scan of a table, with a pushed filter and both runtime-filter specs.
 pub(crate) fn table_scan() -> ScanNode {
     let options = BTreeMap::from([
@@ -161,9 +176,11 @@ pub(crate) fn table_scan() -> ScanNode {
     ]);
     ScanNode {
         decided: None,
+        vector_top_k: None,
         id: ScanId(7),
         scan: Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: ReadSource::Table {
                 time_travel: None,
                 name: vec!["spark_catalog".into(), "default".into(), "t".into()],
@@ -196,9 +213,11 @@ pub(crate) fn table_scan() -> ScanNode {
 pub(crate) fn file_scan() -> ScanNode {
     ScanNode {
         decided: None,
+        vector_top_k: None,
         id: ScanId(8),
         scan: Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: ReadSource::files(
                 "parquet".to_owned(),
                 vec![
@@ -2251,6 +2270,32 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         },
                     ],
                 }];
+                s
+            }),
+        ),
+        (
+            // A vector top-k served by a superset of the rows (ADR 0047).
+            "vector_top_k",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.vector_top_k = Some(Box::new(vector_top_k()));
+                s
+            }),
+        ),
+        (
+            // The approximate form the query's hint allows.
+            "vector_top_k_approximate",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.vector_top_k = Some(Box::new(VectorTopK {
+                    metric: VectorMetric::Cosine,
+                    order: RankOrder::Greatest,
+                    nulls_first: true,
+                    approximate: Some(ApproxOptions {
+                        target_recall: Some(0.95),
+                    }),
+                    ..vector_top_k()
+                }));
                 s
             }),
         ),

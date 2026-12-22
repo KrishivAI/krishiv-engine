@@ -63,9 +63,32 @@ df = spark.sql(
 )
 ```
 
-This is an exact search: every row is compared, and 0.3 has no approximate-nearest-neighbour index. For a table of a few
+This is an exact search. The built-in table formats have no vector index, so every row is compared. For a table of a few
 million vectors an exact scan is often fast enough, and it returns the true nearest rows. Narrow the scan with a
 `WHERE` on another column (a language, a tenant, a date) when you can; the filter runs before the distance.
+
+### Tables with a vector index
+
+A table whose source has a vector index can answer such a query with a few candidate rows. Krishiv still computes the
+distances and the order itself. `EXPLAIN` then shows `vector top-k` on the scan line. The query vector must be a constant.
+With an `OFFSET`, also select every column you order by; otherwise the index is not used and all rows are sorted.
+
+- **By default** the source may only return candidates that contain every one of the nearest rows, so the result is the
+  same as without the index.
+- **With the hint `APPROX_NEAREST`** the source may also use an approximate index, which can miss some of the nearest
+  rows. Name the table, and optionally the share of the true nearest rows you want, above 0 and at most 1. The source
+  decides how to use that number; it is not a guarantee.
+
+<!-- no-run: placeholder query: needs a table with a vector index -->
+```sql
+SELECT /*+ APPROX_NEAREST(docs, 0.95) */ id
+FROM docs
+ORDER BY vector_l2_distance(embedding, array(0.12F, -0.40F, 0.33F /* ... */)) NULLS LAST
+LIMIT 10;
+```
+
+Krishiv warns when the result is approximate, and also when the hint has no effect because no index can serve the
+query. Spark does not know this hint and runs the exact search.
 
 ## Average and sum vectors
 

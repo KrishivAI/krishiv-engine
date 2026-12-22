@@ -67,6 +67,7 @@ mod tpch;
 mod two_phase;
 mod union;
 mod union_order;
+mod vector_topk;
 mod win_magic;
 mod window;
 mod write;
