@@ -17,6 +17,7 @@ mod dsl;
 mod e2_planning_speed;
 mod encode;
 mod files;
+mod fingerprint;
 mod function_call_forms;
 mod generated_keys;
 mod input_file;

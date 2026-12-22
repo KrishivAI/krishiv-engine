@@ -41,6 +41,8 @@ default = ["collations-icu"]
 # makes them do something (`mimalloc` is a choice of the binary, never of a library).
 # Declared `iceberg-rest` catalogs on the session builder: `krishiv::catalogs`.
 iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/iceberg-rest"]
+# Declared `unity` catalogs on the session builder: `krishiv::catalogs` (UnityFactory).
+unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
@@ -65,4 +67,4 @@ tokio-console = ["dep:krishiv-exec", "krishiv-exec/tokio-console"]
 telemetry-logs = ["krishiv-session/telemetry-logs"]
 # OTLP export of the query spans and engine metrics (`krishiv_session::otlp`), off by default.
 telemetry-otlp = ["krishiv-session/telemetry-otlp"]
-full = ["iceberg", "delta", "connect", "flight-sql", "mcp", "ui", "cloud"]
+full = ["iceberg", "unity", "delta", "connect", "flight-sql", "mcp", "ui", "cloud"]
