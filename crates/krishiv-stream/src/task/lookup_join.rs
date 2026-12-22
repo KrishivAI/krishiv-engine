@@ -47,29 +47,13 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use krishiv_common::error::{InternalError, KrishivError, KrishivLookupFailed};
 use krishiv_connector_sdk::{LookupAnswer, LookupSource};
 use krishiv_exec::exchange::stream::{StreamFrame, compact_batch};
+use krishiv_exec::physical::StreamLookupJoinPlan;
+pub use krishiv_exec::physical::{LookupJoinType, LookupOutputMode};
 use krishiv_memory::{Clock, Reservation};
 use krishiv_types::batch::{Batch, Weights};
 
 use super::lookup_cache::{LookupCache, LookupCacheConfig};
 use super::{FrameInput, SourceCut};
-
-/// Which input rows a lookup join keeps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LookupJoinType {
-    /// Rows with at least one match.
-    Inner,
-    /// Every row; one with no match (or a null key) gets nulls for the source's columns.
-    LeftOuter,
-}
-
-/// The order a lookup join emits rows in (the `LOOKUP` hint's `output-mode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LookupOutputMode {
-    /// Input order.
-    Ordered,
-    /// As the calls complete; rows never pass a control frame.
-    Unordered,
-}
 
 /// A lookup join's settings (the `LOOKUP` hint, design note §3 L1).
 #[derive(Debug, Clone)]
@@ -92,6 +76,31 @@ pub struct LookupJoinConfig {
     pub retry_delay: Duration,
     /// Ask again, within `max_attempts` and `timeout`, for keys the source has no row for.
     pub retry_on_miss: bool,
+}
+
+impl LookupJoinConfig {
+    /// The settings of a planned lookup join, and its cache's if it has one. Sizes past the platform's `usize`
+    /// saturate.
+    #[must_use]
+    pub fn from_plan(plan: &StreamLookupJoinPlan) -> (Self, Option<LookupCacheConfig>) {
+        let config = Self {
+            relation: plan.relation.clone(),
+            join_type: plan.join_type,
+            output_mode: plan.output_mode,
+            left_keys: plan.left_keys.clone(),
+            capacity: usize::try_from(plan.capacity).unwrap_or(usize::MAX),
+            timeout: Duration::from_millis(plan.timeout_ms),
+            max_attempts: plan.max_attempts,
+            retry_delay: Duration::from_millis(plan.retry_delay_ms),
+            retry_on_miss: plan.retry_on_miss,
+        };
+        let cache = plan.cache.as_ref().map(|c| LookupCacheConfig {
+            ttl: c.ttl_ms.map(Duration::from_millis),
+            max_bytes: usize::try_from(c.max_bytes).unwrap_or(usize::MAX),
+            missing_keys: c.missing_keys,
+        });
+        (config, cache)
+    }
 }
 
 /// What a lookup join did, for the query's metrics.

@@ -4095,3 +4095,108 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
         );
     }
 }
+
+// ---- the stream lookup join (lookup_join_v1) -------------------------------
+
+const LOOKUP_CASES: [&str; 3] = [
+    "lookup_join_ordered_cached",
+    "lookup_join_left_unordered",
+    "lookup_join_uncached",
+];
+
+/// Every lookup join lists `lookup_join_v1` (semantic: no batch plan stands in for calls to an external source),
+/// and a reader without it refuses the plan naming it.
+#[test]
+fn the_lookup_join_needs_lookup_join_v1() {
+    assert_eq!(Feature::LookupJoinV1.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::LookupJoinV1),
+    );
+    for name in LOOKUP_CASES {
+        let m = message(name);
+        assert_eq!(m.features, ["lookup_join_v1"], "{name}");
+        assert_eq!(
+            decode_with(&m.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["lookup_join_v1".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
+/// The lookup join node of `name`'s plan in wire form.
+fn lookup_node(m: &mut pb::PhysicalPlan) -> &mut pb::StreamLookupJoinNode {
+    m.nodes
+        .iter_mut()
+        .rev()
+        .find_map(|n| match n.kind.as_mut() {
+            Some(pb::node::Kind::StreamLookupJoin(j)) => Some(j),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A change to a lookup join's wire form.
+type WireChange = fn(&mut pb::StreamLookupJoinNode);
+
+/// A change to a planned lookup join.
+type PlanChange = fn(&mut krishiv_exec::physical::StreamLookupJoinPlan);
+
+/// A decoder refuses malformed lookup joins written by hand: no key column, a capacity of 0, no attempt, an
+/// unknown join type or output mode, a source schema that is not one.
+#[test]
+fn malformed_lookup_joins_are_refused() {
+    let cases: [(&str, WireChange); 7] = [
+        ("a lookup join with no key column", |j| j.left_keys.clear()),
+        ("a lookup join with a capacity of 0", |j| j.capacity = 0),
+        ("a lookup join with no attempt", |j| j.max_attempts = 0),
+        ("an unknown lookup join type", |j| j.join_type = 0),
+        ("an unknown lookup join type", |j| j.join_type = 99),
+        ("an unknown lookup output mode", |j| j.output_mode = 0),
+        ("an unknown lookup output mode", |j| j.output_mode = 99),
+    ];
+    for (expected, change) in cases {
+        let mut m = message("lookup_join_ordered_cached");
+        change(lookup_node(&mut m));
+        assert_eq!(
+            decode(&m.encode_to_vec()).unwrap_err(),
+            CodecError::Corrupt(expected.to_owned()),
+        );
+    }
+    let mut m = message("lookup_join_uncached");
+    lookup_node(&mut m).source_schema = vec![1, 2, 3];
+    assert!(matches!(
+        decode(&m.encode_to_vec()),
+        Err(CodecError::Corrupt(_))
+    ));
+}
+
+/// The encoder refuses the lookup joins the decoder would refuse, so no plan it writes fails to read back.
+#[test]
+fn the_encoder_refuses_an_invalid_lookup_join() {
+    let base = inventory::nodes()
+        .into_iter()
+        .find(|(n, _)| *n == "lookup_join_uncached")
+        .unwrap()
+        .1;
+    let PhysNode::StreamLookupJoin(base) = base else {
+        unreachable!("the case is a lookup join")
+    };
+    let invalid: [(&str, PlanChange); 3] = [
+        ("no key column", |j| j.left_keys.clear()),
+        ("a capacity of 0", |j| j.capacity = 0),
+        ("no attempt", |j| j.max_attempts = 0),
+    ];
+    for (problem, change) in invalid {
+        let mut j = base.clone();
+        change(&mut j);
+        assert_eq!(
+            encode(&plan_of(PhysNode::StreamLookupJoin(j))).unwrap_err(),
+            CodecError::Unsupported(format!("a lookup join with {problem}")),
+        );
+    }
+}

@@ -400,8 +400,9 @@ fn unique_keys_only_run_as_one_hash_aggregate() {
 #[test]
 fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
     use crate::physical::{
-        DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
-        StreamDeltaScanPlan, StreamDistinctPlan,
+        DeltaJoinInput, LookupJoinType, LookupOutputMode, OperatorId, PhysNode,
+        StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+        StreamLookupJoinPlan,
     };
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
@@ -464,6 +465,23 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                 args: Vec::new(),
             }),
             vec![0],
+        ),
+        (
+            PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+                input: Box::new(feed(4)),
+                relation: "r".to_owned(),
+                join_type: LookupJoinType::LeftOuter,
+                output_mode: LookupOutputMode::Ordered,
+                left_keys: vec![0],
+                capacity: 1,
+                timeout_ms: 1,
+                max_attempts: 1,
+                retry_delay_ms: 0,
+                retry_on_miss: false,
+                cache: None,
+                source_schema: Arc::new(arrow_schema::Schema::empty()),
+            })),
+            vec![4],
         ),
     ];
     let worker = super::WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));

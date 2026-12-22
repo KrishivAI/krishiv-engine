@@ -89,8 +89,9 @@ pub use splits::{
     partitions_of, plan_file_partitions,
 };
 pub use stream::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan,
+    DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
+    StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+    StreamLookupJoinPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -820,6 +821,8 @@ pub enum PhysNode {
     StreamDistinct(StreamDistinctPlan),
     /// An aggregate recomputed per touched group from its stored input (`ivm_v1`).
     StreamRecomputeGroups(StreamAggregatePlan),
+    /// A processing-time join with a lookup source (`lookup_join_v1`, see [`StreamLookupJoinPlan`]).
+    StreamLookupJoin(Box<StreamLookupJoinPlan>),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the

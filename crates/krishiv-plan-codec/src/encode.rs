@@ -206,7 +206,7 @@ pub(crate) struct Encoder {
     expr_ids: HashMap<*const Expr, u32>,
     /// Whether a nested type was written: checked against the header,
     /// which [`plan_features`] derives from the plan on its own.
-    nested: Cell<bool>,
+    pub(crate) nested: Cell<bool>,
 }
 
 fn layout(layout: &[AttrId]) -> Vec<u64> {
@@ -526,6 +526,7 @@ impl Encoder {
                 Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
             PhysNode::StreamDistinct(d) => Kind::StreamDistinct(self.stream_distinct(d)?),
+            PhysNode::StreamLookupJoin(j) => Kind::StreamLookupJoin(self.stream_lookup_join(j)?),
             PhysNode::SortMergeJoin(join) => Kind::SortMergeJoin(self.merge_join(join)?),
             PhysNode::NestedLoopJoin(join) => Kind::NestedLoopJoin(self.nested_loop(join)?),
             PhysNode::Union { inputs } => Kind::Union(pb::UnionNode {
@@ -1314,7 +1315,7 @@ fn frame_bound(b: FrameBound) -> Result<pb::FrameBound> {
 
 /// `schema` as Arrow IPC bytes. The feature walk classifies a schema field by field, so the
 /// encoder's nested-types flag follows its fields too.
-fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> Vec<u8> {
+pub(crate) fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> Vec<u8> {
     if schema
         .fields()
         .iter()

@@ -63,6 +63,7 @@ impl PhysNode {
             Self::StreamDeltaJoin(j) => j.inputs.iter().map(|i| &i.input).collect(),
             Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_ref()],
             Self::StreamDistinct(d) => vec![d.input.as_ref()],
+            Self::StreamLookupJoin(j) => vec![j.input.as_ref()],
         }
     }
 
@@ -136,6 +137,7 @@ impl PhysNode {
             Self::StreamDeltaJoin(j) => j.inputs.iter_mut().map(|i| &mut i.input).collect(),
             Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_mut()],
             Self::StreamDistinct(d) => vec![d.input.as_mut()],
+            Self::StreamLookupJoin(j) => vec![j.input.as_mut()],
         }
     }
 }

@@ -1,17 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8), checked on
-//! decode (kept out of `decode.rs`, which is near the file-size cap).
+//! The stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) and the lookup join (feature
+//! `lookup_join_v1`, 0.4 S18 part B) from their wire forms, checked on decode (kept out of `decode.rs`, which is
+//! near the file-size cap).
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
-    AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
-    StreamDeltaScanPlan, StreamDistinctPlan,
+    AggregatePlan, DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
+    PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+    StreamLookupJoinPlan,
 };
 use krishiv_plan::TableVersion;
 
+use crate::arrow::schema_from;
 use crate::decode::{Decoder, aggregate, required, usizes};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
+
+/// What makes a lookup join's settings invalid, if anything: no key column, a capacity of 0 or no attempt. The
+/// operator needs at least one of each, so the encoder and the decoder both refuse them.
+pub(crate) fn lookup_join_problem(
+    keys: usize,
+    capacity: u64,
+    max_attempts: u32,
+) -> Option<&'static str> {
+    if keys == 0 {
+        Some("no key column")
+    } else if capacity == 0 {
+        Some("a capacity of 0")
+    } else if max_attempts == 0 {
+        Some("no attempt")
+    } else {
+        None
+    }
+}
 
 /// The batch-only setting of a stream aggregate's [`AggregatePlan`], if it has one: partial output, unique keys
 /// (a change stream repeats a key in its retraction) or a sorted-runs key. None means anything to the incremental or
@@ -107,5 +128,44 @@ impl Decoder {
             keys: usizes(&d.keys)?,
             args: usizes(&d.args)?,
         }))
+    }
+
+    /// A lookup join.
+    pub(crate) fn stream_lookup_join(&mut self, j: &pb::StreamLookupJoinNode) -> Result<PhysNode> {
+        if let Some(problem) = lookup_join_problem(j.left_keys.len(), j.capacity, j.max_attempts) {
+            return Err(corrupt(format!("a lookup join with {problem}")));
+        }
+        let join_type = match pb::LookupJoinType::try_from(j.join_type) {
+            Ok(pb::LookupJoinType::Inner) => LookupJoinType::Inner,
+            Ok(pb::LookupJoinType::LeftOuter) => LookupJoinType::LeftOuter,
+            Ok(pb::LookupJoinType::Unspecified) | Err(_) => {
+                return Err(corrupt("an unknown lookup join type"));
+            }
+        };
+        let output_mode = match pb::LookupOutputMode::try_from(j.output_mode) {
+            Ok(pb::LookupOutputMode::Ordered) => LookupOutputMode::Ordered,
+            Ok(pb::LookupOutputMode::Unordered) => LookupOutputMode::Unordered,
+            Ok(pb::LookupOutputMode::Unspecified) | Err(_) => {
+                return Err(corrupt("an unknown lookup output mode"));
+            }
+        };
+        Ok(PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
+            input: self.boxed(j.input)?,
+            relation: j.relation.clone(),
+            join_type,
+            output_mode,
+            left_keys: usizes(&j.left_keys)?,
+            capacity: j.capacity,
+            timeout_ms: j.timeout_ms,
+            max_attempts: j.max_attempts,
+            retry_delay_ms: j.retry_delay_ms,
+            retry_on_miss: j.retry_on_miss,
+            cache: j.cache.as_ref().map(|c| LookupCachePlan {
+                ttl_ms: c.ttl_ms,
+                max_bytes: c.max_bytes,
+                missing_keys: c.missing_keys,
+            }),
+            source_schema: schema_from(&j.source_schema)?,
+        })))
     }
 }

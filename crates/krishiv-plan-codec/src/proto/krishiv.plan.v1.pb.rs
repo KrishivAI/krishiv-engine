@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -289,6 +289,9 @@ pub mod node {
         /// feature: ivm_v1
         #[prost(message, tag = "42")]
         StreamRecomputeGroups(super::StreamAggregateNode),
+        /// feature: lookup_join_v1
+        #[prost(message, tag = "43")]
+        StreamLookupJoin(super::StreamLookupJoinNode),
     }
 }
 /// feature: table_write
@@ -544,6 +547,53 @@ pub struct StreamDistinctNode {
     /// A distinct aggregate's argument columns; empty for `SELECT DISTINCT`.
     #[prost(uint64, repeated, tag = "4")]
     pub args: ::prost::alloc::vec::Vec<u64>,
+}
+/// feature: lookup_join_v1
+/// A processing-time join with a lookup source (0.4 S18 part B): each input
+/// row joined with the rows the source `relation` answers for its key. Its
+/// output is the input's columns, then `source_schema`'s. Stream plans only.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamLookupJoinNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(string, tag = "2")]
+    pub relation: ::prost::alloc::string::String,
+    #[prost(enumeration = "LookupJoinType", tag = "3")]
+    pub join_type: i32,
+    #[prost(enumeration = "LookupOutputMode", tag = "4")]
+    pub output_mode: i32,
+    /// The input's key columns, one per column of the source's lookup key.
+    #[prost(uint64, repeated, tag = "5")]
+    pub left_keys: ::prost::alloc::vec::Vec<u64>,
+    /// The most keys of unemitted rows before the input is no longer read (at least 1).
+    #[prost(uint64, tag = "6")]
+    pub capacity: u64,
+    #[prost(uint64, tag = "7")]
+    pub timeout_ms: u64,
+    /// At least 1.
+    #[prost(uint32, tag = "8")]
+    pub max_attempts: u32,
+    #[prost(uint64, tag = "9")]
+    pub retry_delay_ms: u64,
+    #[prost(bool, tag = "10")]
+    pub retry_on_miss: bool,
+    /// Absent: no cache.
+    #[prost(message, optional, tag = "11")]
+    pub cache: ::core::option::Option<LookupCache>,
+    /// The source's columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "12")]
+    pub source_schema: ::prost::alloc::vec::Vec<u8>,
+}
+/// feature: lookup_join_v1
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LookupCache {
+    /// Absent: an answer stays usable while it is cached.
+    #[prost(uint64, optional, tag = "1")]
+    pub ttl_ms: ::core::option::Option<u64>,
+    #[prost(uint64, tag = "2")]
+    pub max_bytes: u64,
+    #[prost(bool, tag = "3")]
+    pub missing_keys: bool,
 }
 /// feature: observe
 /// `Dataset.observe`: the rows of `input` pass through unchanged while the
@@ -2518,6 +2568,66 @@ impl RowLevelOperation {
             "ROW_LEVEL_OPERATION_DELETE" => Some(Self::Delete),
             "ROW_LEVEL_OPERATION_UPDATE" => Some(Self::Update),
             "ROW_LEVEL_OPERATION_MERGE" => Some(Self::Merge),
+            _ => None,
+        }
+    }
+}
+/// feature: lookup_join_v1
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum LookupJoinType {
+    Unspecified = 0,
+    Inner = 1,
+    LeftOuter = 2,
+}
+impl LookupJoinType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "LOOKUP_JOIN_TYPE_UNSPECIFIED",
+            Self::Inner => "LOOKUP_JOIN_TYPE_INNER",
+            Self::LeftOuter => "LOOKUP_JOIN_TYPE_LEFT_OUTER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "LOOKUP_JOIN_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "LOOKUP_JOIN_TYPE_INNER" => Some(Self::Inner),
+            "LOOKUP_JOIN_TYPE_LEFT_OUTER" => Some(Self::LeftOuter),
+            _ => None,
+        }
+    }
+}
+/// feature: lookup_join_v1
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum LookupOutputMode {
+    Unspecified = 0,
+    Ordered = 1,
+    Unordered = 2,
+}
+impl LookupOutputMode {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "LOOKUP_OUTPUT_MODE_UNSPECIFIED",
+            Self::Ordered => "LOOKUP_OUTPUT_MODE_ORDERED",
+            Self::Unordered => "LOOKUP_OUTPUT_MODE_UNORDERED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "LOOKUP_OUTPUT_MODE_UNSPECIFIED" => Some(Self::Unspecified),
+            "LOOKUP_OUTPUT_MODE_ORDERED" => Some(Self::Ordered),
+            "LOOKUP_OUTPUT_MODE_UNORDERED" => Some(Self::Unordered),
             _ => None,
         }
     }

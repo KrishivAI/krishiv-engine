@@ -805,3 +805,58 @@ fn settings_that_do_not_fit_are_refused() {
         assert_eq!(refused(config), Some(ErrorClass::InternalError));
     }
 }
+
+/// A planned lookup join's settings become the operator's and its cache's, in their units.
+#[test]
+fn settings_come_from_the_plan_node() {
+    use krishiv_exec::physical::{LookupCachePlan, PhysNode, StreamLookupJoinPlan};
+
+    let mut plan = StreamLookupJoinPlan {
+        input: Box::new(PhysNode::OneRow),
+        relation: "rates".to_owned(),
+        join_type: LookupJoinType::LeftOuter,
+        output_mode: LookupOutputMode::Unordered,
+        left_keys: vec![1, 0],
+        capacity: 7,
+        timeout_ms: 1_500,
+        max_attempts: 3,
+        retry_delay_ms: 20,
+        retry_on_miss: true,
+        cache: Some(LookupCachePlan {
+            ttl_ms: Some(60_000),
+            max_bytes: 4_096,
+            missing_keys: true,
+        }),
+        source_schema: right_schema(),
+    };
+    let (config, cache) = LookupJoinConfig::from_plan(&plan);
+    assert_eq!(config.relation, "rates");
+    assert_eq!(config.join_type, LookupJoinType::LeftOuter);
+    assert_eq!(config.output_mode, LookupOutputMode::Unordered);
+    assert_eq!(config.left_keys, [1, 0]);
+    assert_eq!(config.capacity, 7);
+    assert_eq!(config.timeout, Duration::from_millis(1_500));
+    assert_eq!(config.max_attempts, 3);
+    assert_eq!(config.retry_delay, Duration::from_millis(20));
+    assert!(config.retry_on_miss);
+    let cache = cache.unwrap();
+    assert_eq!(cache.ttl, Some(Duration::from_secs(60)));
+    assert_eq!(cache.max_bytes, 4_096);
+    assert!(cache.missing_keys);
+
+    plan.cache = Some(LookupCachePlan {
+        ttl_ms: None,
+        max_bytes: u64::MAX,
+        missing_keys: false,
+    });
+    plan.capacity = u64::MAX;
+    let (config, cache) = LookupJoinConfig::from_plan(&plan);
+    assert_eq!(config.capacity, usize::MAX);
+    let cache = cache.unwrap();
+    assert_eq!(
+        (cache.ttl, cache.max_bytes, cache.missing_keys),
+        (None, usize::MAX, false)
+    );
+    plan.cache = None;
+    assert!(LookupJoinConfig::from_plan(&plan).1.is_none());
+}
