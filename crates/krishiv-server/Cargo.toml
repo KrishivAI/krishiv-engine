@@ -93,6 +93,8 @@ krishiv-exec = { path = "../krishiv-exec" }
 # An MCP client other than our own code talks to `/mcp` (`tests/mcp_http.rs`), over plain HTTP on loopback.
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile.workspace = true
+# Reads the audit records of `/mcp` back.
+tracing-subscriber = { workspace = true, features = ["registry", "std", "fmt"] }
 tower = { workspace = true, features = ["util"] }
 # The HTTP/2 client of the TLS console test (tonic's channel over a `tokio-rustls` stream).
 hyper-util = { workspace = true, features = ["tokio"] }

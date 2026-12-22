@@ -251,9 +251,9 @@ impl AdminServer {
     }
 }
 
-/// `path` on `server`; plain `http` only to a loopback address, as the request holds a credential.
+/// `path` under `server`; plain `http` only to a loopback address, as the request holds a credential.
 fn endpoint(server: &str, path: &str) -> Result<Url, String> {
-    let base = Url::parse(server).map_err(|e| format!("--server {server}: {e}"))?;
+    let mut base = Url::parse(server).map_err(|e| format!("--server {server}: {e}"))?;
     let loopback = base.host_str().is_some_and(|host| {
         host == "localhost"
             || (host.trim_start_matches('[').trim_end_matches(']'))
@@ -270,7 +270,12 @@ fn endpoint(server: &str, path: &str) -> Result<Url, String> {
         }
         _ => return Err(format!("--server {server}: expected an http or https URL")),
     }
-    base.join(path).map_err(|e| e.to_string())
+    // A proxy may serve the admin listener under a path of its own.
+    let path = format!("{}{path}", base.path().trim_end_matches('/'));
+    base.set_path(&path);
+    base.set_query(None);
+    base.set_fragment(None);
+    Ok(base)
 }
 
 /// An error with its causes: reqwest's own message does not say why.
@@ -326,6 +331,90 @@ mod tests {
         ] {
             assert!(endpoint(server, TOKENS_PATH).is_err(), "{server}");
         }
+        let url = endpoint("https://db.example/engine/?a=b#c", TOKENS_PATH).expect("a prefix");
+        assert_eq!(
+            url.as_str(),
+            format!("https://db.example/engine{TOKENS_PATH}")
+        );
+    }
+
+    /// Answers one request with `status` and `body`; the thread returns the request's head and its body.
+    fn answer_one(status: &str, body: &str) -> (String, std::thread::JoinHandle<(String, Value)>) {
+        use std::io::Read as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = format!("http://{}", listener.local_addr().expect("an address"));
+        let answer = format!(
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a request");
+            let (mut read, mut buffer) = (Vec::new(), [0; 1024]);
+            loop {
+                let n = stream.read(&mut buffer).expect("the request");
+                assert!(n > 0, "the request ended early");
+                read.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&read);
+                if let Some((head, sent)) = text.split_once("\r\n\r\n")
+                    && let Ok(sent) = serde_json::from_str(sent)
+                {
+                    stream.write_all(answer.as_bytes()).expect("the answer");
+                    return (head.to_owned(), sent);
+                }
+            }
+        });
+        (address, served)
+    }
+
+    #[test]
+    fn mint_and_revoke_send_the_admins_token_and_report_a_refusal() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let file = dir.path().join("admin");
+        std::fs::write(&file, "admin-token\n").expect("the admin's token");
+        let admin = |server| AdminServer {
+            server,
+            ca_file: None,
+            admin_token_file: Some(file.clone()),
+        };
+        let mint = |server| AuthCommand::Token {
+            server: admin(server),
+            principal: "ana".to_owned(),
+            role: "operator".to_owned(),
+            ttl: Duration::from_secs(60),
+        };
+
+        let (server, served) = answer_one("200 OK", r#"{"token":"t","jti":"j","role":"operator"}"#);
+        execute(&mint(server)).expect("a token");
+        let (head, body) = served.join().expect("the server");
+        assert!(head.starts_with(&format!("POST {TOKENS_PATH} ")), "{head}");
+        assert!(head.contains("Bearer admin-token\r\n"), "{head}");
+        assert_eq!(
+            body,
+            json!({"principal": "ana", "role": "operator", "ttlSeconds": 60})
+        );
+
+        let (server, served) = answer_one("200 OK", "{}");
+        let what = RevokeArgs {
+            jti: Some("j".to_owned()),
+            principal: None,
+        };
+        let server = admin(server);
+        execute(&AuthCommand::Revoke { server, what }).expect("a revocation");
+        let (head, body) = served.join().expect("the server");
+        assert!(
+            head.starts_with(&format!("POST {REVOCATIONS_PATH} ")),
+            "{head}"
+        );
+        assert_eq!(body, json!({"jti": "j"}));
+
+        let refusal = r#"{"error":{"message":"admins only"}}"#;
+        let (server, served) = answer_one("403 Forbidden", refusal);
+        let error = execute(&mint(server)).expect_err("a refusal");
+        assert!(
+            error.contains("403") && error.contains("admins only"),
+            "{error}"
+        );
+        served.join().expect("the server");
     }
 
     #[test]

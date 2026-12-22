@@ -238,7 +238,42 @@ async fn only_one_bearer_header_is_read() {
     assert!(!ask(&[&format!("Basic {token}")]).await);
     assert!(!ask(&[&token]).await);
     assert!(!ask(&["Bearer "]).await);
-    assert!(!ask(&["Bearer cccccccccccccccccccccccccccccccccccccccc"]).await);
+}
+
+/// A static token of the engine signs in elsewhere, never here, with or without a certificate.
+#[tokio::test]
+async fn a_static_token_is_refused() {
+    const SECRET: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    let setup = Setup::new();
+    let file = setup.dir.path().join("static-token");
+    std::fs::write(&file, SECRET).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let secret = format!("file:{}", file.display());
+    let ca = format!(
+        "file:{}/tests/fixtures/tls/ca.pem",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let settings = [
+        ("krishiv.auth.tokens.etl.secret", secret.as_str()),
+        ("krishiv.auth.tokens.etl.principal", ETL),
+        ("krishiv.auth.tokens.etl.role", "admin"),
+        ("krishiv.auth.clientCertificates", "optional"),
+        ("krishiv.auth.clientCa", &ca),
+        ("krishiv.auth.mtls.principalFrom", "san-uri"),
+    ];
+    let bearer = format!("Bearer {SECRET}");
+    let elsewhere = server(&setup.source, &settings);
+    let credentials = Credentials::new(peer(), Surface::Connect).with_bearer(SECRET);
+    assert!(elsewhere.authenticate(&credentials).await.is_ok());
+    let auth = setup.try_auth(&[], &settings).unwrap();
+    for leaf in [None, Some(CLIENT)] {
+        let asked = auth.authenticate(peer(), &[bearer.as_bytes()], leaf).await;
+        assert!(asked.is_err(), "certificate: {}", leaf.is_some());
+    }
 }
 
 #[tokio::test]

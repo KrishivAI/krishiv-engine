@@ -48,6 +48,10 @@ pub const DATA_FRAMING: &str =
 pub const DEFAULT_MAX_SECONDS: f64 = 30.0;
 /// Default scan estimate (bytes) at which `run_query` asks for `allow_heavy`.
 pub const DEFAULT_GATE_BYTES: u64 = 1 << 30;
+/// Most bytes of rows one answer over a [`SessionSource`] holds before it is written (or
+/// `max_bytes`, when that is more): there, callers share the server's memory.
+const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
+
 /// Most calls waiting behind the running one.
 const QUEUE_DEPTH: usize = 4;
 
@@ -822,6 +826,9 @@ impl Tools {
         let (mut batches, mut seen, mut stop) = (Vec::new(), 0usize, None);
         // With `count_total`, the last rows of a result past the row cap.
         let mut tail = Tail::new(limits.max_rows / 2);
+        // `max_bytes` cuts the text at the end; until then the rows themselves are held.
+        let max_held = (self.sessions.as_ref()).map(|_| limits.max_bytes.max(MAX_HELD_BYTES));
+        let mut held = 0usize;
         loop {
             let next = match deadline {
                 Some(at) => {
@@ -845,7 +852,11 @@ impl Tools {
             let before = seen;
             seen = seen.saturating_add(batch.num_rows());
             if !limits.count_total {
+                held = held.saturating_add(batch_bytes(&batch));
                 batches.push(batch);
+                if max_held.is_some_and(|max| held > max) {
+                    return Ok(too_wide(seen));
+                }
                 if seen > limits.max_rows {
                     break;
                 }
@@ -855,9 +866,14 @@ impl Tools {
             // a result past the cap apart) and the last ones; count the rest.
             let room = (limits.max_rows.saturating_add(1)).saturating_sub(before);
             if room > 0 {
-                batches.push(batch.slice(0, room.min(batch.num_rows())));
+                let first = batch.slice(0, room.min(batch.num_rows()));
+                held = held.saturating_add(batch_bytes(&first));
+                batches.push(first);
             }
             tail.push(&batch);
+            if max_held.is_some_and(|max| held.saturating_add(tail.bytes) > max) {
+                return Ok(too_wide(seen));
+            }
         }
         // Dropping the stream cancels the query.
         drop(stream);
@@ -930,10 +946,30 @@ impl Tools {
     }
 }
 
+/// The bytes of the rows in `batch`, without the rest of a buffer it is a slice of.
+fn batch_bytes(batch: &arrow_array::RecordBatch) -> usize {
+    (batch.columns().iter())
+        .map(|column| {
+            (column.to_data().get_slice_memory_size())
+                .unwrap_or_else(|_| column.get_array_memory_size())
+        })
+        .fold(0, usize::saturating_add)
+}
+
+/// The answer to a result whose first `rows` rows are already over [`MAX_HELD_BYTES`].
+fn too_wide(rows: usize) -> Answer {
+    Answer::err(format!(
+        "-- the statement was cancelled: its first {rows} rows are more than the server holds for \
+         one answer; select fewer columns, shorten long values with substr, or lower max_rows"
+    ))
+}
+
 /// The last `keep` rows of the batches pushed into it.
 struct Tail {
     keep: usize,
     rows: usize,
+    /// The size of `batches`.
+    bytes: usize,
     batches: std::collections::VecDeque<arrow_array::RecordBatch>,
 }
 
@@ -942,6 +978,7 @@ impl Tail {
         Self {
             keep,
             rows: 0,
+            bytes: 0,
             batches: std::collections::VecDeque::new(),
         }
     }
@@ -953,6 +990,7 @@ impl Tail {
             return;
         }
         self.rows += batch.num_rows();
+        self.bytes = self.bytes.saturating_add(batch_bytes(&batch));
         self.batches.push_back(batch);
         while let Some(front) = self.batches.front_mut() {
             let extra = self.rows.saturating_sub(self.keep);
@@ -960,11 +998,13 @@ impl Tail {
                 break;
             }
             let n = front.num_rows();
+            self.bytes = self.bytes.saturating_sub(batch_bytes(front));
             if n <= extra {
                 self.rows -= n;
                 self.batches.pop_front();
             } else {
                 *front = front.slice(extra, n - extra);
+                self.bytes = self.bytes.saturating_add(batch_bytes(front));
                 self.rows -= extra;
             }
         }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use krishiv_session::auth::{MintError, Revoke, RevokeError, Role};
 use serde_json::{Map, Value, json};
@@ -51,7 +51,14 @@ async fn respond(shared: &Arc<Shared>, req: Request, action: Action) -> Response
         );
     }
     match run(shared, req, action).await {
-        Ok(body) => json_response(StatusCode::OK, body.to_string()),
+        Ok(body) => {
+            let mut response = json_response(StatusCode::OK, body.to_string());
+            // A minted token must not stay in a cache on the way.
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
         Err(error) => error_response(&error, &request_id),
     }
 }

@@ -129,7 +129,14 @@ impl ServerHandler for HttpServer {
             return Err(McpError::internal_error("no HTTP request", None));
         };
         let args = request.arguments.unwrap_or_default();
-        let answer = self.tools.call(parts, name, &args).await;
+        // This task outlives the connection. Dropping the call cancels its query and frees the
+        // caller's place.
+        let answer = tokio::select! {
+            answer = self.tools.call(parts, name, &args) => answer,
+            () = context.ct.cancelled() => {
+                return Err(McpError::internal_error("the client went away", None));
+            }
+        };
         let content = vec![ContentBlock::text(answer.text)];
         let mut result = if answer.is_error {
             CallToolResult::error(content)

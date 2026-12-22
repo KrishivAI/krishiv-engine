@@ -11,6 +11,13 @@ grants. It is off until you turn it on.
 Every request needs a signed bearer token that is valid for 15 minutes at most. The static tokens and client
 certificates of the other surfaces are not accepted at `/mcp`.
 
+The release binaries do not include it yet. Build the CLI with the feature `mcp-http`; it adds `/mcp` and the
+`krishiv auth` commands used below:
+
+```text
+cargo build --release -p krishiv-cli --features mcp-http
+```
+
 ## What a token must hold
 
 Check this first if you use your own identity provider, because many providers issue longer-lived tokens by default:
@@ -98,8 +105,8 @@ krishiv auth mcp-revoke --jti <jti>
 ```
 
 The first refuses every token of the principal issued up to now, whichever issuer signed it. The second refuses one
-token; `mcp-token` prints its `jti` on standard error. Both work from the next request on. A call that is already
-running may finish. After `--principal`, a new token for the same principal works only once the allowance for clock
+token; `mcp-token` prints its `jti` on standard error. A revoked `jti` is refused from every issuer. Both work from the
+next request on. A call that is already running may finish. After `--principal`, a new token for the same principal works only once the allowance for clock
 differences has passed.
 
 If the command fails because the file could not be written, the revocation is active but a restart would lose it. Fix
@@ -131,12 +138,15 @@ They count per principal, over all its tokens:
 | Setting | Default | Past the limit |
 |---|---|---|
 | `krishiv.mcp.limits.maxRows` | 10,000 | The result is cut and marked as truncated |
-| `krishiv.mcp.limits.maxBytes` | 16 MiB | The result is cut and marked as truncated |
+| `krishiv.mcp.limits.maxBytes` | 16 MiB | The result is cut and marked as truncated; see below for very wide rows |
 | `krishiv.mcp.limits.maxCost` | none | `KRISHIV_MCP_COST_LIMIT`, before the query runs |
 | `krishiv.mcp.limits.timeout` | 60 seconds | The query is cancelled |
 | `krishiv.mcp.limits.concurrent` | 4 | `429` |
 | `krishiv.mcp.limits.perMinute` | 120 | `429` with `Retry-After` |
 | `krishiv.mcp.limits.perToken` | none | `429` with `Retry-After` (calls per minute of one token) |
+
+The server holds at most 64 MiB of rows for one answer, or `maxBytes` when that is more. A statement whose rows pass
+that is cancelled, and the answer says so: select fewer or narrower columns.
 
 Every accepted request counts as a call, listing the tools included.
 

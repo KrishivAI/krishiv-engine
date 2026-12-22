@@ -13,7 +13,7 @@ mod tools;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -173,13 +173,9 @@ async fn serve_mcp(State(shared): State<Arc<Shared>>, mut req: Request) -> Respo
     else {
         return unauthorized();
     };
-    let admitted = shared.limiter.admit(
-        &caller.principal,
-        &caller.token_id,
-        caller.expires_at,
-        Instant::now(),
-        unix_now(),
-    );
+    let admitted = shared
+        .limiter
+        .admit(&caller.principal, &caller.token_id, Instant::now());
     let running = match admitted {
         Ok(running) => running,
         Err(over) => {
@@ -249,10 +245,4 @@ fn too_many(over: OverLimit) -> Response {
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from(over.retry_after));
     response
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }

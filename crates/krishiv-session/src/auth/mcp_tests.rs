@@ -181,7 +181,7 @@ fn iat_and_jti_are_required() {
             let refused = reason(check(&tokens, &sign(&with(iss, "iat", iat)), None));
             assert!(refused.contains("iat"), "{iss} {shown}: {refused}");
         }
-        for jti in [Value::Null, json!(""), json!(7)] {
+        for jti in [Value::Null, json!(""), json!(7), json!("t\n1")] {
             let shown = jti.to_string();
             let refused = reason(check(&tokens, &sign(&with(iss, "jti", jti)), None));
             assert_eq!(refused, "jti", "{iss} {shown}");
@@ -249,6 +249,61 @@ fn a_key_never_verifies_the_other_issuers_token() {
     let unknown = json!({"alg": "ES256", "typ": "JWT", "kid": "gone"});
     let forged = token(&unknown, &good(LOCAL, "admin"), es256);
     assert_eq!(reason(check(&tokens, &forged, None)), "signature");
+}
+
+#[test]
+fn unsigned_and_shared_secret_tokens_are_refused() {
+    use aws_lc_rs::signature::KeyPair as _;
+
+    let tokens = both();
+    let public = rsa().public_key().as_ref().to_vec();
+    let hmac = |message: &[u8]| {
+        let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &public);
+        aws_lc_rs::hmac::sign(&key, message).as_ref().to_vec()
+    };
+    for (iss, kid) in [(ISSUER, "k1"), (LOCAL, "local")] {
+        let claims = good(iss, "admin");
+        let none = token(&json!({"alg": "none", "kid": kid}), &claims, |_| {
+            b"x".to_vec()
+        });
+        let unsigned = format!("{}.", none.rsplit_once('.').unwrap().0);
+        // The public key as the shared secret.
+        let shared = token(&json!({"alg": "HS256", "kid": kid}), &claims, hmac);
+        for forged in [none, unsigned, shared] {
+            reason(check(&tokens, &forged, None));
+        }
+    }
+}
+
+#[test]
+fn a_local_token_must_name_its_key() {
+    let header = json!({"alg": "ES256", "typ": "JWT"});
+    let unnamed = token(&header, &good(LOCAL, "operator"), es256);
+    assert_eq!(reason(check(&both(), &unnamed, None)), "signature");
+}
+
+#[test]
+fn a_token_is_refused_before_its_time() {
+    let tokens = both();
+    let now = unix_now();
+    for iss in [ISSUER, LOCAL] {
+        let sign = if iss == ISSUER {
+            oidc_token
+        } else {
+            local_token
+        };
+        reason(check(
+            &tokens,
+            &sign(&with(iss, "nbf", json!(now + 300))),
+            None,
+        ));
+        // Inside the clock skew of 60 s.
+        accepted(check(
+            &tokens,
+            &sign(&with(iss, "nbf", json!(now + 20))),
+            None,
+        ));
+    }
 }
 
 #[test]

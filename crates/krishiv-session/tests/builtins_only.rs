@@ -7,12 +7,18 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowDataType, Field, Schema};
 use futures::executor::block_on;
-use krishiv_common::error::KrishivError;
+use futures::future::BoxFuture;
+use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
+use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
+use krishiv_exec::python_udtf::{UdtfAnalysis, UdtfAnalyzeSpec};
 use krishiv_plan::PythonEvalType;
-use krishiv_session::{AllowAll, EngineRuntime, Principal, PrincipalKind, PythonUdfDef, Session};
+use krishiv_session::{
+    AllowAll, ArgField, EngineRuntime, InvokeContext, Principal, PrincipalKind, PythonUdfDef,
+    PythonUdtfDef, ReturnField, ScalarUdf, Session, Signature, UdfArg, UdfError,
+};
 use krishiv_types::{DataType, StructField, StructType};
 
 /// A server's session and the caller's, on one runtime with a warehouse of its own.
@@ -107,6 +113,150 @@ fn a_function_inside_a_view_is_refused_without_its_name() {
     assert_eq!(run(&base, "SELECT * FROM v").unwrap(), 1);
     let message = refusal(&caller, "SELECT * FROM v");
     assert!(!message.contains("secret_fn"), "{message}");
+}
+
+#[test]
+fn a_sql_table_function_is_refused() {
+    let (base, caller, _dir) = sessions();
+    run(
+        &base,
+        "CREATE FUNCTION secret_rows() RETURNS TABLE (o INT) RETURN SELECT 1",
+    )
+    .unwrap();
+    run(&base, "CREATE VIEW v AS SELECT o FROM secret_rows()").unwrap();
+    assert_eq!(run(&base, "SELECT * FROM v").unwrap(), 1);
+    let message = refusal(&caller, "SELECT * FROM Secret_Rows()");
+    assert!(message.contains("Secret_Rows"), "{message}");
+    let message = refusal(&caller, "SELECT * FROM v");
+    assert!(!message.contains("secret_rows"), "{message}");
+}
+
+/// `secret_native()` is 1, and counts its runs.
+#[derive(Debug)]
+struct Native(Signature, Arc<AtomicUsize>);
+
+impl ScalarUdf for Native {
+    fn name(&self) -> &str {
+        "secret_native"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.0
+    }
+
+    fn return_field(&self, _: &[ArgField]) -> Result<ReturnField, UdfError> {
+        Ok(ReturnField {
+            data_type: DataType::Long,
+            nullable: true,
+        })
+    }
+
+    fn invoke(
+        &self,
+        _: &[UdfArg<'_>],
+        rows: usize,
+        _: &InvokeContext,
+    ) -> Result<ArrayRef, UdfError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        Ok(Arc::new(Int64Array::from(vec![1; rows])))
+    }
+}
+
+#[test]
+fn a_native_function_inside_a_global_view_is_refused_before_it_runs() {
+    let (base, caller, _dir) = sessions();
+    let owner = unlimited(&base);
+    let runs = Arc::new(AtomicUsize::new(0));
+    owner
+        .register_udf(Native(Signature::Exact(Vec::new()), Arc::clone(&runs)))
+        .unwrap();
+    let df = block_on(owner.sql("SELECT secret_native() AS a FROM range(2)")).unwrap();
+    block_on(df.create_global_temp_view("gv")).unwrap();
+    assert_eq!(run(&owner, "SELECT * FROM global_temp.gv").unwrap(), 2);
+    let before = runs.load(Ordering::SeqCst);
+    assert!(before > 0);
+    let message = refusal(&caller, "SELECT * FROM global_temp.gv");
+    assert!(!message.contains("secret_native"), "{message}");
+    assert_eq!(runs.load(Ordering::SeqCst), before);
+}
+
+/// A Python runtime that only answers `analyze`, and counts the calls.
+#[derive(Debug, Default)]
+struct Analyzes(Arc<AtomicUsize>);
+
+impl UdfRuntime for Analyzes {
+    fn prepare(&self, spec: &UdfCallSpec) -> Result<Arc<dyn PreparedUdf>, KrishivError> {
+        Err(KrishivError::from(KrishivUdfNotAvailable {
+            name: spec.name.clone(),
+            version: spec.version.to_string(),
+        }))
+    }
+
+    fn analyze_udtf(
+        &self,
+        _: &UdtfAnalyzeSpec,
+    ) -> BoxFuture<'static, Result<UdtfAnalysis, KrishivError>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(UdtfAnalysis {
+            schema: DataType::Struct(StructType::new([StructField::new(
+                "a",
+                DataType::Integer,
+                true,
+            )])),
+            pickled: Arc::from(b"pickled".to_vec()),
+            with_single_partition: false,
+            partition_by: Vec::new(),
+            order_by: Vec::new(),
+            select: Vec::new(),
+        })))
+    }
+}
+
+#[test]
+fn python_functions_inside_a_global_view_are_refused_and_analyze_does_not_run() {
+    let (base, caller, _dir) = sessions();
+    let owner = unlimited(&base);
+    let analyzed = Arc::new(AtomicUsize::new(0));
+    // The caller's session has a runtime too, so only the gate can stop the call.
+    for session in [&owner, &caller] {
+        session.set_python_udf_runtime(Arc::new(Analyzes(Arc::clone(&analyzed))));
+    }
+    owner.register_python_udf(PythonUdfDef {
+        name: "secret_scalar".to_owned(),
+        eval_type: PythonEvalType::ArrowBatched,
+        return_type: DataType::Long,
+        deterministic: true,
+        thread_safe: true,
+    });
+    owner
+        .register_python_udtf(PythonUdtfDef {
+            name: "secret_table".to_owned(),
+            eval_type: PythonEvalType::ArrowTableUdf,
+            return_type: None,
+            deterministic: true,
+        })
+        .unwrap();
+    for (view, sql) in [
+        ("scalars", "SELECT secret_scalar(id) AS a FROM range(2)"),
+        ("tables", "SELECT * FROM secret_table(1)"),
+    ] {
+        let df = block_on(owner.sql(sql)).unwrap();
+        block_on(df.create_global_temp_view(view)).unwrap();
+    }
+    block_on(owner.sql("SELECT * FROM global_temp.tables"))
+        .and_then(|df| block_on(df.schema()))
+        .unwrap();
+    let before = analyzed.load(Ordering::SeqCst);
+    assert!(before > 0);
+    for view in ["scalars", "tables"] {
+        let message = refusal(&caller, &format!("SELECT * FROM global_temp.{view}"));
+        assert!(!message.contains("secret"), "{view}: {message}");
+    }
+    assert_eq!(analyzed.load(Ordering::SeqCst), before);
 }
 
 /// The stored plan of a `DataFrame`'s view holds the Python function resolved: no name is looked up.

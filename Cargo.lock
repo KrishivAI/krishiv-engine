@@ -3925,6 +3925,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
 ]
 

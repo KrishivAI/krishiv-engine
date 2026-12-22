@@ -49,31 +49,27 @@ struct Principal {
     window: Window,
 }
 
-#[derive(Debug)]
-struct Token {
-    window: Window,
-    /// The token's `exp`, in Unix seconds.
-    expires_at: u64,
-}
-
 #[derive(Debug, Default)]
 struct Table {
     principals: HashMap<String, Principal>,
     /// By principal and token id.
-    tokens: HashMap<(String, String), Token>,
+    tokens: HashMap<(String, String), Window>,
     /// When entries that no longer count were last dropped.
     swept: Option<Instant>,
 }
 
 impl Table {
-    /// Drops expired tokens and principals with no request running or in the last minute. Runs at
+    /// Drops tokens with no request in the last minute, and principals with none running either. Runs at
     /// most once a minute, so a request does not walk the table each time.
-    fn sweep(&mut self, now: Instant, unix_now: u64) {
+    fn sweep(&mut self, now: Instant) {
         if (self.swept).is_some_and(|at| now.saturating_duration_since(at) < MINUTE) {
             return;
         }
         self.swept = Some(now);
-        self.tokens.retain(|_, token| token.expires_at > unix_now);
+        self.tokens.retain(|_, window| {
+            window.forget_old(now);
+            !window.0.is_empty()
+        });
         self.principals.retain(|_, principal| {
             principal.window.forget_old(now);
             principal.running > 0 || !principal.window.0.is_empty()
@@ -119,19 +115,17 @@ impl Limiter {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Admits one request of `principal`, sent with the token `token_id` that ends at `expires_at`.
+    /// Admits one request of `principal`, sent with the token `token_id`.
     /// A refused request counts against no limit.
     pub(super) fn admit(
         self: &Arc<Self>,
         principal: &str,
         token_id: &str,
-        expires_at: u64,
         now: Instant,
-        unix_now: u64,
     ) -> Result<Running, OverLimit> {
         let mut guard = self.table();
         let table = &mut *guard;
-        table.sweep(now, unix_now);
+        table.sweep(now);
         let entry = table.principals.entry(principal.to_owned()).or_default();
         if entry.running >= self.concurrent {
             return Err(OverLimit { retry_after: 1 });
@@ -139,12 +133,9 @@ impl Limiter {
         entry.window.check(self.per_minute, now)?;
         if let Some(limit) = self.per_token {
             let key = (principal.to_owned(), token_id.to_owned());
-            let token = table.tokens.entry(key).or_insert_with(|| Token {
-                window: Window::default(),
-                expires_at,
-            });
-            token.window.check(limit, now)?;
-            token.window.0.push_back(now);
+            let window = table.tokens.entry(key).or_default();
+            window.check(limit, now)?;
+            window.0.push_back(now);
         }
         entry.window.0.push_back(now);
         entry.running += 1;
@@ -159,16 +150,13 @@ impl Limiter {
 mod tests {
     use super::*;
 
-    const EXP: u64 = 1_900;
-    const UNIX: u64 = 1_000;
-
     fn admit(
         limiter: &Arc<Limiter>,
         who: &str,
         jti: &str,
         at: Instant,
     ) -> Result<Running, OverLimit> {
-        limiter.admit(who, jti, EXP, at, UNIX)
+        limiter.admit(who, jti, at)
     }
 
     #[test]
@@ -218,16 +206,16 @@ mod tests {
         let running = admit(&limiter, "ann", "t1", start).expect("ann");
         drop(admit(&limiter, "bob", "t2", start).expect("bob"));
         let later = start + MINUTE;
-        drop(
-            limiter
-                .admit("cat", "t3", EXP + 900, later, EXP)
-                .expect("cat"),
-        );
+        drop(admit(&limiter, "cat", "t3", later).expect("cat"));
         {
             let table = limiter.table();
             assert!(table.principals.contains_key("ann"), "still running");
             assert!(!table.principals.contains_key("bob"));
-            assert_eq!(table.tokens.len(), 1, "t1 and t2 have expired");
+            assert_eq!(
+                table.tokens.len(),
+                1,
+                "t1 and t2 sent nothing in the last minute"
+            );
         }
         drop(running);
     }

@@ -11,7 +11,8 @@
 
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::Router;
 use futures::future::BoxFuture;
@@ -36,6 +37,7 @@ use rmcp::{ClientLifecycleMode, ClientServiceExt};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 
 const ADMIN: &str = "admin-token-0123456789abcdef0123456789ab";
 const OPERATOR: &str = "operator-token-0123456789abcdef012345678";
@@ -60,6 +62,66 @@ impl PrincipalTools for WhoAmI {
                 structured: None,
             }
         })
+    }
+}
+
+/// Never answers `run_query`, and says when it was called; answers the other tools.
+#[derive(Default)]
+struct Blocks(Notify);
+
+impl PrincipalTools for Blocks {
+    fn call<'a>(
+        &'a self,
+        caller: &'a McpCaller,
+        name: &'a str,
+        arguments: &'a Map<String, Value>,
+    ) -> BoxFuture<'a, Answer> {
+        if name != "run_query" {
+            return WhoAmI.call(caller, name, arguments);
+        }
+        Box::pin(async move {
+            self.0.notify_one();
+            std::future::pending().await
+        })
+    }
+}
+
+/// The log of a test, as text.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        log.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    /// Keeps what this thread logs until the guard is dropped. The server's tasks run on the
+    /// thread of a plain `#[tokio::test]`, so theirs is kept too.
+    fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+        let log = Self::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        (log, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// The audit records that hold `message`.
+    fn records(&self, message: &str) -> Vec<String> {
+        let log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (String::from_utf8_lossy(&log).lines())
+            .filter(|line| line.contains("krishiv::audit") && line.contains(message))
+            .map(str::to_owned)
+            .collect()
     }
 }
 
@@ -427,11 +489,98 @@ async fn two_tokens_of_a_principal_share_its_limit() {
 }
 
 #[tokio::test]
+async fn a_token_has_its_own_limit_under_its_principals() {
+    let limits = [
+        ("krishiv.mcp.limits.perToken", "1"),
+        ("krishiv.mcp.limits.perMinute", "2"),
+    ];
+    let server = Server::start(&limits).await;
+    let (first, second) = (server.token("ann"), server.token("ann"));
+    assert_eq!(server.call(&first).await.status, 200);
+    let over = server.call(&first).await;
+    assert_eq!(over.status, 429, "{over:?}");
+    assert!(over.header("retry-after").is_some(), "{over:?}");
+    assert_eq!(server.call(&second).await.status, 200);
+}
+
+/// A client that goes away ends its call: the call is recorded as cancelled, and its place among the
+/// principal's concurrent calls is free again.
+#[tokio::test]
+async fn a_call_ends_when_its_client_goes_away() {
+    let (log, _guard) = Log::start();
+    let tools = Arc::new(Blocks::default());
+    let blocks = Arc::clone(&tools);
+    let limits = [("krishiv.mcp.limits.concurrent", "1")];
+    let server = Server::start_with(&limits, |_| blocks).await;
+    let (first, second) = (server.token("ann"), server.token("ann"));
+    {
+        let sql = json!({"sql": "SELECT 1"});
+        let blocked = server.rpc(&first, "tools/call", "run_query", &sql, &[]);
+        tokio::pin!(blocked);
+        tokio::select! {
+            reply = &mut blocked => assert_eq!(reply.status, 0, "answered: {reply:?}"),
+            () = tools.0.notified() => {}
+        }
+        // The one place is taken, for every token of the principal and for nobody else.
+        assert_eq!(server.call(&second).await.status, 429);
+        assert_eq!(server.call(&server.token("bo")).await.status, 200);
+        assert_eq!(log.records("cancelled").len(), 0);
+    }
+    let freed = async {
+        while server.call(&second).await.status != 200 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let freed = tokio::time::timeout(Duration::from_secs(20), freed).await;
+    assert!(freed.is_ok(), "the call still holds its place");
+    let cancelled = log.records("outcome=\"cancelled\"");
+    assert_eq!(cancelled.len(), 1, "{cancelled:?}");
+    assert!(cancelled[0].contains("tool=\"run_query\""), "{cancelled:?}");
+}
+
+#[tokio::test]
+async fn each_call_mint_and_revoke_leaves_one_record() {
+    let (log, _guard) = Log::start();
+    let server = Server::start(&[("krishiv.mcp.limits.perMinute", "1")]).await;
+    let body = json!({"principal": "ann"});
+    let minted = server.admin(ADMIN, TOKENS, &body).await.json();
+    let token = minted["token"].as_str().expect("token");
+    let jti = minted["jti"].as_str().expect("jti");
+    let sql = json!({"sql": "SELECT * FROM t WHERE name = 'a-secret-name'"});
+    let run = server.rpc(token, "tools/call", "run_query", &sql, &[]);
+    assert_eq!(run.await.status, 200);
+    assert_eq!(server.call(token).await.status, 429);
+    let revoke = json!({"jti": jti});
+    let revoked = server.admin(ADMIN, REVOCATIONS, &revoke).await;
+    assert_eq!(revoked.header("cache-control"), Some("no-store"));
+    assert_eq!(server.call(token).await.status, 401);
+
+    let calls = log.records("MCP tool call");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    for want in ["tool=\"run_query\"", "outcome=\"ok\"", "statement="] {
+        assert!(calls[0].contains(want), "{want} in {calls:?}");
+    }
+    assert!(calls[1].contains("outcome=\"over_limit\""), "{calls:?}");
+    let issued = log.records("MCP token issued");
+    let revoked = log.records("MCP access revoked");
+    let refused = log.records("MCP token refused");
+    for records in [&issued, &revoked, &refused] {
+        assert_eq!(records.len(), 1, "{records:?}");
+    }
+    for record in calls.iter().chain(&issued).chain(&revoked).chain(&refused) {
+        assert!(record.contains(jti), "{jti} in {record}");
+        assert!(!record.contains(token), "the token is in {record}");
+        assert!(!record.contains("a-secret-name"), "{record}");
+    }
+}
+
+#[tokio::test]
 async fn an_admin_mints_a_token_and_revokes_it() {
     let server = Server::start(&[]).await;
     let body = json!({"principal": "ann", "role": "operator", "ttlSeconds": 300});
     let minted = server.admin(ADMIN, TOKENS, &body).await;
     assert_eq!(minted.status, 200, "{minted:?}");
+    assert_eq!(minted.header("cache-control"), Some("no-store"));
     let minted = minted.json();
     let token = minted["token"].as_str().expect("token");
     assert_eq!(minted["role"], "operator");
@@ -594,6 +743,53 @@ async fn rows_over_the_limit_are_cut_and_counted() {
         result["structuredContent"]["status"], "complete",
         "{result}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_over_the_byte_limit_is_cut() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[("krishiv.mcp.limits.maxBytes", "2k")]).await;
+    let token = server.token("ann");
+    let arguments = json!({
+        "sql": "SELECT repeat('x', 100) AS x FROM t",
+        "max_bytes": 1_000_000,
+    });
+    let result = server.tool(&token, "run_query", arguments).await;
+    let status = &result["structuredContent"]["status"];
+    assert!(status.is_string() && status != "complete", "{result}");
+    let text = result["content"][0]["text"].as_str().expect("text");
+    assert!(text.len() < 8 * 1024, "{} bytes", text.len());
+}
+
+/// Few rows can still be many bytes: the statement stops before the server holds them all.
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_too_wide_to_hold_stop_the_statement() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[]).await;
+    let token = server.token("ann");
+    let wide = "SELECT repeat('x', 1000000) AS x FROM range(100)";
+    for count_total in [false, true] {
+        let arguments = json!({"sql": wide, "max_rows": 100, "count_total": count_total});
+        let result = server.tool(&token, "run_query", arguments).await;
+        assert_eq!(result["isError"], true, "count_total {count_total}");
+        let text = result["content"][0]["text"].to_string();
+        assert!(text.contains("more than the server holds"), "{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_over_the_time_limit_is_cancelled() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[("krishiv.mcp.limits.timeout", "1s")]).await;
+    let token = server.token("ann");
+    let slow =
+        "SELECT sum(hash(a.id, b.id)) AS n FROM range(10000000) a CROSS JOIN range(10000000) b";
+    let arguments = json!({"sql": slow, "allow_heavy": true, "max_seconds": 600});
+    let result = server.tool(&token, "run_query", arguments);
+    let result = tokio::time::timeout(Duration::from_secs(25), result).await;
+    let result = result.expect("an answer soon after the limit");
+    let text = result["content"][0]["text"].to_string();
+    assert!(text.contains("max_seconds (1s)"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
