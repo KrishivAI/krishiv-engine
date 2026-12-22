@@ -40,4 +40,5 @@ pub mod quarantine;
 pub mod registry_coverage;
 pub mod release_bump;
 pub mod release_check;
+pub mod test_changed;
 pub mod wheels;

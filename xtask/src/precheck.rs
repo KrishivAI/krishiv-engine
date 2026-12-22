@@ -1172,14 +1172,23 @@ fn git_lines(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Committed changes against the merge base, plus uncommitted and untracked files.
-fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>, String> {
+/// Committed changes against the merge base, plus uncommitted and untracked files. A rename lists
+/// both its paths, so the crate a file left is in scope too.
+pub(crate) fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>, String> {
     let mut all: BTreeSet<String> = BTreeSet::new();
     all.extend(git_lines(
         root,
-        &["diff", "--name-only", &format!("{base}...HEAD")],
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            &format!("{base}...HEAD"),
+        ],
     )?);
-    all.extend(git_lines(root, &["diff", "--name-only", "HEAD"])?);
+    all.extend(git_lines(
+        root,
+        &["diff", "--name-only", "--no-renames", "HEAD"],
+    )?);
     all.extend(git_lines(
         root,
         &["ls-files", "--others", "--exclude-standard"],
