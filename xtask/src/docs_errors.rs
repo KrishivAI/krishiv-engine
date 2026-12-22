@@ -98,7 +98,8 @@ fn index(groups: &BTreeMap<String, Vec<ErrorClass>>) -> String {
             let _ = writeln!(
                 out,
                 "| [`{name}`]({stem}.md#{}) | {state} |",
-                name.to_ascii_lowercase()
+                // A heading's anchor has no dot: `A.B` is `#ab`, on GitHub and on the docs site.
+                name.to_ascii_lowercase().replace('.', "")
             );
         }
     }

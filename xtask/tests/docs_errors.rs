@@ -56,6 +56,14 @@ fn classes_are_grouped_by_origin_and_first_letter() {
 }
 
 #[test]
+fn an_index_link_to_a_sub_class_drops_the_dot_as_heading_anchors_do() {
+    let index = page(&render(), "index.md");
+    assert!(index.contains(
+        "[`INVALID_PARAMETER_VALUE.AES_CRYPTO_ERROR`](i.md#invalid_parameter_valueaes_crypto_error)"
+    ));
+}
+
+#[test]
 fn a_class_shows_its_sqlstate_and_template_verbatim() {
     let pages = render();
     let d = page(&pages, "d.md");
@@ -123,9 +131,11 @@ fn the_index_lists_every_class_with_a_real_name() {
     let index = page(&pages, "index.md");
     for class in ErrorClass::ALL {
         let name = class.name();
-        let row = format!("\n| [`{name}`](");
-        let count = index.matches(&row).count();
-        assert_eq!(count, usize::from(!name.starts_with('_')), "{name}");
+        let start = format!("| [`{name}`](");
+        let anchor = format!(".md#{}) |", name.to_ascii_lowercase().replace('.', ""));
+        let rows: Vec<_> = index.lines().filter(|l| l.starts_with(&start)).collect();
+        assert_eq!(rows.len(), usize::from(!name.starts_with('_')), "{name}");
+        assert!(rows.iter().all(|row| row.contains(&anchor)), "{name}");
     }
     assert!(index.contains("\n| [`DIVIDE_BY_ZERO`](d.md#divide_by_zero) | `22012` |\n"));
     assert!(index.contains("](legacy.md)"));
