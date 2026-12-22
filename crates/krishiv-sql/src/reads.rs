@@ -47,7 +47,14 @@ pub fn statement_reads(statement: &Statement) -> Option<Vec<Cow<'_, Query>>> {
                 return None;
             }
             Some(match &i.source {
-                None => i.clauses.iter().map(|c| Cow::Borrowed(&*c.query)).collect(),
+                None => i
+                    .clauses
+                    .iter()
+                    .map(|c| match without_default_items(&c.query) {
+                        Some(q) => Cow::Owned(q),
+                        None => Cow::Borrowed(&*c.query),
+                    })
+                    .collect(),
                 Some(source) => i
                     .clauses
                     .iter()
@@ -187,6 +194,26 @@ pub fn is_bare_default(e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// `query` with each bare `DEFAULT` of its top-level select list read as `NULL` (an `INSERT` fills it
+/// with the column's default, which reads nothing); `None` when it has none.
+fn without_default_items(query: &Query) -> Option<Query> {
+    let SetExprKind::Select(select) = &query.body.kind else {
+        return None;
+    };
+    if !select.projection.iter().any(|i| is_bare_default(&i.expr)) {
+        return None;
+    }
+    let mut q = query.clone();
+    if let SetExprKind::Select(select) = &mut q.body.kind {
+        for item in &mut select.projection {
+            if is_bare_default(&item.expr) {
+                item.expr.kind = ExprKind::Literal(Literal::Null);
+            }
+        }
+    }
+    Some(q)
 }
 
 /// `SELECT items FROM table [AS alias] [WHERE condition]`; `SELECT TRUE ...` without items.
