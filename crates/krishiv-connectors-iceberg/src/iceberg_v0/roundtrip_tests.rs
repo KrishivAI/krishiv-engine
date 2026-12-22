@@ -35,7 +35,9 @@ use serde_json::{Value, json};
 
 use super::append_tests::MAX;
 use super::cow_tests::Dml;
+use super::maintenance::rewrite_manifests::{RewriteManifestsArgs, rewrite_manifests};
 use super::provider_tests::{Env, env_in, provider_session};
+use super::rewrite_manifests_tests::clock;
 use super::scan::read_manifest_files;
 use super::sink_tests::{Catalog, input_schema, local_path, provider, range, request, rows, run};
 use super::write_conformance_tests::{krishiv_rows, snapshot_json, spark_rows, text};
@@ -268,6 +270,20 @@ fn append_variants(env: &Env, spark: &Value, record: &mut serde_json::Map<String
         let sink = provider(env, location, &catalog).writer(&request).unwrap();
         let input = Batches::new(schema, batches.into_iter().map(Batch::new).collect());
         run(env, sink, input, None).0.unwrap();
+        // Spark's manifest (with variant bounds on the shredded table) and
+        // Krishiv's, rewritten into one.
+        let rewritten = env
+            .rt
+            .block_on(rewrite_manifests(
+                &*catalog,
+                &env.reg.file_io(),
+                &clock(),
+                MAX,
+                &RewriteManifestsArgs::default(),
+                None,
+            ))
+            .unwrap();
+        assert_eq!((rewritten.rewritten, rewritten.added), (2, 1), "{name}");
         record.insert(
             name.to_owned(),
             json!({ "metadata": publish_to_hadoop_catalog(name, &catalog.location()) }),
