@@ -600,6 +600,7 @@ impl Session {
             delta_writer_options: false,
             sql_options: &[],
             declared: Some(&target),
+            view: None,
         };
         self.insert_rows(&name, &table, df, &insert).await?;
         Ok(true)

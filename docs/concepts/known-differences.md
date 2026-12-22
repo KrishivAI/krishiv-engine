@@ -772,6 +772,24 @@ at every query, so files added later show up. When the frame was persisted befor
 keeps the frame's plan instead and reads the cached rows, as in Spark. A view made before `persist()` is not
 matched to the entry: queries over it read the files (same rows, no cache), where Spark reads the cache.
 
+## Writes into temporary views
+
+`INSERT INTO` and `INSERT OVERWRITE` write into a temporary view over files, as in Spark: one made with
+`CREATE TEMPORARY VIEW v USING parquet OPTIONS (path '..')`, or `spark.read.parquet(p).createOrReplaceTempView("v")`.
+Parquet, CSV, JSON and text are written. The view must read exactly one folder, and a view over a query, a table or
+any other DataFrame is refused as in Spark. The differences:
+
+- **ORC.** Krishiv writes no ORC, so an insert into a view over ORC files is refused.
+- **`DELETE` on a view that is not one whole table.** For a view of files, or one with a filter, a join or other
+  columns than the table's, Spark 4.2 fails with an internal error; Krishiv refuses it with
+  `EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE`.
+- **`INSERT INTO v AS t REPLACE ON` a view over a DataFrame.** Spark 4.2 reports the target's alias as an unresolved
+  column; Krishiv reports `UNSUPPORTED_INSERT.RDD_BASED`, as Spark does for `REPLACE USING`.
+- **Error classes under the 3.5 and 4.1 profiles.** Where Spark 3.5 or 4.1 has only a `_LEGACY_ERROR_TEMP_*` class for
+  one of these refusals, Krishiv raises the class of Spark 4.2.
+- **Views `USING` Delta, Iceberg, Avro, JDBC or an SDK connector** are not written.
+- **`CREATE GLOBAL TEMPORARY VIEW .. USING`** needs a `path`, and is refused for Delta.
+
 ## Checkpoint files and where a checkpoint lives
 
 `DataFrame.checkpoint()` writes the rows under `spark.checkpoint.dir` as a Krishiv spill-format file
