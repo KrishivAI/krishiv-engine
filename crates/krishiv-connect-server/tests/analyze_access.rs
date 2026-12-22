@@ -340,6 +340,39 @@ async fn a_data_frame_reads_through_the_row_filter() {
     assert_eq!(execute(&run, table()).await.expect("execute"), 2);
 }
 
+/// `inputFiles` never lists the files of a table read through a row filter: they hold the rows the
+/// filter hides (E14). Today it lists the files of no catalog table, only paths read directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn input_files_shows_no_file_of_a_filtered_table() {
+    let (_tmp, dir) = parquet_dir().await;
+    let ft = || pb::Plan {
+        op_type: Some(PlanOp::Root(Box::new(pb::Relation {
+            common: None,
+            rel_type: Some(RelType::Sql(pb::Sql {
+                query: "SELECT a FROM ft".to_owned(),
+                ..Default::default()
+            })),
+        }))),
+    };
+    let create = pb::Plan {
+        op_type: Some(PlanOp::Root(Box::new(pb::Relation {
+            common: None,
+            rel_type: Some(RelType::Sql(pb::Sql {
+                query: format!("CREATE TABLE ft (a INT) USING parquet LOCATION '{dir}'"),
+                ..Default::default()
+            })),
+        }))),
+    };
+    let filtered = start_under(Arc::new(Filtered)).await;
+    execute(&filtered, create).await.expect("create");
+    assert_eq!(execute(&filtered, ft()).await.expect("execute"), 2);
+    let listed = Analyze::InputFiles(Box::new(areq::InputFiles { plan: Some(ft()) }));
+    let AResult::InputFiles(listed) = analyze(&filtered, listed).await.expect("input_files") else {
+        panic!("input_files");
+    };
+    assert!(listed.files.is_empty(), "{:?}", listed.files);
+}
+
 fn explain_of(mode: areq::explain::ExplainMode) -> Analyze {
     Analyze::Explain(Box::new(areq::Explain {
         plan: Some(table()),

@@ -4,11 +4,11 @@
 //! `SecurityBarrier { Project(masks) <- Filter(row filter) <- Scan }`, before any optimizer rule.
 //!
 //! The policy's expressions are resolved over the table's own columns only: no outer reference,
-//! subquery, aggregate, window, user-defined or nondeterministic function. A filter that is not
-//! boolean, a mask that does not keep its column's type, a mask of a column the table does not
-//! have, or any failure to resolve them is a denial of the read (`INSUFFICIENT_PERMISSIONS`; the
-//! policy is told through `AccessPolicy::denied`), never a pass-through: the policy's text and
-//! the reason are not shown.
+//! session variable, function parameter, subquery, aggregate, window, user-defined or
+//! nondeterministic function. A filter that is not boolean, a mask that does not keep its column's
+//! type, a mask of a column the table does not have, or any failure to resolve them is a denial of
+//! the read (`INSUFFICIENT_PERMISSIONS`; the policy is told through `AccessPolicy::denied`), never
+//! a pass-through: the policy's text and the reason are not shown.
 
 use std::sync::Arc;
 
@@ -177,7 +177,19 @@ impl Resolver<'_> {
         let rels = [rel];
         let mut cx = Self::cx(&rel.out, &rels, env, "Filter");
         cx.outer = false;
-        self.expr(e, &cx)
+        // `in_policy` ends name lookup at the table's columns and the built-ins. The reader's
+        // function parameters and lambda variables are taken away too: a read inside a SQL
+        // function's body or a lambda resolves its policy while they are in scope.
+        // `admissible` cannot check this afterwards, as a variable or a parameter resolves to
+        // its value.
+        let policy = std::mem::replace(&mut self.in_policy, true);
+        let frame = self.frame.take();
+        let lambdas = std::mem::take(&mut self.lambdas);
+        let bound = self.expr(e, &cx);
+        self.lambdas = lambdas;
+        self.frame = frame;
+        self.in_policy = policy;
+        bound
     }
 }
 

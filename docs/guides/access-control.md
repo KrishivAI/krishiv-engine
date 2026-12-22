@@ -65,6 +65,11 @@ The service combines its own rules first and sends one answer per table. Under `
 included. Subqueries, aggregates, window functions and user-defined functions are refused. A mask keeps its column's
 type. The expressions need a Spark 4.2 or later profile.
 
+A name in an expression that is no column of the table, for example because the column was renamed, denies the read. A
+session variable or a function parameter of the reader never answers it. The expressions run with the reader's session
+settings, such as the time zone and the ANSI mode, so write them so that these do not change the answer: compare with
+typed literals, not with `current_date()`.
+
 **What is refused**, with `KRISHIV_INSUFFICIENT_PERMISSIONS` and no text of the policy:
 
 - reading the table when the policy cannot be applied as written: it does not parse, names a column the table does not

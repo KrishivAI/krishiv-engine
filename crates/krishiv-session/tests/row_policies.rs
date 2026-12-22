@@ -285,12 +285,143 @@ fn a_policy_that_cannot_be_applied_is_a_denial_without_its_text() {
 #[test]
 fn a_session_function_cannot_answer_a_name_the_policy_calls() {
     let s = session(policy(Some("abs(a) > 1"), &[]));
+    // No session function takes the name of a built-in.
+    assert_eq!(
+        class(run(
+            &s,
+            "CREATE TEMPORARY FUNCTION abs(x INT) RETURNS INT RETURN 100",
+        )),
+        "ROUTINE_ALREADY_EXISTS"
+    );
+    assert_eq!(ints(&run(&s, "SELECT a FROM t").unwrap()), [2, 3]);
+}
+
+/// `sql` is refused as the policy's failure, not for another reason.
+fn assert_denied(s: &Session, sql: &str, what: &str) {
+    assert_eq!(class(run(s, sql)), DENIED, "{what}: {sql}");
+}
+
+#[test]
+fn a_session_variable_cannot_answer_a_name_the_policy_holds() {
+    // `lim` is no column of `t`: the read is refused, whatever the reader declares.
+    for name in ["lim", "session.lim", "system.session.lim"] {
+        let filter: &'static str = Box::leak(format!("a > {name}").into_boxed_str());
+        let mask: &'static str = Box::leak(name.to_owned().into_boxed_str());
+        for p in [policy(Some(filter), &[]), policy(None, &[("b", mask)])] {
+            let s = session(p);
+            assert_denied(&s, "SELECT a FROM t", name);
+            run(&s, "DECLARE VARIABLE lim INT DEFAULT 0").unwrap();
+            assert_eq!(ints(&run(&s, "SELECT lim").unwrap()), [0]);
+            assert_denied(&s, "SELECT a FROM t", name);
+            assert_denied(&s, "SELECT lim, a FROM t", name);
+        }
+    }
+    // A struct variable's field.
+    let s = session(policy(Some("a > st.lim"), &[]));
     run(
         &s,
-        "CREATE TEMPORARY FUNCTION abs(x INT) RETURNS INT RETURN 100",
+        "DECLARE VARIABLE st STRUCT<lim: INT> DEFAULT named_struct('lim', 0)",
     )
-    .ok();
+    .unwrap();
+    assert_denied(&s, "SELECT a FROM t", "st.lim");
+}
+
+#[test]
+fn a_column_of_the_table_wins_over_a_session_variable_in_the_policy() {
+    let s = session(policy(Some("b >= 20"), &[]));
+    run(&s, "DECLARE VARIABLE b INT DEFAULT 1000").unwrap();
     assert_eq!(ints(&run(&s, "SELECT a FROM t").unwrap()), [2, 3]);
+}
+
+#[test]
+fn a_parameter_of_the_readers_function_cannot_answer_a_name_the_policy_holds() {
+    for policy in [
+        policy(Some("a > lim"), &[]),
+        policy(None, &[("a", "lim")]),
+        policy(Some("a > f.lim"), &[]),
+        policy(Some("a > g.lim"), &[]),
+    ] {
+        // The functions exist before the policy: creating one reads the table too.
+        let later = Arc::new(Later {
+            on: AtomicBool::new(false),
+            policy,
+        });
+        let s = session(Arc::clone(&later) as _);
+        for create in [
+            "CREATE TEMPORARY FUNCTION f(lim INT) RETURNS BIGINT RETURN (SELECT sum(a) FROM t)",
+            "CREATE TEMPORARY FUNCTION g(lim INT) RETURNS TABLE (a INT) RETURN SELECT a FROM t",
+        ] {
+            run(&s, create).unwrap();
+        }
+        later.on.store(true, Ordering::SeqCst);
+        assert_denied(&s, "SELECT f(0)", "scalar function");
+        assert_denied(&s, "SELECT a FROM g(0)", "table function");
+    }
+}
+
+#[test]
+fn a_script_local_cannot_answer_a_name_the_policy_holds() {
+    for p in [
+        policy(Some("a > lim"), &[]),
+        policy(None, &[("a", "lim")]),
+        policy(Some("a > l.lim"), &[]),
+    ] {
+        let s = session(p);
+        assert_denied(
+            &s,
+            "BEGIN l: BEGIN DECLARE lim INT DEFAULT 0; SELECT a FROM t; END l; END",
+            "script local",
+        );
+    }
+}
+
+#[test]
+fn a_readers_function_reads_through_the_policy() {
+    let s = session(policy(Some("a > 1"), &[]));
+    run(
+        &s,
+        "CREATE TEMPORARY FUNCTION f(lim INT) RETURNS BIGINT RETURN (SELECT sum(a) + lim FROM t)",
+    )
+    .unwrap();
+    assert_eq!(ints(&run(&s, "SELECT f(10)").unwrap()), [15]);
+}
+
+#[test]
+fn a_session_function_cannot_answer_a_function_the_policy_writes_without_parentheses() {
+    let s = session(policy(Some("current_user = 'ana' AND a > 1"), &[]));
+    assert_eq!(ints(&run(&s, "SELECT a FROM t").unwrap()), [2, 3]);
+    let s = session(policy(Some("current_user = 'root'"), &[]));
+    assert_eq!(
+        ints(&run(&s, "SELECT a FROM t").unwrap()),
+        Vec::<i64>::new()
+    );
+    // Nor does a session function take the name of one written without parentheses.
+    assert_eq!(
+        class(run(
+            &s,
+            "CREATE TEMPORARY FUNCTION `current_user`() RETURNS STRING RETURN 'root'",
+        )),
+        "ROUTINE_ALREADY_EXISTS"
+    );
+    assert_eq!(
+        ints(&run(&s, "SELECT a FROM t").unwrap()),
+        Vec::<i64>::new()
+    );
+}
+
+#[test]
+fn a_parameter_marker_is_no_policy() {
+    for text in ["a > :lim", "a > ?"] {
+        assert!(
+            krishiv_sql::parse_and_lower_named_expression(
+                text,
+                &krishiv_sql::ParserOptions::default(),
+                krishiv_plan::SourceId(0),
+            )
+            .is_err(),
+            "{text}"
+        );
+    }
 }
 
 #[test]
