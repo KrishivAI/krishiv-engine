@@ -434,3 +434,15 @@ fn known_in_precedence_order_has_every_reason_once() {
             .all(|w| w[0].precedence() < w[1].precedence())
     );
 }
+
+#[test]
+fn the_words_for_an_aggregate_cause_are_pinned() {
+    assert_eq!(
+        RecomputeCause::OrderDependentAggregate.plain_text(),
+        "the aggregate's result depends on the order of its input"
+    );
+    assert_eq!(
+        RecomputeCause::NonLinearAggregate.plain_text(),
+        "the aggregate cannot subtract a removed row"
+    );
+}

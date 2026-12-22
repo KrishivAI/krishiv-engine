@@ -27,14 +27,17 @@ materialized view is not available yet.
 
 - Scans, filters, projections, `UNION ALL`, `DISTINCT` and `explode`.
 - Inner joins with an equality condition.
-- `count`, `count_if`, `regr_count`, `sum`, `try_sum` and `avg`, with at most one `DISTINCT` argument set.
+- `count`, `count_if`, `regr_count`, integer and DECIMAL `sum` and `try_sum`, and DECIMAL `avg`, with at most one
+  `DISTINCT` argument set.
 
-Some aggregates stay incremental but recompute the groups a change touches: a floating-point `sum` or `avg`, the
-variance, standard deviation, covariance, correlation and regression functions, and `first`, `last`, `any_value`,
-`collect_list`, `collect_set`, `array_agg`, `listagg` and `string_agg`. `EXPLAIN INCREMENTAL` lists these under
+Some aggregates stay incremental but recompute the groups a change touches: a floating-point `sum` or `try_sum`,
+`avg` of any type other than DECIMAL (integers included), the variance, standard deviation, covariance, correlation,
+regression, `skewness` and `kurtosis` functions, and `first`, `last`, `any_value`, `collect_list`, `collect_set`,
+`array_agg`, `listagg` and `string_agg` written without `WITHIN GROUP`. `EXPLAIN INCREMENTAL` lists these under
 Operator Annotations.
 
-`min`, `max`, percentiles, sketches and user-defined aggregates are not incremental.
+`min`, `max`, percentiles, sketches, user-defined aggregates, and `listagg` or `string_agg` with
+`WITHIN GROUP (ORDER BY ...)` are not incremental.
 
 ## Operators that need a full refresh
 
@@ -82,9 +85,9 @@ When several hold at once, the one listed first is reported first.
 | `initial_refresh` | first refresh: the whole result is built once (not a fallback) | full refresh | full refresh | full refresh |
 | `full_requested` | REFRESH ... FULL was requested | full refresh | full refresh | full refresh |
 | `incremental_never` | the view is declared INCREMENTAL NEVER | does not arise | does not arise | full refresh |
-| `non_incremental_operator(operator)` | the query has an operator with no incremental rule (next table) | full refresh | refused at CREATE | full refresh |
+| `non_incremental_operator(operator)` | the query has an operator with no incremental rule (see Operators that need a full refresh) | full refresh | refused at CREATE | full refresh |
 | `non_deterministic_expression` | the query calls a function that is not deterministic, or one that could not be resolved | full refresh | refused at CREATE | full refresh |
-| `time_dependent_projection` | the query reads the current time in its output columns | full refresh | refused at CREATE | full refresh |
+| `time_dependent_projection` | the query reads the current time outside a filter or join condition | full refresh | refused at CREATE | full refresh |
 | `definition_changed` | the view definition changed and was deployed with a full refresh | full refresh | full refresh | does not arise |
 | `missing_operator_state` | the saved incremental state is missing or unreadable | full refresh | refresh fails | does not arise |
 | `mv_table_history_expired` | commits after the recorded view version were cleaned up | full refresh | refresh fails | does not arise |

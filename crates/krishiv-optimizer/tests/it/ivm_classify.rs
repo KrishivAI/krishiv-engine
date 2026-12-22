@@ -563,10 +563,13 @@ fn the_incremental_pass_subset_keeps_tpch_incremental() {
 /// Every operator name the classifier gives has its own words in `krishiv-plan`.
 #[test]
 fn every_named_operator_of_the_classifier_has_words() {
-    let source = include_str!("../../src/ivm/classify.rs");
-    let names: Vec<&str> = source
-        .split("other(\"")
-        .skip(1)
+    let sources = [
+        include_str!("../../src/ivm/classify.rs"),
+        include_str!("../../src/ivm/rewrite.rs"),
+    ];
+    let names: Vec<&str> = sources
+        .iter()
+        .flat_map(|source| source.split("other(\"").skip(1))
         .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
         .collect();
     assert!(!names.is_empty());

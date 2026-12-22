@@ -147,7 +147,7 @@ impl RefreshReason {
                  resolved"
             }
             Self::TimeDependentProjection => {
-                "the query reads the current time in its output columns"
+                "the query reads the current time outside a filter or join condition"
             }
             Self::DefinitionChanged => {
                 "the view definition changed and was deployed with a full refresh"

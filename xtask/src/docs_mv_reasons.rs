@@ -26,7 +26,7 @@ fn reasons_table() -> String {
         let (id, text) = match &reason {
             RefreshReason::NonIncrementalOperator(_) => (
                 "non_incremental_operator(operator)".to_owned(),
-                "the query has an operator with no incremental rule (next table)".to_owned(),
+                "the query has an operator with no incremental rule (see Operators that need a full refresh)".to_owned(),
             ),
             other => (other.kind().to_owned(), other.plain_text().into_owned()),
         };
