@@ -6,20 +6,6 @@
 # pass fails the run until its entry is removed. docs/guides/dbt.md names the same limits for users.
 
 [[expected_failure]]
-waits_for = "ALTER TABLE .. ADD COLUMNS on a Delta table"
-tests = [
-    "incremental/test_incremental_on_schema_change.py::TestDeltaOnSchemaChange::test_run_incremental_append_new_columns",
-]
-
-[[expected_failure]]
-waits_for = "table and column COMMENT on a Delta table"
-tests = [
-    "persist_docs/test_persist_docs.py::TestPersistDocsDeltaTable",
-    "persist_docs/test_persist_docs.py::TestPersistDocsMissingColumn",
-    "persist_docs/test_persist_docs.py::TestPersistDocsDeltaView::test_delta_comments",
-]
-
-[[expected_failure]]
 waits_for = "ALTER COLUMN .. SET NOT NULL and ADD CONSTRAINT .. CHECK on a Delta table"
 tests = [
     "test_constraints.py::TestSparkTableConstraintsDdlEnforcement",
