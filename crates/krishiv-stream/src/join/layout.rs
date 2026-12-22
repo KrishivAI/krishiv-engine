@@ -75,8 +75,11 @@ impl Buckets {
             Self::WindowEnd => 1,
             Self::Width(width) => width.max(1),
         };
-        std::iter::successors(Some(self.end_of(from)), move |end| end.checked_add(step))
-            .take_while(move |end| *end <= last)
+        // The last bucket there is ends before `NULL_TIME`, which need not be a whole step after the one before it.
+        std::iter::successors(Some(self.end_of(from)), move |end| {
+            (*end < last).then(|| end.saturating_add(step).min(last))
+        })
+        .take_while(move |end| *end <= last)
     }
 }
 

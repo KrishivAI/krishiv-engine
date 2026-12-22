@@ -133,6 +133,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -628,6 +660,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -1132,6 +1196,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -1636,6 +1732,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -2148,6 +2276,23 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -2704,6 +2849,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -3020,6 +3197,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -3336,6 +3545,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -3651,6 +3892,23 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -4034,6 +4292,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -4341,6 +4631,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -4656,6 +4978,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -4961,6 +5315,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -5264,6 +5650,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -5551,6 +5969,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -5826,6 +6276,23 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -6067,6 +6534,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -6323,6 +6822,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -6612,6 +7143,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -7001,6 +7564,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -7495,6 +8090,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -7893,6 +8520,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -8379,6 +9038,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -8778,6 +9469,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -9156,6 +9879,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -9443,6 +10198,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -9739,6 +10526,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -10043,6 +10862,23 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -10321,6 +11157,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -10647,6 +11515,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -10978,6 +11878,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -11232,6 +12164,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -11528,6 +12492,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -11824,6 +12820,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -12120,6 +13148,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -12425,6 +13485,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -12730,6 +13822,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -13035,6 +14159,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -13314,6 +14470,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -13593,6 +14781,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -13812,6 +15032,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -14031,6 +15283,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -14379,6 +15663,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -14840,6 +16156,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -15337,6 +16685,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -15851,6 +17231,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -16397,6 +17809,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -16858,6 +18302,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -17363,6 +18839,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -17867,6 +19375,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -18375,6 +19915,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -18701,6 +20273,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -19098,6 +20702,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -19607,6 +21243,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -20087,6 +21755,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -20507,6 +22207,23 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -20827,6 +22544,23 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -21218,6 +22952,23 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -21698,6 +23449,23 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -22155,6 +23923,23 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -22552,6 +24337,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -22896,6 +24713,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -23310,6 +25159,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -23827,6 +25708,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -24331,6 +26244,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -24767,6 +26712,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -25110,6 +27087,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -25525,6 +27534,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -26042,6 +28083,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -26538,6 +28611,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -26982,6 +29087,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -27342,6 +29479,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -27773,6 +29942,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -28298,6 +30499,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -28818,6 +31051,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -29277,6 +31542,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -29662,6 +31959,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -29962,6 +32291,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -30296,6 +32657,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -30630,6 +33023,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -30964,6 +33389,38 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rw",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -31335,6 +33792,18 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "window",
+      "type": "struct<start:timestamp,end:timestamp>",
+      "nullable": false
+     },
+     {
+      "name": "count",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -31990,6 +34459,48 @@
    ],
    "observed": {
     "kind": "steps",
+    "schema": [
+     {
+      "name": "lk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "lv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "rv",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "tk",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "tt",
+      "type": "timestamp",
+      "nullable": true
+     },
+     {
+      "name": "tv",
+      "type": "string",
+      "nullable": true
+     }
+    ],
     "steps": [
      {
       "input": [
@@ -37420,6 +39931,38 @@
  ],
  "static_refresh": {
   "kind": "steps",
+  "schema": [
+   {
+    "name": "lk",
+    "type": "string",
+    "nullable": true
+   },
+   {
+    "name": "lt",
+    "type": "timestamp",
+    "nullable": true
+   },
+   {
+    "name": "lv",
+    "type": "string",
+    "nullable": true
+   },
+   {
+    "name": "rk",
+    "type": "string",
+    "nullable": true
+   },
+   {
+    "name": "rt",
+    "type": "timestamp",
+    "nullable": true
+   },
+   {
+    "name": "rv",
+    "type": "string",
+    "nullable": true
+   }
+  ],
   "steps": [
    {
     "action": "left a, b",

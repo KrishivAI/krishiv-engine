@@ -185,8 +185,12 @@ impl Run {
     }
 
     async fn with_memory(spec: SymmetricJoinSpec, memory: Option<usize>) -> Self {
+        Self::in_context(spec, &context(memory)).await
+    }
+
+    async fn in_context(spec: SymmetricJoinSpec, context: &StreamTaskContext) -> Self {
         let op = SymmetricJoin::new(spec).expect("a join");
-        let local = op.local_state(&context(memory)).await.expect("its state");
+        let local = op.local_state(context).await.expect("its state");
         Self {
             op,
             local,
@@ -202,14 +206,18 @@ impl Run {
 
     /// Starts the next epoch, whose watermark is `seconds`.
     async fn begin(&mut self, seconds: i64) {
+        self.begin_with(seconds, seconds).await;
+    }
+
+    /// Starts the next epoch: rows are late at `late` seconds and evicted at `eviction`.
+    async fn begin_with(&mut self, late: i64, eviction: i64) {
         self.epoch += 1;
-        let us = seconds.saturating_mul(S);
         let context = EpochContext {
             epoch: EpochId(self.epoch),
             batch_timestamp_us: 0,
             watermark: WatermarkView {
-                for_late_events_us: us,
-                for_eviction_us: us,
+                for_late_events_us: late.saturating_mul(S),
+                for_eviction_us: eviction.saturating_mul(S),
             },
         };
         let step = self.emit(EmitTrigger::EpochStart(Arc::new(context))).await;
@@ -400,6 +408,17 @@ async fn a_small_budget_joins_in_slices() {
     assert_eq!(run.stored(Right).await, 2);
     // The slices of one batch count its rows once.
     assert_eq!(run.counted(Right), (0, 2, 14));
+}
+
+#[tokio::test]
+async fn a_small_budget_walks_empty_buckets_in_slices() {
+    let mut run = Run::new(interval(&Arc::new(MemoryBackend::new()))).await;
+    run.begin(NO_WATERMARK).await;
+    run.budget = 1;
+    // The probe range covers several one-second buckets and the other side holds nothing in any of them.
+    let slices = run.slices(Right, &batch(&[row(1, 7, 100)])).await;
+    assert!(slices.len() > 1, "{slices:?}");
+    assert!(slices.iter().all(Vec::is_empty), "{slices:?}");
 }
 
 #[tokio::test]
@@ -682,6 +701,8 @@ async fn a_join_refuses_a_wrong_driver() {
         })
     };
     assert!(error(run.emit(barrier(1)).await).contains("inside a batch"));
+    let rest = run.op.prefetch(0, &rows, usize::MAX, &mut run.local).await;
+    assert!(matches!(rest, Ok(PrefetchStep::Ready)));
     run.op.process(0, &rows, &mut run.local).expect("process");
     assert!(error(run.emit(barrier(2)).await).contains("barrier of epoch 2"));
     let mut foreign: LocalState = Box::new(());
@@ -700,6 +721,16 @@ fn a_join_that_cannot_run_is_refused() {
         refusal(&|s| s.left.keys[0].data_type = DataType::Timestamp).contains("differ in type")
     );
     assert!(refusal(&|s| s.bounds.left = SideBound::None).contains("not supported yet"));
+    for left in [true, false] {
+        let one_watermark = refusal(&|s| {
+            let side = if left { &mut s.left } else { &mut s.right };
+            side.time.as_mut().expect("a time").late = false;
+        });
+        assert!(
+            one_watermark.contains("needs a watermark on both sides"),
+            "{one_watermark}"
+        );
+    }
     assert!(refusal(&|s| s.bucket_us = Some(0)).contains("a join bucket of 0 us"));
     assert!(
         refusal(&|s| {

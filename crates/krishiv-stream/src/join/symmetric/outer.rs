@@ -17,7 +17,7 @@ use krishiv_types::batch::Batch;
 
 use super::super::bounds::JoinSide;
 use super::super::layout::{RowKey, expired_buckets};
-use super::super::overlay::{Overlay, Span};
+use super::super::overlay::Span;
 use super::{JoinTask, LAST_COMMIT, SymmetricJoin, corrupt, index, internal};
 use crate::operator::EmitStep;
 
@@ -125,9 +125,9 @@ impl SymmetricJoin {
                 .overlay
                 .read(state.handle.as_ref(), LAST_COMMIT, span, STEP_BYTES - read)
                 .await?;
+            read += chunk.read;
             let mut entries = chunk.entries.into_iter().peekable();
             while let Some((key, value)) = entries.next() {
-                read += key.len() + value.len();
                 scanned += 1;
                 let marker = entries.next_if(|(next, _)| next.starts_with(&key));
                 let row = RowKey::decode(&key)
@@ -148,11 +148,8 @@ impl SymmetricJoin {
                 at += 1;
             }
         }
-        let bytes = deletes.iter();
-        let bytes = bytes
-            .map(|(_, key)| Overlay::entry_bytes(key, &Bytes::new()))
-            .sum();
-        if task.memory.try_grow(bytes).is_err() {
+        let keys = deletes.iter().map(|(_, key)| key);
+        if task.reserve(side, keys, 0).is_err() {
             task.eviction = Some(eviction);
             return Ok(Some(EmitStep::NeedMemory));
         }
@@ -169,6 +166,7 @@ impl SymmetricJoin {
             state.held.insert(group);
             state.overlay.delete(key);
         }
+        task.settle_memory();
         let counters = &mut task.counters.sides[index(side)];
         counters.eviction_scanned_rows += scanned;
         counters.null_rows += rows.len() as u64;

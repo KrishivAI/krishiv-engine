@@ -67,6 +67,12 @@ fn a_bucket_ends_at_or_after_its_times() {
     assert_eq!(Buckets::WindowEnd.end_of(42), 42);
     assert_eq!(b.ends_of(-3, 11).collect::<Vec<_>>(), [0, 10, 20]);
     assert_eq!(b.ends_of(5, 5).collect::<Vec<_>>(), [10]);
+    // The last bucket there is ends before a whole step is done.
+    let near = i64::MAX - 12;
+    assert_eq!(
+        b.ends_of(near, i64::MAX - 1).collect::<Vec<_>>(),
+        [i64::MAX - 7, NULL_TIME - 1]
+    );
     assert_eq!(Buckets::WindowEnd.ends_of(5, 5).collect::<Vec<_>>(), [5]);
     assert_eq!(Buckets::for_interval(20_000_000), Buckets::Width(5_000_000));
     assert_eq!(Buckets::for_interval(0), Buckets::Width(1_000_000));
