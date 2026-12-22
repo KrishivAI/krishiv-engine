@@ -108,8 +108,8 @@ def test_results_equal_the_embedded_engine(server: _Server) -> None:
 
 def test_parameters_errors_and_row_counts(server: _Server) -> None:
     with _connect(server) as c:
-        values = ["it's ?", 7, 1.5, True, Decimal("2.50"), dt.date(2024, 1, 1), b"\x01"]
-        assert list(_all(c, "SELECT ?, ?, ?, ?, ?, ?, ?", values)[0]) == values
+        values = ["it's ? ${spark.app.name}", 7, 1.5, True, Decimal("2.50"), dt.date(2024, 1, 1), b"\x01", None]
+        assert list(_all(c, "SELECT ?, ?, ?, ?, ?, ?, ?, ?", values)[0]) == values
         cursor = c.cursor()
         for i in range(200):
             assert cursor.execute("SELECT ? + 1", [i]).fetchall() == [(i + 1,)]
@@ -147,6 +147,8 @@ def test_authentication(server: _Server, monkeypatch: pytest.MonkeyPatch) -> Non
     assert "0" * 64 not in str(caught.value)
     with pytest.raises(dbapi.Error, match=r"(?i)plaintext"):
         dbapi.connect("krishiv://db.example.invalid", token=_TOKEN)
+    with pytest.raises(dbapi.Error, match=r"(?i)plaintext"):
+        dbapi.connect("krishiv://db.example.invalid", token=_TOKEN, allow_plaintext_token="false")
 
 
 def test_close_frees_the_server_session(server: _Server) -> None:
@@ -179,3 +181,13 @@ def test_tls(tmp_path: Path) -> None:
             _all(dbapi.connect(url), "SELECT 1")
     finally:
         s.stop()
+
+
+def test_executemany_binds_lists_of_differing_types(server: _Server) -> None:
+    with _connect(server) as c:
+        cursor = c.cursor()
+        cursor.execute("CREATE TABLE dbapi_mixed (a STRING) USING parquet")
+        cursor.executemany("INSERT INTO dbapi_mixed VALUES (CAST(? AS STRING))", [(1,), ("a",), (True,), (None,)])
+        assert sorted(_all(c, "SELECT a FROM dbapi_mixed"), key=str) == [("1",), ("a",), ("true",), (None,)]
+        with pytest.raises(dbapi.ProgrammingError, match="differ in length"):
+            cursor.executemany("SELECT ?", [(), (1,)])

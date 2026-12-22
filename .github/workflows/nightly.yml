@@ -244,13 +244,17 @@ jobs:
           uv venv --python 3.11 "$RUNNER_TEMP/venv"
           # Interop versions are pinned in python/ci-interop-constraints.txt.
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" "maturin>=1.9.4,<2" pytest \
-            pyarrow polars duckdb pandas numpy \
+            pyarrow polars duckdb pandas numpy adbc-driver-flightsql \
             --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt"
           # Exports RUSTFLAGS, LLVM_PROFILE_FILE and the instrumented target dir.
           # shellcheck source=/dev/null
           source <(cargo llvm-cov show-env --sh)
           # shellcheck source=/dev/null
           source "$RUNNER_TEMP/venv/bin/activate"
+          # The DB-API server tests (python/tests/test_dbapi_remote.py) are skipped without a binary.
+          cargo build -p krishiv-cli --features flight-sql --locked
+          KRISHIV_BIN="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/krishiv"
+          export KRISHIV_BIN
           (cd python && maturin develop && pytest tests -q)
           mkdir -p target/coverage
           cargo llvm-cov report --lcov --output-path target/coverage/python-lcov.info

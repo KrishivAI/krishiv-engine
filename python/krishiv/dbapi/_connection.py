@@ -125,6 +125,8 @@ class Cursor:
         self._check()
         rows = [_values.check_parameters(p) for p in seq_of_parameters]
         self._reset()
+        if len({len(row) for row in rows}) > 1:
+            raise ProgrammingError("the parameter lists differ in length")
         if rows:
             self._statement.run_many(operation, rows)
         return self

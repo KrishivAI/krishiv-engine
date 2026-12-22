@@ -189,10 +189,15 @@ class _Statement:
             yield from reader
 
     def run_many(self, sql: str, rows: list[tuple[Any, ...]]) -> None:
-        if not rows[0]:
-            for _ in rows:
-                for _ in self.run(sql, None)[2]:
-                    pass
+        # One batch has one type per column: lists that differ in type, or bind nothing, run one at a time.
+        if not rows[0] or any(len({type(v) for v in c if v is not None}) > 1 for c in zip(*rows, strict=True)):
+            for done, values in enumerate(rows):
+                try:
+                    for _ in self.run(sql, values or None)[2]:
+                        pass
+                except DatabaseError as e:
+                    message = f"{e} ({done} of {len(rows)} parameter lists had run)"
+                    raise type(e)(message, e.error_class, e.sqlstate) from e
             return
         chunks = [_values.parameter_batch(rows[i : i + _MANY_CHUNK]) for i in range(0, len(rows), _MANY_CHUNK)]
         cursor = self._new_cursor()

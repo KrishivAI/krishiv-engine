@@ -92,7 +92,8 @@ def connect(
             parsed,
             username=username if username is not None else parsed.username,
             password=password,
-            allow_plaintext=bool(options.get("allow_plaintext_token", parsed.allow_plaintext_token)),
+            # As in the URL, only "true" turns a string on.
+            allow_plaintext=str(options.get("allow_plaintext_token", parsed.allow_plaintext_token)).lower() == "true",
             tls_root_certs=tls_root_certs,
             catalog=catalog,
             schema=schema,
