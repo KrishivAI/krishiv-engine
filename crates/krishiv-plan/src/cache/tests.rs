@@ -1044,3 +1044,33 @@ fn the_fingerprint_leaves_out_a_python_registration_version() {
         fingerprint_bytes(|e| e.function(&call(2), 0)),
     );
 }
+
+/// An unchanged query over a UDF re-registered to be called or planned another way is another
+/// definition; the plan key already tells them apart by the registration version.
+#[test]
+fn the_fingerprint_keeps_how_a_python_udf_is_called() {
+    let call = |eval_type, thread_safe, deterministic| {
+        let f = ResolvedFunction {
+            id: FunctionId::PythonUdf {
+                name: "f".into(),
+                version: 1,
+                eval_type,
+                thread_safe,
+            },
+            kind: FunctionKind::Scalar,
+            args: Vec::new(),
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: DataType::Integer,
+            nullable: true,
+            deterministic,
+        };
+        fingerprint_bytes(|e| e.function(&f, 0))
+    };
+    use crate::PythonEvalType::{ArrowBatched, ScalarPandas};
+    let base = call(ArrowBatched, true, true);
+    assert_ne!(base, call(ScalarPandas, true, true));
+    assert_ne!(base, call(ArrowBatched, false, true));
+    assert_ne!(base, call(ArrowBatched, true, false));
+}

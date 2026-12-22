@@ -232,7 +232,7 @@ fn a_refused_merged_partial_releases_from_every_reservation() {
         bloom_lost: flag(),
         spilled: Arc::default(),
     };
-    p.fit();
+    p.fit().expect("fit");
     assert_eq!(p.hash_bytes(), 0, "the hashes stayed");
     let held: usize = p.memory.iter().map(Reservation::size).sum();
     assert_eq!(held, p.heap_bytes(), "reservations != heap");
@@ -391,7 +391,7 @@ fn a_merge_past_the_bloom_cap_raises_the_flag() {
     b.add_keys(&shared, &[keys(2000)], None);
     assert!(a.hash_bytes() > 0 && b.hash_bytes() > 0);
     assert!(!lost[0].load(std::sync::atomic::Ordering::Relaxed));
-    a.merge(b);
+    a.merge(b).expect("merge");
     assert_eq!(a.hash_bytes(), 0, "4000 rows kept a Bloom capped at 3000");
     assert!(
         lost[0].load(std::sync::atomic::Ordering::Relaxed),
@@ -657,7 +657,7 @@ fn partials_past_the_cap_drain_into_one_fixed_bloom() {
     b.add_keys(&shared, &[spread(20_000, 100)], None);
     assert_eq!(b.hash_bytes(), 0, "the other partial does not drain");
     assert!(!lost[0].load(Ordering::Relaxed));
-    a.merge(b);
+    a.merge(b).expect("merge");
     let fixed = publish(&publisher(&f), &shared, a, &mut reservation(1 << 20));
     assert_eq!(
         fixed.len(),
@@ -1277,7 +1277,8 @@ fn a_residual_bound_collects_the_non_null_values_of_its_column() {
         Arc::new(Int64Array::from(vec![Some(7), Some(9), Some(50), None])),
     ];
     let stored = arrow_buffer::NullBuffer::from(vec![true, true, false, true]);
-    p.add_sources(&shared, (&[Arc::clone(&keys)], &columns), Some(&stored));
+    p.add_sources(&shared, (&[Arc::clone(&keys)], &columns), Some(&stored))
+        .expect("no DPP set");
     publish(&publisher(&f), &shared, p, &mut reservation(1 << 20));
     let FilterSnapshot::Final(k) = f.filter.published().snapshot.clone() else {
         unreachable!("not published")
@@ -1291,4 +1292,35 @@ fn a_residual_bound_collects_the_non_null_values_of_its_column() {
         .map(|b| b == Some(true))
         .collect();
     assert_eq!(pass, [true, true, false, false, false]);
+}
+
+/// A Spark DPP filter's exact value set that the partial cannot reserve
+/// fails the build with the memory error, as the exchange's partial does; a
+/// filter that is not one gives up its keys silently (an optional filter
+/// never fails a query).
+#[test]
+fn a_dpp_value_set_the_build_cannot_reserve_fails_with_the_memory_error() {
+    let n = 5_000;
+    let run = |dpp: bool| {
+        let mut f = filter();
+        f.options.bloom = false;
+        f.options.max_values = 0;
+        f.options.exact_max_values = if dpp { usize::MAX } else { 100 };
+        let mut p = Partials {
+            builders: vec![krishiv_io::KeyFilterBuilder::new(
+                DataType::Int64,
+                f.options,
+            )],
+            memory: vec![reservation(256)],
+            bloom_lost: flag(),
+            spilled: Arc::default(),
+        };
+        p.add_sources(std::slice::from_ref(&f), (&[spread(0, n)], &[]), None)
+    };
+    let err = run(true).expect_err("the DPP set cannot be reserved");
+    assert!(
+        err.to_string().contains("memory") || err.to_string().contains("MEMORY"),
+        "not the memory error: {err}"
+    );
+    run(false).expect("a plain filter drops its keys instead");
 }

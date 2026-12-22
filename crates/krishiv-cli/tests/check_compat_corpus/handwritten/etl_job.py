@@ -23,7 +23,7 @@ def main(path):
     daily = spark.sql(
         """
         SELECT day, legacy_score(amount) AS score,
-               approx_top_k_estimate(amount) AS sketch  -- sentences(x) in a comment
+               schema_of_variant_agg(amount) AS shape   -- sentences(x) in a comment
         FROM daily_totals
         """
     )
