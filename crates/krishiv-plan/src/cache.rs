@@ -1034,12 +1034,22 @@ impl Encoder {
             PlanNode::CteRef(r) => {
                 self.tag("CteRef");
                 self.text(&r.name);
-                self.num(r.source.len() as u64);
-                for id in &r.source {
-                    self.attr(*id, bias);
+                // A fingerprint keeps the referenced columns of a reference, as of a scan.
+                let keep = self.keep.take();
+                let kept: Vec<(AttrId, &BoundColumn)> = r
+                    .source
+                    .iter()
+                    .copied()
+                    .zip(&r.output)
+                    .filter(|(_, c)| keep.as_ref().is_none_or(|k| k.contains(&c.id.0)))
+                    .collect();
+                self.keep = keep;
+                self.num(kept.len() as u64);
+                for (source, _) in &kept {
+                    self.attr(*source, bias);
                 }
-                self.num(r.output.len() as u64);
-                for c in &r.output {
+                self.num(kept.len() as u64);
+                for (_, c) in kept {
                     self.bound(c, bias);
                 }
             }
