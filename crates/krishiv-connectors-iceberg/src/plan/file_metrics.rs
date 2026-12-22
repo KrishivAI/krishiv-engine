@@ -109,7 +109,7 @@ pub(crate) fn file_metrics(
     out
 }
 
-/// Adds the counts of unshredded `variants` to `out`, as Java's
+/// Adds the counts of `variants` columns, shredded or not, to `out`, as Java's
 /// `ParquetMetrics` gives them: the values and nulls of the `metadata` leaf,
 /// no bounds (those come from shredded `typed_value` leaves only).
 pub(crate) fn variant_metrics(

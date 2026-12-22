@@ -559,7 +559,10 @@ Krishiv shreds a `VARIANT` column of an Iceberg table when the table property `w
 true, inferring the schema from the first `write.parquet.variant-inference-buffer-size` rows as Iceberg 1.12 does.
 It differs from Spark with Iceberg 1.12 in layout only (the rows read the same in both engines):
 
-- the write option `shred-variants` and the session setting `spark.sql.iceberg.shred-variants` are not read;
+- the write option `shred-variants` and the session setting `spark.sql.iceberg.shred-variants` are not read, nor
+  are the write option and session setting for the inference buffer size;
+- a number narrower than its shredded column (an `int8` in a column inferred as `int64`) is widened into
+  `typed_value` and reads back with the column's type; Iceberg keeps it as it is in `value`;
 - time, UUID and nanosecond timestamp fields stay unshredded;
 - the files carry no bounds for shredded fields.
 

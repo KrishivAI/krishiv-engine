@@ -12,8 +12,8 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Date32Type, Int32Type, Int64Type};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Float64Array, Int32Array, Int64Array, RecordBatch,
-    StringViewArray, StructArray,
+    Array, ArrayRef, BinaryViewArray, Date32Array, Float64Array, Int32Array, Int64Array,
+    RecordBatch, StringViewArray, StructArray,
 };
 use arrow_schema::{DataType as A, Field, Fields, Schema};
 use iceberg::spec::{
@@ -1325,6 +1325,60 @@ fn variants_are_shredded_as_iceberg_shreds_them() {
     );
 }
 
+/// The inference sees `write.parquet.variant-inference-buffer-size` rows, and
+/// an integer narrower than the column it gave is widened into `typed_value`.
+#[test]
+fn the_inference_buffer_bounds_what_the_shredded_type_is_taken_from() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/iceberg-1.12.0/variant");
+    let json = std::fs::read_to_string(fixtures.join("wh/EXPECTED.json")).unwrap();
+    let exp: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let fixture = super::oracle_tests::open_table_in(&fixtures, "shredded", &exp)
+        .session(&VersionSpec::Current)
+        .run("SELECT id, v FROM t LIMIT 2")
+        .unwrap();
+    let schema = fixture[0].schema();
+    let A::Struct(children) = schema.field(1).data_type() else {
+        panic!("a variant is a struct");
+    };
+    // An int8 and an int64 variant value; both have an empty dictionary.
+    let wide = 5_000_000_000_i64;
+    let int8 = vec![3 << 2, 1];
+    let int64 = [&[6 << 2][..], &wide.to_le_bytes()].concat();
+    let source = |first: &[u8], second: &[u8]| {
+        let metadata = BinaryViewArray::from(vec![&[1_u8, 0, 0][..]; 2]);
+        let value = BinaryViewArray::from(vec![first, second]);
+        let v = StructArray::new(
+            children.clone(),
+            vec![Arc::new(metadata), Arc::new(value)],
+            None,
+        );
+        RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int32Array::from(vec![1, 2])), Arc::new(v)],
+        )
+        .unwrap()
+    };
+
+    let written = |batch: RecordBatch, props: &[(&str, &str)]| {
+        let env = env();
+        let mut all = vec![("write.parquet.shred-variants", "true")];
+        all.extend_from_slice(props);
+        let m = variant_table(&env, &all);
+        let files = write_all(&env, writer(&env, &m, 1), &[batch]);
+        let got = read(&files[0].location);
+        let v = got.column_by_name("v").unwrap().as_struct();
+        let typed = v.column_by_name("typed_value").unwrap();
+        (typed.data_type().clone(), typed.null_count())
+    };
+
+    // Both rows are inferred from: int64, and the int8 is widened into it.
+    assert_eq!(written(source(&int64, &int8), &[]), (A::Int64, 0));
+    // One row is: int8, and the int64 stays in `value`.
+    let one = [("write.parquet.variant-inference-buffer-size", "1")];
+    assert_eq!(written(source(&int8, &int64), &one), (A::Int8, 1));
+}
+
 /// A type's names and primitive types, without field ids and nullability.
 fn shape(t: &A) -> String {
     match t {
@@ -1335,7 +1389,6 @@ fn shape(t: &A) -> String {
                 .collect();
             format!("{{{}}}", fields.join(", "))
         }
-        // Krishiv's Arrow schema in the footer asks for views; Java writes none.
-        other => other.to_string().replace("View", ""),
+        other => other.to_string(),
     }
 }
