@@ -443,7 +443,9 @@ impl DataFrame {
         let parsed = self.plan.to_string();
         let analysis = match self.analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient && !self.session.refused_user_code(&e) => {
+                return Ok(failed(mode, &parsed, None, &e));
+            }
             Err(e) => return Err(e),
         };
         // Before any section shows the analyzed plan: it holds the queries of its definer views
@@ -565,7 +567,9 @@ impl DataFrame {
         let parsed = self.plan.to_string();
         let analysis = match self.metadata_analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient && !self.session.refused_user_code(&e) => {
+                return Ok(failed(mode, &parsed, None, &e));
+            }
             Err(e) => return Err(e),
         };
         if let Err(e) = self.session.authorize_bodies(&analysis).await {
@@ -613,6 +617,15 @@ impl DataFrame {
         let mut text = render(mode, &parsed, &planned, &stats);
         let _ = write!(text, "\n{WITHHELD_NOTE}\n");
         Ok(text)
+    }
+}
+
+impl Session {
+    /// Whether `e` refuses a query of a built-ins-only session. `EXPLAIN` gives it as the error,
+    /// as running the query does, not as a line of the plan text.
+    fn refused_user_code(&self, e: &KrishivError) -> bool {
+        self.state.mode == crate::session::SessionMode::ReadOnlyBuiltins
+            && matches!(e.error_class(), ErrorClass::KrishivMcpStatementNotAllowed)
     }
 }
 

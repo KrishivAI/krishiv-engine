@@ -62,6 +62,7 @@ use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
+mod builtins_only;
 mod context;
 mod lifecycle;
 mod mode;
@@ -1342,7 +1343,8 @@ impl Session {
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),
         );
-        let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
+        let refused = (self.state.mode == SessionMode::ReadOnlyBuiltins).then(Arc::default);
+        let functions = builtins_only::functions(refused.as_ref(), Arc::clone(&sql_functions) as _);
         let functions_version = functions.version();
         let udtfs = self.table_functions_over(defined);
         let analysis = AnalysisContext {
@@ -1352,7 +1354,10 @@ impl Session {
             policy: Arc::clone(&self.state.policy),
             catalogs: Arc::new(QueryCatalogs(Arc::clone(&catalog))),
             functions,
-            table_functions: Arc::clone(&udtfs) as _,
+            table_functions: builtins_only::table_functions(
+                refused.as_ref(),
+                Arc::clone(&udtfs) as _,
+            ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
             variables: Arc::clone(&variables),
@@ -1373,6 +1378,7 @@ impl Session {
             io,
             config,
             history_hold: None,
+            refused,
             parser,
             analysis,
             catalog,
@@ -1432,6 +1438,25 @@ impl Session {
         Box::pin(crate::access::AnalysisStage::scope(async {
             let analyzed = self.analyze_in_stage(plan, env, text).await;
             let version = self.state.policy.version().0;
+            if let Some(refused) = &env.refused {
+                // A function a view's stored plan holds already resolved is never looked up, so an
+                // analysis that passed is searched too.
+                let name = match &analyzed {
+                    Ok((analyzed, _)) => {
+                        krishiv_plan::user_function(analyzed.plan.root()).map(str::to_owned)
+                    }
+                    Err(_) => refused.name(),
+                };
+                if let Some(name) = name {
+                    let written = builtins_only::calls(plan, &name);
+                    return Err(self.refuse_user_function(written.as_deref()));
+                }
+                // A global view another of the caller's sessions made can read a table over a user's
+                // data source; its code runs only from physical planning on.
+                if analyzed.is_ok() && env.catalog.loaded_user_code() {
+                    return Err(self.refuse_user_source());
+                }
+            }
             analyzed.map(|(analyzed, keeps)| (analyzed, keeps, version))
         }))
         .await

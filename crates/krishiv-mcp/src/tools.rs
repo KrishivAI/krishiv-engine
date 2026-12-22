@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use arrow_array::Array as _;
 use futures::StreamExt as _;
-use krishiv_common::error::{KrishivError, KrishivMcpQueueFull};
+use krishiv_common::error::{KrishivError, KrishivMcpCostLimit, KrishivMcpQueueFull};
 use krishiv_session::agent::{
     AgentLimits, AgentRender, AgentResult, AgentStatus, AgentStop, DEFAULT_MAX_BYTES,
     DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
@@ -82,6 +82,8 @@ impl McpConfig {
 #[derive(Debug)]
 pub struct Tools {
     config: McpConfig,
+    /// Where a call's session comes from; `None` is the parquet files of `config.data`.
+    sessions: Option<Sessions>,
     running: Semaphore,
     waiting: AtomicUsize,
     next_id: AtomicUsize,
@@ -373,13 +375,71 @@ fn uint_arg(args: &Map<String, Value>, key: &str) -> Result<Option<u64>, Answer>
     }
 }
 
+/// Opens the session of one call.
+pub type SessionSource = Arc<dyn Fn() -> Result<Session, KrishivError> + Send + Sync>;
+
+/// The most a call over a [`SessionSource`] may use.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionLimits {
+    /// Most rows an answer shows.
+    pub max_rows: usize,
+    /// Most bytes of an answer.
+    pub max_bytes: usize,
+    /// Most seconds a query may run.
+    pub max_seconds: f64,
+    /// Most estimated scan bytes of a query; one over it is refused before it runs. A query whose
+    /// tables have no statistics has no estimate and runs.
+    pub max_cost: Option<u64>,
+    /// Queries that run at a time.
+    pub running: usize,
+}
+
+/// A source of sessions and the limits that hold over it.
+struct Sessions {
+    open: SessionSource,
+    max_bytes: usize,
+    max_cost: Option<u64>,
+}
+
+impl std::fmt::Debug for Sessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sessions")
+            .field("max_bytes", &self.max_bytes)
+            .field("max_cost", &self.max_cost)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Tools {
     /// Tools over `config`.
     #[must_use]
     pub fn new(config: McpConfig) -> Self {
+        Self::over(config, None, 1)
+    }
+
+    /// Tools whose every call runs in a session of its own from `source`. The session's policy is
+    /// what the caller may see; it must refuse everything but reads.
+    #[must_use]
+    pub fn over_sessions(source: SessionSource, limits: SessionLimits) -> Self {
+        let config = McpConfig {
+            data: PathBuf::new(),
+            max_rows: limits.max_rows,
+            max_seconds: limits.max_seconds,
+            gate_bytes: DEFAULT_GATE_BYTES,
+        };
+        let sessions = Sessions {
+            open: source,
+            max_bytes: limits.max_bytes,
+            max_cost: limits.max_cost,
+        };
+        Self::over(config, Some(sessions), limits.running)
+    }
+
+    fn over(config: McpConfig, sessions: Option<Sessions>, running: usize) -> Self {
         Self {
             config,
-            running: Semaphore::new(1),
+            sessions,
+            running: Semaphore::new(running.clamp(1, Semaphore::MAX_PERMITS)),
             waiting: AtomicUsize::new(0),
             history: std::sync::Mutex::default(),
             next_id: AtomicUsize::new(1),
@@ -395,14 +455,24 @@ impl Tools {
 
     async fn dispatch(&self, name: &str, args: &Map<String, Value>) -> Result<Answer, Answer> {
         let mut limits = Limits::new(&self.config);
+        if let Some(sessions) = &self.sessions {
+            limits.max_bytes = sessions.max_bytes;
+        }
         let sql = match name {
             "list_catalogs" => {
                 check_args(args, &[])?;
                 // `SHOW CATALOGS` is not supported SQL: the session has the
                 // session catalog and the reserved `system` catalog.
-                let mut answer = Answer::ok("-- catalogs\nspark_catalog\nsystem\n".to_owned());
-                answer.structured =
-                    Some(serde_json::json!({"catalogs": ["spark_catalog", "system"]}));
+                let mut catalogs = match &self.sessions {
+                    None => vec!["spark_catalog".to_owned()],
+                    Some(sessions) => (sessions.open)()
+                        .map_err(|e| plain_err(&e))?
+                        .catalog()
+                        .list_catalogs(),
+                };
+                catalogs.push("system".to_owned());
+                let mut answer = Answer::ok(format!("-- catalogs\n{}\n", catalogs.join("\n")));
+                answer.structured = Some(serde_json::json!({"catalogs": catalogs}));
                 return Ok(answer);
             }
             "list_tables" => {
@@ -669,14 +739,43 @@ impl Tools {
         // Discovering the tables and estimating the scan can be slow on a big
         // directory: they run under the deadline too.
         let setup = Box::pin(async {
-            let (session, skipped) = child_session(&self.config.data).await?;
+            let (session, skipped) = match &self.sessions {
+                None => child_session(&self.config.data).await?,
+                Some(sessions) => {
+                    let session = (sessions.open)()?;
+                    // As in `child_session`: `${env:NAME}` would show the server's environment. A
+                    // session that substitutes and refuses the setting refuses the call.
+                    if session.substitutes_variables() {
+                        session
+                            .conf()
+                            .set("spark.sql.variable.substitute", "false")?;
+                    }
+                    (session, Vec::new())
+                }
+            };
             // Layer 2 of the gate (`gate.rs`): the analysis must be a complete read.
             check_analysis(&session, sql).await?;
-            let estimate = if limits.explain || limits.allow_heavy {
-                None
-            } else {
+            // A plain `explain` scans nothing: it shows why a query is over the limit.
+            let max_cost = self.sessions.as_ref().and_then(|s| s.max_cost);
+            let max_cost = max_cost.filter(|_| !limits.explain);
+            let gated = !(limits.explain || limits.allow_heavy);
+            let estimate = if gated || max_cost.is_some() {
                 session.estimate_sql(sql).await?
+            } else {
+                None
             };
+            // `allow_heavy` answers the server's question, not its limit.
+            if let Some(max) = max_cost
+                && let Some(cost) = estimate.as_ref().and_then(|e| e.scan_bytes)
+                && cost > max
+            {
+                return Err(KrishivMcpCostLimit {
+                    cost: cost.to_string(),
+                    max_cost: max.to_string(),
+                }
+                .into());
+            }
+            let estimate = estimate.filter(|_| gated);
             Ok::<_, KrishivError>((session, skipped, estimate))
         });
         let (session, skipped, estimate) = match deadline {

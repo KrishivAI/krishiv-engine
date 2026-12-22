@@ -1,0 +1,718 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `/mcp`, its mint and revoke routes and its public keys over a real socket (MCP-E2,
+//! ADR 0025): the order of the checks, the one 401, the limits and the revocation of tokens, over
+//! stub tools; then what the engine's own tools refuse in the sessions the server opens.
+#![recursion_limit = "256"]
+#![cfg(all(unix, feature = "mcp-http"))]
+#![expect(
+    clippy::expect_used,
+    reason = "integration-test helpers are outside #[test] fns"
+)]
+
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+
+use axum::Router;
+use futures::future::BoxFuture;
+use krishiv_common::config::Config;
+use krishiv_common::error::{KrishivCatalogFailure, KrishivError};
+use krishiv_connect_server::mcp_sessions;
+use krishiv_mcp::tools::Answer;
+use krishiv_server::admin::{HttpLimits, serve_capped, with_limits};
+use krishiv_server::guard::Guard;
+use krishiv_server::mcp_http::{McpRoutes, PrincipalTools, SessionTools, router};
+use krishiv_server::session_guard::SessionGuard;
+use krishiv_session::auth::{
+    AuthConfig, DeniedCounts, McpAuth, McpCaller, McpHttpConfig, Role, ServerAuth, create_key_file,
+};
+use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
+use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
+use krishiv_session::{EngineRuntime, Session};
+use rmcp::model::{CallToolRequestParams, ProtocolVersion};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{ClientLifecycleMode, ClientServiceExt};
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const ADMIN: &str = "admin-token-0123456789abcdef0123456789ab";
+const OPERATOR: &str = "operator-token-0123456789abcdef012345678";
+const VERSION: &str = "2026-07-28";
+const TOKENS: &str = "/api/admin/v1/mcp/tokens";
+const REVOCATIONS: &str = "/api/admin/v1/mcp/revocations";
+
+/// Answers every call with who made it.
+struct WhoAmI;
+
+impl PrincipalTools for WhoAmI {
+    fn call<'a>(
+        &'a self,
+        caller: &'a McpCaller,
+        name: &'a str,
+        _: &'a Map<String, Value>,
+    ) -> BoxFuture<'a, Answer> {
+        Box::pin(async move {
+            Answer {
+                text: format!("{name} as {}", caller.principal),
+                is_error: false,
+                structured: None,
+            }
+        })
+    }
+}
+
+struct Server {
+    addr: SocketAddr,
+    auth: Arc<McpAuth>,
+    /// Holds the key and the revocation file.
+    _dir: tempfile::TempDir,
+}
+
+fn secret(dir: &std::path::Path, name: &str, value: &str) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, value).expect("write secret");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    format!("file:{}", path.display())
+}
+
+impl Server {
+    /// A loopback listener with the MCP routes, and `change` on top of the usual settings.
+    async fn start(change: &[(&str, &str)]) -> Self {
+        Self::start_with(change, |_| Arc::new(WhoAmI)).await
+    }
+
+    /// The engine's own tools, over sessions made from `base` as `krishiv server` makes them.
+    async fn over(base: &Session, change: &[(&str, &str)]) -> Self {
+        let mut pairs = vec![("krishiv.server.sql.substituteEnvironment", "true")];
+        pairs.extend_from_slice(change);
+        let (config, _) = Config::from_pairs(pairs).expect("config");
+        let denials = Arc::new(DeniedCounts::default());
+        let sessions = mcp_sessions(base.clone(), &config, denials, None).expect("sessions");
+        Self::start_with(change, |mcp| {
+            Arc::new(SessionTools::new(sessions, &mcp.limits))
+        })
+        .await
+    }
+
+    async fn start_with(
+        change: &[(&str, &str)],
+        tools: impl FnOnce(&McpHttpConfig) -> Arc<dyn PrincipalTools>,
+    ) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let (admin, operator) = (secret(root, "a", ADMIN), secret(root, "o", OPERATOR));
+        let auth_config = AuthConfig::from_settings([
+            ("krishiv.auth.tokens.root.secret", admin.as_str()),
+            ("krishiv.auth.tokens.root.principal", "root"),
+            ("krishiv.auth.tokens.root.role", "admin"),
+            ("krishiv.auth.tokens.ops.secret", operator.as_str()),
+            ("krishiv.auth.tokens.ops.principal", "ann"),
+            ("krishiv.auth.tokens.ops.role", "operator"),
+            ("krishiv.auth.failureThrottle.maxFailures", "100"),
+        ])
+        .expect("auth config");
+        let server_auth = Arc::new(ServerAuth::new(&auth_config).expect("server auth"));
+
+        create_key_file(&root.join("key.pem")).expect("key");
+        let key = root.join("key.pem").display().to_string();
+        let revoked = root.join("revoked.json").display().to_string();
+        let mut pairs = vec![
+            ("krishiv.mcp.http.enabled", "true"),
+            ("krishiv.mcp.audience", "krishiv:engine:test:mcp"),
+            ("krishiv.mcp.revocation.file", revoked.as_str()),
+            ("krishiv.mcp.issuer.enabled", "true"),
+            ("krishiv.mcp.issuer.url", "https://engine.example.test/"),
+            ("krishiv.mcp.issuer.keyFile", key.as_str()),
+        ];
+        pairs.extend_from_slice(change);
+        let (config, _) = Config::from_pairs(pairs).expect("config");
+        let mcp = McpHttpConfig::from_config(&config)
+            .expect("MCP config")
+            .expect("MCP is on");
+        let auth =
+            Arc::new(McpAuth::new(&mcp, &auth_config, Arc::clone(&server_auth)).expect("MCP auth"));
+        let guard: Arc<dyn Guard> = Arc::new(SessionGuard::new(server_auth));
+        let routes = McpRoutes::new(Arc::clone(&auth), guard, tools(&mcp), mcp.limits)
+            .on_loopback(vec!["engine.example.test".to_owned()]);
+
+        let limits = HttpLimits::default();
+        let app = with_limits(Router::new(), limits).merge(router(routes));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(serve_capped(
+            listener,
+            app,
+            limits.max_connections,
+            std::future::pending(),
+        ));
+        Self {
+            addr,
+            auth,
+            _dir: dir,
+        }
+    }
+
+    fn token(&self, principal: &str) -> String {
+        self.token_as(principal, Role::Operator)
+    }
+
+    fn token_as(&self, principal: &str, role: Role) -> String {
+        self.auth
+            .mint("root", principal, role, None)
+            .expect("mint")
+            .token
+    }
+
+    async fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+        let mut request = format!("{method} {path} HTTP/1.1\r\n");
+        if !headers.iter().any(|(name, _)| *name == "Host") {
+            request.push_str("Host: localhost\r\n");
+        }
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if !headers.iter().any(|(name, _)| *name == "Content-Length") {
+            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        request.push_str(&format!("Connection: close\r\n\r\n{body}"));
+        let mut stream = TcpStream::connect(self.addr).await.expect("connect");
+        // The server may answer and close before it has read a body it refuses.
+        let _ = stream.write_all(request.as_bytes()).await;
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw).await;
+        Reply::parse(&String::from_utf8_lossy(&raw))
+    }
+
+    /// One MCP request with `token`, plus `extra` headers.
+    async fn mcp(&self, token: &str, method: &str, name: &str, extra: &[(&str, &str)]) -> Reply {
+        self.rpc(token, method, name, &json!({}), extra).await
+    }
+
+    async fn rpc(
+        &self,
+        token: &str,
+        method: &str,
+        name: &str,
+        arguments: &Value,
+        extra: &[(&str, &str)],
+    ) -> Reply {
+        let bearer = format!("Bearer {token}");
+        let mut params = json!({"_meta": {
+            "io.modelcontextprotocol/protocolVersion": VERSION,
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }});
+        let mut headers = vec![
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+            ("MCP-Protocol-Version", VERSION),
+            ("Mcp-Method", method),
+        ];
+        if !name.is_empty() {
+            params["name"] = json!(name);
+            params["arguments"] = arguments.clone();
+            headers.push(("Mcp-Name", name));
+        }
+        headers.extend_from_slice(extra);
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        self.send("POST", "/mcp", &headers, &body.to_string()).await
+    }
+
+    async fn call(&self, token: &str) -> Reply {
+        self.mcp(token, "tools/call", "list_tables", &[]).await
+    }
+
+    /// The result of one tool, which the server must have answered with 200.
+    async fn tool(&self, token: &str, name: &str, arguments: Value) -> Value {
+        let reply = self.rpc(token, "tools/call", name, &arguments, &[]).await;
+        assert_eq!(reply.status, 200, "{reply:?}");
+        reply.json()["result"].clone()
+    }
+
+    async fn query(&self, token: &str, sql: &str) -> Value {
+        self.tool(token, "run_query", json!({"sql": sql})).await
+    }
+
+    /// The text of the refusal of `sql`.
+    async fn refusal(&self, token: &str, sql: &str) -> String {
+        let result = self.query(token, sql).await;
+        assert_eq!(result["isError"], true, "{sql}: {result}");
+        result["content"][0]["text"].to_string()
+    }
+
+    /// One admin request with the static token `token`.
+    async fn admin(&self, token: &str, path: &str, body: &Value) -> Reply {
+        let bearer = format!("Bearer {token}");
+        let headers = [
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        self.send("POST", path, &headers, &body.to_string()).await
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Reply {
+    status: u16,
+    /// Lower-case names; without `date`.
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Reply {
+    fn parse(raw: &str) -> Self {
+        let (head, body) = raw.split_once("\r\n\r\n").expect("a whole response");
+        let mut lines = head.lines();
+        let status = lines.next().and_then(|line| line.get(9..12));
+        let headers = lines
+            .filter_map(|line| line.split_once(": "))
+            .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
+            .filter(|(name, _)| name != "date")
+            .collect();
+        Self {
+            status: status.and_then(|s| s.parse().ok()).expect("a status"),
+            headers,
+            body: body.to_owned(),
+        }
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        let found = self.headers.iter().find(|(header, _)| header == name);
+        found.map(|(_, value)| value.as_str())
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).expect("a JSON body")
+    }
+}
+
+#[tokio::test]
+async fn a_good_token_lists_and_calls_tools_without_a_session() {
+    let server = Server::start(&[]).await;
+    let token = server.token("ann");
+    let list = server.mcp(&token, "tools/list", "", &[]).await;
+    assert_eq!(list.status, 200, "{list:?}");
+    assert_eq!(list.header("mcp-session-id"), None);
+    let tools = list.json()["result"]["tools"].clone();
+    let names: Vec<&str> = (tools.as_array().expect("tools").iter())
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"run_query"), "{names:?}");
+    assert!(names.contains(&"server_status"), "{names:?}");
+
+    let call = server.call(&token).await;
+    assert_eq!(call.status, 200, "{call:?}");
+    assert_eq!(call.header("mcp-session-id"), None);
+    let result = call.json()["result"].clone();
+    assert_eq!(result["content"][0]["text"], "list_tables as ann");
+}
+
+/// rmcp's own client, as an agent host would use it.
+#[tokio::test]
+async fn an_mcp_client_discovers_lists_and_calls() {
+    let server = Server::start(&[]).await;
+    let connect = |token: String| {
+        let config =
+            StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", server.addr))
+                .auth_header(token);
+        let mode = ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        };
+        ().serve_with_lifecycle(StreamableHttpClientTransport::from_config(config), mode)
+    };
+    let client = connect(server.token("ann")).await.expect("connect");
+    let tools = client.list_all_tools().await.expect("tools");
+    assert!(tools.iter().any(|tool| tool.name == "run_query"));
+    let answer = (client
+        .call_tool(CallToolRequestParams::new("list_tables"))
+        .await)
+        .expect("call");
+    let answer = serde_json::to_value(&answer).expect("json");
+    assert_eq!(answer["content"][0]["text"], "list_tables as ann");
+    client.cancel().await.expect("close");
+
+    assert!(connect("not-a-token".to_owned()).await.is_err());
+}
+
+#[tokio::test]
+async fn every_token_problem_gets_the_same_bytes() {
+    let server = Server::start(&[]).await;
+    let good = server.token("ann");
+    let (head, _) = good.rsplit_once('.').expect("a JWS");
+    let forged = format!("{head}.{}", "A".repeat(86));
+    let bearer = format!("Bearer {good}");
+    let expected = server.send("POST", "/mcp", &[], "").await;
+    assert_eq!(expected.status, 401);
+    assert_eq!(expected.header("www-authenticate"), Some("Bearer"));
+    assert_eq!(expected.body, "{\"error\":\"unauthorized\"}");
+
+    // A static token of the server, a changed signature, no token and text that is no token.
+    for token in [ADMIN, forged.as_str(), "", "x"] {
+        assert_eq!(server.call(token).await, expected, "{token:?}");
+    }
+    let twice = [
+        ("Authorization", bearer.as_str()),
+        ("Authorization", bearer.as_str()),
+    ];
+    assert_eq!(server.send("POST", "/mcp", &twice, "").await, expected);
+    // Without a token nothing else is told: not the method, the origin or the size of the body.
+    assert_eq!(server.send("GET", "/mcp", &[], "").await, expected);
+    assert_eq!(server.send("DELETE", "/mcp", &[], "").await, expected);
+    let origin = [("Origin", "https://evil.example")];
+    assert_eq!(server.send("POST", "/mcp", &origin, "").await, expected);
+    let large = [("Content-Length", "2097152")];
+    assert_eq!(server.send("POST", "/mcp", &large, "").await.status, 401);
+}
+
+#[tokio::test]
+async fn method_origin_body_and_host_are_checked_after_the_token() {
+    let server = Server::start(&[]).await;
+    let token = server.token("ann");
+    let bearer = format!("Bearer {token}");
+    let auth = ("Authorization", bearer.as_str());
+    for method in ["GET", "DELETE"] {
+        let reply = server.send(method, "/mcp", &[auth], "").await;
+        assert_eq!(reply.status, 405, "{reply:?}");
+        assert_eq!(reply.header("allow"), Some("POST"));
+    }
+    let origin = ("Origin", "http://localhost");
+    let reply = server.mcp(&token, "tools/list", "", &[origin]).await;
+    assert_eq!(reply.status, 403, "{reply:?}");
+
+    let headers = [
+        auth,
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json, text/event-stream"),
+    ];
+    let body = " ".repeat(2 * 1024 * 1024);
+    let reply = server.send("POST", "/mcp", &headers, &body).await;
+    assert_eq!(reply.status, 413, "{reply:?}");
+
+    let rebound = ("Host", "evil.example");
+    assert_eq!(
+        server
+            .mcp(&token, "tools/list", "", &[rebound])
+            .await
+            .status,
+        421
+    );
+    let allowed = ("Host", "engine.example.test");
+    assert_eq!(
+        server
+            .mcp(&token, "tools/list", "", &[allowed])
+            .await
+            .status,
+        200
+    );
+}
+
+#[tokio::test]
+async fn two_tokens_of_a_principal_share_its_limit() {
+    let server = Server::start(&[("krishiv.mcp.limits.perMinute", "2")]).await;
+    let (first, second) = (server.token("ann"), server.token("ann"));
+    assert_eq!(server.call(&first).await.status, 200);
+    assert_eq!(server.call(&second).await.status, 200);
+    let over = server.call(&first).await;
+    assert_eq!(over.status, 429, "{over:?}");
+    let wait: u64 = over
+        .header("retry-after")
+        .and_then(|seconds| seconds.parse().ok())
+        .expect("Retry-After in seconds");
+    assert!((1..=60).contains(&wait), "{wait}");
+    // Another principal has its own.
+    assert_eq!(server.call(&server.token("bo")).await.status, 200);
+}
+
+#[tokio::test]
+async fn an_admin_mints_a_token_and_revokes_it() {
+    let server = Server::start(&[]).await;
+    let body = json!({"principal": "ann", "role": "operator", "ttlSeconds": 300});
+    let minted = server.admin(ADMIN, TOKENS, &body).await;
+    assert_eq!(minted.status, 200, "{minted:?}");
+    let minted = minted.json();
+    let token = minted["token"].as_str().expect("token");
+    assert_eq!(minted["role"], "operator");
+    assert_eq!(server.call(token).await.status, 200);
+
+    let revoked = server
+        .admin(ADMIN, REVOCATIONS, &json!({"jti": minted["jti"]}))
+        .await;
+    assert_eq!(revoked.status, 200, "{revoked:?}");
+    assert_eq!(server.call(token).await.status, 401);
+
+    // A principal's entry refuses every token it has now, and nobody else's.
+    let (ann, bo) = (server.token("ann"), server.token("bo"));
+    assert_eq!(server.call(&ann).await.status, 200);
+    let revoked = server
+        .admin(ADMIN, REVOCATIONS, &json!({"principal": "ann"}))
+        .await;
+    assert_eq!(revoked.status, 200, "{revoked:?}");
+    assert_eq!(server.call(&ann).await.status, 401);
+    assert_eq!(server.call(&bo).await.status, 200);
+}
+
+#[tokio::test]
+async fn only_an_admin_mints_or_revokes() {
+    let server = Server::start(&[]).await;
+    let mint = json!({"principal": "ann"});
+    let revoke = json!({"principal": "ann"});
+    let mcp = server.token("ann");
+    for (path, body) in [(TOKENS, &mint), (REVOCATIONS, &revoke)] {
+        assert_eq!(server.admin(OPERATOR, path, body).await.status, 403);
+        // An MCP token is good at `/mcp` only.
+        assert_eq!(server.admin(&mcp, path, body).await.status, 401);
+        let json = [("Content-Type", "application/json")];
+        assert_eq!(server.send("POST", path, &json, "{}").await.status, 401);
+    }
+    assert_eq!(server.call(&mcp).await.status, 200, "nothing was revoked");
+}
+
+#[tokio::test]
+async fn a_bad_mint_or_revoke_request_is_refused() {
+    let server = Server::start(&[]).await;
+    for body in [
+        json!({}),
+        json!({"principal": ""}),
+        json!({"principal": "ann", "role": "owner"}),
+        json!({"principal": "ann", "ttlSeconds": 901}),
+        json!({"principal": "ann", "ttl": 60}),
+    ] {
+        let reply = server.admin(ADMIN, TOKENS, &body).await;
+        assert_eq!(reply.status, 400, "{body}: {reply:?}");
+        assert!(reply.json()["error"]["message"].is_string());
+    }
+    for body in [json!({}), json!({"jti": "a", "principal": "b"})] {
+        let reply = server.admin(ADMIN, REVOCATIONS, &body).await;
+        assert_eq!(reply.status, 400, "{body}: {reply:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_public_keys_need_no_token_and_hold_no_private_part() {
+    let server = Server::start(&[]).await;
+    let reply = server.send("GET", "/.well-known/jwks.json", &[], "").await;
+    assert_eq!(reply.status, 200, "{reply:?}");
+    let keys = reply.json()["keys"].clone();
+    let key = &keys[0];
+    assert_eq!(key["crv"], "P-256");
+    assert!(key["kid"].is_string());
+    assert!(key.get("d").is_none());
+}
+
+/// The server's own session: a table `t` of 100 rows and a user function `plus_one`.
+async fn engine() -> (Session, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let warehouse = dir.path().join("wh").display().to_string();
+    let runtime = EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", warehouse)
+        .build()
+        .expect("runtime");
+    let base = Session::builder()
+        .runtime(runtime)
+        .build()
+        .expect("session");
+    for sql in [
+        "CREATE TABLE t USING parquet AS SELECT id FROM range(100)",
+        "CREATE FUNCTION plus_one(x BIGINT) RETURNS BIGINT RETURN x + 1",
+    ] {
+        let frame = base.sql(sql).await.expect(sql);
+        frame.collect().await.expect(sql);
+    }
+    (base, dir)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_role_of_the_token_decides_what_a_query_reads() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[]).await;
+    let count = "SELECT count(*) AS n FROM t";
+    let result = server.query(&server.token("ann"), count).await;
+    assert_ne!(result["isError"], true, "{result}");
+    assert_eq!(result["structuredContent"]["rows"], json!([["100"]]));
+
+    let viewer = server.token_as("vic", Role::Viewer);
+    let tables = server.tool(&viewer, "list_tables", json!({})).await;
+    assert_ne!(tables["isError"], true, "{tables}");
+    server.refusal(&viewer, count).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_reads_with_built_in_functions_run() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[]).await;
+    // An admin's token writes no more than an operator's.
+    for role in [Role::Operator, Role::Admin] {
+        let token = server.token_as("ann", role);
+        for sql in [
+            "INSERT INTO t VALUES (1)",
+            "DROP TABLE t",
+            "CREATE TEMP VIEW v AS SELECT 1",
+            "SET spark.sql.ansi.enabled=false",
+            "SELECT plus_one(id) FROM t",
+        ] {
+            let text = server.refusal(&token, sql).await;
+            assert!(
+                text.contains("KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+                "{sql}: {text}"
+            );
+        }
+        // Two statements do not parse as one.
+        let text = server.refusal(&token, "SELECT 1; DROP TABLE t").await;
+        assert!(text.contains("PARSE_SYNTAX_ERROR"), "{text}");
+        let left = server.query(&token, "SELECT count(*) FROM t").await;
+        assert_eq!(left["structuredContent"]["rows"], json!([["100"]]));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_servers_environment_is_not_read() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[]).await;
+    let token = server.token("ann");
+    let result = server.query(&token, "SELECT '${env:HOME}' AS home").await;
+    assert_eq!(
+        result["structuredContent"]["rows"],
+        json!([["${env:HOME}"]]),
+        "{result}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_over_the_limit_are_cut_and_counted() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[("krishiv.mcp.limits.maxRows", "5")]).await;
+    let token = server.token("ann");
+    // Asking for more than the limit does not raise it.
+    let arguments = json!({"sql": "SELECT id FROM t", "max_rows": 50});
+    let result = server.tool(&token, "run_query", arguments).await;
+    let shown = &result["structuredContent"]["rows_shown"];
+    assert!(shown.as_u64().is_some_and(|n| n <= 5), "{result}");
+    assert_ne!(
+        result["structuredContent"]["status"], "complete",
+        "{result}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_over_the_cost_limit_is_not_run() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[("krishiv.mcp.limits.maxCost", "1")]).await;
+    let token = server.token("ann");
+    for heavy in [false, true] {
+        let arguments = json!({"sql": "SELECT id FROM t", "allow_heavy": heavy});
+        let result = server.tool(&token, "run_query", arguments).await;
+        assert_eq!(result["isError"], true, "{result}");
+        let text = result["content"][0]["text"].to_string();
+        assert!(text.contains("KRISHIV_MCP_COST_LIMIT"), "{text}");
+    }
+    // Its plan is still shown: that reads nothing.
+    let arguments = json!({"sql": "SELECT id FROM t"});
+    let plan = server.tool(&token, "explain", arguments).await;
+    assert_ne!(plan["isError"], true, "{plan}");
+}
+
+/// A read-only session reads tables, never a file by its path: not even under a root that a SQL
+/// session of the same server may read.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_file_is_read_by_its_path() {
+    let (base, dir) = engine().await;
+    let (open, closed) = (dir.path().join("open"), dir.path().join("closed"));
+    for path in [&open, &closed] {
+        std::fs::create_dir(path).expect("create");
+        std::fs::write(path.join("a.csv"), "4711\n").expect("write");
+    }
+    let root = open.display().to_string();
+    let server = Server::over(&base, &[("krishiv.io.local.allowedRoots", &root)]).await;
+    let read = |path: &std::path::Path| format!("SELECT * FROM csv.`{}/a.csv`", path.display());
+    let files = |path: &std::path::Path| format!("SELECT * FROM csv.`{}`", path.display());
+    for role in [Role::Operator, Role::Admin] {
+        let token = server.token_as("ann", role);
+        for sql in [
+            read(&open),
+            files(&open),
+            read(&closed),
+            files(&closed),
+            read(&open.join("../closed")),
+        ] {
+            let text = server.refusal(&token, &sql).await;
+            assert!(
+                text.contains("KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+                "{sql}: {text}"
+            );
+            assert!(!text.contains("4711"), "{sql}: {text}");
+        }
+    }
+}
+
+/// The factory of a declared catalog no test opens.
+#[derive(Debug)]
+struct Unopened;
+
+impl CatalogFactory for Unopened {
+    fn kind(&self) -> CatalogType {
+        CatalogType::Memory
+    }
+
+    fn build(
+        &self,
+        decl: &CatalogDecl,
+        _: &CatalogDeps,
+    ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
+        Err(KrishivCatalogFailure {
+            catalog: decl.name.clone(),
+            reason: "test".to_owned(),
+            relation_name: "the catalog".to_owned(),
+        }
+        .into())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_catalogs_a_caller_may_see_are_listed() {
+    let catalogs = CatalogSetup::new(DeclMode::Server)
+        .factory(Arc::new(Unopened))
+        .setting("krishiv.catalog.lake.type", "memory")
+        .setting("krishiv.catalog.other.type", "memory")
+        .setting("krishiv.catalog.other.tenants", "acme");
+    let runtime = EngineRuntime::builder()
+        .catalogs(catalogs)
+        .build()
+        .expect("runtime");
+    let base = Session::builder()
+        .runtime(runtime)
+        .build()
+        .expect("session");
+    let server = Server::over(&base, &[]).await;
+    let token = server.token("ann");
+    let listed = server.tool(&token, "list_catalogs", json!({})).await;
+    assert_eq!(
+        listed["structuredContent"]["catalogs"],
+        json!(["lake", "spark_catalog", "system"]),
+        "{listed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_history_is_its_callers_own() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[]).await;
+    let (ann, bob) = (server.token("ann"), server.token("bob"));
+    let ran = server.query(&ann, "SELECT 4711 AS mark").await;
+    let token = server.token("ann");
+    let own = server.tool(&token, "query_history", json!({}));
+    assert!(own.await.to_string().contains("4711"));
+    let other = server.tool(&bob, "query_history", json!({})).await;
+    assert_ne!(other["isError"], true, "{other}");
+    assert!(!other.to_string().contains("4711"), "{other}");
+
+    // Nor is the statement run again for another caller who names its id.
+    let id = json!({"query_id": ran["structuredContent"]["query_id"]});
+    let profile = server.tool(&ann, "get_query_profile", id.clone()).await;
+    assert_ne!(profile["isError"], true, "{profile}");
+    let refused = server.tool(&bob, "get_query_profile", id).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(!refused.to_string().contains("4711"), "{refused}");
+}

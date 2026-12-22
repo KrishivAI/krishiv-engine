@@ -1791,6 +1791,10 @@ fn a_key_named_like_a_credential_is_on_the_allow_list() {
             "a secret reference (`env:NAME` or `file:/path`); the server refuses a literal at startup",
         ),
         (
+            "krishiv.mcp.limits.perToken",
+            "a number of calls one token may make in a minute, not a credential",
+        ),
+        (
             "krishiv.write.idempotencyKey",
             "a caller-chosen job id that makes a retried write a no-op, not a credential",
         ),
@@ -1864,4 +1868,41 @@ fn stream_join_flags_default_off() {
             .and_then(ConfigValue::as_bool),
         Some(true)
     );
+}
+
+#[test]
+fn mcp_http_entries_parse_and_default() {
+    use super::registry::{
+        MCP_AUDIENCE, MCP_HTTP_ENABLED, MCP_LIMITS_CONCURRENT, MCP_LIMITS_MAX_BYTES,
+        MCP_LIMITS_MAX_COST, MCP_LIMITS_MAX_ROWS, MCP_LIMITS_PER_MINUTE, MCP_LIMITS_PER_TOKEN,
+        MCP_LIMITS_TIMEOUT, MCP_REVOCATION_FILE,
+    };
+    let mut c = Config::new();
+    assert_eq!(c.get(&MCP_HTTP_ENABLED), Some(&ConfigValue::Bool(false)));
+    for unset in [
+        &MCP_AUDIENCE,
+        &MCP_REVOCATION_FILE,
+        &MCP_LIMITS_MAX_COST,
+        &MCP_LIMITS_PER_TOKEN,
+    ] {
+        assert_eq!(c.get(unset), None, "{}", unset.key);
+    }
+    assert_eq!(c.get(&MCP_LIMITS_MAX_ROWS), Some(&ConfigValue::Int(10_000)));
+    assert_eq!(
+        c.get(&MCP_LIMITS_MAX_BYTES),
+        Some(&ConfigValue::Size(16 << 20))
+    );
+    assert_eq!(c.get(&MCP_LIMITS_CONCURRENT), Some(&ConfigValue::Int(4)));
+    assert_eq!(c.get(&MCP_LIMITS_PER_MINUTE), Some(&ConfigValue::Int(120)));
+    assert_eq!(
+        c.get(&MCP_LIMITS_TIMEOUT),
+        Some(&ConfigValue::Duration(Duration::from_mins(1)))
+    );
+    c.set("krishiv.mcp.audience", "krishiv:engine:a:mcp")
+        .unwrap();
+    assert_eq!(
+        c.get(&MCP_AUDIENCE),
+        Some(&ConfigValue::String("krishiv:engine:a:mcp".into()))
+    );
+    assert!(c.set("krishiv.mcp.limits.concurrent", "0").is_err());
 }
