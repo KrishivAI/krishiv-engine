@@ -1,5 +1,5 @@
 ---
-title: Incremental materialized views
+description: "Which materialized view queries refresh incrementally, and why the others run in full (EXPLAIN INCREMENTAL)."
 ---
 
 # Incremental materialized views
