@@ -23,8 +23,8 @@ use krishiv_plan::analyzer::access_control::{
     AccessCommand, GRANTABLE, GrantObject, GrantPrivileges, Grantee,
 };
 use krishiv_plan::analyzer::{
-    Privilege, Securable, TableIdent, authorize, insufficient_permissions, namespace_parts,
-    table_ident,
+    Privilege, Securable, SparkProfile, TableIdent, authorize, insufficient_permissions,
+    namespace_parts, table_ident,
 };
 use krishiv_sql::ast::Statement;
 
@@ -70,6 +70,26 @@ impl Session {
     /// Runs the parsed, authorized `statement`; with grants on, a created object gets its
     /// creator as owner and a dropped one loses its grants (P3-T062).
     pub(crate) async fn run_statement(
+        &self,
+        statement: Statement,
+        env: QueryEnv,
+        query: &str,
+        redacted: &RedactedSql,
+    ) -> Result<DataFrame, KrishivError> {
+        let profile = self.state.profile;
+        self.run_owned(statement, env, query, redacted)
+            .await
+            .map_err(|e| {
+                if profile < SparkProfile::V4_2 {
+                    e.without_search_path()
+                } else {
+                    e
+                }
+            })
+    }
+
+    /// [`Self::run_statement`], with errors worded as the newest Spark words them.
+    async fn run_owned(
         &self,
         statement: Statement,
         env: QueryEnv,

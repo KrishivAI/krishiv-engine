@@ -205,6 +205,7 @@ impl SessionEngine {
             self.profile.unwrap_or_default() < krishiv_plan::analyzer::SparkProfile::V4_1;
         options.table_constraints = !before_4_1;
         options.consecutive_string_literals |= before_4_1;
+        options.adjacent_quoted_literals = before_4_1;
         options
     }
 

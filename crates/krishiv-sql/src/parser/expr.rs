@@ -926,7 +926,7 @@ impl Parser<'_> {
             let s = unescape_string(
                 self.text(0),
                 !self.opts.escaped_string_literals,
-                self.opts.consecutive_string_literals,
+                self.opts.consecutive_string_literals && !self.opts.escaped_string_literals,
             );
             out.get_or_insert_with(String::new).push_str(&s);
             self.bump();
@@ -943,7 +943,7 @@ impl Parser<'_> {
         let s = unescape_string(
             self.text(0),
             !self.opts.escaped_string_literals,
-            self.opts.consecutive_string_literals,
+            self.opts.consecutive_string_literals && !self.opts.escaped_string_literals,
         );
         self.bump();
         Some(s)
@@ -1172,9 +1172,10 @@ impl Parser<'_> {
         Ok(self.mk(ExprKind::Column(parts), start))
     }
 
-    /// `type_name` (consumed) followed by one string literal.
+    /// `type_name` (consumed) followed by one string literal, whose escapes Spark decodes
+    /// whatever `escapedStringLiterals` says.
     fn typed_literal(&mut self, type_name: Ident, start: usize) -> Expr {
-        let value = unescape_string(self.text(0), !self.opts.escaped_string_literals, false);
+        let value = unescape_string(self.text(0), true, false);
         self.bump();
         self.mk(
             ExprKind::Literal(Literal::Typed { type_name, value }),

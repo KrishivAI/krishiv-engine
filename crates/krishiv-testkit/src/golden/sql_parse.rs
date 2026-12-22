@@ -55,6 +55,7 @@ impl ParseOnlyEngine {
             spark_4_3: self.spark_4_3,
             spark_4_3_grammar: self.spark_4_3,
             table_constraints: !self.before_4_1,
+            adjacent_quoted_literals: self.before_4_1,
             consecutive_string_literals: self.before_4_1 || from_conf.consecutive_string_literals,
             ..from_conf
         }

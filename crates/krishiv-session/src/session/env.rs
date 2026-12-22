@@ -87,6 +87,7 @@ pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOp
         qualified_temp_functions: profile >= SparkProfile::V4_2,
         table_constraints: profile >= SparkProfile::V4_1,
         // `'it''s'` is one literal with a quote from Spark 4.1; before, always two joined literals.
+        adjacent_quoted_literals: profile < SparkProfile::V4_1,
         consecutive_string_literals: profile < SparkProfile::V4_1
             || from_conf.consecutive_string_literals,
         ..from_conf

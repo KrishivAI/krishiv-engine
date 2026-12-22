@@ -164,5 +164,11 @@ pub fn check_column_name_duplication<'a>(
     }
 }
 
+/// `s` as Spark's `toSQLValue` prints a string: quoted, with `\` and `'` escaped.
+#[must_use]
+pub fn sql_string_value(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
 #[cfg(test)]
 mod tests;

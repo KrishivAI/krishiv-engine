@@ -78,9 +78,16 @@ fn texts(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The rows a golden records.
+/// The rows a golden records; the generator writes a boolean as Python prints it.
 fn golden_rows(v: &Value) -> Vec<Vec<String>> {
-    v.as_array().unwrap().iter().map(texts).collect()
+    let cell = |c: String| match c.as_str() {
+        "True" => "true".to_owned(),
+        "False" => "false".to_owned(),
+        _ => c,
+    };
+    let rows = v.as_array().unwrap().iter();
+    rows.map(|r| texts(r).into_iter().map(cell).collect())
+        .collect()
 }
 
 /// The error parameters a golden records.

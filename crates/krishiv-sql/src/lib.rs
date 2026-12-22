@@ -105,6 +105,9 @@ pub struct ParserOptions {
     /// read as one quote character (`a'b`). Adjacent literals concatenate
     /// either way.
     pub consecutive_string_literals: bool,
+    /// Before Spark 4.1 a doubled quote ends one string literal and starts the next, so it joins
+    /// two literals where Spark reads several and is a syntax error where it reads one.
+    pub adjacent_quoted_literals: bool,
     /// `spark.sql.timestampType = TIMESTAMP_NTZ`: a `TIMESTAMP '...'`
     /// literal without a zone is a `TIMESTAMP_NTZ`.
     pub timestamp_ntz: bool,
@@ -213,6 +216,7 @@ impl ParserOptions {
             legacy_bang_equals_not: on("spark.sql.legacy.bangEqualsNot", false),
             legacy_identifier_clause: on("spark.sql.legacy.identifierClause", false),
             legacy_interval: on("spark.sql.legacy.interval.enabled", false),
+            adjacent_quoted_literals: false,
             consecutive_string_literals: on(
                 "spark.sql.legacy.consecutiveStringLiterals.enabled",
                 false,

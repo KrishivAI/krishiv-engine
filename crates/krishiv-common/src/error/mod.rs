@@ -258,6 +258,23 @@ impl KrishivError {
         self
     }
 
+    /// This error as Spark before 4.2 words it: `TABLE_OR_VIEW_NOT_FOUND` names no search path
+    /// there. Every other class is unchanged.
+    #[must_use]
+    pub fn without_search_path(mut self) -> Self {
+        if self.class == ErrorClass::TableOrViewNotFound {
+            self.parameters.retain(|(name, _)| *name != "searchPath");
+            let template: Vec<&str> = self
+                .class
+                .message_template()
+                .lines()
+                .filter(|line| !line.contains("<searchPath>"))
+                .collect();
+            self.message = template::render(&template.join("\n"), &self.parameters);
+        }
+        self
+    }
+
     /// Who may see this error's details: its class's [`Audience`], except that a Spark internal
     /// error Krishiv reproduces ([`Self::is_spark_internal_reproduced`]) is the user's, as in Spark:
     /// its text is made from the user's own statement, never from engine state.

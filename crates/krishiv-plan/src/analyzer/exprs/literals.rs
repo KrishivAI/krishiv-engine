@@ -69,7 +69,7 @@ pub(super) fn typed_literal(
     let invalid = |value_type: &str| {
         AnalysisError::new(
             InvalidTypedLiteral {
-                value: format!("'{value}'"),
+                value: krishiv_common::names::sql_string_value(value),
                 value_type: format!("\"{value_type}\""),
             },
             origin,

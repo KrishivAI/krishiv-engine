@@ -1303,6 +1303,9 @@ async fn analyze_in_release(
                     .error
                     .in_release(krishiv_common::error::SparkRelease::V4_2);
             }
+            if ctx.profile < SparkProfile::V4_2 {
+                e.error = e.error.without_search_path();
+            }
             e
         })
 }
