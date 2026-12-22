@@ -12,8 +12,8 @@
 //! certificates need TLS), uid 0 is refused without `--allow-root`, and
 //! core dumps are turned off unless `krishiv.server.allowCoreDumps`. With
 //! `krishiv.server.tls.certFile`/`keyFile` both listeners speak TLS; on
-//! SIGHUP (Unix) the certificate and key are read again, and a failed read
-//! keeps the old ones serving. On SIGTERM or SIGINT the server drains
+//! SIGHUP (Unix) the certificate, key and client CA file are read again, and a
+//! failed read keeps the old ones serving. On SIGTERM or SIGINT the server drains
 //! (`/readyz` 503, new RPCs `UNAVAILABLE`), gives running queries
 //! `krishiv.server.shutdownTimeout`, closes every session, and returns; the
 //! engine runtime is dropped before `main` exits, which removes the spill
@@ -1273,9 +1273,9 @@ fn statement_origins(config: &Config) -> Result<Option<(PathBuf, AllowedOrigins)
     Ok(Some((path, origins)))
 }
 
-/// On every SIGHUP (Unix; elsewhere it waits forever), reads the TLS certificate and key again, and the statement
-/// API's origins file. New handshakes get the new material and new requests the new list; a failed read is logged
-/// and the old material or list serves on.
+/// On every SIGHUP (Unix; elsewhere it waits forever), reads the TLS certificate, key and client CA again, and the
+/// statement API's origins file. New handshakes get the new material and new requests the new list; a failed read is
+/// logged and the old material or list serves on.
 #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
 async fn reload_on_hangup(
     tls: Option<ServerTls>,
@@ -1290,10 +1290,10 @@ async fn reload_on_hangup(
         while hangups.recv().await.is_some() {
             if let Some(tls) = tls.clone() {
                 match tokio::task::spawn_blocking(move || tls.reload()).await {
-                    Ok(Ok(())) => eprintln!("krishiv server: TLS certificate reloaded"),
+                    Ok(Ok(())) => eprintln!("krishiv server: TLS files reloaded"),
                     Ok(Err(e)) => {
                         eprintln!(
-                            "krishiv server: TLS reload failed, the old certificate serves on: {e}"
+                            "krishiv server: TLS reload failed, the old files stay in use: {e}"
                         );
                     }
                     Err(e) => eprintln!("krishiv server: TLS reload did not finish: {e}"),
