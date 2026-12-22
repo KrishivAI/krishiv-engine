@@ -94,7 +94,7 @@ def data_source(**over):
     def shown(messages):
         return [None if m is None else getattr(m, "rows", repr(m)) for m in messages]
 
-    class Reader(DataSourceStreamReader):
+    class BaseReader(DataSourceStreamReader):
         def __init__(self, options):
             self.options = options
 
@@ -102,11 +102,6 @@ def data_source(**over):
             log(self.options, "initialOffset")
             fail("initialOffset")
             return over.get("initial", {"n": 0})
-
-        def latestOffset(self):
-            log(self.options, "latestOffset")
-            fail("latestOffset")
-            return over["latest"] if "latest" in over else {"n": high(self.options)}
 
         def partitions(self, start, end):
             log(self.options, "partitions", start, end)
@@ -122,7 +117,8 @@ def data_source(**over):
             fail("read")
             if "rows" in over:
                 return over["rows"]()
-            return iter([(v,) for v in range(*value)])
+            first, last = partition.value
+            return iter([(v,) for v in range(first, last)])
 
         def commit(self, end):
             log(self.options, "commit", end)
@@ -132,7 +128,13 @@ def data_source(**over):
             log(self.options, "stop")
             fail("stop")
 
-    class LimitedReader(Reader):
+    class Reader(BaseReader):
+        def latestOffset(self):
+            log(self.options, "latestOffset")
+            fail("latestOffset")
+            return over["latest"] if "latest" in over else {"n": high(self.options)}
+
+    class LimitedReader(BaseReader):
         def latestOffset(self, start, limit):
             log(self.options, "latestOffset", start, repr(limit))
             most = getattr(limit, "max_rows", None)
@@ -276,12 +278,14 @@ class Probe:
         return (r.schema(schema) if schema else r).load()
 
     def finish(self, start) -> dict:
-        """Starts a query, waits for its end (at most 30 s) and returns the calls, progress and error."""
+        """Starts a query, waits for its end and returns the calls, progress and error.
+
+        A query still running after two minutes stops the generator, so a slow machine cannot write a wrong golden."""
         out: dict = {}
         q = None
         try:
             q = start()
-            out["terminated"] = q.awaitTermination(30)
+            out["terminated"] = q.awaitTermination(120)
             out["sources"] = [
                 {k: s[k] for k in ("startOffset", "endOffset", "latestOffset", "numInputRows")}
                 for p in q.recentProgress
@@ -292,6 +296,8 @@ class Probe:
         finally:
             if q is not None:
                 q.stop()
+        if out.get("terminated") is False:
+            raise SystemExit("a query did not end within 120 s; no golden was written")
         out["calls"] = self.calls()
         return out
 
@@ -624,10 +630,10 @@ def writer_arrow(env):
     return Probe(env, kind="arrow").write()
 
 
-def writing(name: str, doc: str, **over):
+def writing(name: str, doc: str, kind: str = "writer", **over):
     def run(env):
         env.add_file([1, 2])
-        p = Probe(env, **{"kind": "writer", **over})
+        p = Probe(env, kind=kind, **over)
         return [p.write(), p.write()]
 
     run.__name__ = f"writer_{name}"
