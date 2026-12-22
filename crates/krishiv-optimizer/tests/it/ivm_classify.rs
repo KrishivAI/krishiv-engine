@@ -559,3 +559,23 @@ fn the_incremental_pass_subset_keeps_tpch_incremental() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Every operator name the classifier gives has its own words in `krishiv-plan`.
+#[test]
+fn every_named_operator_of_the_classifier_has_words() {
+    let source = include_str!("../../src/ivm/classify.rs");
+    let names: Vec<&str> = source
+        .split("other(\"")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
+        .collect();
+    assert!(!names.is_empty());
+    for name in names {
+        assert!(
+            krishiv_plan::ivm::reason::OTHER_OPERATORS
+                .iter()
+                .any(|(known, ..)| *known == name),
+            "{name} has no words"
+        );
+    }
+}

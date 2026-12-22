@@ -370,3 +370,67 @@ fn encode_refuses_what_the_u16_counts_cannot_hold() {
         Err(ReasonsEncodeError::TooMany(many.as_slice().len()))
     );
 }
+
+/// Every known value has its own words, and they are pinned: `EXPLAIN INCREMENTAL`, refresh
+/// history and the docs page show them.
+#[test]
+fn every_reason_and_operator_has_words() {
+    let mut seen = std::collections::BTreeSet::new();
+    for op in NonIncrementalOp::all_known() {
+        let text = op.plain_text().into_owned();
+        assert!(
+            text != op.as_str() && !text.ends_with('.'),
+            "{op:?}: {text}"
+        );
+        assert!(!op.advice().is_empty(), "{op:?}");
+        assert!(seen.insert(text), "{op:?}");
+    }
+    for reason in every_initial_value() {
+        let text = reason.plain_text().into_owned();
+        assert!(!text.is_empty() && !text.ends_with('.'), "{reason:?}");
+        assert!(seen.insert(text), "{reason:?}");
+    }
+}
+
+#[test]
+fn words_of_names_this_build_does_not_know() {
+    assert_eq!(
+        RefreshReason::from_name("new_reason").plain_text(),
+        "new_reason"
+    );
+    assert_eq!(
+        RefreshReason::from_name("non_incremental_operator(new_op)").plain_text(),
+        "the query has an operator with no incremental rule: an operator that does not refresh \
+         incrementally (new_op)"
+    );
+}
+
+#[test]
+fn the_advice_for_an_aggregate_names_no_aggregate_that_recomputes_fully() {
+    let op = NonIncrementalOp::NonLinearAggregate;
+    assert!(
+        op.plain_text().contains("min or max"),
+        "{}",
+        op.plain_text()
+    );
+    assert_ne!(
+        op.plain_text(),
+        RecomputeCause::NonLinearAggregate.plain_text()
+    );
+}
+
+#[test]
+fn known_in_precedence_order_has_every_reason_once() {
+    let known = RefreshReason::known_in_precedence_order();
+    assert_eq!(known.len(), every_initial_value().len());
+    assert!(
+        known
+            .iter()
+            .all(|r| !matches!(r, RefreshReason::Unknown(_)))
+    );
+    assert!(
+        known
+            .windows(2)
+            .all(|w| w[0].precedence() < w[1].precedence())
+    );
+}
