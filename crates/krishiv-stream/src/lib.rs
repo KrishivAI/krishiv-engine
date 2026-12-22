@@ -19,6 +19,7 @@ pub mod coordinator;
 pub mod dedup;
 pub mod generation;
 pub mod join;
+pub mod limit;
 pub mod manifest;
 pub mod operator;
 pub mod plan_check;
