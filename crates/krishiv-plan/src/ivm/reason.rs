@@ -12,6 +12,10 @@
 //! - [`OperatorAnnotation`] is the operator level (`recompute_touched_groups(..)`): an operator that stays
 //!   incremental, never a fallback.
 
+mod text;
+
+pub use text::OTHER_OPERATORS;
+
 use std::borrow::Cow;
 use std::fmt;
 

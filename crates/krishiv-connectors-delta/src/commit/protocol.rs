@@ -277,9 +277,79 @@ pub(crate) fn close(
     Ok(Some(closed))
 }
 
+/// The protocol delta-spark writes for a new table that supports `kernel`'s features (the
+/// kernel's create protocol, a table-features `(3, 7)`) and `add` (features the kernel's create
+/// cannot enable, such as `allowColumnDefaults`): delta-spark starts a table at `(1, 2)` and adds
+/// each feature through `withFeature`, so the legacy `appendOnly` and `invariants` are listed, and
+/// a table whose only reader-writer feature is `columnMapping` stays at reader 2
+/// (`DEFAULTS.json`: `(1, 7)` with `allowColumnDefaults, invariants, appendOnly`; with column
+/// mapping `(2, 7)` with `columnMapping` added to that list).
+///
+/// # Errors
+/// A message for an internal error: a feature outside [`FEATURES`] (see [`close`]).
+pub(crate) fn for_new_table(kernel: &Protocol, add: &[&str]) -> Result<Protocol, String> {
+    let base = Protocol::new(1, 2, None, None);
+    let features: Vec<String> = kernel
+        .writer_features
+        .iter()
+        .cloned()
+        .chain(add.iter().map(|f| (*f).to_owned()))
+        .collect();
+    let mut closed = close(&base, &features, &[])?.unwrap_or(base);
+    if !closed.reader_features.is_empty()
+        && closed.reader_features.iter().all(|f| f == "columnMapping")
+    {
+        closed.reader = 2;
+    }
+    Ok(closed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_table_with_column_defaults_has_delta_sparks_protocol() {
+        let kernel = |r: &[&str], w: &[&str]| Protocol::new(3, 7, Some(s(r)), Some(s(w)));
+        let p = for_new_table(&kernel(&[], &[]), &["allowColumnDefaults"]).unwrap();
+        assert_eq!((p.reader, p.writer), (1, 7));
+        assert_eq!(
+            p.writer_features,
+            set(&["allowColumnDefaults", "appendOnly", "invariants"])
+        );
+        assert_eq!(
+            p.to_action()["protocol"].get("readerFeatures"),
+            None,
+            "no reader list below reader 3"
+        );
+        let p = for_new_table(
+            &kernel(&["columnMapping"], &["columnMapping"]),
+            &["allowColumnDefaults"],
+        )
+        .unwrap();
+        assert_eq!((p.reader, p.writer), (2, 7));
+        assert_eq!(
+            p.writer_features,
+            set(&[
+                "allowColumnDefaults",
+                "appendOnly",
+                "columnMapping",
+                "invariants"
+            ])
+        );
+        let p = for_new_table(
+            &kernel(&["deletionVectors"], &["deletionVectors"]),
+            &["allowColumnDefaults"],
+        )
+        .unwrap();
+        assert_eq!((p.reader, p.writer), (3, 7));
+        assert_eq!(p.reader_features, set(&["deletionVectors"]));
+        // The protocol loads through the kernel's own shape check.
+        serde_json::from_value::<delta_kernel::actions::Protocol>(
+            p.to_action()["protocol"].clone(),
+        )
+        .unwrap();
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| (*x).to_owned()).collect()

@@ -227,3 +227,42 @@ async fn a_requests_traceparent_names_the_trace_of_the_statement_it_starts() {
     .await;
     assert_eq!(rows["rows"], json!([[trace], [null], [null]]), "{rows}");
 }
+
+/// MCP-E3: with a session admission (the platform's session-open check), the editor asks it once per new caller
+/// session, a refusal runs nothing and keeps no session, and the start-up token's anonymous session runs nothing.
+#[tokio::test]
+async fn a_new_editor_session_is_admitted_first() {
+    use std::sync::Mutex;
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&asked);
+    let s = source(None).with_session_admission(Arc::new(move |who, session_id| {
+        seen.lock().unwrap().push(who.principal.name.clone());
+        let refuse = who.principal.name == "mallory";
+        assert!(!session_id.is_empty());
+        Box::pin(async move {
+            if refuse {
+                Err(krishiv_common::error::KrishivComputeRunRequired {
+                    compute_id: "cmp-1".to_owned(),
+                }
+                .into())
+            } else {
+                Ok(())
+            }
+        })
+    }));
+    let ann = caller("ann", Role::Admin, Method::Token);
+    assert_eq!(finish(&s, &ann, "SELECT 1").await["state"], "finished");
+    assert_eq!(finish(&s, &ann, "SELECT 2").await["state"], "finished");
+    let mallory = caller("mallory", Role::Admin, Method::Token);
+    let e = s.sql_start("SELECT 1", Some(&mallory)).await.unwrap_err();
+    assert_eq!(
+        e.error_class.as_deref(),
+        Some("KRISHIV_COMPUTE_RUN_REQUIRED")
+    );
+    // Refused again: nothing was kept for her.
+    s.sql_start("SELECT 1", Some(&mallory)).await.unwrap_err();
+    assert_eq!(*asked.lock().unwrap(), ["ann", "mallory", "mallory"]);
+    // No identified caller: refused before any session.
+    let e = s.sql_start("SELECT 1", None).await.unwrap_err();
+    assert!(e.message.contains("authenticated"), "{}", e.message);
+}
