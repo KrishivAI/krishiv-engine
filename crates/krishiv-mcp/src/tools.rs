@@ -211,6 +211,26 @@ fn schema(props: &[(&str, &str, &str)], required: &[&str]) -> Map<String, Value>
     map
 }
 
+/// The arguments of the status tools.
+fn status_args() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        (
+            "dataset",
+            "string",
+            "A streaming table or materialized view; omit to list all.",
+        ),
+        ("pipeline", "string", "The pipeline the dataset is in."),
+    ]
+}
+
+fn address(args: &Map<String, Value>) -> Result<crate::pipelines::Address<'_>, Answer> {
+    check_args(args, &["dataset", "pipeline"])?;
+    Ok(crate::pipelines::Address {
+        dataset: str_arg(args, "dataset")?,
+        pipeline: str_arg(args, "pipeline")?,
+    })
+}
+
 /// `(name, description, input schema)` of every tool.
 #[must_use]
 pub fn definitions() -> Vec<(&'static str, String, Map<String, Value>)> {
@@ -331,26 +351,16 @@ pub fn definitions() -> Vec<(&'static str, String, Map<String, Value>)> {
         (
             "stream_status",
             d(
-                "Show the streaming queries of the runtime this server runs in: state, delivery guarantee, lag and errors. Empty with a reason when the server has no runtime.",
+                "Show the streaming queries of the runtime this server runs in: state, delivery guarantee, lag and errors. With no dataset, the newest 200. Empty with a status when the server has no runtime.",
             ),
-            schema(
-                &[("name", "string", "A stream's name or id; omit to list all.")],
-                &[],
-            ),
+            schema(&status_args(), &[]),
         ),
         (
             "mv_status",
             d(
-                "Show the materialized views of the runtime this server runs in. Empty with a reason when the server has no runtime.",
+                "Show the materialized views of the runtime this server runs in. Empty with a status when the server has no runtime.",
             ),
-            schema(
-                &[(
-                    "name",
-                    "string",
-                    "A materialized view's name; omit to list all.",
-                )],
-                &[],
-            ),
+            schema(&status_args(), &[]),
         ),
     ]
 }
@@ -371,7 +381,7 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-fn arg_err(message: String) -> Answer {
+pub(crate) fn arg_err(message: String) -> Answer {
     let text = format!(
         "{{\"error_class\":\"INVALID_PARAMETER_VALUE\",\"message\":{}}}\n",
         Value::String(message)
@@ -426,6 +436,12 @@ impl Tools {
             history: std::sync::Mutex::default(),
             next_id: AtomicUsize::new(1),
         }
+    }
+
+    /// Takes the one query slot, so a test can keep a call waiting.
+    #[cfg(test)]
+    pub(crate) async fn occupy(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        self.running.acquire().await.ok()
     }
 
     /// Runs the tool `name` with `args`.
@@ -590,18 +606,13 @@ impl Tools {
                 return Ok(function_reference(str_arg(args, "function")?));
             }
             "stream_status" => {
-                check_args(args, &["name"])?;
                 return crate::pipelines::stream_status(
                     self.config.streams.as_deref(),
-                    str_arg(args, "name")?,
+                    address(args)?,
                 );
             }
             "mv_status" => {
-                check_args(args, &["name"])?;
-                return crate::pipelines::mv_status(
-                    self.config.streams.as_deref(),
-                    str_arg(args, "name")?,
-                );
+                return crate::pipelines::mv_status(self.config.streams.as_deref(), address(args)?);
             }
             _ => return Err(arg_err(format!("unknown tool `{name}`"))),
         };
