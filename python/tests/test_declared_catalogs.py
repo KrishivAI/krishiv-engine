@@ -216,3 +216,20 @@ def test_reader_snapshot_options_on_a_rest_table_are_refused(stub_uri: str, key:
             assert key in str(e.value), e.value
     finally:
         s.stop()
+
+
+def test_the_wheel_builds_declared_unity_catalogs() -> None:
+    # SMOKE-unity: a build without the `catalog-unity` feature refuses the declaration at startup naming the type
+    # (KRISHIV_UNSUPPORTED_FEATURE). Nothing is contacted: a catalog is built on its first use.
+    b = SparkSession.builder
+    for k, v in {
+        "type": "unity",
+        "uri": "http://127.0.0.1:9/api/2.1/unity-catalog",
+        "storage": "allowed-prefixes",
+    }.items():
+        b = b.config(f"krishiv.catalog.uc.{k}", v)
+    s = b.create()
+    try:
+        assert sorted(c.name for c in s.catalog.listCatalogs()) == ["spark_catalog", "uc"]
+    finally:
+        s.stop()

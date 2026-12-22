@@ -117,6 +117,9 @@ pub struct Session {
     pub(crate) query_start: Option<i64>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
+    /// The queries this handle runs open declared tables as write targets: only the handle a
+    /// table rewrite reads through (`CALL ... rewrite_data_files`).
+    pub(crate) write_open: bool,
     /// The statement's request tags ([`crate::QueryOptions::tags`]).
     pub(crate) request_tags: Arc<[Arc<str>]>,
     /// The trace of the request that started the statement ([`crate::QueryOptions::inbound_trace`]):
@@ -1274,15 +1277,16 @@ impl Session {
             relations: Arc::clone(&self.state.relations),
             memory: Arc::clone(&self.state.memory),
         };
-        let declared =
-            self.declared_catalogs()
-                .for_query(crate::catalog_registry::ScanInputs::new(
-                    io.clone(),
-                    declared_paths,
-                    Arc::clone(&config),
-                    scans.slots,
-                    self.declared_stores(&config),
-                ));
+        let declared = self.declared_catalogs().for_query(
+            crate::catalog_registry::ScanInputs::new(
+                io.clone(),
+                declared_paths,
+                Arc::clone(&config),
+                scans.slots,
+                self.declared_stores(&config),
+            ),
+            self.write_open,
+        );
         let catalog = Arc::new(QueryCatalog::new(
             Arc::clone(&self.state.catalog),
             Arc::clone(&self.state.cache),
