@@ -341,7 +341,10 @@ fn explain_incremental_reasons() {
     );
     assert_eq!(
         section(&one, "Refresh-Level Reasons"),
-        ["non_incremental_operator(sort_limit)"],
+        [
+            "non_incremental_operator(sort_limit): the query has an operator with no \
+          incremental rule: ORDER BY with LIMIT, OFFSET or TAIL (top-N)"
+        ],
         "{one}"
     );
     assert_eq!(
@@ -355,7 +358,10 @@ fn explain_incremental_reasons() {
         "EXPLAIN INCREMENTAL SELECT n_name, rand() AS x FROM nation \
          LEFT JOIN region ON n_regionkey = r_regionkey",
     );
-    let lines = section(&both, "Refresh-Level Reasons");
+    let lines: Vec<&str> = section(&both, "Refresh-Level Reasons")
+        .into_iter()
+        .map(|l| l.split_once(": ").expect("id: text").0)
+        .collect();
     assert_eq!(lines.len(), 2, "{both}");
     assert!(
         lines.contains(&"non_incremental_operator(outer_join)"),
@@ -379,7 +385,10 @@ fn explain_incremental_fp_fallback() {
     );
     assert_eq!(
         section(&text, "Operator Annotations"),
-        ["recompute_touched_groups(float_aggregate)"],
+        [
+            "recompute_touched_groups(float_aggregate): recomputes only the groups a change \
+          touches, because a floating-point result cannot be adjusted exactly"
+        ],
         "{text}"
     );
     assert_eq!(
@@ -399,7 +408,7 @@ fn explain_incremental_of_a_never_view_names_the_mode() {
     );
     assert_eq!(
         section(&text, "Refresh-Level Reasons"),
-        ["incremental_never"],
+        ["incremental_never: the view is declared INCREMENTAL NEVER"],
         "{text}"
     );
     assert_eq!(
