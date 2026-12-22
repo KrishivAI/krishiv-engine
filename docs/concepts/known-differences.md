@@ -794,7 +794,8 @@ any other DataFrame is refused as in Spark. The differences:
 - **`REPLACE USING` under the 3.5 and 4.1 profiles.** Krishiv reads the clause under every profile; Spark has it since
   4.2 and reports a parse error before that.
 - **An unknown column in `UPDATE`, `DELETE` or `MERGE` on a view.** Krishiv refuses the statement before it resolves its
-  columns, so it reports that the view cannot be changed; Spark reports `UNRESOLVED_COLUMN.WITH_SUGGESTION`.
+  columns, with the error it gives for known columns (`UNSUPPORTED_FEATURE.TABLE_OPERATION`, or the `DELETE` error
+  above); Spark reports `UNRESOLVED_COLUMN.WITH_SUGGESTION`.
 
 ## Checkpoint files and where a checkpoint lives
 
