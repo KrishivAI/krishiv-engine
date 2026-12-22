@@ -283,6 +283,7 @@ pub(crate) fn exception_classes(
         ),
         ("UNSUPPORTED_TIME_TYPE", ANALYSIS_EXCEPTION),
         ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", ANALYSIS_EXCEPTION),
+        ("WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE", ANALYSIS_EXCEPTION),
         // `StatFunctions.summary` throws a `SparkIllegalArgumentException`.
         ("UNRECOGNIZED_STATISTIC", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
         // Its `require` on the percentiles' range (the class is Krishiv's).
