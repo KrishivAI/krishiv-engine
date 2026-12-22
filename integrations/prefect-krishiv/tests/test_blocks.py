@@ -5,6 +5,7 @@ import pytest
 from prefect.cache_policies import NO_CACHE
 
 from prefect_krishiv import KrishivConnector, KrishivCredentials, krishiv_spark_task
+from prefect_krishiv.target import Target
 
 
 def test_defaults_point_at_this_machine() -> None:
@@ -34,3 +35,9 @@ def test_named_parameters_are_refused_before_connecting() -> None:
         connector.query("SELECT :a", {"a": 1})  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError, match="positional"):
         asyncio.run(connector.fetch_all("SELECT :a", {"a": 1}))
+
+
+def test_the_spark_address_takes_a_token_without_tls_only_by_the_name_localhost() -> None:
+    assert "token=t" in Target(token="t").spark_connect_url
+    with pytest.raises(ValueError, match="only to `localhost`"):
+        _ = Target(host="127.0.0.1", token="t").spark_connect_url
