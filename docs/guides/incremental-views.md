@@ -10,6 +10,9 @@ its sources. The result is the same as a full refresh of the same query.
 `EXPLAIN INCREMENTAL` says which a query gets, before anything runs:
 
 ```sql
+CREATE TEMPORARY VIEW nation AS SELECT * FROM VALUES
+  (0, 'ALGERIA', 0), (1, 'ARGENTINA', 1), (5, 'ETHIOPIA', 0) AS t(n_nationkey, n_name, n_regionkey);
+
 EXPLAIN INCREMENTAL
 SELECT n_regionkey, count(*) AS n FROM nation GROUP BY n_regionkey;
 ```
