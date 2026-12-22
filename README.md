@@ -151,8 +151,8 @@ single-node server (Spark Connect) run; streaming, incremental views and distrib
 |---|---|---|
 | 1. Embedded core | In-process SQL and DataFrames on Arrow, with Python and Rust APIs | ✅ Released (0.2) |
 | 2. Single-node (0.3) | `krishiv server` with Spark Connect, authentication, Iceberg and Delta, Python UDFs | ✅ Released (0.3) |
-| 3. Streaming | Stateful streaming with the same SQL and semantics as batch | ⏳ Planned |
-| 4. Incremental views | Always-fresh materialized views and queryable state | ⏳ Planned |
+| 3. Streaming | Stateful streaming with the same SQL and semantics as batch | ⏳ Planned for 0.4 |
+| 4. Incremental views | Always-fresh materialized views and queryable state | ⏳ Planned for 0.4 |
 | 5. Distributed | Scale out to a cluster with the same code | ⏳ Planned |
 | 6. 1.0 | Stable APIs and formats | ⏳ Planned |
 
