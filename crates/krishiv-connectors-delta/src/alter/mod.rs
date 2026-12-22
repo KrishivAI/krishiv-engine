@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Metadata-only DDL on a Delta table (DBT-E3): the table comment, column comments, `ADD COLUMNS`
-//! (top level and nested, with `FIRST` and `AFTER`) and the nullability of a column.
+//! (top level and nested, with `FIRST` and `AFTER`), the nullability of a column, a column's
+//! default (`ALTER COLUMN .. SET | DROP DEFAULT`) and the `allowColumnDefaults` table feature
+//! (`SET TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported')`, the one commit that
+//! also writes a `protocol`; D5, `tests/fixtures/delta-4.4.1/DEFAULTS.json`).
 //!
 //! Each statement is one commit at `readVersion + 1` holding a `commitInfo` and the table's new
 //! `metaData`, as delta-spark writes it (`tests/fixtures/delta-4.4.1/DDL.json`): the operation
@@ -24,6 +27,8 @@ use krishiv_common::error::{
     ColumnAlreadyExists, DeltaInvalidCharactersInColumnNames, DeltaOperationNotAllowed,
     FieldAlreadyExists, FieldNotFound, InvalidFieldName, KrishivError, LegacyErrorTemp2330,
     UnresolvedColumnWithSuggestion, UnsupportedFeatureTableOperation,
+    WrongColumnDefaultsForDeltaAlterTableAddColumnNotSupported,
+    WrongColumnDefaultsForDeltaFeatureNotEnabled,
 };
 use krishiv_common::names::quote_parts;
 use serde_json::{Map, Value};
@@ -76,6 +81,11 @@ pub enum ColumnChange {
     SetNotNull,
     /// `ALTER COLUMN .. DROP NOT NULL`.
     DropNotNull,
+    /// `ALTER COLUMN .. SET DEFAULT expr`: the default's SQL text as written, the field's
+    /// `CURRENT_DEFAULT` (D5, DF-7). The table must support `allowColumnDefaults`.
+    SetDefault(String),
+    /// `ALTER COLUMN .. DROP DEFAULT`: the field's `CURRENT_DEFAULT` removed.
+    DropDefault,
 }
 
 /// What an [`AlterRequest`] changes.
@@ -88,6 +98,11 @@ pub enum AlterAction {
     UnsetDescription,
     /// `ADD COLUMNS (..)`.
     AddColumns(Vec<NewColumn>),
+    /// `SET TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported')`: the protocol
+    /// gets the `allowColumnDefaults` writer feature (delta-spark's `withFeature`, so a legacy
+    /// table's implied features are listed); the configuration keeps no `delta.feature.*` key.
+    /// The key as written (the commit's `operationParameters` name it in lower case).
+    SupportColumnDefaults(String),
     /// `ALTER COLUMN path ..`, with the path as written.
     ChangeColumn {
         /// The column path as written, one entry per part.
@@ -116,6 +131,8 @@ struct Plan {
     parameters: Map<String, Value>,
     description: Option<Option<String>>,
     schema: Option<StructType>,
+    /// The body of the `protocol` action the commit writes too.
+    protocol: Option<Value>,
 }
 
 impl DeltaTable {
@@ -182,6 +199,7 @@ impl DeltaTable {
                 operation: plan.operation.to_owned(),
                 parameters: plan.parameters,
                 metadata,
+                protocol: plan.protocol,
                 user_metadata: request.user_metadata.clone(),
             },
             self.retry_limits(),
@@ -209,6 +227,7 @@ fn plan(
                 parameters,
                 description: Some(Some(text.clone())),
                 schema: None,
+                protocol: None,
             })
         }
         AlterAction::UnsetDescription => {
@@ -220,6 +239,31 @@ fn plan(
                 parameters,
                 description: Some(None),
                 schema: None,
+                protocol: None,
+            })
+        }
+        AlterAction::SupportColumnDefaults(key) => {
+            let mut parameters = Map::new();
+            parameters.insert(
+                "properties".to_owned(),
+                Value::from(format!(
+                    "{{{}:\"supported\"}}",
+                    json_string(&key.to_lowercase())
+                )),
+            );
+            let read = crate::commit::protocol::Protocol::of_snapshot(snapshot);
+            let protocol =
+                crate::commit::protocol::close(&read, &[COLUMN_DEFAULTS.to_owned()], &[])
+                    .map_err(|message| {
+                        KrishivError::from(krishiv_common::error::InternalError { message })
+                    })?
+                    .map(|p| p.to_action()["protocol"].clone());
+            Ok(Plan {
+                operation: "SET TBLPROPERTIES",
+                parameters,
+                description: None,
+                schema: None,
+                protocol,
             })
         }
         AlterAction::AddColumns(columns) => {
@@ -243,7 +287,9 @@ fn plan(
         }
         AlterAction::ChangeColumn { path, change } => {
             let mut fields = of_struct(&snapshot.schema());
-            let parameters = change_column(&mut fields, path, change, request)?;
+            let supported =
+                crate::commit::protocol::Protocol::of_snapshot(snapshot).supports(COLUMN_DEFAULTS);
+            let parameters = change_column(&mut fields, path, change, request, supported)?;
             finish("CHANGE COLUMN", parameters, &fields, &request.table)
         }
     }
@@ -261,8 +307,15 @@ fn finish(
         parameters,
         description: None,
         schema: Some(schema),
+        protocol: None,
     })
 }
+
+/// The writer feature of column defaults.
+const COLUMN_DEFAULTS: &str = "allowColumnDefaults";
+
+/// The field metadata of a column default.
+const CURRENT_DEFAULT: &str = "CURRENT_DEFAULT";
 
 /// `s` as a JSON string literal.
 fn json_string(s: &str) -> String {
@@ -338,6 +391,14 @@ fn add_columns(
             operation: "NOT NULL in ALTER TABLE ADD COLUMNS".to_owned(),
         }
         .into());
+    }
+    // delta-spark adds no column with a default, with or without the feature (`DEFAULTS.json`
+    // `add_column_default`): the default is set by a later `ALTER COLUMN .. SET DEFAULT`.
+    if columns
+        .iter()
+        .any(|c| c.field.metadata().contains_key(CURRENT_DEFAULT))
+    {
+        return Err(WrongColumnDefaultsForDeltaAlterTableAddColumnNotSupported {}.into());
     }
     // Spark's `checkColumnNameDuplication` of the columns added together, by path component:
     // `s.z` (a field of `s`) and `` `s.z` `` (a column named so) are two names.
@@ -599,6 +660,7 @@ fn change_column(
     path: &[String],
     change: &ColumnChange,
     request: &AlterRequest,
+    defaults_supported: bool,
 ) -> Result<Map<String, Value>, KrishivError> {
     let cs = request.case_sensitive;
     let located = match locate(fields, path, cs) {
@@ -641,6 +703,25 @@ fn change_column(
             field
                 .metadata
                 .insert(COMMENT.to_owned(), MetadataValue::String(text.clone()));
+        }
+        ColumnChange::SetDefault(text) => {
+            if !defaults_supported {
+                return Err(WrongColumnDefaultsForDeltaFeatureNotEnabled {
+                    command_type: "ALTER TABLE".to_owned(),
+                }
+                .into());
+            }
+            let field = field_at(fields, &located.hops).ok_or_else(|| refused("SET DEFAULT"))?;
+            field.metadata.insert(
+                CURRENT_DEFAULT.to_owned(),
+                MetadataValue::String(text.clone()),
+            );
+        }
+        // Dropping a default that is not there still commits (`DEFAULTS.json`
+        // `alter_set_drop_default`).
+        ColumnChange::DropDefault => {
+            let field = field_at(fields, &located.hops).ok_or_else(|| refused("DROP DEFAULT"))?;
+            field.metadata.remove(CURRENT_DEFAULT);
         }
     }
     let name = history_name(&located.names);
