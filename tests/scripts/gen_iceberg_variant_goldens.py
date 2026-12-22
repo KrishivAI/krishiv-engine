@@ -109,7 +109,8 @@ def main(wh):
     ]:
         rows = [list(r) for r in sql(f"SELECT {columns} FROM h.db.{name} ORDER BY id").collect()]
         meta = os.path.join(wh, "db", name, "metadata")
-        version = int(open(os.path.join(meta, "version-hint.text")).read())
+        with open(os.path.join(meta, "version-hint.text")) as hint:
+            version = int(hint.read())
         files = [r[0] for r in sql(f"SELECT file_path FROM h.db.{name}.files WHERE content = 0").collect()]
         shredded = sorted(
             os.path.basename(f)
