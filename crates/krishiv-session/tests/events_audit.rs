@@ -260,7 +260,7 @@ fn a_refused_read_is_an_access_denied_audit_event() {
 }
 
 #[test]
-fn a_read_through_a_definer_view_names_the_view_and_what_its_definer_read() {
+fn a_read_through_a_definer_view_names_the_view_only() {
     let dir = tempfile::tempdir().unwrap();
     let (rt, sink) = runtime(dir.path());
     let session = |name: &str| {
@@ -283,16 +283,12 @@ fn a_read_through_a_definer_view_names_the_view_and_what_its_definer_read() {
         .iter()
         .rfind(|f| f.statement_class.as_deref() == Some("READ"))
         .unwrap_or_else(|| panic!("{ends:#?}"));
-    let mut names: Vec<(&str, bool)> = read
-        .reads
-        .iter()
-        .map(|r| {
-            (
-                r.kind.as_str(),
-                r.name.ends_with("`v`") || r.name.ends_with("`t`"),
-            )
-        })
-        .collect();
-    names.sort_unstable();
-    assert_eq!(names, [("table", true), ("view", true)], "{read:#?}");
+    let [view] = &read.reads[..] else {
+        panic!("{read:#?}");
+    };
+    assert_eq!(view.kind, "view");
+    assert!(view.name.ends_with("`v`"), "{view:#?}");
+    assert_eq!(view.privilege, "SELECT");
+    // A view is read whole.
+    assert!(view.columns.is_empty(), "{view:#?}");
 }

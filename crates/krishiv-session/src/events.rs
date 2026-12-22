@@ -275,7 +275,8 @@ pub struct SecurableRef {
     pub name: String,
     /// `SELECT`, `MODIFY`, `CREATE`, `DROP`, ...
     pub privilege: String,
-    /// The columns the query referenced, catalog spelling (a read of a table or view; else empty).
+    /// The columns of a table the query referenced, catalog spelling; empty for anything else and for a
+    /// read of whole rows (`count(*)`).
     pub columns: Vec<String>,
 }
 
