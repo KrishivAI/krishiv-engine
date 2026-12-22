@@ -5,8 +5,8 @@
 //! its stream) is turned into one [`QueryEvent`] by `QueryHistory`, the one choke point under `QueryLog`, so no
 //! row changes without an event or the reverse. Events go to an [`EventBus`]: per registered [`EventSink`] a
 //! bounded queue and one delivery thread. [`EventBus::emit`] never blocks and never fails; a full queue drops
-//! events (`Progress` first, then the oldest non-terminal one) and counts them per sink and kind. With no sink
-//! registered the bus is inactive and `QueryHistory` builds no event at all.
+//! events (`Progress` first, then sign-ins, then the oldest non-terminal one) and counts them per sink and kind.
+//! With no sink registered the bus is inactive and `QueryHistory` builds no event at all.
 //!
 //! What is not carried: error messages and credentials (the error *class* only), and statement literals:
 //! the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
@@ -480,8 +480,8 @@ impl EventKindTag {
     ];
 
     /// An event dropped only when nothing else can go: the end of a query, and the audit events that are
-    /// records (a refusal, an impersonation decision, an admin action). Sign-in events are not: a flood of
-    /// failed credentials must not push query ends out (they are counted in `krishiv_auth_failed_total`).
+    /// records (a refusal, an impersonation decision, an admin action). Sign-in events are not
+    /// ([`sign_in`](Self::sign_in)).
     const fn terminal(self) -> bool {
         matches!(
             self,
@@ -491,6 +491,13 @@ impl EventKindTag {
                 | Self::AccessDenied
                 | Self::AdminOperation
         )
+    }
+
+    /// A sign-in event: it makes room for every event of a query and never takes the place of one, so
+    /// any number of refused credentials leaves the query events whole (each refusal is counted in
+    /// `krishiv_auth_failed_total`).
+    const fn sign_in(self) -> bool {
+        matches!(self, Self::AuthSucceeded | Self::AuthFailed)
     }
 }
 
@@ -709,7 +716,8 @@ struct Queue {
 
 impl Queue {
     /// Queues `event`, or drops (and counts) what the capacity does not leave room for: `Progress`
-    /// first, then the oldest non-terminal event, and the new event last of all.
+    /// first, then the oldest sign-in, then (unless the new event is a sign-in) the oldest non-terminal
+    /// event, and the new event last of all.
     fn push(&self, event: &Arc<EngineEvent>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.closed {
@@ -722,11 +730,17 @@ impl Queue {
                 self.drops.add(tag, 1);
                 return;
             }
-            let victim = state
-                .events
-                .iter()
-                .position(|e| e.tag() == EventKindTag::Progress)
-                .or_else(|| state.events.iter().position(|e| !e.tag().terminal()));
+            let oldest =
+                |of: fn(EventKindTag) -> bool| state.events.iter().position(|e| of(e.tag()));
+            let victim = oldest(|t| t == EventKindTag::Progress)
+                .or_else(|| oldest(EventKindTag::sign_in))
+                .or_else(|| {
+                    if tag.sign_in() {
+                        None
+                    } else {
+                        oldest(|t| !t.terminal())
+                    }
+                });
             match victim {
                 Some(i) => {
                     if let Some(gone) = state.events.remove(i) {
@@ -735,10 +749,13 @@ impl Queue {
                 }
                 None => {
                     self.drops.add(tag, 1);
-                    tracing::warn!(
-                        kind = tag.name(),
-                        "event queue full of terminal events: the incoming event was dropped"
-                    );
+                    // Not for a sign-in: one line per refused credential would flood the log instead.
+                    if !tag.sign_in() {
+                        tracing::warn!(
+                            kind = tag.name(),
+                            "event queue full of terminal events: the incoming event was dropped"
+                        );
+                    }
                     return;
                 }
             }

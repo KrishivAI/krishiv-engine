@@ -420,6 +420,38 @@ fn records_outlast_sign_ins_in_a_full_queue() {
 }
 
 #[test]
+fn sign_ins_never_push_out_the_events_of_a_query() {
+    let failed = || AuditEventKind::AuthFailed {
+        surface: "connect".into(),
+        method: "token".into(),
+        reason: "invalid".into(),
+    };
+    let bus = EventBus::new("c".into(), 100, 3);
+    let gate = Gate::new();
+    bus.register(Arc::clone(&gate) as Arc<dyn EventSink>);
+    bus.emit(event(QueryEventKind::Queued, 0));
+    gate.wait_entered();
+    bus.emit(event(QueryEventKind::Queued, 1));
+    bus.audit(failed());
+    bus.emit(event(QueryEventKind::Queued, 2));
+    // Full: a further sign-in replaces the older one.
+    bus.audit(failed());
+    assert_eq!(bus.dropped("gate", EventKindTag::AuthFailed), 1);
+    // A query's event takes the sign-in's place, though an older query event is queued.
+    bus.emit(event(QueryEventKind::Queued, 3));
+    assert_eq!(bus.dropped("gate", EventKindTag::AuthFailed), 2);
+    // Query events only: every further sign-in is dropped itself.
+    for _ in 0..5 {
+        bus.audit(failed());
+    }
+    assert_eq!(bus.dropped("gate", EventKindTag::AuthFailed), 7);
+    assert_eq!(bus.dropped("gate", EventKindTag::Queued), 0);
+    gate.release();
+    bus.shutdown(Duration::from_secs(5));
+    assert_eq!(gate.seen.lock().unwrap().clone(), [EventKindTag::Queued; 4]);
+}
+
+#[test]
 fn an_inactive_bus_builds_no_audit_event() {
     let bus = EventBus::new("c".into(), 100, 4);
     bus.audit(denied());

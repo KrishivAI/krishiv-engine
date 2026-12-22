@@ -29,7 +29,9 @@ minor 2: `reads`, `writes` and the audit kinds).
 `reads` and `writes` list securables as `{kind, name, privilege, columns}`: `kind` is `table`, `view`, `path`,
 `namespace`, `function`, ...; `name` is quoted as a denial names it (a path with its credentials redacted);
 `columns` are the columns a read referenced (empty for a write). `reads` are the `SELECT` checks of the analysis the
-query runs (a frame derived from another, or analyzed again, lists its own reads, never its source's; an answer from the result cache lists the same reads as a run); `writes` the write, create and drop checks of its SQL statement or table writer (a DataFrame write by path
+query runs (a frame derived from another, or analyzed again, lists its own reads, never its source's; an answer from the result cache lists the same reads as a run). A read through a view lists the view and the tables under
+it, also for a `SQL SECURITY DEFINER` view, whose tables were checked for its owner and not for the principal of the
+query. `writes` are the write, create and drop checks of its SQL statement or table writer (a DataFrame write by path
 lists none yet; a temporary view of the session is no catalog object and is never listed). Both are empty for a query refused before it was admitted.
 
 ## Audit events (minor 2)
@@ -69,7 +71,7 @@ The figures are the `system.queries` row's.
 ## Delivery
 
 Each sink has a bounded queue (`krishiv.events.queueCapacity`) and its own thread; emitting never blocks and never
-fails a query. A full queue drops `progress` events first, then the oldest non-terminal event (sign-in events among them), and a
+fails a query. A full queue drops `progress` events first, then the oldest sign-in event (`auth_succeeded`, `auth_failed`), then the oldest other non-terminal event (never for a sign-in, which is then dropped itself), and a
 terminal event (`finished`, `cancelled`, `impersonation`, `access_denied`, `admin_operation`) only when nothing else
 can go; drops are counted (`krishiv.events.dropped`, gauge `krishiv.events.queue_depth`). A sink's `accept` filter runs on its own thread after dequeue, so the queue and these counts include kinds the sink would reject.
 `krishiv.events.dropped` counts queue drops (a full queue, a queue closed because its thread did not start, a queue not drained at shutdown). A sink's reported write failures are counted there too (`EventSink::lost`: the JSON-lines sink counts the events of a batch it could not write, less those already flushed); a failed write cuts the segment back to its last flushed whole line and moves the sink to a new segment. The contract is: never blocks a query, every queue loss is counted, the final usage is recoverable from

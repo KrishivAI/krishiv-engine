@@ -258,3 +258,41 @@ fn a_refused_read_is_an_access_denied_audit_event() {
     assert!(session_id.is_some());
     assert_eq!(event.compute_id, rt.compute_id());
 }
+
+#[test]
+fn a_read_through_a_definer_view_names_the_view_and_what_its_definer_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sink) = runtime(dir.path());
+    let session = |name: &str| {
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .build()
+            .unwrap()
+    };
+    let carl = session("carl");
+    run(&carl, "CREATE TABLE t (a INT, b INT) USING parquet");
+    run(&carl, "INSERT INTO t SELECT 1, 2");
+    run(
+        &carl,
+        "CREATE VIEW v SQL SECURITY DEFINER AS SELECT a FROM t",
+    );
+    run(&session("ana"), "SELECT a FROM v");
+    let ends = sink.finished("READ", 1);
+    let read = ends
+        .iter()
+        .rfind(|f| f.statement_class.as_deref() == Some("READ"))
+        .unwrap_or_else(|| panic!("{ends:#?}"));
+    let mut names: Vec<(&str, bool)> = read
+        .reads
+        .iter()
+        .map(|r| {
+            (
+                r.kind.as_str(),
+                r.name.ends_with("`v`") || r.name.ends_with("`t`"),
+            )
+        })
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, [("table", true), ("view", true)], "{read:#?}");
+}
