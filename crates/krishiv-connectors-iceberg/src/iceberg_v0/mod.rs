@@ -20,6 +20,7 @@ pub(crate) mod filter;
 pub(crate) mod lazy;
 pub(crate) mod lineage;
 pub(crate) mod maintenance;
+mod manifest_avro;
 pub(crate) mod manifest_cache;
 pub(crate) mod merge;
 pub(crate) mod metadata_answer;
