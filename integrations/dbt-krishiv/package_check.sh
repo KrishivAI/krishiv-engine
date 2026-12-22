@@ -30,13 +30,31 @@ for archive in "$work"/dist/*.whl "$work"/dist/*.tar.gz; do
     uv venv --quiet --python 3.11 "$venv"
     uv pip install --quiet --python "$venv/bin/python" "$archive"
     (cd "$work/project" && "$venv/bin/dbt" parse --no-partial-parse --profiles-dir .)
+    # Parsing does not notice a missing macro: dbt's dispatch takes dbt-spark's or its own instead.
+    "$venv/bin/python" - "$here/src/dbt/include/krishiv" <<'PY'
+import pathlib, sys, sysconfig
+
+source = pathlib.Path(sys.argv[1])
+installed = pathlib.Path(sysconfig.get_path("purelib"), "dbt", "include", "krishiv")
+missing = [
+    str(path.relative_to(source))
+    for path in source.rglob("*")
+    if path.is_file()
+    and not any(part == "__pycache__" or part.endswith(".egg-info") for part in path.parts)
+    and not (installed / path.relative_to(source)).is_file()
+]
+if missing:
+    sys.exit(f"the installed package lacks: {', '.join(sorted(missing))}")
+PY
     echo "ok: ${archive##*/}"
 done
 
-python3 - "$work"/dist/*.whl <<'PY'
-import sys, zipfile
+python3 - "$work"/dist/*.whl "$work"/dist/*.tar.gz <<'PY'
+import sys, tarfile, zipfile
 
-names = zipfile.ZipFile(sys.argv[1]).namelist()
-if not any(name.endswith("licenses/LICENSE") for name in names):
+if not any(name.endswith("licenses/LICENSE") for name in zipfile.ZipFile(sys.argv[1]).namelist()):
     sys.exit("the wheel has no LICENSE")
+with tarfile.open(sys.argv[2]) as sdist:
+    if not any(name.count("/") == 1 and name.endswith("/LICENSE") for name in sdist.getnames()):
+        sys.exit("the sdist has no LICENSE")
 PY
