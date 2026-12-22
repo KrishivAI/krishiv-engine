@@ -82,31 +82,31 @@ async fn a_put_after_a_range_delete_stands() {
     let mut state = committed(&[("a", "1"), ("b", "1"), ("c", "1"), ("d", "1")]).await;
     let mut overlay = Overlay::default();
     overlay.put(b("bb"), Bytes::from_static(b"2"));
-    overlay.delete_range(b("b"), b("d"));
+    overlay.forget_range(&b("b"), &b("d"));
     overlay.put(b("c"), Bytes::from_static(b"3"));
-    let want = [["a=1", "c=3", "d=1"]];
-    assert_eq!(read_all(&overlay, &*state, "", usize::MAX).await, want);
 
+    state.delete_range(KeyRef(&b("b")), KeyRef(&b("d")));
     overlay.drain_into(&mut *state);
     assert!(overlay.is_empty());
     assert_eq!(overlay.held_bytes(), 0);
     state.commit_epoch(EpochId(2)).await.expect("a commit");
-    assert_eq!(read_all(&overlay, &*state, "", usize::MAX).await, want);
+    let got = read_all(&overlay, &*state, "", usize::MAX).await;
+    assert_eq!(got, [["a=1", "c=3", "d=1"]]);
 }
 
 #[test]
-fn range_deletes_merge() {
+fn a_forgotten_range_ends_before_its_end() {
     let mut overlay = Overlay::default();
-    overlay.delete_range(b("b"), b("c"));
-    overlay.delete_range(b("e"), b("f"));
-    overlay.delete_range(b("h"), b("i"));
-    overlay.delete_range(b("c"), b("e"));
-    overlay.delete_range(b("g"), b("g"));
-    let got: Vec<_> = overlay.ranges.clone().into_iter().collect();
-    assert_eq!(got, [(b("b"), b("f")), (b("h"), b("i"))]);
-    overlay.delete_range(b("a"), b("z"));
-    assert_eq!(overlay.ranges.len(), 1);
-    assert_eq!(overlay.held, cost(&b("a"), Some(&b("z"))));
+    for key in ["a", "b", "bb", "c"] {
+        overlay.put(b(key), Bytes::from_static(b"1"));
+    }
+    overlay.forget_range(&b("c"), &b("b"));
+    overlay.forget_range(&b("b"), &b("b"));
+    assert_eq!(overlay.points.len(), 4);
+    overlay.forget_range(&b("b"), &b("c"));
+    let left: Vec<_> = overlay.points.keys().cloned().collect();
+    assert_eq!(left, [b("a"), b("c")]);
+    assert_eq!(overlay.held_bytes(), 2 * (ENTRY_OVERHEAD + 3 + 1));
 }
 
 #[tokio::test]

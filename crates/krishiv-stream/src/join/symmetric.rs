@@ -6,7 +6,7 @@
 //! order. Writes wait in an [`Overlay`] until the next checkpoint barrier; every barrier drops the state the watermark
 //! passed. Built for inner joins whose state is laid out by time buckets.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -85,7 +85,9 @@ pub struct JoinCounters {
 pub struct SideCounters {
     /// Rows at or below the late-event watermark, dropped (Spark's `numRowsDroppedByWatermark`).
     pub late_rows: u64,
-    /// Rows put into this side's state (Spark's `numRowsUpdated`).
+    /// Rows put into this side's state (Spark's `numRowsUpdated`). Spark reads a batch's left side first, so it never
+    /// stores a right row that the batch's own state watermark has already passed; such a row is not counted here
+    /// either, though it is held until the barrier in case its match arrives later in the epoch.
     pub stored_rows: u64,
     /// Reads of the other side's state for this side's rows. One bucket takes several when the budget splits it.
     pub scans: u64,
@@ -110,6 +112,10 @@ struct SideState {
     overlay: Overlay,
     /// By key group.
     meta: BTreeMap<KeyGroup, JoinMeta>,
+    /// The groups whose `evicted_us` moved since the last checkpoint, which deletes their rows and stores the record.
+    moved: BTreeSet<KeyGroup>,
+    /// The groups the overlay may hold rows of.
+    held: BTreeSet<KeyGroup>,
     /// Rows stored in this epoch, by key group: the tail of a row's key.
     stored: HashMap<KeyGroup, u32>,
 }
@@ -327,6 +333,8 @@ impl SymmetricJoin {
             handle,
             overlay: Overlay::default(),
             meta,
+            moved: BTreeSet::new(),
+            held: BTreeSet::new(),
             stored: HashMap::new(),
         })
     }
@@ -541,21 +549,35 @@ impl SymmetricJoin {
         Ok((entries, stored))
     }
 
+    /// The event time at or below which this epoch's barrier evicts the side's rows, if any can be.
+    fn expired_us(&self, task: &JoinTask, side: JoinSide) -> Option<i64> {
+        let watermark = task.watermark.for_eviction_us;
+        // Nothing is older than the first watermark.
+        state_watermark(&self.spec.bounds, side, watermark).filter(|_| watermark != i64::MIN)
+    }
+
     /// Drops the rows the watermark passed: whole buckets, without reading them.
+    ///
+    /// Committed rows are only marked here: a probe skips them from now on, and the next checkpoint deletes them. So
+    /// a barrier costs what the epochs since the checkpoint stored, not a delete for every key group.
     fn evict(&self, task: &mut JoinTask) {
         for side in [JoinSide::Left, JoinSide::Right] {
-            let watermark = task.watermark.for_eviction_us;
-            let expired = state_watermark(&self.spec.bounds, side, watermark);
-            // Nothing is older than the first watermark.
-            let Some(expired) = expired.filter(|_| watermark != i64::MIN) else {
+            let Some(expired) = self.expired_us(task, side) else {
                 continue;
             };
-            let SideState { overlay, meta, .. } = &mut task.sides[index(side)];
-            for (&group, meta) in meta {
-                meta.evicted_us = meta.evicted_us.max(expired);
-                let (from, to) = expired_buckets(group, meta.evicted_us);
-                // Also at an unmoved watermark: an on-time row may have come in below it.
-                overlay.delete_range(from, to);
+            let state = &mut task.sides[index(side)];
+            for (&group, meta) in &mut state.meta {
+                if expired > meta.evicted_us {
+                    meta.evicted_us = expired;
+                    state.moved.insert(group);
+                }
+            }
+            // Also at an unmoved watermark: an on-time row may have come in below it.
+            for &group in &state.held {
+                if let Some(meta) = state.meta.get(&group) {
+                    let (from, to) = expired_buckets(group, meta.evicted_us);
+                    state.overlay.forget_range(&from, &to);
+                }
             }
         }
     }
@@ -578,9 +600,14 @@ impl SymmetricJoin {
         let mut snapshots = Vec::with_capacity(3);
         for side in [JoinSide::Left, JoinSide::Right] {
             let state = &mut task.sides[index(side)];
-            for (&group, meta) in &state.meta {
-                task.meta.put(JoinMeta::key(group, side), meta.encode());
+            for group in std::mem::take(&mut state.moved) {
+                if let Some(meta) = state.meta.get(&group) {
+                    let (from, to) = expired_buckets(group, meta.evicted_us);
+                    state.handle.delete_range(KeyRef(&from), KeyRef(&to));
+                    task.meta.put(JoinMeta::key(group, side), meta.encode());
+                }
             }
+            state.held.clear();
             state.overlay.drain_into(state.handle.as_mut());
             snapshots.push(state.handle.commit_epoch(frame.epoch).await?);
         }
@@ -667,8 +694,15 @@ impl StreamStateOp for SymmetricJoin {
             if task.memory.try_grow(bytes).is_err() {
                 return Ok(OperatorOutput::NeedMemory { bytes });
             }
-            task.counters.sides[own].stored_rows += entries.len() as u64;
+            let expired = match cursor.side {
+                JoinSide::Left => None,
+                JoinSide::Right => self.expired_us(task, cursor.side),
+            };
+            let kept = cursor.rows.iter();
+            let kept = kept.filter(|row| expired.is_none_or(|at| row.event_us > at));
+            task.counters.sides[own].stored_rows += kept.count() as u64;
             let state = &mut task.sides[own];
+            state.held.extend(stored.keys().copied());
             state.stored = stored;
             for (key, value) in entries {
                 state.overlay.put(key, value);

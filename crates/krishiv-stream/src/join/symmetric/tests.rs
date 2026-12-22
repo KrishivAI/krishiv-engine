@@ -15,6 +15,8 @@ use krishiv_types::stream::TaskId;
 use super::super::bounds::TimeEnd;
 use super::*;
 
+mod goldens;
+
 const S: i64 = 1_000_000;
 const NO_WATERMARK: i64 = i64::MIN;
 
@@ -263,24 +265,47 @@ impl Run {
         task_of(&mut self.local).expect("the join's state")
     }
 
-    /// How many rows with an event time a side holds.
+    /// How many rows with an event time a side holds: what a probe can still find.
     async fn stored(&mut self, side: JoinSide) -> usize {
         let state = &self.task().sides[index(side)];
-        let mut rows = 0;
-        for &group in state.meta.keys() {
-            let (from, to) = expired_buckets(group, NULL_TIME - 1);
-            let span = Span {
-                from: &from,
-                to: &to,
-                committed_from: &from,
-            };
-            let read = state
-                .overlay
-                .read(state.handle.as_ref(), LAST_COMMIT, span, usize::MAX);
-            rows += read.await.expect("a scan").entries.len();
-        }
-        rows
+        let evicted = |key: &[u8]| {
+            let meta = &state.meta[&group_of(key)];
+            key < &expired_buckets(group_of(key), meta.evicted_us).1[..]
+        };
+        let held = scan(state, &state.overlay, false).await;
+        let committed = scan(state, &Overlay::default(), true).await;
+        held.len() + committed.iter().filter(|key| !evicted(key)).count()
     }
+
+    /// How many rows with an event time the store holds of a side, evicted ones that wait for a checkpoint included.
+    async fn committed(&mut self, side: JoinSide) -> usize {
+        let state = &self.task().sides[index(side)];
+        scan(state, &Overlay::default(), true).await.len()
+    }
+}
+
+fn group_of(key: &[u8]) -> KeyGroup {
+    KeyGroup::new(u32::from_be_bytes([0, 0, key[0], key[1]])).expect("a key group")
+}
+
+/// The keys of the rows with an event time in `overlay` and, if `committed`, in the side's store.
+async fn scan(state: &SideState, overlay: &Overlay, committed: bool) -> Vec<Bytes> {
+    let timed = |group| expired_buckets(group, NULL_TIME - 1);
+    let groups = state
+        .meta
+        .first_key_value()
+        .zip(state.meta.last_key_value());
+    let ((&first, _), (&last, _)) = groups.expect("an owned key group");
+    let (from, to) = (timed(first).0, timed(last).1);
+    let span = Span {
+        from: &from,
+        to: &to,
+        committed_from: if committed { &from } else { &to },
+    };
+    let read = overlay.read(state.handle.as_ref(), LAST_COMMIT, span, usize::MAX);
+    let keys = read.await.expect("a scan").entries.into_iter();
+    let keys = keys.map(|(key, _)| key);
+    keys.filter(|key| *key < timed(group_of(key)).1).collect()
 }
 
 fn pairs(batch: &Batch) -> Vec<(i64, i64)> {
@@ -478,9 +503,13 @@ async fn every_barrier_evicts_and_a_checkpoint_empties_the_overlay() {
     run.begin(20).await;
     run.barrier(BarrierKind::EpochOnly).await;
     assert_eq!((kept, run.stored(Left).await), (1, 1));
+    // The store deletes them at the next checkpoint, whose own watermark evicts the last one.
+    assert_eq!(run.committed(Left).await, 3);
     run.begin(21).await;
     run.checkpoint().await;
     assert_eq!(run.stored(Left).await, 0);
+    assert_eq!(run.committed(Left).await, 0);
+    assert!(run.task().sides.iter().all(|side| side.moved.is_empty()));
     let evicted: Vec<i64> = run.task().sides[0]
         .meta
         .values()

@@ -19,13 +19,10 @@ use krishiv_types::stream::EpochId;
 /// What one entry costs beyond its key and value: two `Bytes` and its share of a tree node.
 const ENTRY_OVERHEAD: usize = 96;
 
-/// Uncommitted writes of one namespace: a point is a put (`Some`) or a delete (`None`), and wins over a range delete
-/// of its key, because a range delete drops the points it covers when it is made.
+/// Uncommitted writes of one namespace: a put (`Some`) or a delete (`None`) by key.
 #[derive(Debug, Default)]
 pub struct Overlay {
     points: BTreeMap<Bytes, Option<Bytes>>,
-    /// Deleted ranges, start to end (exclusive), disjoint and not touching.
-    ranges: BTreeMap<Bytes, Bytes>,
     held: usize,
 }
 
@@ -70,7 +67,7 @@ impl Overlay {
     /// Whether nothing waits for the next checkpoint.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.points.is_empty() && self.ranges.is_empty()
+        self.points.is_empty()
     }
 
     /// Writes `value` at `key`.
@@ -90,43 +87,23 @@ impl Overlay {
         }
     }
 
-    /// Deletes every key with `from <= key < to`. A later put in the range stands.
-    pub fn delete_range(&mut self, from: Bytes, to: Bytes) {
+    /// Drops the writes with `from <= key < to`. Committed entries in the range are the caller's to delete.
+    pub fn forget_range(&mut self, from: &[u8], to: &[u8]) {
         if from >= to {
             return;
         }
         let covered: Vec<Bytes> = self
             .points
-            .range::<[u8], _>(span(&from, &to))
+            .range::<[u8], _>(span(from, to))
             .map(|(key, _)| key.clone())
             .collect();
         for key in covered {
             self.forget(&key);
         }
-        let (mut start, mut end) = (from, to);
-        // Ranges are disjoint, so those that meet the new one are the last ones starting at or before its end.
-        while let Some((s, e)) = self
-            .ranges
-            .range::<[u8], _>((Bound::Unbounded, Bound::Included(&end[..])))
-            .next_back()
-            .filter(|(_, e)| **e >= start)
-            .map(|(s, e)| (s.clone(), e.clone()))
-        {
-            self.ranges.remove(&s);
-            self.held -= cost(&s, Some(&e));
-            start = start.min(s);
-            end = end.max(e);
-        }
-        self.held += cost(&start, Some(&end));
-        self.ranges.insert(start, end);
     }
 
     /// Hands every write to `state`, for the caller to commit, and is empty afterwards.
     pub fn drain_into(&mut self, state: &mut dyn StateHandle) {
-        // Range deletes first: a point in a deleted range was written after it.
-        for (from, to) in std::mem::take(&mut self.ranges) {
-            state.delete_range(KeyRef(&from), KeyRef(&to));
-        }
         for (key, value) in std::mem::take(&mut self.points) {
             match value {
                 Some(value) => state.put(key, value),
@@ -186,7 +163,7 @@ impl Overlay {
                 } else {
                     let entry = stored.take();
                     stored = committed.next().await.transpose()?;
-                    entry.filter(|(key, _)| !self.range_deleted(key))
+                    entry
                 };
                 let Some((key, value)) = entry else { continue };
                 if chunk.entries.is_empty() || !key.starts_with(&row) {
@@ -206,13 +183,6 @@ impl Overlay {
         self.forget(&key);
         self.held += cost(&key, value.as_ref());
         self.points.insert(key, value);
-    }
-
-    fn range_deleted(&self, key: &[u8]) -> bool {
-        self.ranges
-            .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
-            .next_back()
-            .is_some_and(|(_, end)| &end[..] > key)
     }
 }
 
