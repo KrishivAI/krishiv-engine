@@ -6,6 +6,8 @@
   `KRISHIV_HLL_INTEROP_DUMP=<path>`). `reverse.json`: Spark 4.2.0 reading those bytes: the same estimate alone and
   unioned with its own sketch. Regenerate: run the test with the dump variable, then
   `spark-submit gen.py reverse.json krishiv-compact.json` in `apache/spark:4.2.0`.
+- `krishiv-compact-0.6.json`: the same sketches as Krishiv wrote them with `datasketches` 0.6.0. Never regenerate it:
+  it checks that sketches stored before the 0.7 upgrade still read.
 - Test: `crates/krishiv-session/tests/aggregate_hll_sketches.rs` `spark_written_estimation_mode_sketches_agree_with_krishivs`.
 - `hll.sql` #10 stays a known failure: `CAST(X'C1' AS STRING)` makes invalid UTF-8, which Krishiv's string carrier
   cannot hold.

@@ -241,7 +241,19 @@ fn spark_written_estimation_mode_sketches_agree_with_krishivs() -> R {
     let s = Session::new()?;
     let fx = interop_fixture()?;
     let n = fx["distinct"].as_i64().ok_or("distinct")?;
-    let mut dump = serde_json::Map::new();
+    let own_sketch = |expr: &str| {
+        format!("(SELECT hll_sketch_agg(v) FROM (SELECT {expr} AS v FROM range(0, {n})))")
+    };
+    // The reverse step (Spark reads Krishiv's bytes) is `gen.py`'s second argument; this writes its input.
+    if let Ok(path) = std::env::var("KRISHIV_HLL_INTEROP_DUMP") {
+        let mut dump = serde_json::Map::new();
+        for (name, expr) in INTEROP_SRC {
+            let hex = rows(&s, &format!("SELECT hex({})", own_sketch(expr)))?.remove(0);
+            dump.insert(name.to_owned(), serde_json::Value::String(hex));
+        }
+        std::fs::write(path, serde_json::to_string(&dump)?)?;
+        return Ok(());
+    }
     for (name, expr) in INTEROP_SRC {
         let want = fx["sketches"][name]["estimate"]
             .as_i64()
@@ -255,8 +267,7 @@ fn spark_written_estimation_mode_sketches_agree_with_krishivs() -> R {
             want,
             "{name}: Spark's bytes"
         );
-        let own =
-            format!("(SELECT hll_sketch_agg(v) FROM (SELECT {expr} AS v FROM range(0, {n})))");
+        let own = own_sketch(expr);
         assert_eq!(
             est(&own)?,
             want,
@@ -267,6 +278,15 @@ fn spark_written_estimation_mode_sketches_agree_with_krishivs() -> R {
             want,
             "{name}: the union"
         );
+        // A sketch stored by a Krishiv built on datasketches 0.6.0.
+        let before = &fx_dir_json("krishiv-compact-0.6.json")?[name];
+        let before = before.as_str().ok_or("hex")?;
+        for e in [
+            format!("unhex('{before}')"),
+            format!("hll_union(unhex('{before}'), {own})"),
+        ] {
+            assert_eq!(est(&e)?, want, "{name}: written before 0.7: {e:.20}");
+        }
         let hex = rows(&s, &format!("SELECT hex({own})"))?.remove(0);
         // Spark 4.2.0 read these very bytes (`reverse.json`, from `gen.py` with `krishiv-compact.json`) and
         // estimated them, alone and unioned with its own sketch, at the same number.
@@ -286,11 +306,6 @@ fn spark_written_estimation_mode_sketches_agree_with_krishivs() -> R {
             Some(want),
             "{name}: Spark unions them"
         );
-        dump.insert(name.to_owned(), serde_json::Value::String(hex));
-    }
-    // The reverse step (Spark reads Krishiv's bytes) is `gen.py`'s second argument; this writes its input.
-    if let Ok(path) = std::env::var("KRISHIV_HLL_INTEROP_DUMP") {
-        std::fs::write(path, serde_json::to_string(&dump)?)?;
     }
     Ok(())
 }
