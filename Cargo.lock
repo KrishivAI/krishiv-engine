@@ -3485,6 +3485,7 @@ version = "0.3.0"
 dependencies = [
  "bytes",
  "postgres-protocol",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
 ]

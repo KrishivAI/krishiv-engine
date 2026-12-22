@@ -179,7 +179,7 @@ fn commit_end_is_the_position_after_the_transaction() {
             _ => assert!(begun.is_some(), "a change outside a transaction"),
         }
     }
-    assert_eq!(commits, 8);
+    assert_eq!(commits, 9);
 }
 
 /// Every message cut at every length, and with a byte added, is an error and never a panic.

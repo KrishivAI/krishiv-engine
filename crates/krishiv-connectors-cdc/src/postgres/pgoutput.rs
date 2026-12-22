@@ -287,3 +287,66 @@ fn row(r: &mut Reader) -> Result<Vec<Value>, ProtocolError> {
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! What the recording in `tests/data` does not hold.
+    use super::*;
+
+    fn decode(parts: &[&[u8]]) -> Message {
+        Message::decode(parts.concat().into()).unwrap()
+    }
+
+    #[test]
+    fn origin() {
+        assert_eq!(
+            decode(&[b"O", &7u64.to_be_bytes(), b"upstream\0"]),
+            Message::Origin {
+                commit: Lsn(7),
+                name: "upstream".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn truncate_flags_are_separate() {
+        for (options, flags) in [
+            (0, (false, false)),
+            (1, (true, false)),
+            (2, (false, true)),
+            (3, (true, true)),
+        ] {
+            assert_eq!(
+                decode(&[b"T", &[0, 0, 0, 1, options], &9u32.to_be_bytes()]),
+                Message::Truncate {
+                    relations: vec![9],
+                    cascade: flags.0,
+                    restart_identity: flags.1,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn update_with_the_whole_old_row_and_a_binary_value() {
+        assert_eq!(
+            decode(&[
+                b"U",
+                &9u32.to_be_bytes(),
+                b"O\0\x02nt\0\0\0\x01a",
+                b"N\0\x02ub\0\0\0\x02\0\xFF",
+            ]),
+            Message::Update {
+                relation: 9,
+                old: Some(OldRow::Full(vec![
+                    Value::Null,
+                    Value::Text(Bytes::from_static(b"a")),
+                ])),
+                new: vec![
+                    Value::Unchanged,
+                    Value::Binary(Bytes::from_static(b"\0\xFF")),
+                ],
+            }
+        );
+    }
+}

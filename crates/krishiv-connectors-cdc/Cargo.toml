@@ -23,4 +23,5 @@ thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util"], optional = true }
 
 [dev-dependencies]
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }

@@ -2,6 +2,12 @@
 //! The client against a real Postgres in Docker: sign-in, a snapshot-exporting slot, the stream, and where a
 //! second connection resumes. `KRISHIV_TEST_POSTGRES_MAJOR` picks the server version (default 16).
 #![cfg(feature = "postgres-cdc")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::unwrap_in_result,
+    clippy::panic,
+    reason = "a test fails by panicking"
+)]
 
 use std::process::Command;
 use std::time::Duration;

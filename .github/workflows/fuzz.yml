@@ -109,13 +109,15 @@ jobs:
                 cp "$f" "fuzz/corpus/$TARGET/$(sha1sum "$f" | cut -c1-16)"
               done ;;
             pgoutput_decode)
-              # One file per message a real Postgres sent ("<lsn> <hex>" lines).
+              # Per message a real Postgres sent ("<lsn> <hex>" lines): the message, and the same in a data frame.
               mkdir -p "fuzz/corpus/$TARGET"
               n=0
               while read -r _ hex; do
                 n=$((n + 1))
                 printf '%s' "$hex" | xxd -r -p > "fuzz/corpus/$TARGET/seed-$n"
-              done < <(cat crates/krishiv-connectors-cdc/tests/data/pgoutput-*.txt) ;;
+                { printf 'w'; head -c 24 /dev/zero; cat "fuzz/corpus/$TARGET/seed-$n"; } > "fuzz/corpus/$TARGET/frame-$n"
+              done < <(cat crates/krishiv-connectors-cdc/tests/data/pgoutput-*.txt)
+              { printf 'k'; head -c 17 /dev/zero; } > "fuzz/corpus/$TARGET/keepalive" ;;
             iceberg_rest_response)
               mkdir -p "fuzz/corpus/$TARGET"
               cp fuzz/seeds/iceberg_rest_response/* "fuzz/corpus/$TARGET/" ;;

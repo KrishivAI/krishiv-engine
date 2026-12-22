@@ -21,7 +21,8 @@ use super::{Lsn, ProtocolError};
 const MAX_SIGN_IN_MESSAGE: usize = 64 << 10;
 /// The largest message Postgres can build (`MaxAllocSize`).
 const MAX_MESSAGE: usize = 1 << 30;
-/// The largest answer to [`Client::query`], which is for commands and catalog lookups, not for table data.
+/// The largest answer to [`Client::query`], in memory, and the largest message taken while it is read.
+/// Queries are for commands and catalog lookups, not for table data.
 const MAX_ANSWER: usize = 16 << 20;
 /// 2000-01-01 UTC, where the clock of the replication protocol starts, in seconds after 1970.
 const POSTGRES_EPOCH: u64 = 946_684_800;
@@ -50,9 +51,13 @@ pub enum ClientError {
     /// The SCRAM exchange failed; the server may not know the password.
     #[error("SCRAM-SHA-256 sign-in failed: {0}")]
     Scram(#[source] io::Error),
-    /// A name or query holds a zero byte.
-    #[error("a name or query sent to Postgres holds a zero byte")]
-    ZeroByte,
+    /// An earlier request on this connection failed half-way or was abandoned, so the bytes that come next
+    /// may belong to it. Only a new connection helps.
+    #[error("an earlier request left the Postgres connection unusable")]
+    Broken,
+    /// A name or query cannot be sent: it holds a zero byte or is too long. Nothing was sent.
+    #[error("a name or query cannot be sent to Postgres: {0}")]
+    Unsendable(#[source] io::Error),
     /// A message or answer is over the limit.
     #[error("the Postgres server sent {size} bytes where at most {limit} are taken")]
     TooLarge {
@@ -111,7 +116,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// Signs in over `stream` and asks for a replication session.
     ///
     /// The session prints values the same way whatever the server's or role's defaults are: ISO dates, UTC,
-    /// `postgres` intervals, shortest exact floats, hex `bytea`, UTF-8.
+    /// `postgres` intervals, shortest exact floats, hex `bytea`, `C` money, UTF-8. A database whose encoding
+    /// is `SQL_ASCII` can still send names that are not UTF-8; those end the stream with an error.
+    ///
+    /// Dropping the future drops the connection.
     ///
     /// # Errors
     /// The connection fails, the server refuses, or the sign-in is not a complete SCRAM exchange.
@@ -128,6 +136,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             ("IntervalStyle", "postgres"),
             ("extra_float_digits", "3"),
             ("bytea_output", "hex"),
+            ("lc_monetary", "C"),
         ];
         wire.send(|b| frontend::startup_message(parameters, b))
             .await?;
@@ -141,7 +150,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             }
             let mut r = Reader::new(body);
             match (r.i32()?, scram.as_mut()) {
-                (0, _) if verified => break,
+                (0, _) if verified => {
+                    r.end()?;
+                    break;
+                }
                 (10, None) => {
                     let offered = sasl_mechanisms(&mut r)?;
                     if !offered.iter().any(|m| m == SCRAM_SHA_256) {
@@ -173,35 +185,42 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 (tag, _) => return Err(unexpected(tag, "session start")),
             }
         }
-        wire.limit = MAX_MESSAGE;
+        wire.limit = MAX_ANSWER;
         Ok(Self { wire })
     }
 
     /// Runs one command and returns its rows. After a [`ClientError::Server`] the connection still works,
-    /// unless the server closed it.
+    /// unless the server closed it. After any other error, or when the future is dropped before its end, the
+    /// rest of the answer is still on its way: every later request gives [`ClientError::Broken`].
     ///
     /// # Errors
-    /// The connection fails, the server refuses the command, or the answer is over 16 MiB.
+    /// The connection fails, the server refuses the command, or the answer takes over 16 MiB.
     pub async fn query(&mut self, sql: &str) -> Result<Vec<Row>, ClientError> {
-        self.wire.send(|b| frontend::query(sql, b)).await?;
+        self.wire.request(sql).await?;
         let mut rows = Vec::new();
         let mut size = 0;
         let mut refused = None;
         loop {
             match self.wire.receive().await {
                 Ok((b'D', body)) => {
-                    size += body.len();
+                    let len = body.len();
+                    let row = row(body)?;
+                    // The rows hold slices of the message, so both count.
+                    size += len + size_of::<Row>() + row.len() * size_of::<Option<Bytes>>();
                     if size > MAX_ANSWER {
                         return Err(ClientError::TooLarge {
                             size,
                             limit: MAX_ANSWER,
                         });
                     }
-                    rows.push(row(body)?);
+                    rows.push(row);
                 }
                 // Row description, end of a command, empty query.
                 Ok((b'T' | b'C' | b'I', _)) => {}
-                Ok((b'Z', _)) => return refused.map_or(Ok(rows), Err),
+                Ok((b'Z', _)) => {
+                    self.wire.broken = false;
+                    return refused.map_or(Ok(rows), Err);
+                }
                 Ok((tag, _)) => return Err(unexpected(tag, "a query")),
                 Err(e @ ClientError::Server { .. }) => refused = Some(e),
                 // A fatal error is followed by the end of the connection.
@@ -211,7 +230,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     }
 
     /// Starts `slot`'s stream of `publications` with `pgoutput` protocol 1. The server starts at `start` or
-    /// at the slot's confirmed position, whichever is later.
+    /// at the slot's confirmed position, whichever is later. A refusal or a dropped future ends the
+    /// connection.
     ///
     /// # Errors
     /// The connection fails or the server refuses, for example because another client reads the slot.
@@ -222,9 +242,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         publications: &[&str],
     ) -> Result<ReplicationStream<S>, ClientError> {
         let sql = start_replication_sql(slot, start, publications);
-        self.wire.send(|b| frontend::query(&sql, b)).await?;
+        self.wire.request(&sql).await?;
         match self.wire.receive().await? {
-            (b'W', _) => Ok(ReplicationStream { wire: self.wire }),
+            (b'W', _) => {
+                self.wire.broken = false;
+                self.wire.limit = MAX_MESSAGE;
+                Ok(ReplicationStream { wire: self.wire })
+            }
             (tag, _) => Err(unexpected(tag, "the start of replication")),
         }
     }
@@ -240,18 +264,32 @@ impl<S: AsyncRead + AsyncWrite + Unpin> ReplicationStream<S> {
     /// The next message, or `None` when the server ends the stream (it is shutting down). Dropping the
     /// future loses nothing, so it can wait next to a timer.
     ///
+    /// After `None` or an error the stream is over: drop it. No `CopyDone` is sent back, and every later
+    /// call gives [`ClientError::Broken`].
+    ///
+    /// The payload is a slice of the receive buffer, and so are the values decoded from it: keeping one
+    /// small value keeps the whole buffer it arrived in. Copy what outlives the message.
+    ///
     /// # Errors
-    /// The connection fails or the server reports an error.
+    /// The connection fails, the server reports an error, or its bytes are not a replication message.
     pub async fn next(&mut self) -> Result<Option<ServerFrame>, ClientError> {
-        match self.wire.receive().await? {
-            (b'd', body) => Ok(Some(ServerFrame::decode(body)?)),
-            (b'c' | b'C', _) => Ok(None),
-            (tag, _) => Err(unexpected(tag, "replication")),
+        if self.wire.broken {
+            return Err(ClientError::Broken);
         }
+        let next = match self.wire.receive().await {
+            Ok((b'd', body)) => ServerFrame::decode(body).map(Some).map_err(Into::into),
+            Ok((b'c' | b'C', _)) => Ok(None),
+            Ok((tag, _)) => Err(unexpected(tag, "replication")),
+            Err(e) => Err(e),
+        };
+        // Going on after a message that could not be read would lose a change without a trace.
+        self.wire.broken = !matches!(next, Ok(Some(_)));
+        next
     }
 
     /// Sends a [`standby_status`]: `received` keeps the connection alive, `durable` lets the server forget
-    /// the log before it. The future must run to its end: a half-sent message breaks the connection.
+    /// the log before it. The future must run to its end: dropping it can leave a half-sent message, so the
+    /// stream then gives [`ClientError::Broken`].
     ///
     /// # Errors
     /// The connection fails.
@@ -271,7 +309,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> ReplicationStream<S> {
 struct Wire<S> {
     stream: S,
     read: BytesMut,
+    /// The largest message taken.
     limit: usize,
+    /// A request is in flight, or was left there by an error or a dropped future.
+    broken: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
@@ -280,18 +321,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
             stream,
             read: BytesMut::new(),
             limit,
+            broken: false,
         }
     }
 
+    /// Sends one message, whole or not at all: after a part of it the connection is broken.
     async fn send(
         &mut self,
         write: impl FnOnce(&mut BytesMut) -> io::Result<()>,
     ) -> Result<(), ClientError> {
         let mut b = BytesMut::new();
-        // The only thing the writers refuse is a zero byte inside a string.
-        write(&mut b).map_err(|_| ClientError::ZeroByte)?;
+        write(&mut b).map_err(ClientError::Unsendable)?;
+        if self.broken {
+            return Err(ClientError::Broken);
+        }
+        self.broken = true;
         self.stream.write_all(&b).await?;
         self.stream.flush().await?;
+        self.broken = false;
+        Ok(())
+    }
+
+    /// Sends a query. The connection counts as broken until the caller has read the whole answer.
+    async fn request(&mut self, sql: &str) -> Result<(), ClientError> {
+        self.send(|b| frontend::query(sql, b)).await?;
+        self.broken = true;
         Ok(())
     }
 
