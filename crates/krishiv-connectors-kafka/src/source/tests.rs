@@ -68,6 +68,7 @@ fn row_limit_takes_the_smaller() {
 fn cut_matches_spark_divided_partition() {
     assert_eq!(cut(0, 10, 0), vec![(0, 10)]);
     assert_eq!(cut(0, 10, 10), vec![(0, 10)]);
+    assert_eq!(cut(0, 10, 3), vec![(0, 2), (2, 4), (4, 7), (7, 10)]);
     assert_eq!(cut(0, 10, 4), vec![(0, 3), (3, 6), (6, 10)]);
     assert_eq!(cut(5, 12, 2), vec![(5, 6), (6, 8), (8, 10), (10, 12)]);
     let pieces = cut(100, 1100, 300);

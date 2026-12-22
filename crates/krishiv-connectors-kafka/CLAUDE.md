@@ -11,13 +11,17 @@ Not yet reachable from `readStream`/sessions (that wiring waits on the S9 secret
 
 ## Layout
 - `src/lib.rs` crate root and re-exports.
-- `src/options.rs` Spark's Kafka source options (`subscribe`/`subscribePattern`/`assign`, `startingOffsets`,
-  `maxOffsetsPerTrigger`, `failOnDataLoss`, `kafka.*` client keys), validated with Spark's error classes;
-  tests in `src/options/tests.rs`.
-- `src/source.rs` `KafkaSource`: partition discovery, offset resolution, read-unit planning, data-loss checks
-  (`failOnDataLoss`), monotonic best-effort group commits; tests in `src/source/tests.rs`.
+- `src/options.rs` Spark's Kafka source options: `subscribe`, `assign`, `startingOffsets`, `maxOffsetsPerTrigger`,
+  `maxRecordsPerPartition`, `failOnDataLoss`, `includeHeaders`, `fetchOffset.numRetries`,
+  `fetchOffset.retryIntervalMs`, `kafkaConsumer.pollTimeoutMs`, `kafka.*` client keys, validated with Spark's error
+  classes. Refused: `subscribePattern`, `minOffsetsPerTrigger`, `maxTriggerDelay`, `startingTimestamp`,
+  `startingOffsetsByTimestamp`. `minPartitions` is ignored with a warning. Tests in `src/options/tests.rs`.
+- `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries), offset
+  resolution, read-unit planning, data-loss checks (`failOnDataLoss`), best-effort group commits that never move the
+  group back, also after a restart (the first commit reads the group's offsets); tests in `src/source/tests.rs`.
 - `src/reader.rs` the split reader: fetches a unit's offset range and builds Spark's columns (key, value, topic,
-  partition, offset, timestamp, timestampType, headers).
+  partition, offset, timestamp, timestampType, headers); a bounded read that gets nothing for
+  `kafkaConsumer.pollTimeoutMs` fails, or is data loss when its partition is gone.
 - `tests/source.rs` end-to-end tests against krafka's in-process `FakeBroker` (feature `test-broker`, dev only).
 
 ## Invariants

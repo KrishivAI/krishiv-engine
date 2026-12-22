@@ -381,10 +381,11 @@ async fn commits_to_the_group_never_move_back() {
 #[tokio::test(flavor = "multi_thread")]
 async fn deleted_partitions_are_data_loss() {
     let broker = FakeBroker::start().await.expect("broker");
-    broker.create_topic("t", 1);
+    broker.create_topic("t", 2);
     broker.create_topic("u", 1);
-    let start = BTreeMap::from([(split("t-0"), offset(0)), (split("u-0"), offset(0))]);
+    let start = BTreeMap::from([(split("t-1"), offset(0)), (split("u-0"), offset(0))]);
     assert!(broker.delete_topic("t"));
+    broker.create_topic("t", 1);
 
     let failing = source(&broker, &[("subscribe", "t,u")]);
     let e = failing
@@ -411,10 +412,21 @@ async fn deleted_partitions_are_data_loss() {
         .latest_offset(&start, &ReadLimit::All)
         .await
         .expect("moves on");
+    assert!(lenient.data_lost(), "the loss found while planning counts");
+    assert!(lenient.may_lose() && !failing.may_lose());
+    // `t-0` is not in `start`: a new split enters through `splits` and `initial_offset`.
     assert_eq!(
         until.keys().cloned().collect::<Vec<_>>(),
         vec![split("u-0")]
     );
+
+    // `assign` names the deleted partition itself: the same loss.
+    let assigned = source(&broker, &[("assign", r#"{"t":[0,1],"u":[0]}"#)]);
+    let e = assigned
+        .latest_offset(&start, &ReadLimit::All)
+        .await
+        .expect_err("data loss");
+    assert_eq!(class(&e), ErrorClass::KafkaDataLossPartitionsDeleted);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -523,30 +535,141 @@ async fn added_partitions_start_from_earliest() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn unknown_topics_and_partitions() {
+async fn a_missing_topic_is_an_error() {
     let broker = FakeBroker::start().await.expect("broker");
-    let subscribed = source(&broker, &[("subscribe", "missing")]);
-    assert!(subscribed.splits().await.expect("splits").is_empty());
+    broker.create_topic("t", 1);
+    let retry = ("fetchOffset.retryIntervalMs", "10");
+    for strategy in [
+        ("subscribe", "missing"),
+        ("subscribe", "t,missing"),
+        ("assign", r#"{"t":[0],"missing":[0]}"#),
+    ] {
+        for fail in ["true", "false"] {
+            let source = source(&broker, &[strategy, retry, ("failOnDataLoss", fail)]);
+            let e = source.splits().await.expect_err("the topic is missing");
+            assert_eq!(class(&e), ErrorClass::KrishivKafkaClientError);
+            assert!(e.to_string().contains("missing"), "{e}");
+        }
+    }
+}
 
-    let assigned = source(
+#[tokio::test(flavor = "multi_thread")]
+async fn a_topic_deleted_during_a_read_is_data_loss() {
+    for fail in ["true", "false"] {
+        let broker = FakeBroker::start().await.expect("broker");
+        broker.create_topic("t", 1);
+        fill(&broker, "t", 0, 3).await;
+        let source = source(
+            &broker,
+            &[
+                ("subscribe", "t"),
+                ("failOnDataLoss", fail),
+                ("kafkaConsumer.pollTimeoutMs", "500"),
+            ],
+        );
+        let units = source
+            .read_units(split("t-0"), offset(0), Some(offset(6)))
+            .await
+            .expect("units");
+        let mut reader = source.reader(units[0].clone()).await.expect("reader");
+        while decode(&reader.position()) < 3 {
+            reader.next().await.expect("the records before the delete");
+        }
+        assert!(broker.delete_topic("t"));
+        let end = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match reader.next().await {
+                    Ok(SplitEvent::End) => return Ok(()),
+                    Ok(_) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        })
+        .await
+        .expect("the reader does not hang");
+        if fail == "true" {
+            assert_eq!(
+                class(&end.expect_err("data loss")),
+                ErrorClass::KafkaDataLossCouldNotReadOffsetRange
+            );
+        } else {
+            end.expect("skips to the end");
+            assert!(source.data_lost());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_source_does_not_move_the_group_back() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 10).await;
+    let options = [("subscribe", "t"), ("kafka.group.id", "g")];
+    for (commit, group) in [(7, 7), (3, 7), (9, 9)] {
+        // A new source each time, as after a restart from an older checkpoint.
+        source(&broker, &options)
+            .committed(&BTreeMap::from([(split("t-0"), offset(commit))]))
+            .await
+            .expect("commit");
+        assert_eq!(broker.committed_offset("g", "t", 0), Some(group));
+    }
+}
+
+/// The log ends in an aborted transaction: the unit still ends at the log end, so committing its
+/// end leaves the group no lag.
+#[tokio::test(flavor = "multi_thread")]
+async fn aborted_records_at_the_end_leave_no_lag() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    let producer = kafka(&broker)
+        .await
+        .producer()
+        .build_transactional("txn")
+        .await
+        .expect("transactional producer");
+    for abort in [false, true] {
+        producer.begin().expect("begin");
+        let _ = producer
+            .send(Record::new("t", b"a".to_vec()).partition(0))
+            .await
+            .expect("send");
+        if abort {
+            producer.abort().await.expect("abort");
+        } else {
+            producer.commit().await.expect("commit");
+        }
+    }
+    let source = source(
         &broker,
         &[
-            ("assign", r#"{"missing":[0]}"#),
-            ("startingOffsets", "earliest"),
+            ("subscribe", "t"),
+            ("kafka.isolation.level", "read_committed"),
+            ("kafka.group.id", "g"),
         ],
     );
-    assert_eq!(
-        assigned.splits().await.expect("splits"),
-        vec![split("missing-0")]
-    );
-    let e = assigned
-        .initial_offset(split("missing-0"), true)
+    let start = BTreeMap::from([(split("t-0"), offset(0))]);
+    let end = source
+        .latest_offset(&start, &ReadLimit::All)
         .await
-        .expect_err("no offsets");
-    assert_eq!(
-        class(&e),
-        ErrorClass::KafkaDataLossInitialOffsetNotFoundForPartitions
-    );
+        .expect("latest");
+    assert_eq!(decode(&end[&split("t-0")]), 4, "two records, two markers");
+    let units = source
+        .read_units(split("t-0"), offset(0), Some(offset(4)))
+        .await
+        .expect("units");
+    let mut reader = source.reader(units[0].clone()).await.expect("reader");
+    let position = tokio::time::timeout(Duration::from_secs(20), async {
+        while !matches!(reader.next().await.expect("next"), SplitEvent::End) {}
+        reader.position()
+    })
+    .await
+    .expect("the reader passes the aborted records");
+    assert_eq!(decode(&position), 4);
+    source
+        .committed(&BTreeMap::from([(split("t-0"), position)]))
+        .await
+        .expect("commit");
+    assert_eq!(broker.committed_offset("g", "t", 0), Some(4));
 }
 
 #[tokio::test(flavor = "multi_thread")]
