@@ -789,6 +789,12 @@ any other DataFrame is refused as in Spark. The differences:
   one of these refusals, Krishiv raises the class of Spark 4.2.
 - **Views `USING` Delta, Iceberg, Avro, JDBC or an SDK connector** are not written.
 - **`CREATE GLOBAL TEMPORARY VIEW .. USING`** needs a `path`, and is refused for Delta.
+- **`REPLACE ON` with an aliased query.** `INSERT INTO v REPLACE ON <condition> (SELECT ..) AS s` is a parse error, for
+  tables as well as views; Spark 4.2 reads it.
+- **`REPLACE USING` under the 3.5 and 4.1 profiles.** Krishiv reads the clause under every profile; Spark has it since
+  4.2 and reports a parse error before that.
+- **An unknown column in `UPDATE`, `DELETE` or `MERGE` on a view.** Krishiv refuses the statement before it resolves its
+  columns, so it reports that the view cannot be changed; Spark reports `UNRESOLVED_COLUMN.WITH_SUGGESTION`.
 
 ## Checkpoint files and where a checkpoint lives
 
