@@ -1537,3 +1537,34 @@ SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
+
+## Syntax that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 do not
+
+The profiles 3.5 and 4.0 (set with `krishiv.sql.profile`) accept some syntax from later Spark versions. A query that runs
+here under those profiles may fail on Spark 3.5.9 or 4.0.0. Of the 234 syntax checks in the compatibility matrix, 26 work
+under profile 3.5 where Spark 3.5.9 fails, and 11 work under profile 4.0 where Spark 4.0.0 fails. They include recursive
+CTEs, pipe syntax (`|>`), `QUALIFY`, `SELECT * EXCEPT`, scripting, session variables and SQL functions. Test a query
+under the profile of the Spark version it will run on before you rely on it.
+
+## Plain Python UDFs with a loose return type
+
+A plain `@udf` whose returned value does not match its declared return type gives another result than Spark 3.5.9,
+4.0.0 and 4.1.0. Krishiv always runs Python UDFs on the Arrow path and does not follow the Spark setting
+`spark.sql.execution.pythonUDF.arrow.enabled`, which is `false` by default on those three versions and `true` on 4.2.
+Under the 3.5, 4.0 and 4.1 profiles, Krishiv converts the value as Spark 4.2 does. Examples, where Spark 3.5.9, 4.0.0 and
+4.1.0 return `NULL`:
+
+| Declared type, returned value | Spark 3.5.9, 4.0.0, 4.1.0 | Krishiv (3.5, 4.0, 4.1 profiles) |
+|---|---|---|
+| `int`, `"1"` | `NULL` | `1` |
+| `int`, `"q"` | `NULL` | error |
+| `int`, `1.5` | `NULL` | `1` |
+| `int`, `2**40` | `0` | error |
+| `double`, `1` | `NULL` | `1.0` |
+| `boolean`, `1` | `NULL` | `True` |
+| `string`, a `date` | Java calendar text | `2024-01-02` |
+| `string`, `{"a": 1}` | `{a=1}` | `{'a': 1}` |
+
+Eleven of the nineteen functions tested differ this way. Return values that match the declared type are the same on
+every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 for all of them. Declare the return type that the
+function really returns.
