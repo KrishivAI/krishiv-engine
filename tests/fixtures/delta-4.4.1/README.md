@@ -22,12 +22,16 @@ Read-path tables (PR-08b; `gen_delta_fixtures.py /out scan`, run with `-e TZ=UTC
 | `timestamp-ntz` | `timestampNtz` | a `timestamp_ntz` data column and partition column |
 | `variant` | `variantType` | an unshredded Variant column with a NULL |
 | `vacuum-protocol-check` | `vacuumProtocolCheck` | a reader feature with no reader requirement |
-| `variant-shredding` | `variantType`, `variantShredding-preview` | **refused** by Krishiv (no rows; `delta.enableVariantShredding`) |
+| `variant-shredding` | `variantType`, `variantShredding-preview` | no rows (`delta.enableVariantShredding`); written by `scan`'s refused tables before Krishiv read the feature, now opens |
+| `variant-shredded` | `variantType`, `variantShredding-preview` | `delta.enableVariantShredding`: a shredded file of 200 objects (`a` int, `b` string, `c.d` decimal(18,1)) plus a string `a` (so `a` keeps no `typed_value`), a missing `b` and another scale of `c.d`; a second file of a scalar and a NULL (shredded as a decimal); `footer_schemas` and `file_of_id` in `EXPECTED.json` (VS4, `gen_delta_fixtures.py /out variant-shredding`) |
+| `variant-shredded-ga` | `variantType`, `variantShredding` | the same with the non-preview feature named |
+| `variant-shredded-off` | `variantShredding-preview`, `variantType` | the feature without the property: the same rows, unshredded files |
 
 `REFUSED.json` records the refused reader features delta-spark 4.4.1 cannot create, with its error:
 `catalogManaged` (`DELTA_UNSUPPORTED_CATALOG_MANAGED_TABLE_CREATION`), coordinated commits (the `in-memory`
 coordinator is not registered outside delta-spark's tests) and `geospatial` (`DELTA_GEOSPATIAL_NOT_SUPPORTED`). Those
 rows are covered by protocols edited in unit tests (`src/features.rs`), never by a hand-written table.
+`VARIANT-SHREDDING.json` records the protocol each `variant-shredded*` table got (or delta-spark's error).
 `PROBE-unknown-reader-feature.json` is delta-spark's own refusal of an unknown reader feature (a commit adding
 `krishivProbeFeature` to a table's protocol): the class, SQLSTATE and parameters Krishiv's refusal matches. `PROBE-two-unknown-reader-features.json` is the same
 with two unknown features: delta-spark names them in the protocol's order, joined by `, `.

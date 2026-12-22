@@ -9,9 +9,9 @@
 //!
 //! | Reader feature | P3 read |
 //! |---|---|
-//! | `columnMapping`, `deletionVectors`, `timestampNtz`, `typeWidening`, `typeWidening-preview`, `v2Checkpoint`, `vacuumProtocolCheck`, `variantType`, `variantType-preview` | yes |
+//! | `columnMapping`, `deletionVectors`, `timestampNtz`, `typeWidening`, `typeWidening-preview`, `v2Checkpoint`, `vacuumProtocolCheck`, `variantType`, `variantType-preview`, `variantShredding`, `variantShredding-preview` | yes (`variantShredding`: the Parquet reader rebuilds a shredded column's `{metadata, value}`, whatever `delta.enableVariantShredding` says) |
 //! | `catalogManaged`, `catalogOwned-preview` | refused: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
-//! | `variantShredding`, `variantShredding-preview`, `geospatial`, anything else | refused: `DELTA_UNSUPPORTED_FEATURES_FOR_READ` |
+//! | `geospatial`, anything else | refused: `DELTA_UNSUPPORTED_FEATURES_FOR_READ` |
 //!
 //! A `coordinatedCommits-preview` writer feature or any `delta.coordinatedCommits.*`
 //! configuration, and requested row-tracking columns, are refused as
@@ -62,6 +62,8 @@ pub const READABLE: &[&str] = &[
     "vacuumProtocolCheck",
     "variantType",
     "variantType-preview",
+    "variantShredding",
+    "variantShredding-preview",
 ];
 
 /// The features that make a table catalog-managed.

@@ -34,8 +34,6 @@ fn delta_unsupported_features_refused() {
         assert_eq!(class(&reader(&[f])), None, "{f}");
     }
     for f in [
-        "variantShredding",
-        "variantShredding-preview",
         "geospatial",
         "adaptiveMetadata-preview",
         "krishivProbeFeature",
@@ -49,12 +47,11 @@ fn delta_unsupported_features_refused() {
     // Every unsupported feature is named, in the protocol's order.
     let e = check_read(
         "t",
-        &reader(&["geospatial", "deletionVectors", "variantShredding-preview"]),
+        &reader(&["geospatial", "deletionVectors", "krishivProbeFeature"]),
     )
     .unwrap_err();
     assert!(
-        e.message()
-            .contains(": geospatial, variantShredding-preview."),
+        e.message().contains(": geospatial, krishivProbeFeature."),
         "{}",
         e.message()
     );
