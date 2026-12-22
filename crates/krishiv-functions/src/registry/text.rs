@@ -99,10 +99,10 @@ fn overlay_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
 }
 
 /// `elt(n, str...)`: Spark reads the arguments after the index as strings
-/// when any is not a string or binary.
+/// when any is not a binary, and with `spark.sql.function.eltOutputAsString` always.
 fn elt_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
     let all_binary = c.args().len() > 1 && (1..c.args().len()).all(|i| is_binary(c, i));
-    let t = if all_binary {
+    let t = if all_binary && !c.elt_output_as_string() {
         DataType::Binary
     } else {
         DataType::String

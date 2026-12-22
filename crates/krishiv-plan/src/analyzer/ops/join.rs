@@ -126,15 +126,14 @@ impl Resolver<'_> {
             None => None,
         };
         let mut keys = None;
-        let mut kind = kind;
         let condition = match condition {
             JoinCondition::None => JoinCondition::None,
             JoinCondition::Natural => {
                 // `NATURAL JOIN`: the common column names of the two
                 // inputs, then the `USING` path, so output order and
                 // outer-join coalescing are exactly the `USING` ones. With
-                // no common columns the join is a cross join, as Spark's
-                // is.
+                // no common columns the join has no condition, as Spark's
+                // (which `spark.sql.crossJoin.enabled=false` refuses).
                 if matches!(
                     kind,
                     JoinKind::LeftSemi | JoinKind::LeftAnti | JoinKind::Existence(_)
@@ -148,9 +147,6 @@ impl Resolver<'_> {
                 }
                 let commons = Self::common_columns(&l, &r, self.ctx.conf.case_sensitive);
                 if commons.is_empty() {
-                    if kind == JoinKind::Inner {
-                        kind = JoinKind::Cross;
-                    }
                     JoinCondition::None
                 } else {
                     let (cond, k) = self.using(&commons, &l, &r, env, p.origin, true)?;

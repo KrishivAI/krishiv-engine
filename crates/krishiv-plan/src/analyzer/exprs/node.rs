@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The JSON writer's option that leaves out null struct fields.
+const IGNORE_NULL_FIELDS: &str = "ignoreNullFields";
+
 impl Resolver<'_> {
     pub(super) fn expr_node_inner(
         &mut self,
@@ -842,6 +845,10 @@ impl Resolver<'_> {
                         e.origin,
                     ));
                 }
+                // `spark.sql.jsonGenerator.ignoreNullFields=false`, for a `to_json` that names no such option.
+                let keeps_null_fields = !self.ctx.conf.json_ignore_null_fields
+                    && is_builtin_entry(&entry)
+                    && entry.id.name() == "to_json";
                 let mut owned: Vec<Bound>;
                 let (kids, n) = if is_builtin_entry(&entry)
                     && entry.id.name() == "assert_true"
@@ -1050,7 +1057,14 @@ impl Resolver<'_> {
                             distinct_pairs.push((key, value));
                         }
                     }
-                    let pairs = distinct_pairs;
+                    let mut pairs = distinct_pairs;
+                    if keeps_null_fields
+                        && !pairs
+                            .iter()
+                            .any(|(k, _)| k.eq_ignore_ascii_case(IGNORE_NULL_FIELDS))
+                    {
+                        pairs.push((IGNORE_NULL_FIELDS.to_owned(), "false".to_owned()));
+                    }
                     owned = kids[..n].to_vec();
                     let original = Arc::clone(&owned[at].expr);
                     owned[at].shown = Some(Arc::clone(&original));
@@ -1062,6 +1076,22 @@ impl Resolver<'_> {
                         owned.push(filter.clone());
                     }
                     (&owned[..], n)
+                } else if keeps_null_fields && n == 1 {
+                    // `to_json(s)` under `spark.sql.jsonGenerator.ignoreNullFields=false`.
+                    owned = kids[..n].to_vec();
+                    owned.push(default_argument(
+                        Literal::Map(vec![(IGNORE_NULL_FIELDS.to_owned(), "false".to_owned())]),
+                        DataType::Map(
+                            krishiv_types::MapType::new(DataType::String, DataType::String, false)
+                                .into(),
+                        ),
+                        false,
+                        e.origin,
+                    ));
+                    if let Some(filter) = kids.get(n) {
+                        owned.push(filter.clone());
+                    }
+                    (&owned[..], 2)
                 } else if is_builtin_entry(&entry)
                     && matches!(entry.id.name(), "vector_norm" | "vector_normalize")
                     && n == 1

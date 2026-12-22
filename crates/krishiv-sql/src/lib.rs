@@ -168,6 +168,13 @@ pub struct ParserOptions {
     /// `spark.sql.crossJoin.enabled` (on by default): off, a `NEAREST BY` join (a bounded cross product
     /// inside) is `NEAREST_BY_JOIN.CROSS_JOIN_NOT_ENABLED`.
     pub cross_join: bool,
+    /// `spark.sql.operatorPipeSyntaxEnabled` (on by default): off, a query with a pipe operator is
+    /// `_LEGACY_ERROR_TEMP_0035`. Spark 3.5 has no such setting, so it has no effect under
+    /// [`spark_3_5_grammar`](Self::spark_3_5_grammar).
+    pub operator_pipe_syntax: bool,
+    /// `spark.sql.allowNamedFunctionArguments` (on by default): off, a named argument (`f(a => 1)`)
+    /// of a function or table function is `NAMED_PARAMETER_SUPPORT_DISABLED`.
+    pub named_function_arguments: bool,
     /// Spark 4.3 grammar: `UNNEST(..)` in `FROM` (off, it is an ordinary table function),
     /// `SHOW TABLES | TABLE EXTENDED | PARTITIONS ... AS JSON` (off, `PARSE_SYNTAX_ERROR`) and
     /// `INSERT INTO t (columns) REPLACE ...` takes a column list before `REPLACE`; the as-of branch of
@@ -240,6 +247,8 @@ impl ParserOptions {
             temporal_join: on("krishiv.experimental.streaming.temporalJoin.enabled", false),
             lookup_join: on("krishiv.experimental.streaming.lookupJoin.enabled", false),
             cross_join: on("spark.sql.crossJoin.enabled", true),
+            operator_pipe_syntax: on("spark.sql.operatorPipeSyntaxEnabled", true),
+            named_function_arguments: on("spark.sql.allowNamedFunctionArguments", true),
             spark_4_3_grammar: false,
             qualified_temp_functions: true,
         }

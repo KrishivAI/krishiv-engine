@@ -1115,7 +1115,8 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
   that `-0.0` sorts below `0.0`: a file holding both keeps the other one as its bound (both are
   written as `0.0`).
 - **Files.** Data files are named `part-00000-<uuid>.c000.snappy.parquet` for every task and roll
-  over at the `maxRecordsPerFile` write option (a value not above `0` is no limit) and at a fixed
+  over at the `maxRecordsPerFile` write option, else at `spark.sql.files.maxRecordsPerFile` (a value
+  not above `0` is no limit), and at a fixed
   128 MiB, on every write (`insertInto`, `saveAsTable` and `writeTo` on a catalog table too). A value
   that is not a number fails with `KRISHIV_INVALID_FORMAT_OPTION_VALUE`, where delta-spark raises
   Java's `NumberFormatException`.
@@ -1537,3 +1538,29 @@ SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
+
+## Spark settings that are refused, or accepted without effect
+
+A setting that would change results is followed or refused, never ignored. Both `SET` and `spark.conf.set` refuse these
+values with `KRISHIV_UNSUPPORTED_FEATURE`; the default is always accepted:
+
+- **`spark.sql.chunkBase64String.enabled=false`**: `base64` always breaks its result into lines of 76 characters, as
+  Spark does by default. For one line, use `replace(base64(x), '\r\n', '')`.
+- **`spark.sql.storeAssignmentPolicy=STRICT`**: `ANSI` and `LEGACY` work. Cast the columns in the query instead.
+
+**`spark.sql.defaultCatalog`** is checked when it is set. Spark takes any name and fails with `CATALOG_NOT_FOUND` when a
+statement first uses the catalog; Krishiv raises that error from `SET`, `spark.conf.set` or the session builder. A
+session chooses its first catalog when it is built, so setting another known catalog later is refused with
+`KRISHIV_UNSUPPORTED_FEATURE`: run `USE <catalog>`.
+
+Accepted without effect, since they change only text:
+
+- **`spark.sql.debug.maxToStringFields`**: Krishiv's `EXPLAIN` has its own form and does not shorten field lists by it.
+- **`spark.sql.error.messageFormat`**: the value is checked as in Spark, and error text stays in the `PRETTY` form.
+
+With `spark.sql.crossJoin.enabled=false`, `EXPLAIN` of a refused cartesian product raises the error
+(`_LEGACY_ERROR_TEMP_1211`), where Spark returns the error text as the plan. The plans quoted in the message are
+Krishiv's.
+
+With the same setting, `LATERAL (SELECT 1 AS o)`, a lateral subquery of one row without a table, is refused as a
+cartesian product. Spark reads it as added columns and runs it.

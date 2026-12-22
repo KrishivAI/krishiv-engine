@@ -46,6 +46,7 @@ mod keys;
 use helpers::{ddl_label, foldable, non_optional};
 pub(crate) mod literal;
 mod metric_view;
+mod named_args;
 mod pipe;
 mod pipeline;
 mod relation;
@@ -1565,7 +1566,7 @@ impl Checker<'_> {
                 if let Some(d) = dynamic_name {
                     self.expr(&d.expr)?;
                 }
-                args.iter().try_for_each(|a| self.expr(&a.expr))
+                self.arguments(name, dynamic_name.as_ref(), args)
             }
             TableFactorKind::JsonTable(t) => {
                 self.expr(&t.input)?;
@@ -1718,7 +1719,7 @@ impl Checker<'_> {
             self.expr(&d.expr)?;
         }
         self.datetime_unit(f)?;
-        f.args.iter().try_for_each(|a| self.expr(&a.expr))?;
+        self.arguments(&f.name, f.dynamic_name.as_ref(), &f.args)?;
         self.sort_items(&f.within_group)?;
         if let Some(e) = &f.filter {
             self.expr(e)?;

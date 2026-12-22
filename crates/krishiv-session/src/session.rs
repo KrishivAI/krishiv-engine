@@ -425,7 +425,19 @@ impl SessionBuilder {
             mode: SessionMode::Full,
             managed: None,
         };
+        // With declared catalogs an unknown default already stopped the runtime.
+        let declared: Vec<String> = runtime
+            .catalogs
+            .declarations()
+            .map(|d| d.name.clone())
+            .collect();
         let session = Session::on_runtime(runtime, config, parts);
+        if let Some(name) = session.conf().get(crate::conf::DEFAULT_CATALOG)
+            && !name.eq_ignore_ascii_case(crate::catalog::CATALOG)
+            && !declared.iter().any(|c| c.eq_ignore_ascii_case(&name))
+        {
+            return Err(crate::conf::default_catalog_not_found(&name));
+        }
         if let Some(source) = self.source.as_deref() {
             session.state.activity.set_client(Some(source), None, None);
         }

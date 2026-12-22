@@ -265,6 +265,22 @@ fn argument_casts_follow_spark() {
         inputs("elt", &[i.clone(), b.clone()])[1],
         InputType::Exact(DataType::Binary)
     );
+    // `spark.sql.function.eltOutputAsString` makes `elt` a string for binaries too, and leaves
+    // `overlay` alone.
+    let as_string = |name: &str, args: &[_]| {
+        def(name)
+            .inputs
+            .expected(&CallTypes::new(args, &[]).with_elt_output_as_string(true))
+            .unwrap()
+    };
+    assert_eq!(
+        as_string("elt", &[ty(DataType::Integer), b.clone()])[1],
+        InputType::Exact(DataType::String)
+    );
+    assert_eq!(
+        as_string("overlay", &[b.clone(), b.clone(), i.clone()])[0],
+        InputType::Exact(DataType::Binary)
+    );
     assert_eq!(
         inputs("elt", &[i, b, s.clone()])[1],
         InputType::Exact(DataType::String)

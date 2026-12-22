@@ -302,6 +302,8 @@ mod identifier_routines;
 mod idle_runs;
 #[path = "ignore_corrupt_parquet.rs"]
 mod ignore_corrupt_parquet;
+#[path = "ignored_settings_goldens.rs"]
+mod ignored_settings_goldens;
 #[path = "in_null_semantics.rs"]
 mod in_null_semantics;
 #[path = "in_subquery_positions.rs"]

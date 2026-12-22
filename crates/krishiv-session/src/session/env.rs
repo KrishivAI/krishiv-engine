@@ -4,7 +4,7 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 23] = [
+pub(super) const PARSER_KEYS: [&str; 25] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
@@ -26,6 +26,8 @@ pub(super) const PARSER_KEYS: [&str; 23] = [
     "spark.sql.join.asofJoin.enabled",
     "spark.sql.timeTravel.atSyntax.enabled",
     "spark.sql.crossJoin.enabled",
+    "spark.sql.operatorPipeSyntaxEnabled",
+    "spark.sql.allowNamedFunctionArguments",
     "krishiv.experimental.streaming.temporalJoin.enabled",
     "krishiv.experimental.streaming.lookupJoin.enabled",
 ];
