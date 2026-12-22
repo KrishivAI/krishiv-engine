@@ -183,11 +183,12 @@ fn url_secret_parts(url: &str) -> Vec<&str> {
         None => (rest, ""),
     };
     let authority = authority_and_path.split('/').next().unwrap_or("");
-    if let Some((userinfo, _)) = authority.rsplit_once('@')
-        && let Some((_, password)) = userinfo.split_once(':')
-        && !password.is_empty()
-    {
-        parts.push(password);
+    if let Some((userinfo, _)) = authority.rsplit_once('@') {
+        // `user:password@`, or a token alone as the user info (`token@`).
+        let secret = userinfo.split_once(':').map_or(userinfo, |(_, p)| p);
+        if !secret.is_empty() {
+            parts.push(secret);
+        }
     }
     for pair in query.split('&') {
         if let Some((_, value)) = pair.split_once('=')

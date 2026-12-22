@@ -498,7 +498,7 @@ impl Sink for ConnectorSink {
                 "a connector write takes insert-only rows (weight 1)".to_owned(),
             ));
         }
-        // Charged before it is converted and queued (a sink told `NeedMemory` converts nothing): a slow
+        // Charged before it is converted and queued (a sink told `NeedMemory` queues nothing): a slow
         // connector holds up to `QUEUED_BATCHES` per driver.
         let bytes = input.data().get_array_memory_size();
         if local.memory.try_grow(bytes).is_err() {
@@ -617,7 +617,8 @@ impl Sink for ConnectorSink {
                 // task that had none of them: each finished task undoes its own.
                 // On a task of its own: a cancel that drops this future must not drop the abort,
                 // which `abort_once` marks done before it awaits.
-                let (abort_tx, abort_rx) = oneshot::channel::<bool>();
+                // The `settled` senders go with it: a cancel that drops this future must not make
+                // the waiting tasks undo their parts (`None`) while the job abort still runs.
                 let (job, shared, abort_id) =
                     (Arc::clone(&g.job), Arc::clone(&self.shared), id.clone());
                 drop(crate::console::spawn_named(
@@ -627,13 +628,11 @@ impl Sink for ConnectorSink {
                     &crate::console::io_task_name("connector-abort"),
                     Box::pin(async move {
                         let covered = job.abort_once(&shared, &abort_id, by_partition).await;
-                        let _ = abort_tx.send(covered);
+                        for s in settled {
+                            let _ = s.send(covered);
+                        }
                     }),
                 ));
-                let covered = abort_rx.await.unwrap_or(false);
-                for s in settled {
-                    let _ = s.send(covered);
-                }
                 return Err(e);
             }
             // Settled before the request leaves: if this future is dropped while `commit` is

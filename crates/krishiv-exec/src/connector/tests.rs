@@ -198,6 +198,121 @@ fn a_short_secret_is_scrubbed_too_and_an_empty_one_changes_nothing() {
     assert!(text.contains("login *** refused"), "{text}");
 }
 
+/// Secret parts of a URL option, quoted alone by a careless connector, are hidden too: a password,
+/// a query value, and a token given as the whole user info.
+#[test]
+fn the_secret_parts_of_a_url_never_reach_an_error() {
+    for (url, parts) in [
+        (
+            "https://svc:p4ss-w0rd@db.example/x?token=tk-8841&mode=ro",
+            ["p4ss-w0rd", "tk-8841"],
+        ),
+        ("https://tok-9921@db.example/x", ["tok-9921", "tok-9921"]),
+    ] {
+        let mut o = krishiv_connector_sdk::Options::new();
+        o.insert(
+            "url",
+            krishiv_connector_sdk::OptionValue::Secret(krishiv_connector_sdk::Secret::new(url)),
+        );
+        for part in parts {
+            let e = krishiv_error("range", &o, &ConnectorError::io(format!("denied {part}")));
+            let text = format!("{e} {e:?}");
+            assert!(!text.contains(part), "{url}: {text}");
+        }
+    }
+}
+
+/// A plan of more partitions than a scan has split ids for is refused when the first one past the
+/// span is claimed, never tagged with an id a `UNION ALL` neighbour owns.
+#[derive(Debug)]
+struct Wide;
+
+impl Table for Wide {
+    fn schema(&self) -> SchemaRef {
+        Arc::new(Schema::new(vec![Field::new("p", Arrow::Int64, false)]))
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _: &'a ScanRequest,
+        _: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        let parts = (0..=super::scan::SPLIT_SPAN)
+            .map(|_| krishiv_connector_sdk::Partition::new(Vec::new()))
+            .collect();
+        Box::pin(async move { Ok(ScanPlan::new(parts, true)) })
+    }
+    fn read<'a>(
+        &'a self,
+        _: ReadTask<'a>,
+        _: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            BoxStream<'static, Result<arrow_array::RecordBatch, ConnectorError>>,
+            ConnectorError,
+        >,
+    > {
+        Box::pin(async {
+            let s: BoxStream<'static, _> = Box::pin(futures::stream::empty());
+            Ok(s)
+        })
+    }
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives one source on its own thread"
+)]
+fn a_partition_past_the_split_span_is_refused() {
+    use crate::planner::TableProvider as _;
+    use crate::{
+        ExecConfig, OperatorId, QueryContext, QueryId, ScanPushdowns, TaskContext, TokioExecutor,
+        WorkloadClass,
+    };
+
+    let table = super::ConnectorTable::new(
+        "wide",
+        krishiv_connector_sdk::Options::new(),
+        Arc::new(Wide),
+    );
+    let source = table
+        .scan()
+        .unwrap()
+        .build(ScanPushdowns::default())
+        .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let err = rt.block_on(async {
+        let query = QueryContext::new(
+            QueryId(6),
+            WorkloadClass::Interactive,
+            ExecConfig::default(),
+            krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default()),
+        );
+        let ctx = TaskContext::new(
+            query,
+            TokioExecutor::deterministic(1).unwrap(),
+            krishiv_memory::SpillOwner::new(),
+            OperatorId(1),
+            "scan",
+        );
+        let global = source.global_state(&ctx).unwrap();
+        let mut local = source.local_state(&ctx, &global).unwrap();
+        loop {
+            match source.get_data(&mut local, &global).await {
+                Ok(Some(_)) => {}
+                Ok(None) => return None,
+                Err(e) => return Some(e),
+            }
+        }
+    });
+    let e = err.expect("the partition past the span is refused");
+    assert_eq!(class(&e), ErrorClass::KrishivConnectorIo, "{e}");
+}
+
 /// Three partitions of one row each, the row holding the partition's index.
 #[derive(Debug)]
 struct Three;

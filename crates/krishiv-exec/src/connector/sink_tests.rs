@@ -113,6 +113,7 @@ impl Table for Sinkhole {
             partition,
             fail: self.fail_write,
             fail_finish: self.fail_at == "finish",
+            dies: self.fail_at == "dies" && partition == 0,
             stall: self.fail_at == "stall",
         };
         let fail = self.fail_at == "task_writer";
@@ -171,7 +172,19 @@ impl Write for Job {
         _: Vec<Option<CommitMessage>>,
     ) -> BoxFuture<'a, Result<(), ConnectorError>> {
         self.0.push(format!("abort {write_id}"));
-        Box::pin(async { Ok(()) })
+        if self.1 != "dies" {
+            return Box::pin(async { Ok(()) });
+        }
+        // The abort outlasts the query's cancel.
+        let log = Arc::clone(&self.0);
+        Box::pin(async move {
+            while log.count("cancelled") == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            log.push("abort finished");
+            Ok(())
+        })
     }
     fn abort_task<'a>(&'a self, _: CommitMessage) -> BoxFuture<'a, Result<(), ConnectorError>> {
         self.0.push("abort_task");
@@ -184,6 +197,8 @@ struct Task {
     partition: u32,
     fail: bool,
     fail_finish: bool,
+    /// `finish` panics: the writer task dies without an answer.
+    dies: bool,
     /// `write` never completes (a connector far behind).
     stall: bool,
 }
@@ -201,8 +216,9 @@ impl TaskWriter for Task {
     }
     fn finish(self: Box<Self>) -> BoxFuture<'static, Result<CommitMessage, ConnectorError>> {
         self.log.push(format!("finish {}", self.partition));
-        let fail = self.fail_finish;
+        let (fail, dies) = (self.fail_finish, self.dies);
         Box::pin(async move {
+            assert!(!dies, "the writer task dies");
             if fail {
                 return Err(ConnectorError::io("flush failed"));
             }
@@ -315,11 +331,16 @@ fn run_keeping_executor(
             ExecConfig::default(),
             pool,
         );
-        if matches!(fail_at, "hang" | "late-ok" | "late-fail") {
-            // Cancel the query once the commit request has left.
+        if matches!(fail_at, "hang" | "late-ok" | "late-fail" | "dies") {
+            // Cancel the query once the commit request (or, for a dead task, the abort) has left.
             let (log, query) = (Arc::clone(&log), Arc::clone(&query));
+            let seen = if fail_at == "dies" {
+                "abort "
+            } else {
+                "commit"
+            };
             drop(tokio::spawn(async move {
-                while log.count("commit") == 0 {
+                while log.count(seen) == 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                 }
                 query.cancel();
@@ -567,6 +588,33 @@ fn a_commit_outlives_a_cancel_and_a_late_failure_still_aborts() {
     }
 }
 
+/// A cancel while the job abort runs must not make the finished tasks undo their parts: the
+/// abort already has their messages (`abort_task` is only for attempts that lost to another).
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives the executor's runtime on its own thread"
+)]
+fn a_cancel_during_the_job_abort_undoes_no_task() {
+    let (log, out, (rt, _executor)) = run_keeping_executor(false, "dies", Some("w-10"));
+    assert!(out.is_err());
+    rt.block_on(async {
+        for _ in 0..300 {
+            if log.count("abort finished") == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // Let a wrongly released task run its undo.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    });
+    assert!(log.count("finish") >= 2, "a second task finished");
+    assert_eq!(log.count("abort w-10"), 1);
+    assert_eq!(log.count("abort finished"), 1);
+    assert_eq!(log.count("abort_task"), 0);
+    assert_eq!(log.count("commit"), 0);
+}
+
 /// A queued batch is charged to the query's memory until the connector has taken it, and a sink
 /// that cannot reserve asks the driver for memory instead of queueing.
 #[test]
@@ -637,5 +685,75 @@ fn queued_batches_are_charged_to_the_query() {
             }
             query.cancel();
         }
+    });
+}
+
+/// A batch the table's schema widens (`Int32` to `Int64`) is charged at the converted size: a
+/// limit between the two sizes makes the sink ask for the larger.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives one sink on its own thread"
+)]
+fn a_batch_that_grows_in_conversion_is_charged_at_the_converted_size() {
+    use crate::operator::SinkStatus;
+    use crate::{OperatorId, TaskContext};
+
+    let narrow = Arc::new(Schema::new(vec![Field::new("id", Arrow::Int32, false)]));
+    let batch = Batch::new(
+        RecordBatch::try_new(
+            narrow,
+            vec![Arc::new(arrow_array::Int32Array::from_iter_values(0..1024))],
+        )
+        .unwrap(),
+    );
+    let input = batch.data().get_array_memory_size();
+    let converted = RecordBatch::try_new(
+        schema(),
+        vec![Arc::new(Int64Array::from_iter_values(0..1024))],
+    )
+    .unwrap()
+    .get_array_memory_size();
+    assert!(converted > input);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let provider = ConnectorTable::new(
+            "sinkhole",
+            Options::new(),
+            Arc::new(Sinkhole {
+                log: Arc::default(),
+                fail_write: false,
+                fail_at: "stall",
+            }),
+        );
+        let sink = provider
+            .writer(&WriteRequest::new(WriteMode::Append, "`t`", schema()))
+            .unwrap();
+        let root = TreePool::new(&MemoryConfig::default());
+        let query = QueryContext::new(
+            QueryId(8),
+            WorkloadClass::Interactive,
+            ExecConfig::default(),
+            root.child("q", Some(input + (converted - input) / 2)),
+        );
+        let ctx = TaskContext::new(
+            Arc::clone(&query),
+            TokioExecutor::deterministic(1).unwrap(),
+            krishiv_memory::SpillOwner::new(),
+            OperatorId(1),
+            "write",
+        );
+        let global = sink.global_state(&ctx).unwrap();
+        let mut local = sink.local_state(&ctx, &global).unwrap();
+        let status = sink.sink(batch, &mut local, &global).unwrap();
+        assert!(
+            matches!(status, SinkStatus::NeedMemory { bytes } if bytes == converted),
+            "{status:?}"
+        );
+        assert_eq!(query.pool().reserved(), 0, "the input's charge is returned");
+        query.cancel();
     });
 }

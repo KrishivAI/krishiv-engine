@@ -960,7 +960,7 @@ fn a_write_is_resolved_against_the_table_schema() {
 
 /// A connector whose table serves `id = 7` when read and records the ids written to it, and whose
 /// write target (opened with a path) would serve `id = 99`, if a write ever read its own target.
-struct Both(Arc<Mutex<Vec<i64>>>);
+struct Both(Arc<Mutex<Vec<i64>>>, Arc<Mutex<Vec<String>>>);
 #[derive(Debug)]
 struct BothTable(Arc<Mutex<Vec<i64>>>, i64);
 
@@ -975,7 +975,20 @@ impl Connector for Both {
         &'a self,
         req: &'a OpenRequest,
     ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
-        let id = if req.paths.is_empty() { 7 } else { 99 };
+        let opt = |k: &str| req.options.get(k).map(|v| format!("{v:?}"));
+        self.1.lock().unwrap().push(format!(
+            "paths={:?} path={} paths-option={}",
+            req.paths,
+            opt("path").is_some(),
+            opt("paths").is_some()
+        ));
+        let id = if !req.paths.is_empty() {
+            99
+        } else if opt("path").is_some_and(|v| v.contains("\"a\"")) {
+            1
+        } else {
+            7
+        };
         let t = BothTable(Arc::clone(&self.0), id);
         Box::pin(async move { Ok(Arc::new(t) as Arc<dyn Table>) })
     }
@@ -1064,7 +1077,8 @@ impl TaskWriter for Recorder {
 fn a_write_never_reads_its_own_target() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s = Session::new().unwrap();
-    s.with_connector(Both(Arc::clone(&seen))).unwrap();
+    s.with_connector(Both(Arc::clone(&seen), Arc::default()))
+        .unwrap();
     s.conf().set(KEY, "true").unwrap();
     let df = s
         .read()
@@ -1073,4 +1087,48 @@ fn a_write_never_reads_its_own_target() {
         .load(Vec::<String>::new());
     block_on(df.write().format("both").option("x", "1").save("b")).unwrap();
     assert_eq!(*seen.lock().unwrap(), [7]);
+}
+
+/// `load(path)` of a registered connector reaches `open` as the `path` option, `load(paths)` as
+/// `paths`; a write of that read, to another path, writes what the read of the first path returned.
+#[test]
+fn a_loaded_path_is_read_and_a_write_to_another_path_never_reads_it() {
+    let (seen, opens) = (Arc::default(), Arc::<Mutex<Vec<String>>>::default());
+    let s = Session::new().unwrap();
+    s.with_connector(Both(Arc::clone(&seen), Arc::clone(&opens)))
+        .unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    let df = s.read().format("both").load(["a"]);
+    block_on(df.write().format("both").save("b")).unwrap();
+    // The read served `a` (id 1); the target `b` (id 99) was only written to.
+    assert_eq!(*seen.lock().unwrap(), [1]);
+    let opened = opens.lock().unwrap().join(" | ");
+    assert!(opened.contains("path=true paths-option=false"), "{opened}");
+
+    let many = s.read().format("both").load(["a", "c"]);
+    block_on(many.collect()).unwrap();
+    let opened = opens.lock().unwrap().join(" | ");
+    assert!(opened.contains("path=false paths-option=true"), "{opened}");
+}
+
+/// A view stored while the key was on is refused once it is off: its plan carries the connector
+/// scan as resolved, so the analyzer's check of a fresh read never sees it.
+#[test]
+fn a_stored_view_over_a_connector_is_refused_once_the_key_is_off() {
+    let s = session(true);
+    let df = s
+        .read()
+        .format("range")
+        .option("n", "4")
+        .load(Vec::<String>::new());
+    block_on(df.create_temp_view("v")).unwrap();
+    assert_eq!(scalar(&s, "SELECT count(*) FROM v"), 4);
+    s.conf().set(KEY, "false").unwrap();
+    let err =
+        block_on(async { s.sql("SELECT count(*) FROM v").await?.collect().await }).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivExperimentalFeatureDisabled,
+        "{err}"
+    );
 }

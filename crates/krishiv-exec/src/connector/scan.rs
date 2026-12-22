@@ -334,7 +334,7 @@ impl ContextHost for ReadHost {
 struct Reserved(krishiv_memory::Reservation);
 
 /// The split ids reserved for one connector scan (the runner caps a source's span at 2^24).
-const SPLIT_SPAN: usize = 1 << 20;
+pub(super) const SPLIT_SPAN: usize = 1 << 20;
 
 struct ConnectorGlobal {
     plan: tokio::sync::OnceCell<ScanPlan>,
