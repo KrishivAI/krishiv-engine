@@ -12,15 +12,16 @@ use std::sync::Arc;
 use futures::{StreamExt, TryStreamExt};
 use iceberg::io::{FileIO, FileRead};
 use iceberg::spec::{
-    DataContentType, DataFileFormat, FormatVersion, Literal, Manifest, ManifestContentType,
-    ManifestFile, ManifestList, ManifestStatus, NestedField, PrimitiveLiteral, PrimitiveType,
-    Schema, SnapshotReference, SnapshotRetention, TableMetadata, Type,
+    DataContentType, DataFileFormat, FormatVersion, Literal, ManifestContentType, ManifestFile,
+    ManifestList, ManifestStatus, NestedField, PrimitiveLiteral, PrimitiveType, Schema,
+    SnapshotReference, SnapshotRetention, TableMetadata, Type,
 };
 use krishiv_common::error::{
     ErrorClass, InternalError, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
 };
 use krishiv_io::{ColumnPath, PushdownExpr};
 
+use super::manifest_avro;
 use super::manifest_cache::{Cached, CachedEntry, ManifestCache, ManifestKey};
 use super::storage::from_iceberg;
 use super::types::spark_schema;
@@ -465,7 +466,7 @@ fn primitive_bytes(p: &PrimitiveLiteral) -> Option<Vec<u8>> {
 /// # Errors
 /// An internal error naming iceberg-rust's message for a manifest it cannot parse.
 pub(crate) fn parse_manifest(bytes: &[u8], spec_id: i32) -> Result<Vec<ParsedEntry>, KrishivError> {
-    let manifest = Manifest::parse_avro(bytes).map_err(from_iceberg)?;
+    let manifest = manifest_avro::parse_avro(bytes).map_err(from_iceberg)?;
     let (entries, _) = manifest.into_parts();
     Ok(entries
         .iter()
@@ -667,11 +668,11 @@ pub(crate) async fn plan_files(
     };
     // Each manifest's entries are pruned as its read completes (in manifest
     // order), so only the files kept are listed, not every entry read.
-    let mut per_manifest = std::pin::pin!(
-        futures::stream::iter(kept.iter())
-            .map(|m| manifest_entries(io, m, env))
-            .buffered(MANIFEST_CONCURRENCY)
-    );
+    // The futures are made up front (not lazily by a closure the stream holds), so the plan's
+    // future is `Send` for any lifetime and a caller may box it (`mv_delta.rs`).
+    let reads: Vec<_> = kept.iter().map(|m| manifest_entries(io, m, env)).collect();
+    let mut per_manifest =
+        std::pin::pin!(futures::stream::iter(reads).buffered(MANIFEST_CONCURRENCY));
     while let Some(entries) = per_manifest.try_next().await? {
         for entry in entries.iter().cloned() {
             match entry {

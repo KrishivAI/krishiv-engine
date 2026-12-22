@@ -299,7 +299,7 @@ impl FlightSqlServer {
         let inner = &self.inner;
         check_statement_bytes(&request.query, inner.config.max_statement_bytes)?;
         let sql: Arc<str> = Arc::from(request.query.as_str());
-        let mut call = self.call_session(metadata, caller)?;
+        let mut call = self.call_session(metadata, caller).await?;
         let entry = Arc::clone(&call.entry);
         let session = entry.session();
         let markers = krishiv_sql::parameter_markers(

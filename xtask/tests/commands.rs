@@ -271,7 +271,7 @@ fn dco_check_on_a_real_repo() {
 }
 
 #[test]
-fn pr_size_and_changes_on_a_real_repo() {
+fn changes_on_a_real_repo() {
     let dir = init_repo("size");
     let repo = dir.to_str().unwrap();
     git(&dir, &["switch", "-q", "-c", "feature"]);
@@ -281,34 +281,13 @@ fn pr_size_and_changes_on_a_real_repo() {
     let changes = xtask(&["changes", "--repo", repo, "--base", "main"]);
     assert!(String::from_utf8_lossy(&changes.stdout).contains("rust=false"));
 
-    // Under the 10,000-line cap (and over the old 5,000 one): accepted without approval.
-    let at_cap: String = (0..9_900).map(|i| format!("line {i}\n")).collect();
-    write(&dir, "crates/x/src/big.rs", &at_cap);
-    git(&dir, &["add", "."]);
-    git(&dir, &["commit", "-q", "-m", "at cap"]);
-    assert!(
-        xtask(&["pr-size", "--repo", repo, "--base", "main"])
-            .status
-            .success()
-    );
-    // One line over the cap: the size gate fails without approval.
     let big: String = (0..10_001).map(|i| format!("line {i}\n")).collect();
     write(&dir, "crates/x/src/big.rs", &big);
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "-q", "-m", "big"]);
     let changes = xtask(&["changes", "--repo", repo, "--base", "main"]);
     assert!(String::from_utf8_lossy(&changes.stdout).contains("rust=true"));
-    assert!(
-        !xtask(&["pr-size", "--repo", repo, "--base", "main"])
-            .status
-            .success()
-    );
-    let approved = Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .args(["pr-size", "--repo", repo, "--base", "main"])
-        .env("SIZE_APPROVED", "1")
-        .output()
-        .unwrap();
-    assert!(approved.status.success());
+    // A PR of any size passes: there is no size gate.
 }
 
 #[test]
@@ -413,22 +392,6 @@ fn coverage_scope_selects_the_touched_packages_and_their_dependents() {
     assert_eq!(scope("o4"), "rust=true\npackages=\nworkspace=true\n");
 
     assert!(!xtask(&["coverage-scope", "--repo", repo]).status.success());
-}
-
-#[test]
-fn big_fixture_diff_does_not_count() {
-    let dir = init_repo("fixture");
-    let repo = dir.to_str().unwrap();
-    git(&dir, &["switch", "-q", "-c", "feature"]);
-    let big: String = (0..1600).map(|i| format!("{i}\n")).collect();
-    write(&dir, "tests/fixtures/data.json", &big);
-    git(&dir, &["add", "."]);
-    git(&dir, &["commit", "-q", "-m", "fixture"]);
-    assert!(
-        xtask(&["pr-size", "--repo", repo, "--base", "main"])
-            .status
-            .success()
-    );
 }
 
 #[test]

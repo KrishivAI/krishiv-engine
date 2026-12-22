@@ -3565,6 +3565,7 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
  "arrow-row",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
@@ -3689,6 +3690,7 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -3964,6 +3966,7 @@ dependencies = [
  "prost",
  "prost-reflect",
  "prost-types",
+ "reqwest 0.13.5",
  "serde_json",
  "sha2",
  "tempfile",
