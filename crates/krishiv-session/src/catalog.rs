@@ -1076,6 +1076,10 @@ impl QueryCatalog {
         // Only a catalog table over a Delta log has a feed; its options are checked here
         // (`readChangeFeed`'s value) as the read will be.
         if !crate::delta::is_delta(&effective) {
+            // Without a range this is a reader option Spark ignores, not `table_changes`.
+            if !crate::delta::names_change_range(options.keys()) {
+                return Ok(meta);
+            }
             return Err(unsupported(&format!(
                 "a change data feed read of {key}, which is not a Delta table"
             )));

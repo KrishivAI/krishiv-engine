@@ -16,7 +16,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::analyzer::timestamp_micros;
-use krishiv_plan::{LogicalPlan, ReadSource, TableVersion, TableVersionSpec};
+use krishiv_plan::{LogicalPlan, ReadSource, TableVersion, TableVersionSpec, TimeTravelOption};
 
 use super::scans::collect_scans;
 use super::{CATALOG, QueryCatalog, run_on, unsupported};
@@ -176,6 +176,29 @@ pub(super) fn refuse_snapshot_options(
         }
     }
     Ok(())
+}
+
+/// Spark's refusal of the time travel read options (`versionAsOf`, `timestampAsOf`) on a relation
+/// that cannot travel, named `relation_id`; `None` when the options ask for no time travel.
+pub(super) fn option_travel_refusal(
+    options: &std::collections::BTreeMap<String, OptionValue>,
+    relation_id: impl FnOnce() -> String,
+) -> Option<KrishivError> {
+    let travel = TableVersionSpec::from_reader_options(options, |t| timestamp_micros(t, None))?;
+    Some(match travel {
+        TimeTravelOption::Both => krishiv_common::error::InvalidTimeTravelSpec {}.into(),
+        TimeTravelOption::InvalidTimestamp(t) => {
+            krishiv_common::error::InvalidTimeTravelTimestampExprOption {
+                expr: format!("'{}'", t.replace('\\', "\\\\").replace('\'', "\\'")),
+            }
+            .into()
+        }
+        // A version or a timestamp; a later variant is refused too.
+        _ => krishiv_common::error::UnsupportedFeatureTimeTravel {
+            relation_id: relation_id(),
+        }
+        .into(),
+    })
 }
 
 /// `name` as Spark prints a relation: each part back-quoted, joined by dots.

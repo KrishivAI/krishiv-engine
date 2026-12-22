@@ -183,6 +183,8 @@ class DataFrameReader:
         """The table or view ``tableName`` as a DataFrame (as ``spark.table``)."""
         if not isinstance(tableName, str):
             raise not_expected_type("tableName", "str", tableName)
+        if self._schema != (None, None):
+            raise AnalysisException(errorClass="_LEGACY_ERROR_TEMP_1189", messageParameters={"operation": "table"})
         return DataFrame(self._session._native.table(tableName, self._options), self._session)
 
     def orc(self, path: str | list[str], **options: object) -> DataFrame:

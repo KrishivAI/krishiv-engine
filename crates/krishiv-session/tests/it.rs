@@ -508,6 +508,8 @@ mod range_tvf;
 mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
+#[path = "reader_table_options.rs"]
+mod reader_table_options;
 #[path = "recursion.rs"]
 mod recursion;
 #[path = "regexp_extract_all.rs"]

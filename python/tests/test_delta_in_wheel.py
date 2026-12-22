@@ -4,11 +4,14 @@ DML and MERGE failed with DATA_SOURCE_NOT_FOUND. This writes and reads a table t
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from krishiv.sql import SparkSession
+from krishiv.sql.dataframe import DataFrame
+from krishiv.sql.readwriter import DataFrameReader
 
 
 @pytest.fixture
@@ -70,6 +73,18 @@ def test_reader_options_reach_a_delta_table_read_by_name(spark: SparkSession, tm
     spark.createDataFrame([(1,), (2,)], ["id"]).write.format("delta").save(path)
     spark.createDataFrame([(3,)], ["id"]).write.format("delta").mode("append").save(path)
     spark.sql(f"CREATE TABLE by_name_v USING delta LOCATION '{path}'")
-    assert spark.read.option("versionAsOf", 0).table("by_name_v").count() == 2
+    # Delta time travel is not read yet: it is refused, never answered with the latest rows. A version
+    # that does not exist is refused the same way.
+    for key, value in [("versionAsOf", 0), ("versionAsOf", 99), ("timestampAsOf", "2020-01-01")]:
+        with pytest.raises(Exception, match=r"(?i)time travel"):
+            spark.read.option(key, value).table("by_name_v").collect()
+
+    def change_feed(read: Callable[[DataFrameReader], DataFrame]) -> int | str:
+        try:
+            return read(spark.read.option("readChangeFeed", "true").option("startingVersion", 0)).count()
+        except Exception as e:
+            return type(e).__name__
+
+    assert change_feed(lambda r: r.table("by_name_v")) == change_feed(lambda r: r.format("delta").load(path))
     assert spark.read.table("by_name_v").count() == 3
     assert spark.table("by_name_v").count() == 3

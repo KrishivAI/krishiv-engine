@@ -160,7 +160,17 @@ impl DataFrameReader {
     /// ```
     #[must_use]
     pub fn table(self, name: &str) -> DataFrame {
-        self.session.table_with(name, self.options)
+        let mut df = self.session.table_with(name, self.options);
+        // Spark's `assertNoSpecifiedSchema`: a table has its own schema.
+        if self.schema.is_some() {
+            df.invalid = Some(
+                krishiv_common::error::LegacyErrorTemp1189 {
+                    operation: "table".to_owned(),
+                }
+                .into(),
+            );
+        }
+        df
     }
 
     /// Reads Parquet files (PySpark's `read.parquet`).
