@@ -70,9 +70,8 @@ none of them; the whole workspace after a change to the root `Cargo.toml`/`Cargo
 `deny.toml`, `clippy.toml`, `rustfmt.toml` or `.cargo/`; deny when a Cargo.toml changed; skips clippy/deny for docs-only commits or with `SKIP_CLIPPY=1`; `KRISHIV_HOOKS_FULL=1` for the workspace). Git config is
 not versioned, so enable it once per fresh clone (repo-local, never `--global`): `git config core.hooksPath .githooks`.
 
-`.claude/settings.json` permission rules use mid-pattern `*` globs (e.g. `Bash(git push * --force*)`): a **recent
-Claude Code is required** (older versions only honour a trailing `:*`, which would leave those denies inert).
-After upgrading Claude Code or editing the rules, verify with a fresh session. The denies are a backstop; the hard
+`.claude/settings.json` permission rules use mid-pattern `*` globs (e.g. `Bash(git push * --force*)`).
+After editing the rules, verify with a fresh session. The denies are a backstop; the hard
 stops below apply regardless. Refspec pushes (`git push origin HEAD:p0/x`) are not covered by the narrow allow, so
 they need user approval; pushes use `git push -u origin p<n>/<branch>`.
 
@@ -125,7 +124,7 @@ New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, and write its
 
 ## Hard stops — always ask the user first
 - Publishing to crates.io, PyPI, npm or any registry (skill `krishiv-release` is dry-run only).
-- Pushing or merging to `main`; force-pushing anything.
+- Pushing to `main` directly; force-pushing anything. Merges go through the merge queue after review of the exact head.
 - Deleting data, volumes or containers the session did not create (never touch `bench-minio`).
 - Touching other projects on this machine, or global `~/.claude` settings.
 - Starting a new phase without the user's gate approval.
@@ -134,7 +133,7 @@ New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, and write its
 - One task = one git worktree (`.worktrees/<task>`) = one branch (`p<n>/<task>-<slug>`) = one small PR.
   Parallelism only along crate boundaries; never two agents in one crate; at most 2–3 implementers at once.
 - Per task: spark-semantics goldens first (if Spark-observable) → implementer with TDD → reviewer (stage 1
-  spec/ADR compliance, stage 2 quality/unsafe/concurrency) → fix → merge via PR (user merges `main`).
+  spec/ADR compliance, stage 2 quality/unsafe/concurrency) → fix → merge via PR and the merge queue.
 - Skills: `krishiv-handoff`, `krishiv-spark-function`, `krishiv-operator`, `krishiv-adr`, `krishiv-dependency`,
   `krishiv-benchmark`, `krishiv-experiment`, `krishiv-release`; recipes `krishiv-add-type`, `krishiv-add-config`,
   `krishiv-add-error-class`, `krishiv-codec-feature`, `krishiv-golden-category`, `krishiv-bench-suite`;

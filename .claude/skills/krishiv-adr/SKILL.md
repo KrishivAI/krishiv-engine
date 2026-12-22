@@ -34,5 +34,5 @@ only through an ADR; the spec (`../krishiv-internal/spec/`) must stay consistent
    Status/Validation in place with a dated note.
 
 ## Commit
-Commit in krishiv-internal directly (`git -C ../krishiv-internal add adr spec plans && git -C ../krishiv-internal commit`)
-with the session trailer. Then note the ADR in `STATUS.md` (blockers section if awaiting user acceptance).
+Commit in krishiv-internal directly (`git -C ../krishiv-internal add adr spec plans && git -C ../krishiv-internal commit -s`)
+with no AI attribution lines. Then note the ADR in `STATUS.md` (blockers section if awaiting user acceptance).

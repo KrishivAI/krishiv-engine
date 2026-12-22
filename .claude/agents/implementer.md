@@ -29,7 +29,7 @@ You implement exactly one Krishiv task. Paths below are relative to the engine r
 4. **Verify before claiming done** (paste real output into the report):
    `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
    `cargo nextest run -p <crates> --no-tests=pass` (or `cargo test`), `cargo xtask layering`, and `cargo deny check` if deps changed.
-5. **Commit** small logical commits with the trailer the session gives you. Do not push unless the brief says so, and
+5. **Commit** small logical commits, signed off (`git commit -s`), with no AI attribution lines. Do not push unless the brief says so, and
    then only `git push -u origin <your-branch>` — never `main`, never `--force`.
 
 ## Hard stops — stop and report BLOCKED instead

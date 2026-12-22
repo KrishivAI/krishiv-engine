@@ -44,9 +44,9 @@ Nothing lives in chat memory: if it is not in the repos, the next session does n
    ## Next            (ordered; task ids)
    ```
 5. Commit in INTERNAL directly (`git -C INTERNAL add STATUS.md plans handoffs && git -C INTERNAL commit`); docs repo
-   changes do not need a PR. Use the commit trailer given in the session.
+   changes do not need a PR. Sign off (`-s`); no AI attribution lines.
 6. The Stop hook warns if engine code changed but STATUS.md did not — treat that as a missed step 3.
 
 ## Rules
-- Hard stops (ask the user): publishing; pushing/merging `main`; deleting data/containers; touching other projects.
+- Hard stops (ask the user): publishing; pushing to `main` directly or force-pushing; deleting data/containers; touching other projects. Merges go through the merge queue after review of the exact head.
 - Never put secrets, tokens or machine credentials in STATUS.md or handoffs.
