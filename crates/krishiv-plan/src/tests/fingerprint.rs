@@ -255,6 +255,33 @@ fn with(input: LogicalPlan, ctes: Vec<(&str, LogicalPlan)>) -> LogicalPlan {
 }
 
 #[test]
+fn a_cte_without_a_projection_ignores_an_unreferenced_source_column() {
+    let mut wider = ab();
+    wider.push(col("z", DataType::String));
+    // `WITH w AS (TABLE t), x AS (TABLE w) SELECT a FROM <w|x>`: each reference lists every
+    // column of its definition.
+    for from in ["w", "x"] {
+        let q = || {
+            with(
+                LogicalPlan::table([from]).project(vec![c("a")]),
+                vec![("w", t()), ("x", LogicalPlan::table(["w"]))],
+            )
+        };
+        assert_eq!(
+            fp(q(), catalog(ab(), None)),
+            fp(q(), catalog(wider.clone(), None)),
+            "{from}"
+        );
+        let widened = vec![col("a", DataType::Long), col("b", DataType::Long)];
+        assert_ne!(
+            fp(q(), catalog(ab(), None)),
+            fp(q(), catalog(widened, None)),
+            "{from}"
+        );
+    }
+}
+
+#[test]
 fn a_with_query_ignores_an_unreferenced_source_column() {
     let mut wider = ab();
     wider.push(col("z", DataType::String));
