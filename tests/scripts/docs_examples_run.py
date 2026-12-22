@@ -148,7 +148,9 @@ def run_page(label: str, page: list[tuple[str, str, str | None]], exempt: dict[s
             else:
                 for stmt in sql_statements(body):
                     ns["spark"].sql(stmt).collect()
-        except Exception as exc:
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:  # also SystemExit and a Rust panic, which are not `Exception`s
             exempt_reason = numbered or exempt.get("*")
             if exempt_reason is not None:
                 skip(exempt_reason)
@@ -178,7 +180,9 @@ def notebook_job(nb: pathlib.Path) -> dict[str, Any]:
         for n, src in enumerate(notebook_cells(nb), 1):
             try:
                 exec(compile(src, f"{nb}#{n}", "exec"), ns)
-            except Exception:
+            except KeyboardInterrupt:
+                raise
+            except BaseException:  # also SystemExit and a Rust panic, which are not `Exception`s
                 result["failed"] += 1
                 result["failures"].append(f"cell {n}")
                 print(f"FAIL {nb} cell {n}")
@@ -216,13 +220,16 @@ def run_child(path: pathlib.Path) -> tuple[dict[str, Any], int, list[str], str]:
     proc = subprocess.run(
         [sys.executable, "-I", __file__, "--child", str(path)], capture_output=True, text=True, check=False
     )
-    result: dict[str, Any] = {"run": 0, "skipped": 0, "failed": 0, "reasons": {}}
+    result: dict[str, Any] | None = None
     lines: list[str] = []
     for line in proc.stdout.splitlines():
         if line.startswith("RESULT "):
             result = json.loads(line[len("RESULT ") :])
         else:
             lines.append(line)
+    if result is None:  # the interpreter ended inside a block: the rest of the page did not run
+        lines.append(f"FAIL {path}: the page ended early, exit code {proc.returncode}")
+        result = {"run": 0, "skipped": 0, "failed": 1, "reasons": {}}
     return result, proc.returncode, lines, proc.stderr
 
 
@@ -240,24 +247,24 @@ def main() -> int:
         return 0
     total: dict[str, Any] = {"pages": 0, "run": 0, "skipped": 0, "failed": 0, "reasons": {}}
     jobs = int(args[args.index("--jobs") + 1]) if "--jobs" in args else os.cpu_count() or 1
-    pool = ThreadPoolExecutor(max_workers=jobs)
-    for t, (result, code, lines, stderr) in zip(targets, pool.map(run_child, targets), strict=True):
-        for line in lines:
-            print(line)
-        if code != 0:
-            if result["failed"] == 0:
-                result["failed"] = 1
-                print(f"FAIL {t}: child exited {code}")
-            # Print the traceback whenever the child failed, even when it counted its own failures.
-            print(stderr[-2000:], file=sys.stderr)
-        total["pages"] += 1
-        total["run"] += result["run"]
-        total["skipped"] += result["skipped"]
-        total["failed"] += result["failed"]
-        for reason, count in result["reasons"].items():
-            total["reasons"][reason] = total["reasons"].get(reason, 0) + count
-        if result["failed"] == 0 and code == 0:
-            print(f"ok   {t} ({result['run']} run, {result['skipped']} skipped)", flush=True)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for t, (result, code, lines, stderr) in zip(targets, pool.map(run_child, targets), strict=True):
+            for line in lines:
+                print(line)
+            if code != 0:
+                if result["failed"] == 0:
+                    result["failed"] = 1
+                    print(f"FAIL {t}: child exited {code}")
+                # Print the traceback whenever the child failed, even when it counted its own failures.
+                print(stderr[-2000:], file=sys.stderr)
+            total["pages"] += 1
+            total["run"] += result["run"]
+            total["skipped"] += result["skipped"]
+            total["failed"] += result["failed"]
+            for reason, count in result["reasons"].items():
+                total["reasons"][reason] = total["reasons"].get(reason, 0) + count
+            if result["failed"] == 0 and code == 0:
+                print(f"ok   {t} ({result['run']} run, {result['skipped']} skipped)", flush=True)
     print(
         f"summary: pages={total['pages']} blocks_run={total['run']} skipped={total['skipped']} "
         f"failures={total['failed']}"
