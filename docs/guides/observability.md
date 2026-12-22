@@ -57,6 +57,13 @@ tracing.flush()?; // before the process exits
 `OtlpConfig` also takes `headers` (for an API key) and a timeout. `otlp::OtlpMetrics` pushes the session's metrics
 snapshot to the collector on an interval. The module exposes OpenTelemetry types, so it is not covered by semver.
 
+## Trace ids on errors
+
+When a `krishiv server` request carries a valid W3C `traceparent` and fails, the answer names the trace: the
+`x-krishiv-trace-id` header (or trailer, next to `grpc-status`) holds the 32-hex trace id, and a Spark Connect
+error also has it as `traceId` in its `ErrorInfo` metadata. Quote it to find the request in your traces. A request
+without `traceparent` is answered as before; the server does not make up an id.
+
 ## Metrics
 
 Metric names, labels and units are in [metrics v1](../reference/metrics-v1.md). Query-level numbers are in

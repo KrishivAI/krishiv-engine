@@ -133,6 +133,7 @@ mod system_groups;
 mod table_commands;
 mod telemetry;
 mod trace_context;
+pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;

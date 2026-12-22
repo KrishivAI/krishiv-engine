@@ -396,12 +396,34 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
         code: code as i32,
         message: message.clone(),
         details: vec![prost_types::Any {
-            type_url: "type.googleapis.com/google.rpc.ErrorInfo".to_owned(),
+            type_url: ERROR_INFO_TYPE.to_owned(),
             value: info.encode_to_vec(),
         }],
     };
     Status::with_details(code, message, details.encode_to_vec().into())
 }
+
+/// `details`, the encoded `google.rpc.Status` of a gRPC status, with `traceId` in its `ErrorInfo`
+/// metadata; `None` when it holds no `ErrorInfo` (Flight SQL errors carry no details).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "decodes this server's own flat status messages, never a client's bytes"
+)]
+pub(crate) fn details_with_trace_id(details: &[u8], trace_id: &str) -> Option<Vec<u8>> {
+    let mut status = RpcStatus::decode(details).ok()?;
+    let any = status
+        .details
+        .iter_mut()
+        .find(|any| any.type_url == ERROR_INFO_TYPE)?;
+    let mut info = ErrorInfo::decode(any.value.as_slice()).ok()?;
+    info.metadata
+        .insert("traceId".to_owned(), trace_id.to_owned());
+    any.value = info.encode_to_vec();
+    Some(status.encode_to_vec())
+}
+
+/// The `Any` type URL of [`ErrorInfo`].
+const ERROR_INFO_TYPE: &str = "type.googleapis.com/google.rpc.ErrorInfo";
 
 /// Spark's `spark.connect.grpc.maxMetadataSize` default, in UTF-16 units
 /// (Java string length).

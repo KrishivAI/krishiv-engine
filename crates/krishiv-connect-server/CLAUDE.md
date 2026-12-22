@@ -150,6 +150,9 @@ Paths are relative to this crate.
   `CloneSession` clone a runtime of its own (`manager/clone.rs`); `SessionUdfRuntime::set_artifacts` takes the session's Python artifacts (default: ignored; `SessionUdfs` forwards them to the pool, an archive's `#fragment` as its alias; `tests/udf.rs` `a_udf_imports_a_pyfile_added_to_its_session`, `a_udf_imports_from_an_archive_under_its_fragment`); `tests/udf.rs` (real workers with
   `KRISHIV_TEST_UDF_PYTHON`)
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request` (bounded size, count, depth, fields)
+- `src/trace_errors.rs` `TraceErrorLayer` (OB4), outermost on the listener (Flight SQL too): a failed call of a
+  request with a valid `traceparent` carries `x-krishiv-trace-id` next to `grpc-status`, and `traceId` in a
+  Connect error's `ErrorInfo` metadata. No `traceparent`, no change.
 - `src/status.rs` `status_of`: a `KrishivError` as Spark's gRPC status (`INTERNAL`, `google.rpc.ErrorInfo` with
   `classes`, `sqlState`, `errorClass`, `messageParameters`; `ErrorUtils.buildStatusFromThrowable`, v4.3.0;
   `KRISHIV_INSUFFICIENT_PERMISSIONS` is `PERMISSION_DENIED`, ADR 0046 §8; `PYTHON_EXCEPTION` carries Spark's `PythonException` classes, `KRISHIV_PYTHON_WORKER_EXITED` `SparkException`);

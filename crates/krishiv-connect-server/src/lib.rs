@@ -37,6 +37,7 @@ pub mod server;
 pub mod service;
 pub mod statement;
 pub mod status;
+mod trace_errors;
 pub mod udf;
 #[cfg(feature = "function-catalog")]
 pub use function_store::SqliteFunctionStore;
