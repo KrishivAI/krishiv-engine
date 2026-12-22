@@ -6,11 +6,11 @@
   import { Button } from "@krishiv/ui/components/button";
   import { fieldClass } from "@krishiv/ui/components/input";
   import ResponsiveTable, { type Column } from "@krishiv/ui/components/responsive-table";
-  import { mcpClientConfig, mcpLimitLines, returnsData, type McpLimits, type McpTool } from "@krishiv/ui/data/mcp";
+  import { mcpClientConfig, mcpLimitLines, mcpToolGroups, returnsData, type McpLimits, type McpTool } from "@krishiv/ui/data/mcp";
   import { cn } from "@krishiv/ui/utils";
   import file from "../mcp-tools.json";
 
-  const tools = file.tools as McpTool[];
+  const { always, switched } = mcpToolGroups(file.tools as McpTool[]);
   const limits = mcpLimitLines(file.limits as McpLimits);
 
   let command = $state("krishiv");
@@ -93,12 +93,23 @@
     Result cells reach the model as text marked as data. Point <code>--data</code> only at tables you are willing to show
     the agent and its provider.
   </p>
-  <ResponsiveTable {columns} rows={tools} rowKey={(t) => t.name} empty="No tools.">
+  {@render table(always)}
+  {#each switched as g (g.setting)}
+    <h3 class="mt-6 mb-2">Off until turned on</h3>
+    <p class="mb-3 max-w-[72ch] wrap-anywhere text-sm text-muted-foreground">
+      The server offers these only when <code>{g.setting}</code> is set.
+    </p>
+    {@render table(g.tools)}
+  {/each}
+</section>
+
+{#snippet table(rows: McpTool[])}
+  <ResponsiveTable {columns} {rows} rowKey={(t) => t.name} empty="No tools.">
     {#snippet cell(t, c)}
       {#if c.key === "name"}<span class="mono wrap-anywhere">{t.name}</span>
       {:else if c.key === "description"}<span class="wrap-anywhere">{t.description}</span>
-      {:else if c.key === "returns"}{returnsData(t.returns_data)}
+      {:else if c.key === "returns"}{returnsData(t.data)}
       {:else}<Badge>{t.class}</Badge>{/if}
     {/snippet}
   </ResponsiveTable>
-</section>
+{/snippet}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
 import tools from "../../../../apps/console/src/mcp-tools.json";
-import { mcpClientConfig, mcpLimitLines, returnsData, type McpLimits, type McpTool } from "./mcp";
+import { mcpClientConfig, mcpLimitLines, mcpToolGroups, returnsData, type McpLimits, type McpTool } from "./mcp";
 
 describe("mcpClientConfig", () => {
   it("starts krishiv mcp over stdio with the data directory", () => {
@@ -40,14 +40,30 @@ describe("mcp-tools.json", () => {
     const list = tools.tools as McpTool[];
     expect(new Set(list.map((t) => t.name)).size).toBe(list.length);
     for (const t of list) {
-      expect(["read", "run", "write", "memory"]).toContain(t.class);
+      expect(["read", "run", "control"]).toContain(t.class);
       expect(["both", "engine", "platform"]).toContain(t.server);
       expect(t.description).not.toBe("");
+      expect(t.data === "" || t.switch === "").toBe(false);
+      // A tool that changes something is never on by default.
+      if (t.class === "control") expect(t.switch).not.toBeNull();
     }
   });
-  it("words returns_data", () => {
-    expect(returnsData("yes")).toBe("Rows");
-    expect(returnsData("no")).toBe("No rows");
+  it("puts the tools a setting turns on in a group of their own", () => {
+    const tool = (name: string, on: string | null): McpTool => ({
+      name,
+      class: on ? "control" : "read",
+      data: false,
+      switch: on,
+      server: "engine",
+      description: name,
+    });
+    const [a, b, c, d] = [tool("a", null), tool("b", "x.on"), tool("c", null), tool("d", "x.on")];
+    expect(mcpToolGroups([a, b, c, d])).toEqual({ always: [a, c], switched: [{ setting: "x.on", tools: [b, d] }] });
+    expect(mcpToolGroups([a]).switched).toEqual([]);
+  });
+  it("words data", () => {
+    expect(returnsData(true)).toBe("Rows");
+    expect(returnsData(false)).toBe("No rows");
     expect(returnsData("sample_rows")).toBe("Rows with sample_rows");
   });
 });

@@ -50,10 +50,13 @@ fn console_lists_the_registered_tools() {
             "{name}: the console says {short:?}, the server {full:?}"
         );
     }
-    // Every tool today is a read on both servers (design/0.4-mcp-split.md §2.1).
+    // Every tool today is a read on both servers, and no setting turns one on (design/0.4-mcp-split.md §2.1). A
+    // tool behind a switch comes with a server built both ways here: on, the full list; off, only the switched missing.
     for t in file["tools"].as_array().unwrap() {
         assert_eq!(t["class"], "read", "{t}");
         assert_eq!(t["server"], "both", "{t}");
+        assert_eq!(t.get("switch"), Some(&Value::Null), "{t}");
+        assert!(t["data"].is_boolean() || t["data"].is_string(), "{t}");
     }
 }
 
