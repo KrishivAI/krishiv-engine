@@ -91,3 +91,41 @@ fn abort_deletes_only_the_files_of_its_parts() {
     assert!(env.dir.join(&y).exists());
     assert_eq!(env.snapshot().version(), snapshot.version());
 }
+
+#[test]
+fn abort_leaves_the_log_and_other_tables_alone() {
+    let env = Env::new();
+    let snapshot = env.snapshot();
+    let committer = DeltaCommitter::new(&env.engine, "t", &snapshot, limits());
+    let (x, x_file) = file(&env, "x.parquet");
+    let commit_file = env.dir.join("_delta_log/00000000000000000000.json");
+    let other = env.dir.with_file_name("other.parquet");
+    std::fs::write(&other, b"0123456789").unwrap();
+    assert!(commit_file.exists());
+    let files = vec![
+        Path::from_absolute_path(&commit_file).unwrap(),
+        Path::from_absolute_path(&other).unwrap(),
+        x_file,
+    ];
+    let (_, _, part) = committer.prepare(staged("w", &x, 3), files).unwrap();
+    let part = PreparedCommit::from_bytes(&part.to_bytes().unwrap()).unwrap();
+    env.rt.block_on(committer.abort(vec![part]));
+    assert!(commit_file.exists() && other.exists());
+    assert!(!env.dir.join(&x).exists());
+}
+
+#[test]
+fn a_failed_commit_keeps_its_files() {
+    let env = Env::new();
+    let snapshot = env.snapshot();
+    let committer = DeltaCommitter::new(&env.engine, "t", &snapshot, limits());
+    let (x, x_file) = file(&env, "x.parquet");
+    let (key, read, part) = committer.prepare(staged("w", &x, 3), vec![x_file]).unwrap();
+    // The table is gone from under the commit: a file where the log directory was.
+    let log = env.dir.join("_delta_log");
+    std::fs::rename(&log, env.dir.join("moved_log")).unwrap();
+    std::fs::write(&log, b"").unwrap();
+    let result = env.rt.block_on(committer.commit(key, vec![part], read));
+    assert!(result.is_err());
+    assert!(env.dir.join(&x).exists());
+}

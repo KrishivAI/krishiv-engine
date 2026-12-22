@@ -328,6 +328,27 @@ fn bad_bytes_are_refused() {
 }
 
 #[test]
+fn hostile_lengths_and_batches_are_refused() {
+    let env = Env::new();
+    let snapshot = env.snapshot();
+    let bytes = full(&env, &snapshot).to_bytes().unwrap();
+    // A length is compared with the bytes there are before anything is read or allocated.
+    let mut header = bytes.clone();
+    header[8..PREFIX].copy_from_slice(&u64::MAX.to_le_bytes());
+    refused(PreparedCommit::from_bytes(&header), "cannot be read");
+    let batch = with_header(&bytes, |h| h["adds"][0] = json!(1_u64 << 60));
+    refused(PreparedCommit::from_bytes(&batch), "cut short");
+    // The same length, but no Arrow stream.
+    let length = u64::from_le_bytes(bytes[8..PREFIX].try_into().unwrap());
+    let start = PREFIX + usize::try_from(length).unwrap();
+    for fill in [0x00, 0x7f, 0xff] {
+        let mut garbage = bytes.clone();
+        garbage[start..].fill(fill);
+        refused(PreparedCommit::from_bytes(&garbage), "cannot be read");
+    }
+}
+
+#[test]
 fn one_part_commits_what_was_staged() {
     let env = Env::new();
     let snapshot = env.snapshot();

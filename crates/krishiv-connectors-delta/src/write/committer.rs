@@ -96,11 +96,21 @@ impl<'a> DeltaCommitter<'a> {
         Ok(CommitOutcome { committed, counts })
     }
 
-    /// Deletes the files of parts that were never given to [`Self::commit`] (best effort).
+    /// Deletes the files of parts that were never given to [`Self::commit`] (best effort). A part
+    /// may come from bytes, so a path outside the table or in its log is left alone.
     #[cfg_attr(not(test), expect(dead_code, reason = "for the Delta streaming sink"))]
     pub(crate) async fn abort(&self, prepared: Vec<PreparedCommit>) {
         for part in prepared {
-            delete_files(self.engine, &part.files).await;
+            let mut files = part.files;
+            files.retain(|path| {
+                let own = self.engine.root().url_of(path).is_ok()
+                    && path.parts().all(|p| p.as_ref() != "_delta_log");
+                if !own {
+                    tracing::warn!(%path, "a prepared Delta commit names a file that is not its own");
+                }
+                own
+            });
+            delete_files(self.engine, &files).await;
         }
     }
 }
