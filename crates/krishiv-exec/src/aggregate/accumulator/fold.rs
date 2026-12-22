@@ -66,6 +66,7 @@ impl Accumulator {
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
                     | Kind::KllSketch(_)
+                    | Kind::ApproxTopK(_)
                     | Kind::TupleSketch(_)
             ))
             && !is_unit(w)
@@ -112,6 +113,7 @@ impl Accumulator {
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
                     | Kind::KllSketch(_)
+                    | Kind::ApproxTopK(_)
                     | Kind::TupleSketch(_)
                     | Kind::MinMax {
                         values: Values::Bytes(_),
@@ -1161,6 +1163,21 @@ impl Accumulator {
                 let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
                     return Err(internal(
                         "a Tuple sketch state of another type than binary".to_owned(),
+                    ));
+                };
+                h.merge(groups, states)?;
+            }
+            // Spark counts a NULL item (and a combine skips a NULL state itself): only the mask drops rows.
+            (Kind::ApproxTopK(h), false) => h.update(groups, args[0], active)?,
+            (Kind::ApproxTopK(h), true) => {
+                let [states] = args else {
+                    return Err(internal(
+                        "an approx_top_k state of another column than its bytes".to_owned(),
+                    ));
+                };
+                let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
+                    return Err(internal(
+                        "an approx_top_k state of another type than binary".to_owned(),
                     ));
                 };
                 h.merge(groups, states)?;

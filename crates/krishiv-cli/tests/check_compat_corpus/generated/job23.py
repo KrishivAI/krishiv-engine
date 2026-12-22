@@ -2,8 +2,7 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = df.select(F.approx_top_k("a"), F.col("b"))
-df = df.select(F.try_reflect("a"), F.col("b"))
-df = spark.sql("SELECT legacy_fn_21(a) FROM t23")
-df = df.select(F.legacy_fn_33("a"), F.col("b"))
-df = spark.sql("SELECT to_binary(a) FROM t23")
+df = df.select(F.tuple_sketch_estimate_integer("a"), F.col("b"))
+df = df.select(F.signum("a"), F.col("b"))
+df = df.select(F.python_worker_logs("a"), F.col("b"))
+df = df.select(F.bigint("a"), F.col("b"))
