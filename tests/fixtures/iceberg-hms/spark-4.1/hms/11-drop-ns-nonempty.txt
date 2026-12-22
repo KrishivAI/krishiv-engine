@@ -1,0 +1,2 @@
+Py4JJavaError: An error occurred while calling o39.sql.
+: org.apache.iceberg.exceptions.NamespaceNotEmptyException: Namespace db1 is not empty. One or more tables exist.

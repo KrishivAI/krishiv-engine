@@ -68,7 +68,7 @@ impl FlightSqlServer {
         let target = target_of(command)?;
         let temporary = target.temporary;
         let cookieless = matches!(session_cookie(metadata), SessionCookie::Absent);
-        let mut call = self.call_session(metadata, caller)?;
+        let mut call = self.call_session(metadata, caller).await?;
         let entry = Arc::clone(&call.entry);
         let text = format!("bulk ingest into {}", target.table);
         let op = OpGuard::register(
