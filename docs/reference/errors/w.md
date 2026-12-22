@@ -37,7 +37,7 @@ It is not allowed to use window functions inside <clauseName> clause.
 SQLSTATE `54000`.
 
 ~~~text
-Cannot evaluate the window function because the window partition has <numRows> rows, which exceeds the maximum of 2,147,483,647 (2^31 - 1) rows supported per window partition. Reduce the partition size, for example by adding more expressions to the PARTITION BY clause.
+Cannot evaluate the window function because the window partition has <numRows> rows, which exceeds the maximum of 2,147,483,647 (2^31 - 1) rows that at least one of its window functions supports per partition. Reduce the partition size, for example by adding more expressions to the PARTITION BY clause.
 ~~~
 
 ## WINDOW_FUNCTION_WITHOUT_OVER_CLAUSE
@@ -62,6 +62,28 @@ SQLSTATE `42601`.
 
 ~~~text
 `writeStream` can be called only on streaming Dataset/DataFrame.
+~~~
+
+## WRONG_COLUMN_DEFAULTS_FOR_DELTA_ALTER_TABLE_ADD_COLUMN_NOT_SUPPORTED
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Failed to execute the command because DEFAULT values are not supported when adding new
+columns to previously existing Delta tables; please add the column without a default
+value first, then run a second ALTER TABLE ALTER COLUMN SET DEFAULT command to apply
+for future inserted rows instead.
+~~~
+
+## WRONG_COLUMN_DEFAULTS_FOR_DELTA_FEATURE_NOT_ENABLED
+
+SQLSTATE `0AKDE`.
+
+~~~text
+Failed to execute <commandType> command because it assigned a column DEFAULT value,
+but the corresponding table feature was not enabled. Please retry the command again
+after executing ALTER TABLE tableName SET
+TBLPROPERTIES('delta.feature.allowColumnDefaults' = 'supported').
 ~~~
 
 ## WRONG_COMMAND_FOR_OBJECT_TYPE

@@ -6,25 +6,38 @@
 //! field catches it and is `NULL`, while an array element or map value
 //! nulls the whole array or map (as Spark's `JacksonParser` does; the
 //! goldens pin `[{"a": 1}, 2]` to `NULL` but `{"d": "02-29"}` to a null
-//! field). A value of the wrong shape for a struct (anything but an
-//! object, including JSON `null`) is a struct of `NULL`s; for an array
-//! only an object wraps to a single element and anything else is `NULL`;
-//! for a map anything but an object is `NULL`. Empty input and JSON `null`
-//! are `NULL`; anything after the first JSON value is ignored.
+//! field). A nested value of the wrong shape for a struct, array or map
+//! (anything but an object, array and object) is such a failure; JSON
+//! `null` is `NULL`. Empty input is `NULL`; anything after the first JSON
+//! value is ignored.
+//!
+//! At the top level, a struct target reads a malformed document (a value
+//! that is not an object, JSON `null` included) as a struct of `NULL`s, and
+//! an array of structs reads an object as its one element.
+//!
+//! A record with any failure is malformed: `FAILFAST` raises, and
+//! `PERMISSIVE` writes the record's text into the top-level struct's
+//! corrupt-record column (`columnNameOfCorruptRecord`, by default
+//! `_corrupt_record`), which is never read from the document and is `NULL`
+//! for a good record.
 //!
 //! Scalar conversions are strict except the documented ones: strings parse
 //! to dates, timestamps and timestamp-ntz values (in the session zone, as
-//! the CSV and JSON readers do) and to binary through base64; a `STRING`
-//! field accepts any JSON token and yields its JSON text (numbers,
-//! booleans and strings as written, nested arrays and objects as compact
-//! JSON), as Spark's `JacksonParser` does for `StringType`. A string is
-//! never read as a number or boolean, and a number is never read as a
-//! numeric, date or boolean (a float into an integral stays `NULL`, as does
-//! a string like `"1"` into an integral). Duplicate object keys: the last
-//! value wins for structs; map entries keep document order (duplicates
-//! kept).
+//! the CSV and JSON readers do; without a `dateFormat` a date also reads a
+//! day count), to binary through base64 and to decimals as Spark's
+//! `en-US` decimal parser (commas dropped); an integer reads into a
+//! timestamp as seconds since the epoch and into a `tinyint` from -128 to
+//! 255 (Jackson's byte range, wrapping); a `STRING` field accepts any JSON
+//! token and yields its JSON text (numbers, booleans and strings as
+//! written, nested arrays and objects as compact JSON), as Spark's
+//! `JacksonParser` does for `StringType`. Otherwise a string is never read
+//! as a number or boolean, and a float or boolean never as an integral. Of
+//! duplicate object keys the last one that reads wins for structs; map
+//! entries keep document order (duplicates kept).
 
+use std::borrow::Cow;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use arrow_array::builder::ArrayBuilder;
 use arrow_array::builder::{
@@ -33,12 +46,10 @@ use arrow_array::builder::{
     Int32Builder, Int64Builder, IntervalYearMonthBuilder, StringViewBuilder,
     Time64NanosecondBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,
 };
-use arrow_array::{Array, ArrayRef, NullArray, StringArray};
+use arrow_array::{Array, ArrayRef, NullArray};
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Fields, IntervalUnit, TimeUnit};
-use krishiv_common::error::{
-    InternalError, KrishivError, MalformedRecordInParsingWithoutSuggestion,
-};
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_types::interval_parse::{cast_to_day_time, cast_to_year_month, parse_string};
 use krishiv_types::{DataType as SparkType, DayTimeField, YearMonthField};
 
@@ -48,67 +59,18 @@ use super::options::ParseMode;
 use super::parse::{Error as ParseError, Lexer, RawKey, RawStr, Token, non_numeric_value};
 use crate::cast::TimeZoneRules;
 use crate::text::{
-    java_parse_double, spark_string_to_date, spark_string_to_timestamp,
-    spark_string_to_timestamp_ntz, timestamp_nanos_of, timestamp_string_sub_micros, today_in,
+    java_double_string, java_parse_double, spark_string_to_date, spark_string_to_timestamp,
+    spark_string_to_timestamp_ntz, timestamp_nanos_of, timestamp_string_sub_micros,
 };
 
-/// Reads `json` into `target`, one row per string.
-///
-/// `PERMISSIVE` (the default) maps malformed input to a struct of `NULL`s
-/// for a struct target and to `NULL` otherwise (a struct field catches a
-/// failure and is `NULL` instead); `FAILFAST` fails the whole read with
-/// `MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION`.
-pub fn read_json(
-    json: &StringArray,
-    target: &ArrowType,
-    opts: &JsonOptions,
-    zone: &dyn TimeZoneRules,
-    query_start_micros: i64,
-) -> Result<ArrayRef, KrishivError> {
-    let mut out = Builder::for_type(target)?;
-    let today = today_in(query_start_micros, zone);
-    let ctx = Ctx { opts, zone, today };
-    let fail_fast = matches!(opts.mode, ParseMode::FailFast);
-    for i in 0..json.len() {
-        if json.is_null(i) {
-            out.append_null().map_err(|e| match e {
-                Fault::Internal(e) => e,
-                // Appending `NULL` never reads a value, so a row can neither
-                // poison nor seal here.
-                Fault::Poison | Fault::Sealed => InternalError {
-                    message: "appending a NULL JSON row poisoned it".to_owned(),
-                }
-                .into(),
-            })?;
-            continue;
-        }
-        let text = json.value(i);
-        let mut lexer = Lexer::new(text, opts.lexer());
-        match read_top(&mut lexer, &mut out, &ctx) {
-            Err(Fault::Poison | Fault::Sealed) if fail_fast => {
-                return Err(MalformedRecordInParsingWithoutSuggestion {
-                    bad_record: text.to_owned(),
-                    fail_fast_mode: "FAILFAST".to_owned(),
-                }
-                .into());
-            }
-            // A clean row, or one that sealed itself as `NULL`: complete.
-            Ok(()) | Err(Fault::Sealed) => {}
-            Err(Fault::Poison) => {
-                append_malformed(&mut out).map_err(|e| match e {
-                    Fault::Internal(e) => e,
-                    // A poisoned row appends nothing, so the fallback
-                    // cannot seal either.
-                    Fault::Poison | Fault::Sealed => InternalError {
-                        message: "a poisoned JSON row poisoned its fallback".to_owned(),
-                    }
-                    .into(),
-                })?;
-            }
-            Err(Fault::Internal(e)) => return Err(e),
-        }
-    }
-    out.finish(target)
+mod rows;
+pub use rows::read_json;
+
+/// Whether the root value of `text` is an array, as the parser reads it (past whitespace and, with
+/// `allowComments`, comments).
+fn root_is_array(text: &str, opts: &JsonOptions) -> bool {
+    let mut lexer = Lexer::new(text, opts.lexer());
+    lexer.skip_trivia().is_ok() && matches!(lexer.peek(), Ok(Some(Token::OpenBracket)))
 }
 
 /// A malformed record in `PERMISSIVE` mode: a struct target reads as a struct
@@ -140,14 +102,20 @@ enum Fault {
     /// list element and the top level all treat this as a finished `NULL`;
     /// only `FAILFAST` still fails the row.
     Sealed,
-    /// An unreachable state (a kernel called with a type it does not
-    /// read).
+    /// An error that fails the query whatever the parse mode: an unreachable
+    /// state (a kernel called with a type it does not read), or
+    /// `timeParserPolicy=EXCEPTION`'s upgrade error (`JacksonParser` rethrows
+    /// a `SparkUpgradeException`; only a map value swallows it, see
+    /// [`read_map`]).
     Internal(KrishivError),
 }
 
 impl From<ParseError> for Fault {
-    fn from(_: ParseError) -> Self {
-        Self::Poison
+    fn from(e: ParseError) -> Self {
+        match e {
+            ParseError::NoThread => Self::Internal(super::parse::no_thread_error()),
+            ParseError::Malformed | ParseError::TooDeep => Self::Poison,
+        }
     }
 }
 
@@ -155,6 +123,11 @@ impl From<Poison> for Fault {
     fn from(_: Poison) -> Self {
         Self::Poison
     }
+}
+
+/// Whether `e` is `timeParserPolicy=EXCEPTION`'s upgrade error.
+fn is_upgrade(e: &KrishivError) -> bool {
+    crate::datetime_pattern::is_parse_by_new_parser(e)
 }
 
 /// A conversion failure (maps to [`Fault::Poison`]).
@@ -170,11 +143,22 @@ struct Ctx<'a> {
     opts: &'a JsonOptions,
     zone: &'a dyn TimeZoneRules,
     today: i32,
+    /// Whether any value of the current record failed to read.
+    malformed: AtomicBool,
+    /// Whether a map of the current record caught the upgrade error from
+    /// inside a struct or list value (see [`rows`]).
+    moved: AtomicBool,
+    /// Whether a value of the target can raise `timeParserPolicy=EXCEPTION`'s upgrade error.
+    raises: bool,
+    /// Whether the value being read is thrown away: only whether it reads matters
+    /// ([`last_readable`]).
+    probing: AtomicBool,
 }
 
-/// One row's value at the top level: empty input and JSON `null` are
-/// `NULL`, anything else is read against `target`. Unparseable text poisons
-/// the row; [`append_malformed`] decides what a poisoned row reads as.
+/// One row's value at the top level: empty input is `NULL`; anything else is
+/// read against `target`, and JSON `null` is a malformed record. A failure
+/// or unparseable text poisons the row; [`append_malformed`] decides what a
+/// poisoned row reads as.
 fn read_top(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result<(), Fault> {
     lexer.skip_trivia()?;
     match lexer.peek() {
@@ -182,13 +166,27 @@ fn read_top(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result<(
             out.append_null()?;
             Ok(())
         }
-        Err(_) => Err(Poison.into()),
-        Ok(Some(Token::Null)) => {
-            lexer.next()?;
-            out.append_null()?;
-            Ok(())
-        }
-        Ok(Some(_)) => read_value(lexer, out, ctx),
+        Err(_) | Ok(Some(Token::Null)) => Err(Poison.into()),
+        Ok(Some(token)) => match out {
+            Builder::Struct { .. } => {
+                read_struct(lexer, out, ctx, Some(ctx.opts.corrupt_column_name()))
+            }
+            // An object is the one element of a top-level array of structs.
+            Builder::List {
+                offsets,
+                values,
+                valid,
+                ..
+            } if matches!(token, Token::OpenBrace)
+                && matches!(**values, Builder::Struct { .. }) =>
+            {
+                read_value(lexer, values, ctx)?;
+                offsets.push(values.len_total()?);
+                valid.push(true);
+                Ok(())
+            }
+            _ => read_value(lexer, out, ctx),
+        },
     }
 }
 
@@ -200,7 +198,7 @@ fn read_value(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result
             out.append_null()?;
             Ok(())
         }
-        Builder::Struct { .. } => read_struct(lexer, out, ctx),
+        Builder::Struct { .. } => read_struct(lexer, out, ctx, None),
         Builder::List { .. } | Builder::Map { .. } => read_nested(lexer, out, ctx),
         Builder::Scalar(scalar) => read_scalar_token(lexer, scalar, ctx),
     }
@@ -208,9 +206,15 @@ fn read_value(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result
 
 /// A struct: an object fills its fields by name (missing is `NULL`, a
 /// failing value is `NULL` in `PERMISSIVE` mode and poisons the row in
-/// `FAILFAST` mode, the last duplicate wins); JSON `null` is a `NULL`
-/// struct, anything else a struct of `NULL`s.
-fn read_struct(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result<(), Fault> {
+/// `FAILFAST` mode, the last duplicate that reads wins); JSON `null` is a
+/// `NULL` struct and anything else a failure. The top-level struct passes the
+/// corrupt-record column's name: fields of that name are not read.
+fn read_struct(
+    lexer: &mut Lexer<'_>,
+    out: &mut Builder,
+    ctx: &Ctx<'_>,
+    corrupt: Option<&str>,
+) -> Result<(), Fault> {
     let Builder::Struct {
         fields,
         children,
@@ -219,7 +223,7 @@ fn read_struct(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Resul
     else {
         return Err(internal("a struct value for a struct builder".to_owned()));
     };
-    if matches!(lexer.peek()?, Some(Token::Null)) {
+    if corrupt.is_none() && matches!(lexer.peek()?, Some(Token::Null)) {
         // A JSON `null` is a `NULL` struct, as an array element or a field
         // (Spark's `JacksonParser` returns `null` for a `VALUE_NULL` token
         // before any converter looks at it).
@@ -227,19 +231,7 @@ fn read_struct(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Resul
         return out.append_null();
     }
     if !matches!(lexer.peek()?, Some(Token::OpenBrace)) {
-        // Not an object: skip the value and leave a struct of NULLs (the
-        // goldens pin `'1'` and `'abc'` to `{null, null}`) in PERMISSIVE
-        // mode; in FAILFAST mode this poisons the row.
-        if matches!(ctx.opts.mode, ParseMode::FailFast) {
-            lexer.skip_value()?;
-            return Err(Poison.into());
-        }
-        lexer.skip_value()?;
-        for child in children.iter_mut() {
-            child.append_null()?;
-        }
-        valid.push(true);
-        return Ok(());
+        return Err(Poison.into());
     }
     lexer.next()?;
     // The value spans of this object, in order; the last span wins a
@@ -270,33 +262,107 @@ fn read_struct(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Resul
         return Err(Poison.into());
     }
     let text = lexer.text();
-    let fail_fast = matches!(ctx.opts.mode, ParseMode::FailFast);
     for (field, child) in fields.iter().zip(children.iter_mut()) {
-        let mut span = None;
-        for (key, start, end) in spans.iter() {
-            if key == field.name() {
-                span = Some((*start, *end));
-            }
+        if corrupt.is_some_and(|name| name == field.name()) {
+            child.append_null()?;
+            continue;
         }
-        match span {
-            None => child.append_null()?,
-            Some((start, end)) => {
-                let body = text.get(start..end).ok_or(Poison)?;
-                let mut sub = Lexer::new(body, ctx.opts.lexer());
-                match read_value(&mut sub, child, ctx) {
-                    Err(Fault::Poison | Fault::Sealed) if fail_fast => {
-                        return Err(Poison.into());
-                    }
-                    // The field sealed itself as `NULL`: it is complete.
-                    Ok(()) | Err(Fault::Sealed) => {}
-                    Err(Fault::Poison) => child.append_null()?,
-                    Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
-                }
-            }
-        }
+        let matching = spans
+            .iter()
+            .filter(|(key, ..)| key == field.name())
+            .map(|&(_, start, end)| (start, end))
+            .collect();
+        read_field(field, child, matching, text, ctx)?;
     }
     valid.push(true);
     Ok(())
+}
+
+/// One field of a struct from the value `spans` of its key (missing: `NULL`).
+///
+/// Of a duplicated key the last value that reads wins. A struct or scalar that fails appends nothing, so
+/// its last span is read straight into `child`; a failing list or map seals itself, so its spans are all
+/// tried first.
+fn read_field(
+    field: &Field,
+    child: &mut Builder,
+    mut spans: Vec<(usize, usize)>,
+    text: &str,
+    ctx: &Ctx<'_>,
+) -> Result<(), Fault> {
+    let (span, earlier) = if spans.len() < 2 {
+        (spans.pop(), None)
+    } else if matches!(child, Builder::List { .. } | Builder::Map { .. }) {
+        let last = last_readable(field, spans, text, ctx)?;
+        // Under a probe the span has just been read and the value would be thrown away: reading it
+        // again at every level of nested duplicates doubles the work per level.
+        (last.filter(|_| !ctx.probing.load(Relaxed)), None)
+    } else {
+        let tail = spans.pop();
+        (tail, last_readable(field, spans, text, ctx)?)
+    };
+    let Some(span) = span else {
+        return child.append_null();
+    };
+    let fail_fast = matches!(ctx.opts.mode, ParseMode::FailFast);
+    match read_span(child, span, text, ctx) {
+        Ok(()) => Ok(()),
+        Err(Fault::Poison | Fault::Sealed) if fail_fast => Err(Poison.into()),
+        // The field sealed itself as `NULL`: it is complete.
+        Err(Fault::Sealed) => {
+            ctx.malformed.store(true, Relaxed);
+            Ok(())
+        }
+        Err(Fault::Poison) => {
+            ctx.malformed.store(true, Relaxed);
+            match earlier.filter(|_| !ctx.probing.load(Relaxed)) {
+                Some(span) => read_span(child, span, text, ctx),
+                None => child.append_null(),
+            }
+        }
+        Err(Fault::Internal(e)) => Err(Fault::Internal(e)),
+    }
+}
+
+/// The value in `text[start..end]` into `out`.
+fn read_span(
+    out: &mut Builder,
+    (start, end): (usize, usize),
+    text: &str,
+    ctx: &Ctx<'_>,
+) -> Result<(), Fault> {
+    let body = text.get(start..end).ok_or(Poison)?;
+    read_value(&mut Lexer::new(body, ctx.opts.lexer()), out, ctx)
+}
+
+/// Of a duplicated key's value `spans`, the last that reads as `field` (a
+/// partial struct reads; a failed value leaves the earlier one). Every span
+/// is read, each into a builder of its own that is thrown away, so a failure
+/// anywhere marks the record.
+fn last_readable(
+    field: &Field,
+    spans: Vec<(usize, usize)>,
+    text: &str,
+    ctx: &Ctx<'_>,
+) -> Result<Option<(usize, usize)>, Fault> {
+    let mut last = None;
+    for span in spans {
+        let mut scratch = Builder::for_field(field).map_err(Fault::Internal)?;
+        let outer = ctx.probing.swap(true, Relaxed);
+        let read = read_span(&mut scratch, span, text, ctx);
+        ctx.probing.store(outer, Relaxed);
+        match read {
+            Ok(()) => last = Some(span),
+            Err(Fault::Poison | Fault::Sealed) => {
+                if matches!(ctx.opts.mode, ParseMode::FailFast) {
+                    return Err(Poison.into());
+                }
+                ctx.malformed.store(true, Relaxed);
+            }
+            Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
+        }
+    }
+    Ok(last)
 }
 
 /// An array or map: the shape must match, else the value is `NULL` in
@@ -305,34 +371,6 @@ fn read_nested(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Resul
     match lexer.peek()? {
         Some(Token::OpenBracket) if matches!(out, Builder::List { .. }) => {
             read_list(lexer, out, ctx)
-        }
-        Some(Token::OpenBrace) if matches!(out, Builder::List { .. }) => {
-            // A single object wraps to a one-element array.
-            let Builder::List {
-                offsets, values, ..
-            } = out
-            else {
-                return Err(internal("a list value for a list builder".to_owned()));
-            };
-            match read_value(lexer, values, ctx) {
-                Err(Fault::Poison | Fault::Sealed)
-                    if matches!(ctx.opts.mode, ParseMode::FailFast) =>
-                {
-                    Err(Poison.into())
-                }
-                // The wrapped value sealed itself as `NULL`: it is the element.
-                Ok(()) | Err(Fault::Sealed) => {
-                    offsets.push(values.len_total()?);
-                    out.set_valid(true);
-                    Ok(())
-                }
-                Err(Fault::Poison) => {
-                    offsets.push(values.len_total()?);
-                    out.set_valid(false);
-                    Ok(())
-                }
-                Err(Fault::Internal(e)) => Err(Fault::Internal(e)),
-            }
         }
         Some(Token::OpenBrace) if matches!(out, Builder::Map { .. }) => read_map(lexer, out, ctx),
         Some(Token::Null) => {
@@ -514,6 +552,20 @@ fn read_map(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result<(
                 ok = false;
                 break;
             }
+            // `JacksonParser.convertMap` catches every `NonFatal` value error under
+            // `spark.sql.json.enablePartialResults` (always on here), the upgrade error of
+            // `timeParserPolicy=EXCEPTION` too; `ArrayBasedMapData`'s length check then fails the
+            // map, so it is `NULL` and the record malformed (FAILFAST: `MALFORMED_RECORD_IN_PARSING`).
+            // Spark 3.5.7 and 4.2.1 runs: `from_json` of a `MAP<STRING, DATE>` gives `NULL`.
+            Err(Fault::Internal(e)) if is_upgrade(&e) => {
+                if !matches!(**values, Builder::Scalar(_)) {
+                    ctx.moved.store(true, Relaxed);
+                }
+                // The error left a struct or list part way: some of its children hold the row already.
+                values.level(keys.len_total()?)?;
+                ok = false;
+                break;
+            }
             Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
         }
         if lexer.skip_trivia().is_err() {
@@ -637,11 +689,20 @@ fn append_key(keys: &mut Builder, key: Key) {
 }
 
 /// One JSON value at the cursor as compact JSON text (for a `STRING`
-/// field holding a nested value): numbers and booleans as written,
-/// strings re-quoted, arrays and objects without whitespace, `null` as
+/// field holding a nested value): numbers as [`push_json_number`] writes
+/// them, booleans as written, strings re-quoted, arrays and objects without whitespace, `null` as
 /// `null`. Past [`super::parse::MAX_JSON_DEPTH`] (Jackson's default, 1000)
 /// is a conversion failure.
 fn render_compact_value(
+    lexer: &mut Lexer<'_>,
+    text: &mut String,
+    depth: usize,
+) -> Result<(), Fault> {
+    super::parse::on_own_stack(depth, || render_compact_value_here(lexer, text, depth))
+}
+
+/// [`render_compact_value`] on the current stack.
+fn render_compact_value_here(
     lexer: &mut Lexer<'_>,
     text: &mut String,
     depth: usize,
@@ -654,7 +715,7 @@ fn render_compact_value(
         Some(Token::Null) => text.push_str("null"),
         Some(Token::Bool(true)) => text.push_str("true"),
         Some(Token::Bool(false)) => text.push_str("false"),
-        Some(Token::Num(raw, _)) => text.push_str(raw),
+        Some(Token::Num(raw, is_float)) => push_json_number(raw, is_float, text),
         Some(Token::Str(raw)) => {
             let s = lexer.unescape(raw).ok_or(Poison)?;
             super::write::push_quoted(&s, text);
@@ -664,6 +725,39 @@ fn render_compact_value(
         None | Some(_) => return Err(Poison.into()),
     }
     Ok(())
+}
+
+/// Appends the JSON number `raw` as Jackson's generator writes it back: a
+/// fraction or exponent is a double's Java text (`1e2` is `100.0`), the
+/// infinities and `NaN` are quoted, and an integer keeps its digits without
+/// leading zeros (`-0` is `0`).
+#[inline(never)]
+pub fn push_json_number(raw: &str, is_float: bool, text: &mut String) {
+    text.push_str(&json_number_text(raw, is_float));
+}
+
+/// [`push_json_number`]'s text of `raw`, borrowed when it is `raw` itself (an
+/// integer without leading zeros, a float Java cannot parse): a string column
+/// over numbers builds no text per value.
+fn json_number_text(raw: &str, is_float: bool) -> Cow<'_, str> {
+    if is_float {
+        return match non_numeric_value(raw).or_else(|| java_parse_double(raw)) {
+            Some(v) if v.is_finite() => Cow::Owned(java_double_string(v)),
+            Some(v) => {
+                let mut quoted = String::new();
+                super::write::push_quoted(&java_double_string(v), &mut quoted);
+                Cow::Owned(quoted)
+            }
+            None => Cow::Borrowed(raw),
+        };
+    }
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    match digits.trim_start_matches('0') {
+        "" => Cow::Borrowed("0"),
+        trimmed if trimmed.len() == digits.len() => Cow::Borrowed(raw),
+        trimmed if raw.starts_with('-') => Cow::Owned(format!("-{trimmed}")),
+        trimmed => Cow::Borrowed(trimmed),
+    }
 }
 
 /// The rest of a JSON array after its `[`, rendered compactly into `text`, nested `deeper` deep. Its
@@ -826,19 +920,31 @@ fn read_scalar_token(lexer: &mut Lexer<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> 
 fn legacy_date_fallback(text: &str) -> Option<i32> {
     let clean = text.replace("GMT", "");
     spark_string_to_date(&clean).or_else(|| {
-        let days: i32 = text.parse().ok()?;
-        i32::try_from(crate::datetime_pattern::legacy::rebase_julian_days(
-            i64::from(days),
-        ))
-        .ok()
+        // Java's `parseInt`: a sign, any BMP Unicode digit (Spark 4.3.0 run: a JSON file's
+        // `"\u0661\u0662\u0663"` reads `1970-05-04`), no space.
+        let days = crate::text::java_parse_integral(text, 32)?;
+        i32::try_from(crate::datetime_pattern::legacy::rebase_julian_days(days)).ok()
     })
 }
 
 /// One JSON string into `out`.
 fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), Fault> {
     let text = raw
-        .unescape(ctx.opts.allow_backslash_escaping_any)
+        .unescape_value(ctx.opts.allow_backslash_escaping_any)
         .ok_or(Poison)?;
+    // A user's datetime pattern parses the string with its lone surrogates (Spark 4.2.0 and 4.3.0
+    // runs: `dateFormat '?'yyyy-MM-dd` matches no `"\ud8002024-01-02"`); a string column, the
+    // default grammars and the fallbacks read `?` (`UTF8String.fromString`). Only a pattern arm
+    // builds the second text, and only when a `?` may stand for an escaped surrogate.
+    let pat = || -> Result<Cow<'_, str>, Fault> {
+        if text.contains('?') && raw.may_hold_lone_surrogate() {
+            raw.unescape_for_pattern(ctx.opts.allow_backslash_escaping_any)
+                .map(Cow::Owned)
+                .ok_or_else(|| Poison.into())
+        } else {
+            Ok(Cow::Borrowed(&text))
+        }
+    };
     match out {
         Scalar::Str(b) => {
             b.append_value(&text);
@@ -846,10 +952,13 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         }
         Scalar::Date(b) => {
             let parsed = match &ctx.opts.date_format {
-                Some(pattern) => match pattern.parse_date(&text).map_err(|_| Poison)? {
+                Some(pattern) => match pattern.parse_date(&pat()?).map_err(|_| Poison)? {
                     None if ctx.opts.datetime_fallback => legacy_date_fallback(&text),
                     other => other,
                 },
+                None if ctx.opts.date_default_fallback => {
+                    spark_string_to_date(&text).or_else(|| legacy_date_fallback(&text))
+                }
                 None => spark_string_to_date(&text),
             };
             match parsed {
@@ -857,14 +966,19 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
                     b.append_value(v);
                     Ok(())
                 }
-                None => Err(Poison.into()),
+                None => {
+                    if let Some(check) = &ctx.opts.exception_check {
+                        check.date(&pat()?).map_err(Fault::Internal)?;
+                    }
+                    Err(Poison.into())
+                }
             }
         }
         Scalar::Time(b) => {
             let micros_only = ctx.opts.time_micros_only;
             let parsed = match &ctx.opts.time_format {
                 Some(pattern) => pattern
-                    .parse_time_of_day_nanos(&text)
+                    .parse_time_of_day_nanos(&pat()?)
                     // Every digit the pattern reads, under Spark 4.2 too (4.2.1 run).
                     .map_err(|_| Poison)?,
                 None if micros_only => crate::cast::time::parse_time(&text),
@@ -881,25 +995,34 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         Scalar::Timestamp { builder, ntz } => {
             let parsed = if *ntz {
                 match &ctx.opts.timestamp_ntz_format {
-                    Some(pattern) => pattern.parse_local(&text, false).map_err(|_| Poison)?,
+                    Some(pattern) => pattern.parse_local(&pat()?, false).map_err(|_| Poison)?,
                     None => spark_string_to_timestamp_ntz(&text),
                 }
             } else {
                 match &ctx.opts.timestamp_format {
-                    Some(pattern) => match pattern
-                        .parse_timestamp(&text, ctx.zone)
+                    Some(pattern) => {
+                        match pattern
+                            .parse_timestamp(&pat()?, ctx.zone)
+                            .map_err(|_| Poison)?
+                        {
+                            None if ctx.opts.datetime_fallback => {
+                                let clean = text.replace("GMT", "");
+                                spark_string_to_timestamp(&clean, ctx.zone, ctx.today)
+                                    .map_err(|_| Poison)?
+                            }
+                            other => other,
+                        }
+                    }
+                    None => match spark_string_to_timestamp(&text, ctx.zone, ctx.today)
                         .map_err(|_| Poison)?
                     {
-                        None if ctx.opts.datetime_fallback => {
-                            let clean = text.replace("GMT", "");
-                            spark_string_to_timestamp(&clean, ctx.zone, ctx.today)
+                        // Spark's fallback without a pattern: the text without `GMT`.
+                        None if ctx.opts.date_default_fallback && text.contains("GMT") => {
+                            spark_string_to_timestamp(&text.replace("GMT", ""), ctx.zone, ctx.today)
                                 .map_err(|_| Poison)?
                         }
                         other => other,
                     },
-                    None => {
-                        spark_string_to_timestamp(&text, ctx.zone, ctx.today).map_err(|_| Poison)?
-                    }
                 }
             };
             match parsed {
@@ -907,7 +1030,18 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
                     builder.append_value(v);
                     Ok(())
                 }
-                None => Err(Poison.into()),
+                None => {
+                    if let Some(check) = &ctx.opts.exception_check {
+                        let java = pat()?;
+                        let checked = if *ntz {
+                            check.ntz(&java, ctx.zone)
+                        } else {
+                            check.timestamp(&java, ctx.zone)
+                        };
+                        checked.map_err(Fault::Internal)?;
+                    }
+                    Err(Poison.into())
+                }
             }
         }
         Scalar::TimestampNanos {
@@ -920,7 +1054,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             let parsed = if zone.is_none() {
                 match &ctx.opts.timestamp_ntz_format {
                     Some(pattern) => pattern
-                        .parse_local_nanos(&text, false)
+                        .parse_local_nanos(&pat()?, false)
                         .map_err(|_| Poison)?,
                     None => spark_string_to_timestamp_ntz(&text)
                         .map(|m| (m, timestamp_string_sub_micros(&text))),
@@ -928,13 +1062,25 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             } else {
                 match &ctx.opts.timestamp_format {
                     Some(pattern) => pattern
-                        .parse_timestamp_nanos(&text, ctx.zone)
+                        .parse_timestamp_nanos(&pat()?, ctx.zone)
                         .map_err(|_| Poison)?,
                     None => spark_string_to_timestamp(&text, ctx.zone, ctx.today)
                         .map_err(|_| Poison)?
                         .map(|m| (m, timestamp_string_sub_micros(&text))),
                 }
             };
+            // Spark 4.3's `parseNanos` runs `checkParsedDiff` too (Spark 4.3.0 run,
+            // `tests/scripts/probe_time_parser_exception_4.scala`); a past-carrier value is no
+            // parse failure there.
+            if let (None, Some(check)) = (&parsed, &ctx.opts.exception_check) {
+                let java = pat()?;
+                let checked = if zone.is_none() {
+                    check.ntz(&java, ctx.zone)
+                } else {
+                    check.timestamp(&java, ctx.zone)
+                };
+                checked.map_err(Fault::Internal)?;
+            }
             match parsed.and_then(|(m, rest)| timestamp_nanos_of(m, rest, *precision)) {
                 Some(v) => {
                     builder.append_value(v);
@@ -946,6 +1092,13 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         Scalar::Binary(b) => match base64::decode(&text) {
             Some(bytes) => {
                 b.append_value(&bytes);
+                Ok(())
+            }
+            None => Err(Poison.into()),
+        },
+        Scalar::Decimal(b, p, s) => match quoted_decimal(&text, *p, *s) {
+            Some(v) => {
+                b.append_value(v);
                 Ok(())
             }
             None => Err(Poison.into()),
@@ -1006,6 +1159,17 @@ fn quoted_special(text: &str, ctx: &Ctx<'_>) -> Option<f64> {
         .flatten()
 }
 
+/// A quoted decimal as Spark's `en-US` parser reads it
+/// (`ExprUtils.getDecimalParser`: commas dropped, then `new BigDecimal`).
+fn quoted_decimal(text: &str, p: u8, s: i8) -> Option<i128> {
+    let digits = text.replace(',', "");
+    match digits.strip_prefix('+') {
+        Some(rest) if rest.starts_with('-') => None,
+        Some(rest) => decimal_from_text(rest, p, s),
+        None => decimal_from_text(&digits, p, s),
+    }
+}
+
 /// Narrows a double to a float, as Java's cast does.
 #[expect(
     clippy::cast_possible_truncation,
@@ -1016,7 +1180,7 @@ fn f32_from_f64(v: f64) -> f32 {
 }
 
 /// One JSON number into `out`: a `STRING` field accepts any number as
-/// its JSON text (as Spark does); a float into an integral stays `NULL`,
+/// its JSON text ([`push_json_number`], as Spark does); a float into an integral stays `NULL`,
 /// as does a string like `"1"` into an integral.
 fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault> {
     if is_float {
@@ -1024,7 +1188,7 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
         // `allowNonNumericNumbers`, so no flag check is needed here.
         return match out {
             Scalar::Str(b) => {
-                b.append_value(text);
+                b.append_value(json_number_text(text, true));
                 Ok(())
             }
             Scalar::F32(b) => match non_numeric_value(text).or_else(|| java_parse_double(text)) {
@@ -1057,12 +1221,25 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
     // parse at their own width.
     match out {
         Scalar::Str(b) => {
-            b.append_value(text);
+            b.append_value(json_number_text(text, false));
             Ok(())
         }
-        Scalar::I8(b) => match text.parse::<i8>() {
+        // Jackson's `getByteValue`: -128 to 255, the upper half wrapping.
+        Scalar::I8(b) => match text.parse::<i16>() {
+            Ok(v) if (-128..=255).contains(&v) => {
+                let [low, _] = v.to_le_bytes();
+                b.append_value(i8::from_le_bytes([low]));
+                Ok(())
+            }
+            _ => Err(Poison.into()),
+        },
+        // Seconds since the epoch (`getLongValue * 1000000L`, wrapping).
+        Scalar::Timestamp {
+            builder,
+            ntz: false,
+        } => match text.parse::<i64>() {
             Ok(v) => {
-                b.append_value(v);
+                builder.append_value(v.wrapping_mul(1_000_000));
                 Ok(())
             }
             Err(_) => Err(Poison.into()),
@@ -1628,6 +1805,68 @@ impl Builder {
                 Ok(())
             }
         }
+    }
+
+    /// The rows begun: a struct whose value stopped part way has children a row ahead of it, and a list or map has
+    /// elements past its last offset.
+    fn begun(&self) -> Result<i32, Fault> {
+        match self {
+            Self::Struct { children, .. } => children
+                .iter()
+                .try_fold(self.len_total()?, |n, c| Ok(n.max(c.begun()?))),
+            Self::List {
+                offsets, values, ..
+            }
+            | Self::Map {
+                offsets, values, ..
+            } => {
+                let open = offsets.last().copied() < Some(values.begun()?);
+                Ok(self.len_total()?.saturating_add(i32::from(open)))
+            }
+            Self::Null { .. } | Self::Scalar(_) => self.len_total(),
+        }
+    }
+
+    /// Brings a builder whose last value stopped part way to `rows` rows: each child that does not hold that row
+    /// yet gets a `NULL`, and the row itself is `NULL`.
+    fn level(&mut self, rows: i32) -> Result<(), Fault> {
+        match self {
+            Self::Null { .. } | Self::Scalar(_) => {}
+            Self::List {
+                offsets,
+                values,
+                valid,
+                ..
+            }
+            | Self::Map {
+                offsets,
+                values,
+                valid,
+                ..
+            } => {
+                // Elements read before the error stay behind, inside the `NULL` row.
+                let held = values.begun()?;
+                values.level(held)?;
+                if i32::try_from(valid.len()).is_ok_and(|n| n < rows) {
+                    offsets.push(held);
+                    valid.push(false);
+                }
+            }
+            Self::Struct {
+                children, valid, ..
+            } => {
+                for child in children.iter_mut() {
+                    child.level(rows)?;
+                }
+                if i32::try_from(valid.len()).is_ok_and(|n| n < rows) {
+                    valid.push(false);
+                }
+            }
+        }
+        while self.len_total()? < rows {
+            self.append_null()?;
+        }
+        Ok(())
     }
 
     /// Marks the open list, map or struct row valid (`valid = true`) or

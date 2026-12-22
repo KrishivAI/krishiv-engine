@@ -109,10 +109,16 @@ fn a_function_statement_names_the_parts_after_the_session_catalog() {
     ] {
         nested(&s, statement, "`a`.`b`.`abs`");
     }
-    // The built-in and session qualifiers still name functions.
+    // The built-in qualifier still names the function, which is not refreshed.
     run(&s, "DESCRIBE FUNCTION system.builtin.abs");
-    run(&s, "REFRESH FUNCTION system.builtin.abs");
-    run(&s, "REFRESH FUNCTION default.abs");
+    assert_eq!(
+        error(&s, "REFRESH FUNCTION system.builtin.abs").0,
+        "FORBIDDEN_OPERATION"
+    );
+    assert_eq!(
+        error(&s, "REFRESH FUNCTION default.abs").0,
+        "ROUTINE_NOT_FOUND"
+    );
 }
 
 #[test]

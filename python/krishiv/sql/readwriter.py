@@ -143,6 +143,17 @@ class DataFrameReader:
         """Reads JSON-lines file(s) at ``path``."""
         return self.load(path, format="json", **options)
 
+    def excel(self, path: str | list[str], **options: object) -> DataFrame:
+        """Reads the Excel workbook(s) (``.xlsx``, ``.xlsm``, ``.xls``) at ``path``: ``format("excel")``.
+
+        A Krishiv extension, not an Apache Spark API. It accepts the option names of ``spark.read.excel`` in
+        Databricks Runtime 17.1 (``dataAddress``, ``headerRows``, ``operation``, ``ignoreMissingSheet``,
+        ``dateFormat``, ``timestampNTZFormat``); ``headerRows`` above 1 and ``sheetIndex`` are Krishiv's own.
+        Macros are never run. Databricks is a trademark of Databricks, Inc.; Krishiv is not affiliated with or
+        endorsed by it.
+        """
+        return self.load(path, format="excel", **options)
+
     def text(
         self,
         paths: str | list[str],
@@ -175,12 +186,58 @@ class DataFrameReader:
         return self._session.table(tableName)
 
     def orc(self, path: str | list[str], **options: object) -> DataFrame:
-        """Not supported: the engine reads no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        return self.load(path, format="orc", **options)
+        """Reads ORC file(s) at ``path``."""
+        # As PySpark: an option given as ``None`` is not set.
+        given = {k: v for k, v in options.items() if v is not None}
+        return self.load(path, format="orc", **given)
 
-    def xml(self, path: str | list[str], **options: object) -> DataFrame:
-        """Not supported: the engine reads no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        raise unsupported_feature("reading the xml format")
+    def xml(
+        self,
+        path: str | list[str],
+        rowTag: str | None = None,
+        schema: StructType | str | None = None,
+        excludeAttribute: bool | None = None,
+        attributePrefix: str | None = None,
+        valueTag: str | None = None,
+        ignoreSurroundingSpaces: bool | None = None,
+        rowValidationXSDPath: str | None = None,
+        ignoreNamespace: bool | None = None,
+        wildcardColName: str | None = None,
+        encoding: str | None = None,
+        inferSchema: bool | None = None,
+        nullValue: str | None = None,
+        dateFormat: str | None = None,
+        timestampFormat: str | None = None,
+        mode: str | None = None,
+        columnNameOfCorruptRecord: str | None = None,
+        multiLine: bool | None = None,
+        samplingRatio: float | None = None,
+        locale: str | None = None,
+    ) -> DataFrame:
+        """Reads XML file(s) at ``path``; ``rowTag`` names the element that holds a row. As PySpark's: the
+        parameters are its own, in its order, and one given as ``None`` is not set."""
+        given = {
+            "rowTag": rowTag,
+            "schema": schema,
+            "excludeAttribute": excludeAttribute,
+            "attributePrefix": attributePrefix,
+            "valueTag": valueTag,
+            "ignoreSurroundingSpaces": ignoreSurroundingSpaces,
+            "rowValidationXSDPath": rowValidationXSDPath,
+            "ignoreNamespace": ignoreNamespace,
+            "wildcardColName": wildcardColName,
+            "encoding": encoding,
+            "inferSchema": inferSchema,
+            "nullValue": nullValue,
+            "dateFormat": dateFormat,
+            "timestampFormat": timestampFormat,
+            "mode": mode,
+            "columnNameOfCorruptRecord": columnNameOfCorruptRecord,
+            "multiLine": multiLine,
+            "samplingRatio": samplingRatio,
+            "locale": locale,
+        }
+        return self.load(path, format="xml", **{k: v for k, v in given.items() if v is not None})
 
     def jdbc(self, *args: object, **kwargs: object) -> DataFrame:
         """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
@@ -420,11 +477,7 @@ class DataFrameWriter:
         compression: str | None = None,
     ) -> None:
         """Not supported: the engine writes no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        self.save(path, format="orc", mode=mode, partitionBy=partitionBy, compression=compression)
-
-    def xml(self, path: str, **options: object) -> None:
-        """Not supported: the engine writes no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        raise unsupported_feature("writing the xml format")
+        raise unsupported_feature("writing the orc format")
 
     def jdbc(self, *args: object, **kwargs: object) -> None:
         """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
@@ -456,6 +509,19 @@ class DataFrameWriter:
         **options: object,
     ) -> None:
         self.save(path, format="json", mode=mode, partitionBy=partitionBy, **options)
+
+    def xml(
+        self,
+        path: str,
+        rowTag: str | None = None,
+        mode: str | None = None,
+        partitionBy: str | list[str] | tuple[str, ...] | None = None,
+        **options: object,
+    ) -> None:
+        """Writes the rows as XML files; ``rowTag`` is required, as in Spark."""
+        if rowTag is not None:
+            options["rowTag"] = rowTag
+        self.save(path, format="xml", mode=mode, partitionBy=partitionBy, **options)
 
     def text(
         self,

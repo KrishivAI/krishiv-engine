@@ -25,10 +25,11 @@ use std::os::fd::OwnedFd;
 use crate::artifacts::{ArtifactSet, PythonArchive};
 use crate::pool::{CallWatch, Owner, Pool};
 use crate::relation::PoolSlots;
+use crate::sources::{SourceClass, SourcePayload};
 use crate::worker::{PythonPayload, Worker, kill_via};
 
 /// Ids of loaded payloads, unique in the process: a worker keeps what it has loaded by id.
-static NEXT_PAYLOAD: AtomicU64 = AtomicU64::new(1);
+pub(crate) static NEXT_PAYLOAD: AtomicU64 = AtomicU64::new(1);
 
 /// Where a session's runner conf is read from when a call is prepared: the session's live conf, so every
 /// query sends the values current when it starts, as Spark does per execution.
@@ -52,6 +53,8 @@ pub struct SessionUdfs {
 #[derive(Clone)]
 pub(crate) struct Registered {
     pub(crate) id: u64,
+    /// The name as registered: a table function's messages spell it so, as Spark's do.
+    pub(crate) name: String,
     pub(crate) payload: PythonPayload,
 }
 
@@ -85,9 +88,9 @@ impl SessionUdfs {
     /// alias one plain name (not empty, no `/`, not hidden), or the calls fail with `INVALID_ARTIFACT_PATH`;
     /// two artifacts of one name fail them with `ARTIFACT_ALREADY_EXISTS`; an archive the pool cannot unpack
     /// within its limit fails them with `KRISHIV_PYTHON_ARTIFACT_REFUSED`. Workers started for the previous set
-    /// are not reused for the new one. The Spark Connect server does not call this yet (its
-    /// `SessionUdfRuntime` forward comes with a later change), so a Connect client's artifacts do not reach
-    /// the workers until then.
+    /// are not reused for the new one. The Spark Connect server calls this when a client adds artifacts. It
+    /// does no file I/O (the caller may be on an async worker): the paths are checked by the first call
+    /// prepared with the set, before any copy.
     pub fn set_artifacts(&self, pyfiles: Vec<PathBuf>, archives: Vec<PythonArchive>) {
         *self
             .artifacts
@@ -107,13 +110,18 @@ impl SessionUdfs {
     }
 
     /// Registers `payload` as `(name, version)`; plans name UDFs by both, so an older version stays callable
-    /// by the plans that name it.
+    /// by the plans that name it. Names match in any case; `name`'s own spelling is the one a table function's
+    /// messages use.
     pub fn register(&self, name: impl Into<String>, version: u32, payload: PythonPayload) {
         let id = NEXT_PAYLOAD.fetch_add(1, Ordering::Relaxed);
+        let name: String = name.into();
         self.payloads
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert((name.into(), version), Registered { id, payload });
+            .insert(
+                (name.to_lowercase(), version),
+                Registered { id, name, payload },
+            );
     }
 
     /// Reads the runner conf from `source` each time a call is prepared (one query's calls share the conf
@@ -129,6 +137,19 @@ impl SessionUdfs {
         *self.conf.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(conf);
     }
 
+    /// `source` to make instances of in this session: with the artifacts and the runner conf it has now. Starts
+    /// no worker.
+    #[must_use]
+    pub fn source_class(&self, source: &SourcePayload) -> SourceClass {
+        SourceClass::new(
+            &self.pool,
+            &self.owner,
+            self.artifacts(),
+            self.runner_conf(),
+            source.0.clone(),
+        )
+    }
+
     /// Stops this session's workers (idle ones now, busy ones when their call ends).
     pub fn release(&self) {
         self.pool.release(&self.owner);
@@ -141,7 +162,7 @@ impl SessionUdfs {
         self.payloads
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&(name.to_owned(), version))
+            .get(&(name.to_lowercase(), version))
             .cloned()
             .ok_or_else(|| {
                 KrishivError::from(KrishivUdfNotAvailable {

@@ -248,11 +248,11 @@ impl Session {
                     statement,
                 )
             } else {
-                InternalError {
+                KrishivError::from(InternalError {
                     message: "Cannot find main error class 'MISSING_CLAUSES_FOR_OPERATION'"
                         .to_owned(),
-                }
-                .into()
+                })
+                .reproducing_spark_internal()
             });
         }
         let env = self.query_env();
@@ -265,13 +265,13 @@ impl Session {
             // `MetricViewCanonical` 127-131: a plain JVM exception, outside Spark's error classes.
             let length = c.expr.encode_utf16().count();
             if length > PROPERTY_LIMIT {
-                return Err(InternalError {
+                return Err(KrishivError::from(InternalError {
                     message: format!(
                         "Expression length {length} exceeds maximum allowed size {PROPERTY_LIMIT} for column '{}'",
                         c.name
                     ),
-                }
-                .into());
+                })
+                .reproducing_spark_internal());
             }
             let item = krishiv_sql::parse_named_expression(&c.expr, &env.parser)
                 .map_err(|e| at_statement(e.error))?;
@@ -347,14 +347,18 @@ impl Session {
             &self.state.catalog,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(crate::view_session_refs::refusal(
                 &shown,
-                format!("`{temp}`"),
+                temp.in_view(),
                 "VIEW",
             ));
         }
-        self.refuse_session_objects(&shown, plan.root(), &env)
+        // A temporary function or session UDF is no refusal here: Spark 4.2.0 and 4.3.0 create a
+        // metric view over one and read it (`measure(m)`); the read refuses it until session
+        // functions bind at read. Only a session variable is refused.
+        self.refuse_session_variable_refs(&shown, plan.root(), &env)
             .await?;
 
         let kinds = spec
@@ -463,9 +467,11 @@ impl Session {
                     parser: env.parser,
                     ansi: env.analysis.conf.ansi,
                 }),
+                collation: krishiv_types::Collation::UTF8_BINARY,
             }),
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,

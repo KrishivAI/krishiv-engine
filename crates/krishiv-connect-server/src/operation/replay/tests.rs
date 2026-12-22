@@ -235,3 +235,41 @@ fn the_admission_is_held_until_close() {
     assert!(!r.admit(permit), "closed: refused and returned");
     assert_eq!(budget.available_permits(), 10);
 }
+
+#[test]
+fn a_finished_operation_keeps_only_its_buffered_bytes_of_the_budget() {
+    // Nothing more is produced after the end, so an unreleased result holds
+    // what it buffers, not its worst case: else a few unreleased results
+    // block every new operation until `detachedTimeout`.
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(100));
+    let r = Replay::new(100, true);
+    let permit = std::sync::Arc::clone(&budget)
+        .try_acquire_many_owned(74)
+        .unwrap();
+    assert!(r.admit(permit));
+    fill(&r, &[10, 5]);
+    assert_eq!(
+        budget.available_permits(),
+        26,
+        "the worst case while it runs"
+    );
+    r.finish(None);
+    assert_eq!(budget.available_permits(), 85);
+    r.finish(None);
+    assert_eq!(budget.available_permits(), 85, "once only");
+    r.close();
+    assert_eq!(budget.available_permits(), 100);
+
+    // A buffer past the reservation (the response crossing the retry
+    // window) keeps the whole of it.
+    let r = Replay::new(100, true);
+    let permit = std::sync::Arc::clone(&budget)
+        .try_acquire_many_owned(8)
+        .unwrap();
+    assert!(r.admit(permit));
+    fill(&r, &[20]);
+    r.finish(None);
+    assert_eq!(budget.available_permits(), 92);
+    r.close();
+    assert_eq!(budget.available_permits(), 100);
+}

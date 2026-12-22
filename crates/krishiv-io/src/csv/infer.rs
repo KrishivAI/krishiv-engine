@@ -13,7 +13,7 @@ use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
 use krishiv_kernels::text::{java_parse_double, java_parse_long};
 use krishiv_memory::Reservation;
 
-use super::decode::skip_line;
+use super::decode::{comment_or_blank, skip_line, token_fields, token_text};
 use super::options::CsvOptions;
 use super::sampling::Sampler;
 use super::tokenizer::{Eol, Token, TokenizeError, Tokenizer};
@@ -22,7 +22,8 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
 use crate::text::Datetimes;
-use crate::text::reader::{LineReader, ReadChunk, WholeReader};
+use crate::text::drive::{InferPartition, Run, infer_partition};
+use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 
 /// The types inference moves through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,7 +343,8 @@ pub fn ddl_of_string(csv: &str, options: &FormatOptions) -> FormatResult<String>
 }
 
 /// Reads `range` of `file` line by line, calling `f` with each line until
-/// it returns `false`.
+/// it returns `false`. The reader's bytes and each line with its decoded text
+/// are reserved from the query's pool before they are held.
 async fn for_each_line(
     io: &IoContext,
     file: &FileRef,
@@ -351,8 +353,18 @@ async fn for_each_line(
     mut f: impl FnMut(&[u8], u64) -> FormatResult<bool>,
 ) -> FormatResult<()> {
     let mut r = line_reader(file, range, o);
+    let mut room = LineRoom::default();
+    let mut held = io.reservation();
     loop {
-        match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+        let chunk = room
+            .next(&mut r, |b| o.charset.decoded_len(b))
+            .map_err(|e| e.at(&file.display_path()))?;
+        let Some(chunk) = chunk else {
+            io.resize_reservation(&mut held, r.buffered_bytes() + room.room())
+                .await?;
+            continue;
+        };
+        match chunk {
             ReadChunk::End => return Ok(()),
             ReadChunk::Line(line, at) => {
                 if !f(&line, at)? {
@@ -367,6 +379,8 @@ async fn for_each_line(
                     .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
                 r.push(&need, &bytes)
                     .map_err(|e| e.at(&file.display_path()))?;
+                io.resize_reservation(&mut held, r.buffered_bytes() + room.room())
+                    .await?;
             }
         }
     }
@@ -414,28 +428,40 @@ struct Part {
     splits: std::collections::VecDeque<(FileRef, ByteRange)>,
     /// The split being read and its file.
     reading: Option<(FileRef, LineReader)>,
+    /// The split's line with its text and tokens, reserved before they are
+    /// built.
+    line_room: LineRoom,
     sampler: Option<Sampler>,
     types: Vec<T>,
 }
 
-impl Part {
-    /// Infers lines until the reader needs bytes (the file and range, which
-    /// [`Self::push`] hands over) or the partition is done (`None`).
-    fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+impl InferPartition for Part {
+    type Shared = Shared;
+
+    fn run(&mut self, sh: &Shared) -> FormatResult<Run> {
         let inf = sh.infer();
         let mut tokens = Vec::new();
         loop {
             let Some((file, r)) = &mut self.reading else {
                 let Some((file, range)) = self.splits.pop_front() else {
-                    return Ok(None);
+                    return Ok(Run::Done);
                 };
                 let r = line_reader(&file, range, &sh.opts);
                 self.reading = Some((file, r));
                 continue;
             };
-            match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+            let o = &sh.opts;
+            let kept = tokens.capacity();
+            let chunk = self
+                .line_room
+                .next(r, |b| sampled_built(o, b, kept))
+                .map_err(|e| e.at(&file.display_path()))?;
+            let Some(chunk) = chunk else {
+                return Ok(Run::Reserve);
+            };
+            match chunk {
                 ReadChunk::End => self.reading = None,
-                ReadChunk::NeedData(need) => return Ok(Some((file.clone(), need))),
+                ReadChunk::NeedData(need) => return Ok(Run::Read(file.clone(), need)),
                 ReadChunk::Line(bytes, at) => {
                     if let Some(sm) = &mut self.sampler
                         && !sm.take()
@@ -467,53 +493,26 @@ impl Part {
         }
     }
 
-    /// Bytes the split's reader holds (a chunk, or what one compressed chunk
-    /// inflated to).
-    fn buffered(&self) -> usize {
-        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
+    fn buffered_bytes(&self) -> usize {
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes()) + self.line_room.room()
     }
 }
 
-/// The types of one partition. The lines are inferred on the blocking pool
-/// of the caller's runtime (statements run on the compute runtime, whose pool
-/// is sized to the cores), one hop per chunk read, so partitions infer in
-/// parallel; never on the I/O runtime, whose bounded blocking threads serve
-/// every query's local reads. Without a runtime it runs on the caller's task.
-/// The bytes the reader holds are reserved from the query's pool, waiting
-/// for memory, so partitions in flight stay within the limit. A dropped
-/// future leaves at most the chunk being inferred to finish.
-async fn infer_part(io: &IoContext, sh: &Arc<Shared>, mut part: Part) -> FormatResult<Vec<T>> {
-    let rt = tokio::runtime::Handle::try_current().ok();
-    let mut held = io.reservation();
-    loop {
-        let need = match &rt {
-            Some(rt) => {
-                let sh = Arc::clone(sh);
-                let (back, need) = rt
-                    .spawn_blocking(move || {
-                        let need = part.run(&sh);
-                        (part, need)
-                    })
-                    .await
-                    .map_err(|e| {
-                        FormatError::Other(internal(format!("CSV inference failed: {e}")))
-                    })?;
-                part = back;
-                need?
-            }
-            None => part.run(sh)?,
-        };
-        let Some((file, need)) = need else {
-            return Ok(part.types);
-        };
-        let got = io.get_ranges(&file, std::slice::from_ref(&need)).await?;
-        let bytes = got
-            .into_iter()
-            .next()
-            .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
-        part.push(&need, &bytes)?;
-        io.resize_reservation(&mut held, part.buffered()).await?;
-    }
+/// What a sampled line's bytes are built into: the decoded line, the text of
+/// its tokens (see [`token_text`]) and the token vector, which keeps the
+/// `kept` slots of earlier lines and grows to at most twice the line's slots
+/// (none for a comment or blank line, never tokenized).
+pub(super) fn sampled_built(o: &CsvOptions, bytes: &[u8], kept: usize) -> usize {
+    let text = o.charset.decoded_len(bytes);
+    let (token_bytes, fields) = if comment_or_blank(o, bytes) {
+        (0, 0)
+    } else {
+        (text, token_fields(o, bytes))
+    };
+    let tokens = fields.min(o.syntax.max_columns);
+    let slots = kept.max(tokens.saturating_mul(2));
+    text.saturating_add(token_text(o, token_bytes, fields))
+        .saturating_add(slots.saturating_mul(size_of::<Token>()))
 }
 
 /// The text of `file`, read whole (`multiLine`), with the reservation of its
@@ -539,8 +538,13 @@ async fn whole_text(
             continue;
         }
         let bytes = r.take().unwrap_or_default();
-        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        let text = o.charset.decode(bytes).into_owned();
+        // The bytes and the text made of them are both held while decoding.
+        let both = bytes
+            .capacity()
+            .saturating_add(o.charset.decoded_len(&bytes));
+        io.resize_reservation(&mut held, both).await?;
+        let text = o.charset.decode_csv_file(&bytes);
+        drop(bytes);
         io.resize_reservation(&mut held, text.capacity()).await?;
         return Ok((text, held));
     }
@@ -666,6 +670,7 @@ pub(crate) fn infer<'a>(
                 let (text, _held) = whole_text(io, file, &opts)
                     .await
                     .map_err(|e| e.at(&file.display_path()))?;
+                let record_tok = record_tok.for_text(&text);
                 let (mut pos, mut first_of_file) = (0, true);
                 while let Some((_, tokens, next)) =
                     record_tok.next_record(&text, pos, opts.syntax.comment)
@@ -746,20 +751,24 @@ pub(crate) fn infer<'a>(
                             .map(|s| (files[s.file].clone(), s.range))
                             .collect(),
                         reading: None,
+                        line_room: LineRoom::default(),
                         sampler: (ratio <= 0.99).then(|| Sampler::new(ratio, p.index)),
                         types: vec![T::Null; width],
                     });
                 }
                 let lanes = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
                 // In partition order, merged in that order (as before).
-                let typed: Vec<Vec<T>> = futures::stream::iter(jobs)
-                    .map(|part| {
-                        let sh = Arc::clone(&sh);
-                        async move { infer_part(io, &sh, part).await }
-                    })
-                    .buffered(lanes)
-                    .try_collect()
-                    .await?;
+                let typed: Vec<Vec<T>> =
+                    futures::stream::iter(jobs)
+                        .map(|part| {
+                            let sh = Arc::clone(&sh);
+                            async move {
+                                Ok::<_, FormatError>(infer_partition(io, &sh, part).await?.types)
+                            }
+                        })
+                        .buffered(lanes)
+                        .try_collect()
+                        .await?;
                 let mut merged = vec![T::Null; width];
                 for part in &typed {
                     for (m, t) in merged.iter_mut().zip(part) {

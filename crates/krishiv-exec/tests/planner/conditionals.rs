@@ -647,3 +647,123 @@ fn conditional_names_keep_the_call_as_written() {
         ["nvl(c2, 0)"]
     );
 }
+
+/// `Cx` with `short(pad0 STRING, a BIGINT, pad1 STRING, b BIGINT, c BIGINT)`:
+/// the columns an operand reads sit between ones it does not.
+fn short_cx() -> Cx {
+    let mut base = cx(true);
+    let columns = [
+        ("pad0", true),
+        ("a", false),
+        ("pad1", true),
+        ("b", false),
+        ("c", false),
+    ];
+    let schema = Arc::new(Schema::new(
+        columns
+            .iter()
+            .map(|(name, text)| {
+                let t = if *text {
+                    ArrowType::Utf8View
+                } else {
+                    ArrowType::Int64
+                };
+                Field::new(*name, t, true)
+            })
+            .collect::<Vec<_>>(),
+    ));
+    let pad = |p: &str| {
+        Arc::new(StringViewArray::from_iter_values(
+            (0..6).map(|i| format!("{p}{i}")),
+        ))
+    };
+    let longs = |v: [Option<i64>; 6]| Arc::new(arrow_array::Int64Array::from(v.to_vec()));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            pad("p"),
+            longs([Some(10), Some(10), Some(7), Some(9), None, Some(8)]),
+            pad("q"),
+            longs([Some(2), Some(0), Some(7), Some(0), Some(3), Some(2)]),
+            longs([Some(1), Some(2), Some(100), Some(0), Some(5), None]),
+        ],
+    )
+    .unwrap();
+    let table = columns
+        .iter()
+        .map(|(name, text)| TableColumn {
+            name: (*name).to_owned(),
+            data_type: if *text {
+                krishiv_types::DataType::String
+            } else {
+                krishiv_types::DataType::Long
+            },
+            nullable: true,
+            char_varchar: None,
+        })
+        .collect();
+    let catalog =
+        MemoryCatalog::new("spark_catalog").with_table(&["default"], "short", table, None);
+    base.ctx = context(
+        catalog,
+        ResolutionConf {
+            ansi: true,
+            ..ResolutionConf::default()
+        },
+    );
+    base.tables = Arc::new(MemoryTables::new().with_table(
+        &["spark_catalog", "default", "short"],
+        Arc::new(MemoryTable::new(schema, vec![Batch::new(batch)])),
+    ));
+    base
+}
+
+/// An operand evaluated over the rows a short circuit leaves open reads its
+/// own columns for those rows, and the other columns of the row come through
+/// unchanged; a lambda's captured columns are among the ones it reads.
+#[test]
+fn a_short_circuited_operand_reads_its_columns_for_the_open_rows() {
+    let cx = short_cx();
+    for (expr, expected) in [
+        (
+            "b <> 0 AND a DIV b > 1",
+            ["true", "false", "false", "false", "NULL", "true"],
+        ),
+        (
+            "b = 0 OR a DIV b > 1",
+            ["true", "true", "false", "true", "NULL", "true"],
+        ),
+        (
+            "c BETWEEN 3 AND a DIV b",
+            ["false", "false", "false", "false", "NULL", "NULL"],
+        ),
+        (
+            "b <> 0 AND exists(array(c, a), x -> x > a DIV b)",
+            ["true", "false", "true", "false", "NULL", "true"],
+        ),
+        (
+            "b <> 0 AND exists(array(array(c)), ys -> exists(ys, y -> y > a DIV b))",
+            ["false", "false", "true", "false", "NULL", "NULL"],
+        ),
+        (
+            "exists(array(c), x -> x > 0 AND exists(array(a), y -> y DIV x > 4 AND b <> 0))",
+            ["true", "false", "false", "false", "NULL", "NULL"],
+        ),
+        (
+            "nanvl(IF(b = 0, 1.0D, double('NaN')), a DIV b)",
+            ["5.0", "1.0", "1.0", "1.0", "NULL", "4.0"],
+        ),
+        (
+            "IF(b = 0, NULL, c) + a DIV b",
+            ["6", "NULL", "101", "NULL", "NULL", "NULL"],
+        ),
+    ] {
+        let sql = format!("SELECT pad0, {expr}, pad1 FROM short");
+        let want: Vec<String> = expected
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("p{i}\t{v}\tq{i}"))
+            .collect();
+        assert_eq!(rows(&cx, &sql), want, "{expr}");
+    }
+}

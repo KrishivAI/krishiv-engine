@@ -3,6 +3,7 @@
 //! batch's sketch columns) and the radix partition of each input row.
 
 use super::*;
+use crate::aggregate::kept::Kept;
 
 impl RowTable {
     /// The accumulators' bytes after `new[p]` more groups in each partition
@@ -54,9 +55,10 @@ impl RowTable {
             {
                 largest
                     .entry(i)
-                    .or_insert_with(|| largest_sketch_bytes(c.as_ref()));
+                    .or_insert_with(|| a.largest_held(c, states));
             }
         }
+        let kept = self.kept_parts(new, cols, fold, row_part);
         let parts: usize = self
             .parts
             .iter()
@@ -66,7 +68,12 @@ impl RowTable {
                 part.accs
                     .iter()
                     .zip(&self.core.ranges)
-                    .map(|(a, r)| {
+                    .enumerate()
+                    .map(|(i, (a, r))| {
+                        let own = kept.get(i).and_then(|k| k.get(pi)).copied();
+                        if let Some(bytes) = a.projected_kept(n, own.unwrap_or_default()) {
+                            return bytes;
+                        }
                         // A partition with no row reads none of the column; the others each take it whole
                         // (a bound: the fold of a batch adds at most its bytes times a constant in all).
                         let at = (n > 0 && a.theta_reads_sketches(states))
@@ -95,57 +102,103 @@ impl RowTable {
                     .sum::<usize>()
             })
             .sum();
-        let kept: usize = self.parts.first().map_or(0, |p| {
+        let shared: usize = self.parts.first().map_or(0, |p| {
             p.accs
                 .iter()
                 .zip(&self.core.ranges)
                 .map(|(a, r)| {
-                    // The HLL sketches are bounded per partition above (their rows are the partition's).
+                    // The sketches and the kept values are bounded per partition above.
                     if a.projects_by_partition() {
                         return 0;
                     }
-                    // The value column, then (`max_by`/`min_by`) the key.
-                    let at = |n: usize| {
-                        let i = match fold {
-                            Fold::States { offset } => r.start.checked_sub(offset).map(|i| i + n),
-                            Fold::Raw => a.args().get(n).copied(),
-                        };
-                        i.and_then(|i| cols.get(i))
-                    };
-                    a.projected(0, at(0), at(1), states)
-                        .saturating_sub(a.projected(0, None, None, false))
+                    // The value column, then the ordering keys.
+                    let at = |n: usize| Self::column(a, r, fold, n).and_then(|i| cols.get(i));
+                    a.projected(0, &at, states)
+                        .saturating_sub(a.projected(0, &|_| None, false))
                 })
                 .sum()
         });
-        parts + kept
+        parts + shared
+    }
+
+    /// For each aggregate that keeps its values, what every partition keeps of `cols` (empty for the others): its
+    /// own rows' when the rows' partitions are known, all of them otherwise.
+    fn kept_parts(
+        &self,
+        new: &[usize],
+        cols: &[ArrayRef],
+        fold: Fold,
+        row_part: Option<&[u8]>,
+    ) -> Vec<Vec<Kept>> {
+        let states = matches!(fold, Fold::States { .. });
+        let accs = self.parts.first().map_or(&[][..], |p| &p.accs);
+        accs.iter()
+            .zip(&self.core.ranges)
+            .map(|(a, r)| {
+                let mut sum = vec![Kept::default(); if a.kept_columns() > 0 { PARTS } else { 0 }];
+                for n in 0..a.kept_columns() {
+                    let Some(c) = Self::column(a, r, fold, n).and_then(|i| cols.get(i)) else {
+                        continue;
+                    };
+                    let each = if let Some(of) = row_part {
+                        Kept::of_rows(c, states, a.keeps_distinct(), of, PARTS)
+                    } else {
+                        let all = Kept::whole(c, states, a.keeps_distinct());
+                        let touched = new
+                            .iter()
+                            .map(|&n| if n > 0 { all } else { Kept::default() });
+                        touched.collect()
+                    };
+                    for (s, k) in sum.iter_mut().zip(each) {
+                        *s = s.beside(k);
+                    }
+                }
+                sum
+            })
+            .collect()
+    }
+
+    /// The `n`-th column of a batch that the aggregate at `range` reads: the value, then the ordering keys.
+    fn column(a: &Accumulator, range: &Range<usize>, fold: Fold, n: usize) -> Option<usize> {
+        match fold {
+            Fold::States { offset } => range.start.checked_sub(offset).map(|i| i + n),
+            Fold::Raw => a.args().get(n).copied(),
+        }
     }
 
     /// The column of a batch that holds the sketches the aggregate at `range` reads.
     fn sketch_column(a: &Accumulator, range: &Range<usize>, fold: Fold) -> Option<usize> {
-        match fold {
-            Fold::States { offset } => range.start.checked_sub(offset),
-            Fold::Raw => a.args().first().copied(),
-        }
+        Self::column(a, range, fold, 0)
     }
 
-    /// The radix partition of each input row, when a batch of sketches spreads over several partitions (so each
-    /// is charged its own rows' sketch bytes); `None` for one partition, the direct path, or no sketch aggregate.
+    /// The radix partition of each input row, when a batch of sketches or of values to keep spreads over several
+    /// partitions (so each is charged its own rows' bytes); `None` for one partition or no such aggregate.
     pub(super) fn row_parts(&self, p: &RowPrepared) -> Option<Vec<u8>> {
         let spread = p.counts.iter().filter(|&&c| c > 0).count() > 1;
-        if p.local.is_some() || self.bits == 0 || !spread || p.keys.hashes().len() != p.rows() {
+        let hashes = p.keys.hashes();
+        if self.bits == 0 || !spread || (p.local.is_none() && hashes.len() != p.rows()) {
             return None;
         }
         let reads = self.parts.first().is_some_and(|v| {
             v.accs
                 .iter()
-                .any(|a| a.theta_reads_sketches(matches!(Self::fold_of(p), Fold::States { .. })))
+                .any(|a| a.kept_columns() > 0 || a.theta_reads_sketches(p.states))
         });
-        reads.then(|| {
-            p.keys
-                .hashes()
-                .iter()
-                .map(|&h| u8::try_from(part_of(h, self.bits)).unwrap_or(0))
-                .collect()
-        })
+        if !reads {
+            return None;
+        }
+        let of = |&h: &u64| u8::try_from(part_of(h, self.bits)).ok();
+        match &p.local {
+            // The direct path: the keys are the batch's distinct ones.
+            Some(ids) => {
+                let parts: Vec<u8> = hashes.iter().map(of).collect::<Option<_>>()?;
+                let of = |&i: &u16| parts.get(usize::from(i)).copied();
+                ids.iter().map(of).collect()
+            }
+            None => hashes.iter().map(of).collect(),
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

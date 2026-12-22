@@ -143,8 +143,22 @@ fn fired(plan: &Plan) -> bool {
     plan.root().to_string().contains("__shared_rollup_")
 }
 
-fn rows_under(env: &Env, sql: &str, on: bool) -> Vec<String> {
+/// The rows of `sql` with the rule `on` or off and, on, its per-set finalisation (F-C2b)
+/// `finalize` or F-C2's merge above the union, on the fused one-worker lowering.
+fn rows_under(env: &Env, sql: &str, on: bool, finalize: bool) -> Vec<String> {
+    rows_with(env, sql, on, finalize, true)
+}
+
+/// [`rows_under`] with the aggregates `fused` or run as written (partial phase, exchange, merge
+/// phase, as a multi-task plan runs them).
+fn rows_with(env: &Env, sql: &str, on: bool, finalize: bool, fused: bool) -> Vec<String> {
     let mut config = Config::new();
+    config
+        .set(
+            "krishiv.optimizer.rollupFinalizePerSet",
+            if finalize { "true" } else { "false" },
+        )
+        .unwrap();
     config
         .set("krishiv.sql.optimizer.shareCteInstances", "true")
         .unwrap();
@@ -162,8 +176,12 @@ fn rows_under(env: &Env, sql: &str, on: bool) -> Vec<String> {
     )
     .unwrap();
     assert_eq!(fired(&plan), on, "{sql}\n{}", plan.root());
+    let finalised = plan.root().to_string().contains("finalize(");
+    assert_eq!(finalised, on && finalize, "{sql}\n{}", plan.root());
     let cx = PlanningContext::new(Arc::clone(&env.tables) as _, Arc::new(config));
-    let runnable = env.runnable(DefaultPlanner.plan(&plan, &cx).unwrap());
+    let runnable = env
+        .runnable(DefaultPlanner.plan(&plan, &cx).unwrap())
+        .with_worker(|w| w.with_fused_aggregates(fused));
     let mut rows = Vec::new();
     for b in &run(&runnable).unwrap_or_else(|e| panic!("{sql}: {e}")) {
         for r in 0..b.num_rows() {
@@ -180,17 +198,59 @@ fn rows_under(env: &Env, sql: &str, on: bool) -> Vec<String> {
 fn each_set_from_its_parent_keeps_the_rows() {
     let env = env_with_decimal(200);
     for q in FIRES {
-        let off = rows_under(&env, q, false);
+        let off = rows_under(&env, q, false, true);
         assert!(!off.is_empty(), "{q}");
-        assert_eq!(rows_under(&env, q, true), off, "{q}");
+        assert_eq!(rows_under(&env, q, true, false), off, "{q} (merged above)");
+        assert_eq!(
+            rows_under(&env, q, true, true),
+            off,
+            "{q} (finalised per set)"
+        );
     }
 }
 
-/// An empty table: the grand total's row (or none) is what the expansion gives.
+/// With the aggregates run as written (no fusion), each merged partial is a partial phase, an
+/// exchange on its keys and a merge phase, and the finalised sets still give the rows of the
+/// plain plan, fused or not.
+#[test]
+fn each_set_from_its_parent_keeps_the_rows_unfused() {
+    let env = env_with_decimal(200);
+    for q in FIRES {
+        let off = rows_with(&env, q, false, true, false);
+        assert!(!off.is_empty(), "{q}");
+        assert_eq!(
+            rows_under(&env, q, false, true),
+            off,
+            "{q} (fused, rule off)"
+        );
+        assert_eq!(
+            rows_with(&env, q, true, false, false),
+            off,
+            "{q} (merged above, unfused)"
+        );
+        assert_eq!(
+            rows_with(&env, q, true, true, false),
+            off,
+            "{q} (finalised per set, unfused)"
+        );
+    }
+}
+
+/// An empty table: no rows, the grand total included, on or off. Spark 4.2.0 gives none for a
+/// grand total over empty input (SPARK-29701; vendored golden
+/// `tests/spark-golden/v4.2.0/results/postgreSQL/groupingsets.sql.out`, `gstest_empty ... grouping
+/// sets ((a,b),())`), where PostgreSQL gives one.
 #[test]
 fn an_empty_input_keeps_the_rows() {
     let env = env_with_decimal(0);
     for q in FIRES {
-        assert_eq!(rows_under(&env, q, true), rows_under(&env, q, false), "{q}");
+        let off = rows_under(&env, q, false, true);
+        assert!(off.is_empty(), "{q}: {off:?}");
+        assert_eq!(rows_under(&env, q, true, false), off, "{q} (merged above)");
+        assert_eq!(
+            rows_under(&env, q, true, true),
+            off,
+            "{q} (finalised per set)"
+        );
     }
 }

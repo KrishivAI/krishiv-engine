@@ -7,11 +7,26 @@ use super::*;
 use krishiv_common::config::ARROW_MAX_RECORDS_PER_BATCH;
 use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
 use krishiv_plan::{ExprNode, FunctionId, ResolvedExpr};
+use krishiv_types::DataType;
 use krishiv_types::arrow::client_arrow_type;
 
 use crate::operators::ScalarExpr;
 use crate::physical::PythonCallPlan;
 use crate::python_eval::{DEFAULT_WINDOW, EvalCall, PythonEvalSink, UdfCallSpec, UdfRuntime};
+
+/// The types of a Python UDF call's arguments. A literal is typed by its value: a `DATE`,
+/// `TIMESTAMP`, `BINARY`, interval or nested literal (a constant-folded `CAST` too) has no
+/// type in `Expr::resolved_type`, whose list is the raise analysis's (R1-E-1).
+pub(super) fn udf_arg_types(args: &[Arc<Expr>]) -> Result<Vec<DataType>> {
+    args.iter()
+        .map(|a| match &a.node {
+            ExprNode::Literal(l) => Ok(l.data_type().unwrap_or(DataType::Null)),
+            _ => a
+                .resolved_type()
+                .ok_or_else(|| internal("a Python UDF argument has no resolved type".to_owned())),
+        })
+        .collect()
+}
 
 impl WorkerContext {
     /// The same context calling Python UDFs through `runtime`. A plan
@@ -54,7 +69,7 @@ impl Instantiation<'_> {
             input.node = Arc::new(OrderedNode { inner: input.node });
         }
         let sink = self.python_eval_sink(&input.schema, layout, calls)?;
-        let source = SharedSource::new(sink.schema());
+        let source = SharedSource::ordered(sink.schema());
         Ok(Built {
             schema: sink.schema(),
             node: Arc::new(BreakerNode {
@@ -102,15 +117,7 @@ impl Instantiation<'_> {
             let runtime = self.worker.python.as_ref().ok_or_else(unavailable)?;
             let args: Vec<&Expr> = f.args.iter().map(AsRef::as_ref).collect();
             let args = compile_all(&args, layout, schema, &values)?;
-            let arg_types = f
-                .args
-                .iter()
-                .map(|a| {
-                    a.resolved_type().ok_or_else(|| {
-                        internal("a Python UDF argument has no resolved type".to_owned())
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let arg_types = udf_arg_types(&f.args)?;
             let canonical = f.data_type.to_arrow();
             let client = client_arrow_type(&canonical);
             let udf = runtime.prepare(&UdfCallSpec {

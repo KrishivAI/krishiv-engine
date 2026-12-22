@@ -31,7 +31,7 @@ use crate::gate::FlightGate;
 use crate::handles::{HandleLimits, Handles};
 use crate::metrics::Requests;
 use crate::sessions::{Holds, Release, Sessions};
-use crate::sql_info::{ServerInfo, sql_info_data};
+use crate::sql_info::{ServerInfo, sql_info_data_for};
 use crate::statement::FetchCell;
 use crate::xdbc_info::xdbc_type_info_data;
 
@@ -254,7 +254,9 @@ pub(crate) struct Inner {
     pub(crate) sessions: Sessions<SessionOwner>,
     pub(crate) handles: Handles<SessionOwner, Payload>,
     pub(crate) requests: Requests,
+    /// `GetSqlInfo` for a writable caller and for a read-only one (`READ_ONLY = true`).
     pub(crate) sql_info: SqlInfoData,
+    pub(crate) sql_info_read_only: SqlInfoData,
     pub(crate) xdbc_type_info: XdbcTypeInfoData,
     pub(crate) config: FlightSqlConfig,
     /// The live `DoGet` streams' idle cells, for the sweep (design §4.2).
@@ -301,7 +303,8 @@ impl FlightSqlServer {
                 sessions: Sessions::new(config.provisional_ttl),
                 handles: Handles::new(config.handles),
                 requests: Requests::default(),
-                sql_info: sql_info_data(info)?,
+                sql_info: sql_info_data_for(info, false)?,
+                sql_info_read_only: sql_info_data_for(info, true)?,
                 xdbc_type_info: xdbc_type_info_data()?,
                 config,
                 fetches: Mutex::new(Vec::new()),

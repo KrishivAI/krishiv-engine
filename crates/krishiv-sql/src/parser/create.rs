@@ -2,6 +2,7 @@
 //! Parsing CREATE and DROP statements: tables, columns, constraints, partitions, row formats and namespaces.
 
 use super::*;
+use crate::ast::ChangeColumnAction;
 
 impl Parser<'_> {
     /// `CREATE ...`: a temporary view, a table (or `TABLE ... LIKE`), a
@@ -73,6 +74,9 @@ impl Parser<'_> {
             if self.kw_at(0, "FUNCTION") {
                 return self.create_function_command(start, true, false);
             }
+            if self.kw_at(0, "MATERIALIZED") && self.kw_at(1, "VIEW") {
+                return self.create_pipeline_dataset_command(start, true);
+            }
             return self.fail();
         }
         let temporary = self.eat_kw("TEMP") || self.eat_kw("TEMPORARY");
@@ -86,7 +90,7 @@ impl Parser<'_> {
             && ((self.kw_at(0, "MATERIALIZED") && self.kw_at(1, "VIEW"))
                 || (self.kw_at(0, "STREAMING") && self.kw_at(1, "TABLE")))
         {
-            return self.create_pipeline_dataset_command(start);
+            return self.create_pipeline_dataset_command(start, false);
         }
         let external = self.eat_kw("EXTERNAL");
         if self.kw_at(0, "TABLE") {
@@ -122,6 +126,16 @@ impl Parser<'_> {
         if self.kw_at(0, "IF") {
             return self.fail();
         }
+        // From Spark 4.2 on, `session.` and `system.session.` name the session's own views.
+        if self.opts.qualified_temp_functions {
+            if self.kw_at(0, "SYSTEM") && self.sym_at(1, Sym::Dot) && self.kw_at(2, "SESSION") {
+                if self.sym_at(3, Sym::Dot) {
+                    self.pos += 4;
+                }
+            } else if self.kw_at(0, "SESSION") && self.sym_at(1, Sym::Dot) {
+                self.pos += 2;
+            }
+        }
         let first = self.any_ident()?;
         if self.sym_at(0, Sym::Dot) {
             return self.fail();
@@ -131,7 +145,7 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
-        let collation = if self.kw_at(0, "DEFAULT") && self.kw_at(1, "COLLATION") {
+        let collation = if self.default_collation_at() {
             self.pos += 2;
             Some(self.name_part(true)?)
         } else {
@@ -297,6 +311,23 @@ impl Parser<'_> {
         self.name_part(true).map(ColumnName::Ident)
     }
 
+    /// A column name that may be a dotted path to a nested field (`s.x`): the multipart
+    /// identifier of `ALTER COLUMN`, `CHANGE COLUMN` and the columns of `ADD COLUMNS`.
+    pub(super) fn column_path(&mut self) -> PR<ColumnName> {
+        if self.kw_at(0, "IDENTIFIER") && self.sym_at(1, Sym::LParen) {
+            return self.column_name();
+        }
+        let mut parts = vec![self.name_part(true)?];
+        while self.sym_at(0, Sym::Dot) {
+            self.pos += 1;
+            parts.push(self.name_part(true)?);
+        }
+        Ok(match parts.len() {
+            1 => ColumnName::Ident(parts.remove(0)),
+            _ => ColumnName::Path(parts),
+        })
+    }
+
     /// The name `IDENTIFIER` as written at `word`: what a function named by
     /// `IDENTIFIER(expr)` holds as its name.
     pub(crate) fn identifier_word(&self, word: Span) -> ObjectName {
@@ -358,13 +389,17 @@ impl Parser<'_> {
     ) -> PR<Statement> {
         self.nested(|p| {
             p.expect_kw("TABLE")?;
-            p.create_table_after_keyword(start, or_replace, temporary, external)
+            p.create_table_after_keyword(start, or_replace, temporary, external, None)
         })
     }
 
     /// `CREATE MATERIALIZED VIEW | STREAMING TABLE [IF NOT EXISTS] name [(columns)] [clauses] [AS query]`,
     /// after the `CREATE` at `start`: the `CREATE TABLE` clauses over a pipeline dataset.
-    pub(super) fn create_pipeline_dataset_command(&mut self, start: usize) -> PR<Statement> {
+    pub(super) fn create_pipeline_dataset_command(
+        &mut self,
+        start: usize,
+        or_replace: bool,
+    ) -> PR<Statement> {
         self.nested(|p| {
             let kind = if p.eat_kw("MATERIALIZED") {
                 p.expect_kw("VIEW")?;
@@ -377,13 +412,17 @@ impl Parser<'_> {
             if p.kw_at(0, "LIKE") {
                 return p.fail();
             }
-            match p.create_table_after_keyword(start, false, false, false)? {
+            let mut maintenance = ViewMaintenance::default();
+            let view = (kind == PipelineDatasetKind::MaterializedView).then_some(&mut maintenance);
+            match p.create_table_after_keyword(start, or_replace, false, false, view)? {
                 Statement::CreateTable(table) => {
                     let span = table.span;
                     Ok(Statement::CreatePipelineDataset(Box::new(
                         CreatePipelineDataset {
                             kind,
                             table: *table,
+                            maintenance: (maintenance != ViewMaintenance::default())
+                                .then_some(maintenance),
                             span,
                         },
                     )))
@@ -423,13 +462,65 @@ impl Parser<'_> {
         })
     }
 
-    /// The part of `CREATE TABLE` after the `TABLE` keyword.
+    /// One `PRIMARY KEY (columns)`, `REFRESH ...` or `INCREMENTAL ...` clause of a materialized view, if one
+    /// starts here.
+    fn view_maintenance_clause(
+        &mut self,
+        view: &mut ViewMaintenance,
+        or_replace: bool,
+    ) -> PR<bool> {
+        let (clause, repeated) = if or_replace && self.kw_at(0, "ON") && self.kw_at(1, "DEFINITION")
+        {
+            self.pos += 2;
+            self.expect_kw("CHANGE")?;
+            self.expect_kw("ERROR")?;
+            let repeated = std::mem::replace(&mut view.on_definition_change_error, true);
+            ("ON DEFINITION CHANGE", repeated)
+        } else if self.kw_at(0, "PRIMARY") && self.kw_at(1, "KEY") {
+            self.pos += 2;
+            let repeated = !view.primary_key.is_empty();
+            view.primary_key = self.paren_list(|p| p.name_part(true))?;
+            ("PRIMARY KEY", repeated)
+        } else if self.eat_kw("REFRESH") {
+            let schedule = if self.eat_kw("MANUAL") {
+                RefreshSchedule::Manual
+            } else if self.eat_kw("CONTINUOUS") {
+                RefreshSchedule::Continuous
+            } else if self.eat_kw("EVERY") {
+                RefreshSchedule::Every(self.string_after()?)
+            } else {
+                return self.fail();
+            };
+            ("REFRESH", view.refresh.replace(schedule).is_some())
+        } else if self.eat_kw("INCREMENTAL") {
+            let mode = if self.eat_kw("AUTO") {
+                IncrementalMode::Auto
+            } else if self.eat_kw("ALWAYS") {
+                IncrementalMode::Always
+            } else if self.eat_kw("NEVER") {
+                IncrementalMode::Never
+            } else {
+                return self.fail();
+            };
+            ("INCREMENTAL", view.incremental.replace(mode).is_some())
+        } else {
+            return Ok(false);
+        };
+        if repeated {
+            view.duplicate_clause.get_or_insert(clause);
+        }
+        Ok(true)
+    }
+
+    /// The part of `CREATE TABLE` after the `TABLE` keyword; `view` takes the maintenance clauses of a
+    /// materialized view.
     fn create_table_after_keyword(
         &mut self,
         start: usize,
         or_replace: bool,
         temporary: bool,
         external: bool,
+        mut view: Option<&mut ViewMaintenance>,
     ) -> PR<Statement> {
         let p = self;
         {
@@ -549,7 +640,7 @@ impl Parser<'_> {
                     Some("ROW FORMAT")
                 } else if p.kw_at(0, "COMMENT") {
                     Some("COMMENT")
-                } else if p.kw_at(0, "DEFAULT") && p.kw_at(1, "COLLATION") {
+                } else if p.default_collation_at() {
                     Some("DEFAULT COLLATION")
                 } else if p.kw_at(0, "CLUSTERED") {
                     Some("CLUSTERED BY")
@@ -585,13 +676,19 @@ impl Parser<'_> {
                     location = Some(p.string_after()?);
                 } else if p.eat_kw("COMMENT") {
                     comment = Some(p.string_after()?);
-                } else if p.kw_at(0, "DEFAULT") && p.kw_at(1, "COLLATION") {
+                } else if p.default_collation_at() {
                     p.pos += 2;
                     collation = Some(p.table_name()?);
                 } else if p.eat_kw("TBLPROPERTIES") {
                     tblproperties.extend(p.property_list(false)?);
                 } else {
-                    break;
+                    let taken = match view.as_deref_mut() {
+                        Some(view) => p.view_maintenance_clause(view, or_replace)?,
+                        None => false,
+                    };
+                    if !taken {
+                        break;
+                    }
                 }
             }
             // `[AS] query`: a CTAS (or the parenthesized query above).
@@ -619,6 +716,7 @@ impl Parser<'_> {
             p.command_end()?;
             Ok(Statement::CreateTable(Box::new(CreateTable {
                 or_replace,
+                replace_only: false,
                 temporary,
                 external,
                 if_not_exists,
@@ -659,9 +757,29 @@ impl Parser<'_> {
     /// `name type [NOT NULL] [DEFAULT ...] [GENERATED ...] [COMMENT '...']
     /// [constraints]`.
     pub(super) fn table_column(&mut self) -> PR<ColumnDef> {
+        self.table_column_at(None)
+    }
+
+    /// A column definition; with `position` (`ALTER TABLE .. ADD COLUMNS`) a `FIRST` or `AFTER column` is one of
+    /// the descriptors, in any order (Spark's `colDefinitionDescriptorWithPosition`); a second one is a repeat.
+    pub(super) fn table_column_at(
+        &mut self,
+        mut position: Option<&mut Option<ChangeColumnAction>>,
+    ) -> PR<ColumnDef> {
         let start = self.start();
-        let name = self.column_name()?;
+        // `ADD COLUMNS` takes a dotted path to a nested field.
+        let name = if position.is_some() {
+            self.column_path()?
+        } else {
+            self.column_name()?
+        };
         let data_type = self.data_type()?;
+        if !self.opts.spark_3_5_grammar
+            && self.bare_keyword_type(&data_type)
+            && !self.continues_type(&data_type)
+        {
+            self.no_recovery = Some(self.pos);
+        }
         let mut not_null = false;
         let mut default = None;
         let mut generated = None;
@@ -671,7 +789,10 @@ impl Parser<'_> {
         let mut seen: Vec<&'static str> = Vec::new();
         let mut duplicate_descriptor = None;
         loop {
-            let descriptor = if self.kw_at(0, "NOT") {
+            let positioned = position.is_some() && self.any_kw_at(0, &["FIRST", "AFTER"]);
+            let descriptor = if positioned {
+                Some("FIRST|AFTER")
+            } else if self.kw_at(0, "NOT") {
                 Some("NOT NULL")
             } else if self.kw_at(0, "DEFAULT") {
                 Some("DEFAULT")
@@ -693,7 +814,19 @@ impl Parser<'_> {
                     seen.push(d);
                 }
             }
-            if self.eat_kw("NOT") {
+            if positioned {
+                let this = if self.eat_kw("FIRST") {
+                    ChangeColumnAction::First
+                } else {
+                    self.pos += 1;
+                    ChangeColumnAction::After(self.column_name()?)
+                };
+                if let Some(slot) = position.as_deref_mut()
+                    && slot.is_none()
+                {
+                    *slot = Some(this);
+                }
+            } else if self.eat_kw("NOT") {
                 not_null = true;
                 if !self.eat_kw("NULL") {
                     // ANTLR inserts the missing `NULL` when what follows
@@ -1320,7 +1453,7 @@ impl Parser<'_> {
                 let clause = if p.eat_kw("COMMENT") {
                     comment = Some(p.string_after()?);
                     0
-                } else if p.kw_at(0, "DEFAULT") && p.kw_at(1, "COLLATION") {
+                } else if p.default_collation_at() {
                     p.pos += 2;
                     collation = Some(p.table_name()?);
                     1

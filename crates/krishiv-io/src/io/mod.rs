@@ -20,11 +20,14 @@
 //! workers decode. Without one they run on the caller's task. Either way,
 //! every future here is drop-safe: dropping it cancels the requests.
 
+#[cfg(target_os = "linux")]
+pub mod anchored_dir;
 #[cfg(unix)]
 pub mod beneath;
 pub mod block_cache;
 pub mod cache;
 mod coalesce;
+mod directories;
 pub mod distinct_samples;
 pub mod fault;
 pub mod inferred;
@@ -34,7 +37,9 @@ pub mod local_dirs;
 #[cfg(unix)]
 pub mod local_listing;
 mod pace;
+pub mod pins;
 mod query_memory;
+mod read_budget;
 pub mod staging;
 pub mod stores;
 pub mod upload;
@@ -72,14 +77,17 @@ pub use self::block_cache::{
 };
 pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
+use self::directories::without_markers;
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
-pub use self::fault::{FaultStats, FaultStore, ScheduledRequest, TransientError};
+pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, TransientError};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
+pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;
-pub use self::query_memory::QueryIoMemory;
+pub use self::query_memory::{HeldUntilBound, QueryIoMemory};
+pub use self::read_budget::{OnExceeded, ReadBudget};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -157,10 +165,17 @@ impl FileRef {
         }
     }
 
-    /// The path for messages: `<store>/<path>`, credentials redacted.
+    /// The path for messages: `<store>/<path>`, credentials redacted; a local
+    /// file is `file:/<path>`, as Spark prints a Hadoop `Path`
+    /// ([`scan_path`](crate::scan_path) gives the form a scan's error prints).
     #[must_use]
     pub fn display_path(&self) -> String {
-        format!("{}/{}", self.store, self.path)
+        let store = self.store.to_string();
+        if store == "file" {
+            format!("file:/{}", self.path)
+        } else {
+            format!("{store}/{}", self.path)
+        }
     }
 }
 
@@ -352,6 +367,10 @@ pub struct IoCounters {
     pub bytes_written: AtomicU64,
     /// Files written to completion (a single put or a completed upload).
     pub files_written: AtomicU64,
+    /// Written files whose VARIANT shredding schema was inferred from fewer
+    /// rows than Spark samples, because the writer's memory reservation was
+    /// refused (`variant_inference_early`).
+    pub variant_inference_early: AtomicU64,
     /// Retried attempts.
     pub retries: AtomicU64,
     /// Speculative tail reads.
@@ -417,6 +436,8 @@ pub struct IoScheduler {
     /// The stores that can delete the upload-staging files they hide from listings.
     sweepers: RwLock<HashMap<StoreId, Arc<dyn staging::StagingSweep>>>,
     cache: MetadataCache,
+    /// Bytes of metadata pinned for scans ([`pins`]).
+    pinned: pins::PinnedBytes,
     /// The distinct-value samples the planner took of file columns (P2-T164 U6).
     distinct_samples: DistinctSamples,
     /// The key facts the planner counted of file tables (design P2b A5).
@@ -488,6 +509,7 @@ impl IoScheduler {
         Arc::new(Self {
             block_cache,
             cache: MetadataCache::new(config.metadata_cache_bytes),
+            pinned: pins::PinnedBytes::default(),
             distinct_samples: DistinctSamples::default(),
             key_facts: KeyFacts::default(),
             inferred: InferredSchemas::default(),
@@ -625,6 +647,7 @@ impl IoScheduler {
             secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
+            read_budget: None,
         }
     }
 
@@ -746,9 +769,42 @@ fn classify(e: &object_store::Error, file: &FileRef) -> Attempt {
         }
         object_store::Error::Generic { .. } => match transient(e) {
             Some(retry_after) => Attempt::Retry(retry_after),
-            None => Attempt::Fail(store_failed(&path, 1, &e.to_string())),
+            None => Attempt::Fail(store_failed(&path, 1, &store_reason(e))),
         },
-        other => Attempt::Fail(store_failed(&path, 1, &other.to_string())),
+        other => Attempt::Fail(store_failed(&path, 1, &store_reason(other))),
+    }
+}
+
+/// The reason of a `KRISHIV_OBJECT_STORE_REQUEST_FAILED` for `e`: its own text, then why the
+/// request did not complete when that text does not say it (SK3 E2: object_store names the
+/// request, "error sending request", not that the store host's DNS lookup failed or that the
+/// egress policy refused it). The cause added is an egress refusal of the store client's
+/// resolver, else the deepest I/O error of the source chain (an OS error, a refused connection,
+/// std's "failed to lookup address information"), left out when its text holds a URL, so no
+/// presigned query string reaches the error or the log.
+fn store_reason(e: &object_store::Error) -> String {
+    let text = e.to_string();
+    let egress = krishiv_store::egress::EgressRefusal::find_in(e);
+    let mut io_cause = None;
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
+    while let Some(err) = cur {
+        if let Some(io) = err.downcast_ref::<std::io::Error>() {
+            io_cause = Some(io);
+        }
+        cur = err.source();
+    }
+    let cause = match (egress, io_cause) {
+        (Some(r), _) => format!("the egress policy refused the store host ({r})"),
+        (None, Some(io)) => io.to_string(),
+        (None, None) => return text,
+    };
+    if cause.contains("://") {
+        return text;
+    }
+    if text.contains(&cause) {
+        text
+    } else {
+        format!("{text} (cause: {cause})")
     }
 }
 
@@ -824,6 +880,9 @@ pub struct IoContext {
     /// The consumer for metadata reads ([`Held`] bytes), shared by the clones of the
     /// context: the session's while a statement is planned, the query's while it runs.
     memory: Arc<MemorySlot>,
+    /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
+    /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
+    read_budget: Option<Arc<ReadBudget>>,
 }
 
 /// Secrets resolved once per query: a later request for the same reference
@@ -970,6 +1029,43 @@ impl IoContext {
     /// can abort a running query of the same session.
     pub fn bind_query_memory(&self, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
         self.memory.bind(pool)
+    }
+
+    /// Hands `held`, the ranges a planning read kept for the query's scan, to the next query
+    /// bound to this context or a clone sharing its binding ([`Self::bind_query_memory`]):
+    /// it is cleared when that query ends, so a plan whose scan never takes it (optimized
+    /// away) holds nothing past its statement. A run that can end before its bind guards them
+    /// with [`Self::clear_held_unless_bound`].
+    pub fn hold_until_query_end(&self, held: &Arc<crate::HeldReads>) {
+        self.memory.hold(held);
+    }
+
+    /// Guards the ranges handed over on this context ([`Self::hold_until_query_end`]) while no
+    /// query is bound: unless [`HeldUntilBound::bound`] is called, dropping the guard clears
+    /// them, so a planning or an admission that fails or is cancelled leaves none. Executions
+    /// of one analyzed frame share the context: one that ends early also clears what an
+    /// overlapping one holds, whose scan then reads those ranges from the store.
+    pub fn clear_held_unless_bound(&self) -> HeldUntilBound {
+        HeldUntilBound::over(&self.memory)
+    }
+
+    /// A clone of this context whose reads from storage charge `budget` (one running query
+    /// execution's `krishiv.query.maxScanBytes`) and no other: an operator of that execution reads
+    /// through it, so two executions of one analyzed frame running at once are charged each for
+    /// its own reads. Everything else (counters, caches, memory, secrets) is shared with this
+    /// context. `None` gives a clone that charges nobody.
+    #[must_use]
+    pub fn charging(&self, budget: Option<&Arc<ReadBudget>>) -> IoContext {
+        IoContext {
+            read_budget: budget.cloned(),
+            ..self.clone()
+        }
+    }
+
+    /// The read budget this context's reads charge, when it is one execution's
+    /// ([`Self::charging`]).
+    pub(crate) fn read_budget(&self) -> Option<&Arc<ReadBudget>> {
+        self.read_budget.as_ref()
     }
 
     /// The pool this context reserves metadata reads from now, when it has one
@@ -1269,11 +1365,14 @@ impl IoContext {
                         return Err(read_failed(&file.display_path(), "short read"));
                     }
                     self.count(|c| &c.bytes_read, bytes.len() as u64);
+                    if let Some(budget) = &self.read_budget {
+                        budget.charge(bytes.len() as u64);
+                    }
                     return Ok(bytes);
                 }
                 Ok(Err(e)) => match classify(&e, file) {
                     Attempt::Fail(err) => return Err(err),
-                    Attempt::Retry(ra) => (ra, e.to_string()),
+                    Attempt::Retry(ra) => (ra, store_reason(&e)),
                 },
                 Err(_elapsed) => (None, "the request timed out".to_owned()),
             };
@@ -1341,6 +1440,14 @@ impl IoContext {
             .await
             .map_err(|e| e.into_error(&file.display_path()));
         if let Ok(meta) = &outcome {
+            // Before the cache shows the entry: another scan of this execution may take it at once.
+            if let Some(budget) = self
+                .read_budget
+                .as_ref()
+                .filter(|_| meta.whole_file().is_some())
+            {
+                budget.read_whole(file);
+            }
             cache.insert_read_in(generation, key, Arc::clone(meta));
         }
         let completion = slot.completed.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1594,18 +1701,25 @@ impl IoContext {
         .await
     }
 
-    /// Every object under the directory `prefix` of `store`, at any depth.
+    /// Every object under the directory `prefix` of `store`, at any depth. The markers an object
+    /// store keeps for directories (empty `dir/` objects) are not among them.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
     pub async fn list(&self, store: &StoreId, prefix: &Path) -> Result<Vec<ObjectMeta>> {
-        self.list_after(store, prefix, None).await
+        let listed = self.list_after(store, prefix, None).await?;
+        Ok(if store.is_remote() {
+            without_markers(prefix, listed)
+        } else {
+            listed
+        })
     }
 
     /// Every object under the directory `prefix` of `store`, at any depth,
     /// whose path sorts strictly after `offset` (UTF-8 byte order), sorted
     /// by path: object_store's `list_with_offset`, the listing a Delta log
     /// replay starts from. Stores that do not list in order are sorted here.
+    /// Unlike [`Self::list`], it keeps the markers of directories: a log has none.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
@@ -1659,9 +1773,9 @@ impl IoContext {
                         Ok(None) => return Ok(out),
                         Ok(Some(Ok(m))) => out.push(m),
                         Ok(Some(Err(e))) => match transient(&e) {
-                            Some(ra) => break (ra, e.to_string()),
+                            Some(ra) => break (ra, store_reason(&e)),
                             None => {
-                                return Err(store_failed(&display, attempt + 1, &e.to_string()));
+                                return Err(store_failed(&display, attempt + 1, &store_reason(&e)));
                             }
                         },
                         Err(_elapsed) => break (None, "the listing timed out".to_owned()),
@@ -1699,28 +1813,6 @@ impl IoContext {
         .await
     }
 
-    /// Whether the store lists `path` as a directory of its parent: the
-    /// only way to see an empty directory of a file system (object stores
-    /// have none).
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn is_directory(&self, store: &StoreId, path: &Path) -> Result<bool> {
-        let (s, lane) = self.sched.store(store)?;
-        let mut parts: Vec<_> = path.parts().collect();
-        if parts.pop().is_none() {
-            // The root always exists.
-            return Ok(true);
-        }
-        let parent = Path::from_iter(parts);
-        let listed = self
-            .metadata_request(&lane, store, &parent, || {
-                s.list_with_delimiter((parent.as_ref() != "").then_some(&parent))
-            })
-            .await?;
-        Ok(listed.common_prefixes.iter().any(|p| p == path))
-    }
-
     /// A listing or `HEAD` request, admitted, counted and retried as reads
     /// are; its failures are storage failures.
     async fn metadata_request<T, F, Fut>(
@@ -1749,8 +1841,8 @@ impl IoContext {
             let (retry_after, reason) = match outcome {
                 Ok(Ok(v)) => return Ok(v),
                 Ok(Err(e)) => match transient(&e) {
-                    Some(ra) => (ra, e.to_string()),
-                    None => return Err(store_failed(&display, attempt + 1, &e.to_string())),
+                    Some(ra) => (ra, store_reason(&e)),
+                    None => return Err(store_failed(&display, attempt + 1, &store_reason(&e))),
                 },
                 Err(_elapsed) => (None, "the request timed out".to_owned()),
             };

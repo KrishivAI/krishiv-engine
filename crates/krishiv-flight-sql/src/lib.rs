@@ -4,12 +4,15 @@
 //! single endpoint).
 
 #![forbid(unsafe_code)]
+// The Connect session future type nests deeper than the default limit (same as krishiv-mcp).
+#![recursion_limit = "256"]
 
 mod call;
 pub mod cookies;
 pub mod encode;
 mod gate;
 pub mod handles;
+mod ingest;
 mod metadata;
 pub mod metrics;
 mod prepared;

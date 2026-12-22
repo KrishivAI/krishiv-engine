@@ -68,12 +68,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
 use iceberg::spec::{
-    DataContentType, DataFile, DataFileFormat, FormatVersion, Manifest, ManifestContentType,
-    ManifestFile, ManifestStatus, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
+    DataContentType, DataFile, DataFileFormat, FormatVersion, ManifestContentType, ManifestFile,
+    ManifestStatus, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::PushdownExpr;
 
+use super::manifest_avro;
 use super::merge::{manifest_writer, rebuild, with_first_row_id};
 use super::scan::{content_file, partition_specs, read_capped, schema_fields};
 use super::storage::from_iceberg;
@@ -109,6 +110,12 @@ pub(crate) struct Removals {
     /// `RowDelta` without `validateDeletedFiles` (Java checks
     /// `failMissingDeletePaths` only when it is set, `BaseRowDelta.java:151-153`).
     pub(crate) ignore_missing_deletes: bool,
+    /// A `DeleteFiles` (Java's `StreamingDelete`, Spark's metadata-only
+    /// `deleteWhere`): operation `delete` whatever is removed, and a data
+    /// file the row filter matches in part is a commit conflict, not the
+    /// overwrite's data error (planning proved every matching file whole, so
+    /// only a concurrent commit can add one; commit protocol §3).
+    pub(crate) streaming_delete: bool,
 }
 
 /// A partition of a spec: its id and the tuple, each value as
@@ -720,7 +727,7 @@ async fn rewrite(
         cx.max_metadata_bytes,
     )
     .await?;
-    let (entries, _) = Manifest::parse_avro(&bytes)
+    let (entries, _) = manifest_avro::parse_avro(&bytes)
         .map_err(from_iceberg)?
         .into_parts();
     let lineage =

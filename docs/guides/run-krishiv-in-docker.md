@@ -23,10 +23,14 @@ docker pull ghcr.io/krishivai/krishiv:0.3.0
 Images are built for `linux/amd64` and `linux/arm64`; Docker pulls the one that matches your machine. They are pushed
 only when a release is tagged.
 
-The entry point is `docker-entrypoint.sh` and the default command is `server`, so `docker run IMAGE` starts the server.
+The entry point is `krishiv container-entrypoint` (`docker-entrypoint.sh` in 0.3.0) and the default command is `server`, so `docker run IMAGE` starts the server.
 Any other command passes through to `krishiv`: `docker run --rm IMAGE sql -e "SELECT 1"` runs the SQL command line (see
 [Run SQL from the command line](run-sql-from-the-command-line.md)). The process runs as a non-root user (uid and gid
 `10001`) with `/var/lib/krishiv` as its working directory.
+
+From the release after 0.3.0 the entry point and the health check (`krishiv health`) are part of the binary, and the
+image is distroless: it has no shell, `curl` or `openssl`. To get a shell for troubleshooting, build the debug variant
+described in `docker/README.md` of the repository.
 
 ## Ports
 
@@ -64,13 +68,13 @@ not even that when you pass `--host`. This example uses a certificate you alread
 ```bash
 docker run --rm --name krishiv \
   -p 15002:15002 -p 8080:8080 \
-  -e KRISHIV_TOKEN="$(openssl rand -hex 24)" \
+  -e KRISHIV_SERVER_TOKEN="$(openssl rand -hex 24)" \
   -v "$PWD/certs:/certs:ro" \
   ghcr.io/krishivai/krishiv:0.3.0 server \
     --host 0.0.0.0 \
     --conf krishiv.server.tls.certFile=/certs/server.crt \
     --conf krishiv.server.tls.keyFile=/certs/server.key \
-    --conf krishiv.auth.tokens.admin.secret=env:KRISHIV_TOKEN \
+    --conf krishiv.auth.tokens.admin.secret=env:KRISHIV_SERVER_TOKEN \
     --conf krishiv.auth.tokens.admin.principal=admin \
     --conf krishiv.auth.tokens.admin.kind=service \
     --conf krishiv.auth.tokens.admin.role=admin \
@@ -88,11 +92,11 @@ Every `--conf KEY=VALUE` is an engine setting; the keys are in the [configuratio
 - **Image settings** are the environment variables in the table above.
 - **Engine settings** are `--conf` arguments after `server`. Put them in a Compose file's `command:` or a Kubernetes
   `args:` list.
-- **Secrets** go in environment variables and are named with an `env:` reference (`secret=env:KRISHIV_TOKEN`) or a
+- **Secrets** go in environment variables and are named with an `env:` reference (`secret=env:KRISHIV_SERVER_TOKEN`) or a
   `file:` reference to a mounted file.
 - **Cloud credentials.** When a read or write sets no credentials, Krishiv uses the standard variables of each cloud:
   `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `GOOGLE_APPLICATION_CREDENTIALS` and
-  `AZURE_STORAGE_ACCOUNT_NAME`. See [Data sources](data-sources.md#credentials-and-options).
+  `AZURE_STORAGE_ACCOUNT_NAME`. See [Object stores](../connectors/object-stores.md#credentials-and-options).
 - **Logs.** `KRISHIV_LOG_RATE` limits how fast repeated log records are written.
 
 ## Memory
@@ -117,6 +121,15 @@ existing directories to allow instead of `/data`. The server runs as uid `10001`
 by that uid (`chown 10001:10001 data`), and the key and token files must be readable by it. Spill files go to `~/.cache/krishiv/spill`, under the home directory `/var/lib/krishiv`, inside the container; set
 `krishiv.spill.dir` to a mounted local volume if the container's own disk is small.
 
+With `docker run --read-only` the home directory and `/var/tmp` cannot be written, so spill files go to the temporary
+directory (`$TMPDIR`, else `/tmp`), as Spark's do (from 0.3.1; on 0.3.0 the server keeps the unwritable home
+directory and spilling fails, so set `krishiv.spill.dir` to a writable directory); mount one there (`--tmpfs /tmp`, or better a volume, since a tmpfs
+holds spilled data in memory) or set `krishiv.spill.dir`. A volume at `/tmp` must be writable by uid `10001` (owned by
+it, or mode `1777` like `/tmp` itself); a root-owned `755` mount is not, and spilling then fails. The spill directory
+itself must belong to the server's user and not be writable by group or others: a directory made with `mkdir` under
+umask 002 is refused until you run `chmod go-w` on it (or `chmod 700`). Never change the mode of a shared directory
+such as `/tmp`: point `krishiv.spill.dir` at a private subdirectory of it (`mkdir -m 700 /tmp/krishiv-spill`) instead.
+
 When you configure authentication yourself, the same limit is the setting `krishiv.io.local.allowedRoots`. See
 [Securing a single-node server](single-node-server-security.md#path-confinement).
 
@@ -134,15 +147,16 @@ The image's `HEALTHCHECK` calls `/healthz` every 15 seconds (over HTTPS when TLS
 
 ## Connect PySpark
 
-Install the thin client (no JVM) and connect with the token and TLS. Put the token in `KRISHIV_TOKEN` in the shell that runs Python (`export KRISHIV_TOKEN=<the token you started the container with>`; with the one-variable start that is the value you gave `KRISHIV_AUTH_TOKEN`). `cert.pem` is the certificate you copied out:
+Install the thin client (no JVM) and connect with the token and TLS. Put the token in `KRISHIV_SERVER_TOKEN` in the shell that runs Python (`export KRISHIV_SERVER_TOKEN=<the token you started the container with>`; with the one-variable start that is the value you gave `KRISHIV_AUTH_TOKEN`). `cert.pem` is the certificate you copied out:
 
+<!-- no-run: needs PySpark and a running Krishiv server -->
 ```python
 # pip install pyspark-client
 import os
 from pyspark.sql import SparkSession
 
 spark = SparkSession.builder.remote(
-    f"sc://localhost:15002/;use_ssl=true;token={os.environ['KRISHIV_TOKEN']}"
+    f"sc://localhost:15002/;use_ssl=true;token={os.environ['KRISHIV_SERVER_TOKEN']}"
 ).create()
 print(spark.sql("SELECT 1 AS one").collect())
 ```

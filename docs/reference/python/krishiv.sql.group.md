@@ -63,7 +63,8 @@ expressions.
 def apply(self, udf: Any) -> DataFrame
 ```
 
-Not available: the deprecated grouped-map `pandas_udf` form (`NOT_IMPLEMENTED`).
+Applies a grouped-map `pandas_udf` (`PandasUDFType.GROUPED_MAP`) to each group: an alias of
+`applyInPandas` taking the UDF instead of a plain function (deprecated in Spark, which warns).
 
 ### `applyInArrow`
 

@@ -3,9 +3,13 @@
 //! a limit is `KRISHIV_CATALOG_LIMIT_EXCEEDED`, anything else `KRISHIV_CATALOG_FAILURE`, both naming the catalog and
 //! the relation, with the detail in the log only (cut short). A server's own message never reaches the error text.
 
-use krishiv_common::error::{KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError};
+use krishiv_common::error::{
+    KrishivCatalogDelegationUnavailable, KrishivCatalogFailure, KrishivCatalogLimitExceeded,
+    KrishivError,
+};
 
 use super::config::UnityLimits;
+use crate::http::error::{HttpError, HttpLimit};
 
 /// Which limit a call ran into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,76 @@ pub enum UnityError {
     Protocol(String),
     /// Connecting or reading failed.
     Transport(String),
+    /// The HTTP client could not be built, so nothing was ever sent (SK3 E1, as Iceberg REST's).
+    Client {
+        /// The builder's reason, for the log.
+        detail: String,
+        /// The system trust store is empty (`krishiv_store::is_missing_tls_roots`).
+        no_tls_roots: bool,
+    },
+    /// The egress policy refused the host, before anything was sent (SK3 E1).
+    Egress(krishiv_store::egress::EgressRefusal),
+    /// The token endpoint refused the client credentials; `error` is the OAuth `error` code only (UC-5).
+    TokenRefused {
+        /// The HTTP status.
+        status: u16,
+        /// The OAuth2 `error` code (`invalid_client`, ...), never `error_description`.
+        error: Option<String>,
+    },
+    /// The catalog's `token = file:` could not be read when a request needed it (as Iceberg REST's); nothing was
+    /// sent. The reason names no path and no token.
+    TokenFile(String),
+    /// A delegated catalog has no usable user token, or the IdP refused the exchange (UC-5, as Iceberg REST's). The
+    /// reason is Krishiv's own text: at most an OAuth `error` code, never a token or `error_description`.
+    Delegation(String),
+    /// A token-exchange limit was reached.
+    DelegationLimit {
+        /// What is counted.
+        what: &'static str,
+        /// The limit.
+        value: usize,
+        /// The key that sets it.
+        config: &'static str,
+    },
+}
+
+impl From<HttpError> for UnityError {
+    /// Variant for variant; a token endpoint's bare status becomes a status with no UC error code.
+    fn from(e: HttpError) -> Self {
+        match e {
+            HttpError::Timeout => Self::Timeout,
+            HttpError::Limit(HttpLimit::Bytes) => Self::Limit(UnityLimit::Bytes),
+            HttpError::Limit(HttpLimit::Depth) => Self::Limit(UnityLimit::Depth),
+            HttpError::Redirect(s) => Self::Redirect(s),
+            HttpError::Status(status) => Self::Status {
+                status,
+                code: None,
+                message: None,
+            },
+            HttpError::TokenRefused { status, error } => Self::TokenRefused { status, error },
+            HttpError::Protocol(d) => Self::Protocol(d),
+            HttpError::Transport(d) => Self::Transport(d),
+            HttpError::Client {
+                detail,
+                no_tls_roots,
+            } => Self::Client {
+                detail,
+                no_tls_roots,
+            },
+            HttpError::Egress(r) => Self::Egress(r),
+            HttpError::TokenFile(d) => Self::TokenFile(d),
+            HttpError::Delegation(d) => Self::Delegation(d),
+            HttpError::DelegationLimit {
+                what,
+                value,
+                config,
+            } => Self::DelegationLimit {
+                what,
+                value,
+                config,
+            },
+        }
+    }
 }
 
 /// Longest detail a log line carries.
@@ -82,6 +156,40 @@ impl UnityError {
             ),
             Self::Protocol(d) => format!("protocol: {}", shortened(d)),
             Self::Transport(d) => format!("transport: {}", shortened(d)),
+            Self::Client { detail, .. } => format!("HTTP client: {}", shortened(detail)),
+            Self::Egress(refusal) => format!("egress policy: {refusal}"),
+            Self::TokenRefused { status, error } => format!(
+                "the token endpoint refused the client credentials: HTTP {status} {}",
+                error.as_deref().unwrap_or("(no error code)")
+            ),
+            Self::TokenFile(d) => format!("token file: {}", shortened(d)),
+            Self::Delegation(d) => format!("delegation: {}", shortened(d)),
+            Self::DelegationLimit { what, value, .. } => format!("limit exceeded: {value} {what}"),
+        }
+    }
+
+    /// The reason a user is told: the kind when nothing was sent (the client, the egress policy), so
+    /// a missing trust store or a refused host is not read as a server failure; else only where the
+    /// detail is.
+    fn reason(&self) -> String {
+        match self {
+            Self::Client {
+                no_tls_roots: true, ..
+            } => "the HTTP client could not be built: no TLS root certificates were found \
+                  (install the CA certificates, or point SSL_CERT_FILE at a bundle)"
+                .to_owned(),
+            Self::Client { .. } => {
+                "the HTTP client could not be built; the server log has the detail (target \
+                 `krishiv::catalog`)"
+                    .to_owned()
+            }
+            Self::Egress(_) => "the egress policy refused the host".to_owned(),
+            Self::TokenFile(_) => "the catalog's token file could not be read".to_owned(),
+            Self::TokenRefused { status, .. } => {
+                format!("the token endpoint refused the client credentials (HTTP {status})")
+            }
+            _ => "the call failed; the server log has the detail (target `krishiv::catalog`)"
+                .to_owned(),
         }
     }
 
@@ -89,6 +197,32 @@ impl UnityError {
     /// on `krishiv::catalog`.
     #[must_use]
     pub fn into_error(self, catalog: &str, relation: &str, limits: &UnityLimits) -> KrishivError {
+        match self {
+            Self::Delegation(reason) => {
+                return KrishivCatalogDelegationUnavailable {
+                    catalog: quoted(catalog),
+                    reason,
+                }
+                .into();
+            }
+            Self::DelegationLimit {
+                what,
+                value,
+                config,
+            } => {
+                return KrishivCatalogLimitExceeded {
+                    source: format!(
+                        "Delegated access to the Unity catalog {} for this user",
+                        quoted(catalog)
+                    ),
+                    limit: what.to_owned(),
+                    value: value.to_string(),
+                    config: format!("a higher `{config}`"),
+                }
+                .into();
+            }
+            _ => {}
+        }
         if let Self::Limit(limit) = self {
             let (what, value, config) = match limit {
                 UnityLimit::Bytes => (
@@ -138,8 +272,7 @@ impl UnityError {
         KrishivCatalogFailure {
             catalog: quoted(catalog),
             relation_name: relation.to_owned(),
-            reason: "the call failed; the server log has the detail (target `krishiv::catalog`)"
-                .to_owned(),
+            reason: self.reason(),
         }
         .into()
     }
@@ -170,6 +303,11 @@ mod tests {
             },
             UnityError::Protocol("p".into()),
             UnityError::Transport("t".into()),
+            UnityError::Client {
+                detail: "d".into(),
+                no_tls_roots: false,
+            },
+            UnityError::Egress(krishiv_store::egress::EgressRefusal::NoAllowedAddress),
         ] {
             let e = err.into_error("uc", "`s`.`t`", &limits);
             assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure);
@@ -177,6 +315,78 @@ mod tests {
             assert!(text.contains("`uc`") && text.contains("`s`.`t`"), "{text}");
             assert!(!text.contains("hunter2"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_call_that_never_left_says_why() {
+        let limits = UnityLimits::default();
+        let text = |err: UnityError| err.into_error("c", "`s`.`t`", &limits).to_string();
+        let roots = text(UnityError::Client {
+            detail: "No CA certificates were loaded from the system".into(),
+            no_tls_roots: true,
+        });
+        assert!(roots.contains("no TLS root certificates"), "{roots}");
+        let egress = text(UnityError::Egress(
+            krishiv_store::egress::EgressRefusal::PrivateAddress,
+        ));
+        assert!(
+            egress.contains("the egress policy refused the host"),
+            "{egress}"
+        );
+        assert!(!egress.contains("private"), "{egress}");
+    }
+
+    #[test]
+    fn token_and_delegation_failures_keep_their_classes_and_no_secret() {
+        let limits = UnityLimits::default();
+        let refused = UnityError::from(HttpError::TokenRefused {
+            status: 401,
+            error: Some("invalid_client".into()),
+        })
+        .into_error("uc", "`s`.`t`", &limits);
+        assert_eq!(refused.error_class(), ErrorClass::KrishivCatalogFailure);
+        assert!(refused.to_string().contains("HTTP 401"), "{refused}");
+        let token_file = UnityError::from(HttpError::TokenFile("the token file is empty".into()))
+            .into_error("uc", "`s`.`t`", &limits);
+        assert_eq!(token_file.error_class(), ErrorClass::KrishivCatalogFailure);
+        assert!(
+            token_file
+                .to_string()
+                .contains("token file could not be read"),
+            "{token_file}"
+        );
+        let delegated = UnityError::from(HttpError::Delegation("no user token".into()))
+            .into_error("uc", "`s`.`t`", &limits);
+        assert_eq!(
+            delegated.error_class(),
+            ErrorClass::KrishivCatalogDelegationUnavailable
+        );
+        let limited = UnityError::from(HttpError::DelegationLimit {
+            what: "exchanges per minute",
+            value: 5,
+            config: "krishiv.catalog.delegation.maxExchangesPerMinute",
+        })
+        .into_error("uc", "`s`.`t`", &limits);
+        assert_eq!(
+            limited.error_class(),
+            ErrorClass::KrishivCatalogLimitExceeded
+        );
+        assert!(
+            limited.to_string().contains("maxExchangesPerMinute"),
+            "{limited}"
+        );
+        assert_eq!(
+            UnityError::from(HttpError::Limit(HttpLimit::Depth)),
+            UnityError::Limit(UnityLimit::Depth)
+        );
+        assert!(matches!(
+            UnityError::from(HttpError::Status(503)),
+            UnityError::Status {
+                status: 503,
+                code: None,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -3,13 +3,16 @@
 //! `spark-error-conditions.json` (Spark 4.3.0's `error-conditions.json`) and
 //! `spark-error-conditions-4.2.1.json` (Spark 4.2.1's), both vendored verbatim
 //! by `tests/scripts/gen_error_classes.py`; a Spark class is the union of the
-//! two releases: its default text and parameters are the 4.2.1 ones (the
-//! default profile is 4.2) or the 4.3.0 ones for a class only 4.3.0 has, and
+//! two releases: its default text and parameters are the 4.3.0 ones (the
+//! default profile is 4.3) or the 4.2.1 ones for a class only 4.2.1 has, and
 //! each release's own text is kept for `message_template_for`,
 //! `delta-error-classes.json` (the subset of delta-spark 4.4.1's
 //! `delta-error-classes.json` that Krishiv raises, each entry copied verbatim:
-//! `DELTA_`-prefixed, every one with a SQLSTATE) and
-//! `krishiv-error-classes.json` (`KRISHIV_`-prefixed classes only). Output is
+//! `DELTA_`-prefixed or `WRONG_COLUMN_DEFAULTS_FOR_DELTA_`-prefixed, every one with a SQLSTATE) and
+//! `krishiv-error-classes.json` (`KRISHIV_`-prefixed classes only), plus
+//! `error-extra-parameters.json`: the parameters Spark passes with a class
+//! although its message names none of them, each with the one value Spark
+//! always passes. Output is
 //! deterministic: `serde_json` without `preserve_order` keeps objects sorted
 //! by key, and the merged list is sorted by class name.
 
@@ -41,6 +44,9 @@ struct Leaf {
     params: Vec<String>,
     /// Whether only operators may see this class's details (`for_client`).
     operator_only: bool,
+    /// Parameters Spark passes that the message does not name, with their
+    /// fixed values (`error-extra-parameters.json`).
+    extra: Vec<(String, String)>,
     /// The class's text and parameters in Spark 4.2.1, when it exists there.
     in_4_2: Option<(String, Vec<String>)>,
     /// The class's text and parameters in Spark 4.3.0, when it exists there.
@@ -53,6 +59,7 @@ fn main() -> Result<(), BoxError> {
     println!("cargo::rerun-if-changed=vendored/delta-error-classes.json");
     println!("cargo::rerun-if-changed=krishiv-error-classes.json");
     println!("cargo::rerun-if-changed=error-audience.json");
+    println!("cargo::rerun-if-changed=error-extra-parameters.json");
     println!("cargo::rerun-if-changed=src/error/template.rs");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let spark_4_3 = std::fs::read_to_string(manifest.join("vendored/spark-error-conditions.json"))?;
@@ -70,13 +77,15 @@ fn main() -> Result<(), BoxError> {
     check_unique(&leaves)?;
     let audience = std::fs::read_to_string(manifest.join("error-audience.json"))?;
     apply_audience(&mut leaves, &audience)?;
+    let extra = std::fs::read_to_string(manifest.join("error-extra-parameters.json"))?;
+    apply_extra_parameters(&mut leaves, &extra)?;
     let out = PathBuf::from(std::env::var("OUT_DIR")?).join("error_classes.rs");
     std::fs::write(out, generate(&leaves)?)?;
     Ok(())
 }
 
 /// The union of Spark 4.3.0's and 4.2.1's classes. A class in both keeps the
-/// 4.2.1 text and parameters as its default (the default profile is 4.2) and
+/// 4.3.0 text and parameters as its default (the default profile is 4.3) and
 /// records each release's own; the SQLSTATE must agree, so one accessor
 /// serves both.
 fn merge_releases(v4_3: Vec<Leaf>, v4_2: Vec<Leaf>) -> Result<Vec<Leaf>, BoxError> {
@@ -95,6 +104,8 @@ fn merge_releases(v4_3: Vec<Leaf>, v4_2: Vec<Leaf>) -> Result<Vec<Leaf>, BoxErro
                 )
                 .into());
             }
+            existing.template = l.template;
+            existing.params = l.params;
             existing.in_4_3 = Some(entry);
         } else {
             l.in_4_3 = Some(entry);
@@ -115,8 +126,14 @@ enum Source {
     Krishiv,
 }
 
+/// Whether `name` is a delta-spark class: `DELTA_`-prefixed, or one of delta-spark's
+/// `WRONG_COLUMN_DEFAULTS_FOR_DELTA_*` classes (column defaults, D5).
+fn is_delta(name: &str) -> bool {
+    name.starts_with("DELTA_") || name.starts_with("WRONG_COLUMN_DEFAULTS_FOR_DELTA_")
+}
+
 /// Parses one registry file. Krishiv classes must be `KRISHIV_`-prefixed and
-/// Delta classes `DELTA_`-prefixed, and both carry a SQLSTATE; Spark classes
+/// Delta classes [`is_delta`], and both carry a SQLSTATE; Spark classes
 /// may omit it, as in Spark.
 fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
     let krishiv = source == Source::Krishiv;
@@ -127,8 +144,8 @@ fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
         if name.starts_with("KRISHIV_") != krishiv {
             return Err(format!("{name}: KRISHIV_ prefix must match the file it is in").into());
         }
-        if name.starts_with("DELTA_") != (source == Source::Delta) {
-            return Err(format!("{name}: DELTA_ prefix must match the file it is in").into());
+        if is_delta(name) != (source == Source::Delta) {
+            return Err(format!("{name}: a Delta class name must match the file it is in").into());
         }
         let sql_state = match info.get("sqlState") {
             None if source == Source::Spark => None,
@@ -229,6 +246,47 @@ fn apply_audience(leaves: &mut [Leaf], json: &str) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// Adds the parameters of `error-extra-parameters.json` (`{"CLASS": {"param":
+/// "value"}}`), which Spark passes although the message names none of them
+/// (`CAST_INVALID_INPUT`'s `ansiConfig` in `QueryExecutionErrors`): a Spark
+/// Connect client reads them from the error's message parameters. A class that
+/// does not exist, or a parameter its message (in either release) already
+/// names, is an error, so a Spark refresh that brings the placeholder back
+/// cannot leave a duplicate.
+fn apply_extra_parameters(leaves: &mut [Leaf], json: &str) -> Result<(), BoxError> {
+    let root: Map<String, Value> = serde_json::from_str(json)?;
+    for (name, params) in root {
+        let params = params
+            .as_object()
+            .ok_or_else(|| format!("error-extra-parameters.json: {name} is not an object"))?;
+        let leaf = leaves
+            .iter_mut()
+            .find(|l| l.name == name)
+            .ok_or_else(|| format!("error-extra-parameters.json: no error class {name}"))?;
+        for (param, value) in params {
+            let value = value.as_str().ok_or_else(|| {
+                format!("error-extra-parameters.json: {name}.{param} is not a string")
+            })?;
+            let named = [
+                Some(&leaf.params),
+                leaf.in_4_2.as_ref().map(|r| &r.1),
+                leaf.in_4_3.as_ref().map(|r| &r.1),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|ps| ps.contains(param));
+            if named {
+                return Err(format!(
+                    "error-extra-parameters.json: {name}'s message names <{param}>"
+                )
+                .into());
+            }
+            leaf.extra.push((param.clone(), value.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 fn check_unique(leaves: &[Leaf]) -> Result<(), BoxError> {
     let mut idents: Vec<&str> = leaves.iter().map(|l| l.ident.as_str()).collect();
     idents.sort_unstable();
@@ -294,6 +352,7 @@ fn leaf(name: String, sql_state: Option<&str>, template: String) -> Result<Leaf,
         template,
         params,
         operator_only: false,
+        extra: Vec::new(),
         in_4_2: None,
         in_4_3: None,
     })
@@ -349,7 +408,7 @@ type Accessor = (
 /// release the class is not in. A Krishiv or Delta class exists in every release.
 fn per_release(l: &Leaf, value: fn(&(String, Vec<String>)) -> String) -> String {
     let arm = |r: &Option<(String, Vec<String>)>| {
-        if l.name.starts_with("KRISHIV_") || l.name.starts_with("DELTA_") {
+        if l.name.starts_with("KRISHIV_") || is_delta(&l.name) {
             format!("Some({})", value(&(l.template.clone(), l.params.clone())))
         } else {
             r.as_ref()
@@ -505,6 +564,13 @@ fn generate(leaves: &[Leaf]) -> Result<String, BoxError> {
             writeln!(o, "#[doc = {:?}]", line)?;
         }
         writeln!(o, "/// ```")?;
+        for (p, v) in &l.extra {
+            writeln!(o, "///")?;
+            writeln!(
+                o,
+                "/// Spark also passes `{p}` = `{v}`, which the message does not name."
+            )?;
+        }
         writeln!(o, "#[derive(Debug, Clone, PartialEq, Eq)]")?;
         writeln!(o, "pub struct {} {{", l.ident)?;
         for p in &l.params {
@@ -525,6 +591,9 @@ fn generate(leaves: &[Leaf]) -> Result<String, BoxError> {
         writeln!(o, "            vec![")?;
         for p in &l.params {
             writeln!(o, "                ({p:?}, params.{}),", field_name(p))?;
+        }
+        for (p, v) in &l.extra {
+            writeln!(o, "                ({p:?}, {v:?}.to_owned()),")?;
         }
         writeln!(o, "            ],")?;
         writeln!(o, "        )")?;

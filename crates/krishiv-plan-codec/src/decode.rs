@@ -9,14 +9,12 @@ use std::sync::Arc;
 
 use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::JoinType;
-use krishiv_exec::aggregate::{
-    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall,
-};
+use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
     JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan,
-    PythonCallPlan, Residual, ScanFilter, ScanId, ScanNode, ScanRuntimeFilter, SortMergeJoinPlan,
-    SubqueryId, SubqueryPlan, SubqueryValueKind, WritePlan,
+    PythonCallPlan, Residual, ScanId, SortMergeJoinPlan, StreamExchangePlan, SubqueryId,
+    SubqueryPlan, SubqueryValueKind, WritePlan,
 };
 use krishiv_exec::physical::{
     ExchangeFilterPlan, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage, ProbeSelect,
@@ -29,13 +27,14 @@ use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
     WindowFunctionPlan, WindowPlan,
 };
-use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
-use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
+use krishiv_exec::{FetchSlot, SortKey};
+use krishiv_io::{FilterId, KeyFilterOptions};
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
     SourceId, Span, TableVersion, YearMonthField,
 };
+use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
@@ -43,6 +42,7 @@ use crate::decode_sketch::ThetaKind;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
+use crate::write_base::{decode_base, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
 use krishiv_exec::aggregate::KllType;
 
@@ -66,6 +66,7 @@ pub fn decode(bytes: &[u8]) -> Result<PhysicalPlan> {
 /// As [`decode`].
 pub fn decode_with(bytes: &[u8], limits: &Limits, reader: &ReaderFeatures) -> Result<PhysicalPlan> {
     check_size(bytes, limits)?;
+    crate::decode_counts::check_counts(bytes, limits)?;
     from_message(&parse(bytes)?, limits, reader)
 }
 
@@ -340,6 +341,7 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         legacy_java_charsets: env.legacy_java_charsets.unwrap_or(false),
         legacy_coding_error_action: env.legacy_coding_error_action.unwrap_or(false),
         legacy_time_parser: env.legacy_time_parser.unwrap_or(false),
+        exception_time_parser: env.exception_time_parser.unwrap_or(false),
         // Absent: a plan written before the field, whose calls dropped an offset's seconds (or a
         // plan without the calls, where the flag changes nothing and false round-trips).
         no_second_offsets: !env.second_offsets.unwrap_or_else(|| {
@@ -352,6 +354,14 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
     };
     if !env.zone_name_matches_zone() {
         return Err(corrupt("a session zone name that is not its offset"));
+    }
+    if std::iter::once(&root)
+        .chain(shared.iter().map(|s| &s.plan))
+        .any(crate::features::finalize_state_misplaced)
+    {
+        return Err(corrupt(
+            "a finalized aggregate state outside a projection item",
+        ));
     }
     PhysicalPlan::new(root, schema_from(&m.schema)?, explain, env)
         .with_warnings(m.warnings.clone())
@@ -399,6 +409,7 @@ fn expr_children(m: &pb::Expr) -> impl Iterator<Item = u32> + '_ {
         Some(Kind::EvalMode(m)) => (Some(m.expr), &[]),
         Some(Kind::Lambda(l)) => (Some(l.body), &[]),
         Some(Kind::Field(f)) => (Some(f.base), &[]),
+        Some(Kind::FinalizeState(f)) => (None, &f.columns),
         Some(Kind::Function(f)) => (f.filter, &f.args),
         Some(Kind::Literal(_) | Kind::Column(_) | Kind::OuterColumn(_) | Kind::LambdaVar(_))
         | None => (None, &[]),
@@ -422,11 +433,11 @@ pub(crate) fn usizes(v: &[u64]) -> Result<Vec<usize>> {
     v.iter().map(|i| usize_of(*i)).collect()
 }
 
-fn layout(v: &[u64]) -> Vec<AttrId> {
+pub(crate) fn layout(v: &[u64]) -> Vec<AttrId> {
     v.iter().map(|a| AttrId(*a)).collect()
 }
 
-fn required<'a, T>(field: &'a Option<T>, what: &str) -> Result<&'a T> {
+pub(crate) fn required<'a, T>(field: &'a Option<T>, what: &str) -> Result<&'a T> {
     field
         .as_ref()
         .ok_or_else(|| corrupt(format!("{what} is missing")))
@@ -443,7 +454,7 @@ macro_rules! enum_map {
     };
 }
 
-struct Decoder {
+pub(crate) struct Decoder {
     /// Decoded expressions.
     exprs: Vec<Arc<Expr>>,
     /// The depth of each decoded expression (a shared subexpression counts
@@ -469,11 +480,11 @@ impl Decoder {
             .ok_or_else(|| corrupt("a node used by two parents"))
     }
 
-    fn boxed(&mut self, i: u32) -> Result<Box<PhysNode>> {
+    pub(crate) fn boxed(&mut self, i: u32) -> Result<Box<PhysNode>> {
         self.take(i, self.slots.len()).map(Box::new)
     }
 
-    fn expr_ref(&self, i: u32) -> Result<Arc<Expr>> {
+    pub(crate) fn expr_ref(&self, i: u32) -> Result<Arc<Expr>> {
         Ok(Arc::clone(&self.exprs[slot(i, self.exprs.len())?]))
     }
 
@@ -489,6 +500,11 @@ impl Decoder {
             Kind::ExchangeSource(e) => PhysNode::ExchangeSource {
                 id: ExchangeId(e.id),
                 partitioning: partitioning(required(&e.partitioning, "the partitioning")?)?,
+                schema: schema_from(&e.schema)?,
+            },
+            Kind::StreamExchangeSource(e) => PhysNode::StreamExchangeSource {
+                edge: EdgeId(e.edge),
+                keys: usizes(&e.keys)?,
                 schema: schema_from(&e.schema)?,
             },
             Kind::SharedRead(s) => PhysNode::SharedRead {
@@ -723,6 +739,13 @@ impl Decoder {
                 aggregate: aggregate(a)?,
             },
             Kind::HashJoin(j) => PhysNode::HashJoin(self.hash_join(j)?),
+            Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
+            Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
+            Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
+            Kind::StreamRecomputeGroups(a) => {
+                PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
+            }
+            Kind::StreamDistinct(d) => self.stream_distinct(d)?,
             Kind::SortMergeJoin(j) => PhysNode::SortMergeJoin(self.merge_join(j)?),
             Kind::NestedLoopJoin(j) => PhysNode::NestedLoopJoin(NestedLoopPlan {
                 probe: self.boxed(j.probe)?,
@@ -742,6 +765,12 @@ impl Decoder {
                 write: w.write.as_ref().map(write_plan).transpose()?,
             },
             Kind::Exchange(e) => PhysNode::Exchange(self.exchange(e)?),
+            Kind::StreamExchange(e) => PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(e.edge),
+                input: self.boxed(e.input)?,
+                keys: usizes(&e.keys)?,
+                schema: schema_from(&e.schema)?,
+            }),
             Kind::TableWrite(t) => self.table_write(t)?,
         })
     }
@@ -773,6 +802,8 @@ impl Decoder {
                     WriteRequest::new(mode, w.table_name.clone(), schema_from(&w.input_schema)?);
                 request.options = options(&w.options);
                 request.write_id.clone_from(&w.write_id);
+                request.base = decode_base(w.base.as_ref())?;
+                request.read = decode_read(w.read.as_ref(), |i| self.expr_ref(i))?;
                 TableWriteRequest::Write(request)
             }
             Request::RowLevel(r) => {
@@ -790,6 +821,8 @@ impl Decoder {
                 );
                 request.options = options(&r.options);
                 request.write_id.clone_from(&r.write_id);
+                request.base = decode_base(r.base.as_ref())?;
+                request.read = decode_read(r.read.as_ref(), |i| self.expr_ref(i))?;
                 TableWriteRequest::RowLevel(request)
             }
         };
@@ -803,6 +836,7 @@ impl Decoder {
                     .map(bound_column)
                     .collect::<Result<_>>()?,
                 version: table.version.map(TableVersion),
+                variant_requests: Vec::new(),
             },
             request,
         })
@@ -842,7 +876,7 @@ impl Decoder {
         })
     }
 
-    fn residual(&self, m: Option<&pb::Residual>) -> Result<Option<Residual>> {
+    pub(crate) fn residual(&self, m: Option<&pb::Residual>) -> Result<Option<Residual>> {
         m.map(|r| {
             Ok(Residual {
                 layout: layout(&r.layout),
@@ -974,6 +1008,8 @@ impl Decoder {
                 None => None,
                 Some(a) => Some(krishiv_exec::AsOfMergeSpec {
                     distance: self.residual(a.distance.as_ref())?,
+                    left_cast: self.residual(a.left_cast.as_ref())?,
+                    right_cast: self.residual(a.right_cast.as_ref())?,
                     ..crate::decode_asof::as_of_merge(a)?
                 }),
             },
@@ -1010,52 +1046,6 @@ impl Decoder {
         })
     }
 
-    fn scan(&self, s: &pb::ScanNode) -> Result<ScanNode> {
-        let filter = s
-            .filter
-            .as_ref()
-            .map(|f| {
-                Ok(ScanFilter {
-                    layout: layout(&f.layout),
-                    predicate: self.expr_ref(f.predicate)?,
-                    exact: f.exact,
-                })
-            })
-            .transpose()?;
-        let row_stage = required(&s.row_stage, "the row stage settings")?;
-        Ok(ScanNode {
-            id: ScanId(s.id),
-            scan: Scan {
-                source: read_source(required(&s.source, "a scan source")?)?,
-                output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
-                version: s.version.map(TableVersion),
-            },
-            projection: s
-                .projection
-                .iter()
-                .map(|p| ColumnPath(p.parts.clone()))
-                .collect(),
-            filter,
-            runtime_filters: s
-                .runtime_filters
-                .iter()
-                .map(|f| {
-                    Ok(ScanRuntimeFilter {
-                        id: FilterId(f.id),
-                        column: ColumnPath(required(&f.column, "a filter column")?.parts.clone()),
-                        key_type: type_from(&f.key_type)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-            row_stage: RowStageSettings {
-                min_rows: row_stage.min_rows,
-                max_pass_rate: row_stage.max_pass_rate,
-            },
-            row_id: s.row_id,
-            decided: None,
-        })
-    }
-
     fn expr(&self, m: &pb::Expr) -> Result<Expr> {
         use pb::expr::Kind;
         let node = match required(&m.kind, "an expression kind")? {
@@ -1087,6 +1077,18 @@ impl Decoder {
                 nullable: m.nullable,
             }),
             Kind::Function(f) => ExprNode::Resolved(ResolvedExpr::Function(self.function(f)?)),
+            Kind::FinalizeState(f) => {
+                let function = self.function(required(&f.function, "a finalized call")?)?;
+                // The states carry the arguments: a call with any is corrupt.
+                if !function.args.is_empty() || function.filter.is_some() {
+                    return Err(corrupt("a finalized call with arguments"));
+                }
+                ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                    function: Box::new(function),
+                    columns: self.exprs_of(&f.columns)?,
+                    raw_type: spark_type(required(&f.raw_type, "a finalized raw type")?)?,
+                })
+            }
             Kind::Field(f) => ExprNode::Resolved(ResolvedExpr::Field {
                 base: self.expr_ref(f.base)?,
                 ordinal: usize::try_from(f.ordinal)
@@ -1172,14 +1174,23 @@ fn sort_keys(v: &[pb::SortKey]) -> Result<Vec<SortKey>> {
         .collect()
 }
 
-fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
+pub(crate) fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
     if a.distinct.len() != a.aggregates.len() {
         return Err(corrupt(
             "an aggregate whose distinct flags do not match its functions",
         ));
     }
+    let group_by = usizes(&a.group_by)?;
+    // A hint, but only ever the one grouping key: anything else is corrupt.
+    let sorted_key = a.sorted_key.map(usize_of).transpose()?;
+    if sorted_key.is_some_and(|k| group_by[..] != [k]) {
+        return Err(corrupt(
+            "a sorted-runs key that is not the aggregate's one key",
+        ));
+    }
     Ok(AggregatePlan {
-        group_by: usizes(&a.group_by)?,
+        unsorted_map_keys_from: crate::decode_aggregate::map_order_boundary(a)?,
+        group_by,
         aggregates: a
             .aggregates
             .iter()
@@ -1190,6 +1201,8 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
             Final => AggregateOutput::Final,
             Partial => AggregateOutput::Partial,
         })?,
+        unique_keys: a.unique_keys,
+        sorted_key,
     })
 }
 
@@ -1368,6 +1381,13 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         HllSketchAgg => crate::decode_sketch::hll_sketch_function(a, true)?,
         HllUnionAgg => crate::decode_sketch::hll_sketch_function(a, false)?,
         CountMinSketch => crate::decode_sketch::count_min_function(a)?,
+        ApproxTopK => crate::decode_sketch::top_k_function(a, crate::decode_sketch::TopKKind::Agg)?,
+        ApproxTopKAccumulate => {
+            crate::decode_sketch::top_k_function(a, crate::decode_sketch::TopKKind::Accumulate)?
+        },
+        ApproxTopKCombine => {
+            crate::decode_sketch::top_k_function(a, crate::decode_sketch::TopKKind::Combine)?
+        },
         ThetaSketchAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Sketch)?,
         ThetaUnionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Union)?,
         ThetaIntersectionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Intersection)?,
@@ -1401,7 +1421,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         PercentileDisc => crate::decode_aggregate::percentile_disc_function(a)?,
         ApproxCountDistinct => crate::decode_aggregate::hll_function(a)?,
         HistogramNumeric => crate::decode_aggregate::histogram_function(a)?,
-        Udf => AggregateFunction::Udf(Box::new(udaf_call(a.udaf.as_deref())?)),
+        Udf => AggregateFunction::Udf(Box::new(crate::decode_aggregate::udaf_call(a.udaf.as_deref())?)),
     })?;
     if a.udaf.is_some() && !matches!(function, AggregateFunction::Udf(_)) {
         return Err(corrupt("an aggregate UDF call on another function"));
@@ -1456,41 +1476,6 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
                 _ => return Err(corrupt("an aggregate element that is not one field")),
             }
         },
-    })
-}
-
-/// The call of an aggregate UDF from its wire form.
-fn udaf_call(u: Option<&pb::UdafCall>) -> Result<UdafCall> {
-    let u = u.ok_or_else(|| corrupt("an aggregate UDF without its call"))?;
-    let fields = |b: &[u8]| -> Result<Vec<arrow_schema::Field>> {
-        Ok(schema_from(b)?
-            .fields()
-            .iter()
-            .map(|f| f.as_ref().clone())
-            .collect())
-    };
-    let state = fields(&u.state)?;
-    if state.is_empty() {
-        return Err(corrupt("an aggregate UDF without state columns"));
-    }
-    let args = fields(&u.args)?;
-    if u.arg_types.len() != args.len() {
-        return Err(corrupt(
-            "an aggregate UDF whose argument types and columns differ",
-        ));
-    }
-    Ok(UdafCall {
-        name: u.name.clone(),
-        version: u32::try_from(u.version).map_err(|_| corrupt("a UDF version out of range"))?,
-        arg_types: u.arg_types.iter().map(spark_type).collect::<Result<_>>()?,
-        args,
-        result: spark_type(
-            u.result
-                .as_ref()
-                .ok_or_else(|| corrupt("an aggregate UDF without its result type"))?,
-        )?,
-        nullable: u.nullable,
-        state,
     })
 }
 
@@ -1575,7 +1560,7 @@ fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
     })
 }
 
-fn bound_column(c: &pb::BoundColumn) -> Result<BoundColumn> {
+pub(crate) fn bound_column(c: &pb::BoundColumn) -> Result<BoundColumn> {
     Ok(BoundColumn {
         id: AttrId(c.id),
         name: c.name.clone(),
@@ -1584,7 +1569,7 @@ fn bound_column(c: &pb::BoundColumn) -> Result<BoundColumn> {
     })
 }
 
-fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
+pub(crate) fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
     use pb::read_source::Kind;
     let options = |m: &BTreeMap<String, pb::OptionValue>| {
         m.iter()
@@ -1593,6 +1578,7 @@ fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
     };
     Ok(match required(&m.kind, "a source kind")? {
         Kind::Table(t) => ReadSource::Table {
+            time_travel: None,
             name: t.name.clone(),
             options: options(&t.options)?,
         },
@@ -1684,7 +1670,7 @@ fn nanos_precision(p: u32) -> Result<u8> {
     }
 }
 
-fn spark_type(t: &pb::DataType) -> Result<DataType> {
+pub(crate) fn spark_type(t: &pb::DataType) -> Result<DataType> {
     use pb::data_type::Kind;
     let data_type = enum_map!(Kind, t.kind, "type", {
         Null => DataType::Null,

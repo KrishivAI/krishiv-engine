@@ -65,6 +65,36 @@ pub fn parse_attribute_name(name: &str) -> Result<Vec<String>, KrishivError> {
     Ok(parts)
 }
 
+/// Which release line's `quoteIfNeeded` decides whether a name is written bare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameRule {
+    /// Spark 3.5: ASCII letters, digits and `_`, and not only digits.
+    Spark35,
+    /// Spark 4.x: an ASCII letter or `_`, then ASCII letters, digits and `_`.
+    Spark4,
+}
+
+/// `name` as Spark's `QuotingUtils.quoteIfNeeded` writes it: bare when `rule` allows it, else in
+/// backticks with each backtick doubled.
+#[must_use]
+pub fn quote_if_needed(name: &str, rule: NameRule) -> std::borrow::Cow<'_, str> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let start = match rule {
+        NameRule::Spark35 => !name.chars().all(|c| c.is_ascii_digit()),
+        NameRule::Spark4 => name.starts_with(|c: char| !c.is_ascii_digit()),
+    };
+    if !name.is_empty() && start && name.chars().all(word) {
+        name.into()
+    } else {
+        quote_part(name).into()
+    }
+}
+
+/// `name` in backticks, each backtick doubled.
+fn quote_part(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
 /// `parts` quoted as Spark's `toSQLId(Seq[String])` does: each part in backticks, a backtick doubled,
 /// joined with dots (`` `a`.`b` ``).
 /// A leading `__auto_generated_subquery_name` part (the alias Spark gives an unnamed subquery) is left out
@@ -75,8 +105,11 @@ pub fn quote_parts(parts: &[String]) -> String {
         [first, rest @ ..] if first == AUTO_GENERATED_SUBQUERY_NAME && !rest.is_empty() => rest,
         all => all,
     };
-    let quote = |p: &String| format!("`{}`", p.replace('`', "``"));
-    parts.iter().map(quote).collect::<Vec<_>>().join(".")
+    parts
+        .iter()
+        .map(|p| quote_part(p))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// The alias Spark gives a subquery written without one (`SubqueryAlias.generateSubqueryName`).

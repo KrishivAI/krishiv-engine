@@ -4,6 +4,60 @@
 use super::*;
 
 impl Session {
+    /// As [`Self::run`] for a query the engine runs for itself: its rows go to the engine, not to
+    /// a caller, so the result caps of its resource group do not apply (`QueryEnv::internal`).
+    pub(crate) async fn run_internal(
+        &self,
+        physical: &krishiv_exec::planner::PhysicalPlan,
+        env: &super::QueryEnv,
+    ) -> Result<super::RecordBatchStream, krishiv_common::error::KrishivError> {
+        let mut env = env.clone();
+        env.internal = true;
+        self.run(physical, &env).await
+    }
+
+    /// Charges every byte `query` reads from now on to `krishiv.query.maxScanBytes`, or to
+    /// `fixed` (a resource group's limit) when that is smaller
+    /// ([`crate::cancel::watch_scan_bytes`]), with this session's history row `row_id`.
+    pub(crate) fn watch_scan_bytes(
+        &self,
+        query: &Arc<QueryContext>,
+        config: &Config,
+        fixed: Option<u64>,
+        row_id: &str,
+    ) {
+        crate::cancel::watch_scan_bytes(
+            query,
+            config,
+            fixed,
+            &self.state.runtime.history,
+            self.state.queries.session_id(),
+            row_id,
+        );
+    }
+
+    /// `stream` under the result caps `limits` fixes ([`crate::cancel::cap_result`]), or
+    /// `stream` itself when it fixes none.
+    pub(crate) fn cap_result(
+        &self,
+        stream: crate::RecordBatchStream,
+        query: &Arc<QueryContext>,
+        limits: crate::admission::QueryLimits,
+        row_id: &str,
+    ) -> crate::RecordBatchStream {
+        if !limits.caps_result() {
+            return stream;
+        }
+        crate::cancel::cap_result(
+            stream,
+            Arc::clone(query),
+            limits,
+            Arc::clone(&self.state.runtime.history),
+            self.state.queries.session_id(),
+            row_id,
+        )
+    }
+
     /// The object stores one query's declared-catalog reads use: its configuration snapshot
     /// `config`, the runtime's scheduler and the session's working directory.
     pub(crate) fn declared_stores(
@@ -53,7 +107,16 @@ impl Session {
 
     /// [`Self::sql`] and whether the statement was a command (not a query).
     pub(crate) async fn sql_kind(&self, query: &str) -> Result<(DataFrame, bool), KrishivError> {
-        self.sql_ran(query, false)
+        self.sql_kind_with(query, super::Substitution::Due).await
+    }
+
+    /// [`Self::sql_kind`] for text whose `${name}` references are already substituted or not.
+    pub(crate) async fn sql_kind_with(
+        &self,
+        query: &str,
+        substitution: super::Substitution,
+    ) -> Result<(DataFrame, bool), KrishivError> {
+        self.sql_ran(query, false, substitution)
             .await
             .and_then(super::Ran::into_frame)
     }
@@ -64,6 +127,7 @@ impl Session {
         &self,
         query: &str,
         queries_only: bool,
+        substitution: super::Substitution,
     ) -> Result<super::Ran, KrishivError> {
         self.check_open()?;
         let (session, text) = (self.clone(), query.to_owned());
@@ -78,7 +142,7 @@ impl Session {
                 let trace = crate::telemetry::QueryTrace::of(seq, &text);
                 let span = trace.prepare_span(&crate::telemetry::Who::of(&session));
                 session
-                    .sql_here_marked(&text, marker, &class, queries_only)
+                    .sql_here_marked(&text, marker, &class, queries_only, substitution)
                     .instrument(span)
                     .await
                     .map(|ran| match ran {
@@ -140,6 +204,15 @@ impl Session {
     ) -> Result<crate::access::Checked, KrishivError> {
         let at = self.locate_write_text(text, options, env)?;
         crate::access::physical(self, at, Privilege::Modify, StatementClass::Write)
+    }
+
+    /// `dir` against the session's working directory when it is relative.
+    pub(crate) fn absolute_dir(&self, dir: std::path::PathBuf) -> std::path::PathBuf {
+        if dir.is_relative() {
+            std::path::PathBuf::from(&self.state.cwd).join(dir)
+        } else {
+            dir
+        }
     }
 
     /// The path a write of `text` goes to as the caller wrote it (qualified, `.` and `..` folded in the
@@ -277,8 +350,13 @@ impl Session {
     ///
     /// # Errors
     /// `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501) when the principal lacks `Manage`; the
-    /// denial is audited and counted like every other.
+    /// denial is audited and counted like every other. `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for
+    /// any key in a read-only session ([`Self::is_read_only`]).
     pub async fn authorize_set_key(&self, key: &str) -> Result<(), KrishivError> {
+        // ON-E1: a read-only session changes no setting, whatever the key.
+        if self.state.mode.restricted() {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         if krishiv_common::config::lookup(key)
             .or_else(|| {
                 krishiv_common::config::lookup(krishiv_common::config::resolve_alternative(key))
@@ -364,7 +442,7 @@ impl Session {
     /// written).
     pub(crate) async fn write_files(
         &self,
-        physical: PhysicalPlan,
+        physical: Planned,
         env: &QueryEnv,
         target: WriteTarget,
         types: &[DataType],
@@ -379,9 +457,14 @@ impl Session {
             options,
             table_options,
             partition_by,
+            skip_duplicate_check,
+            replace_under,
+            overwrite_dynamic,
         } = target;
         let mode = SaveMode::parse(&mode)?;
-        unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
+        if !skip_duplicate_check {
+            unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
+        }
         let format = self.writable_format(&format)?;
         let user = format.options().without_session_confs(&options);
         let (parsed, _) = format.options().parse(&user, &env.config)?;
@@ -425,8 +508,53 @@ impl Session {
                 Some(krishiv_exec::physical::BucketWrite { column, sort_by })
             }
         };
-        let dynamic =
-            !partitions.is_empty() && partition_overwrite_is_dynamic(&env.config, &options)?;
+        // The format's own refusal of the columns it stores (an array in a CSV file, a bad codec),
+        // before `DirectoryWrite::begin` deletes what an overwrite replaces.
+        {
+            let layout: Vec<usize> = partitions
+                .iter()
+                .map(|(i, _)| *i)
+                .chain(bucket_write.as_ref().map(|b| b.column))
+                .collect();
+            let keep: Vec<usize> = (0..schema.fields().len())
+                .filter(|i| !layout.contains(i))
+                .collect();
+            // The executor checks the tagged schema (`instantiate`'s `column_types` step): a Variant
+            // or calendar interval is a column type the tag carries, and its refusal must come
+            // before `begin` deletes what an overwrite replaces.
+            let mut fields: Vec<Arc<arrow_schema::Field>> = schema.fields().to_vec();
+            for (column, spark_type) in &column_types {
+                if let Some(f) = fields.get_mut(*column) {
+                    *f = Arc::new(spark_type.to_arrow_field_with_storage(
+                        f.name(),
+                        f.data_type().clone(),
+                        f.is_nullable(),
+                    )?);
+                }
+            }
+            let tagged = Arc::new(arrow_schema::Schema::new_with_metadata(
+                fields,
+                schema.metadata().clone(),
+            ));
+            let stored = if keep.len() == tagged.fields().len() {
+                tagged
+            } else {
+                Arc::new(
+                    tagged
+                        .project(&keep)
+                        .map_err(|e| internal(format!("cannot drop the layout columns: {e}")))?,
+                )
+            };
+            format
+                .check_write(&stored, &parsed)
+                .map_err(|e| e.into_error(text))?;
+        }
+        let dynamic = replace_under.is_some()
+            || !partitions.is_empty()
+                && match overwrite_dynamic {
+                    Some(decided) => decided,
+                    None => partition_overwrite_is_dynamic(&env.config, &options)?,
+                };
         let max_records = max_records_per_file(&options, format.name())?;
         self.authorize_write_options(&options, &table_options)
             .await?;
@@ -438,7 +566,7 @@ impl Session {
         // A link swapped into the checked path since fails the write
         // before anything is replaced, and again before the commit deletes
         // what an overwrite replaces.
-        crate::access::still_physical(self, &checked)?;
+        crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
         // Checked only (`dry`): nothing is admitted or replaced.
         if dry {
             return Ok(Vec::new());
@@ -503,6 +631,10 @@ impl Session {
                 // `ignore` found the path: nothing is written.
                 return Ok(Vec::new());
             };
+            let write = match &replace_under {
+                Some(under) => write.replacing_under(under)?,
+                None => write,
+            };
             // Boxed: the statement futures are on the recursion of nested
             // scripts, so a larger write future would overflow their stack.
             let write = Box::pin(logged_or_plain(
@@ -516,22 +648,24 @@ impl Session {
                 &options,
             ))
             .await?;
-            let plan = physical.into_write(WritePlan {
-                format: format.name().to_owned(),
-                // The session's conf fallbacks travel with the plan: a
-                // worker parses these options against its own config.
-                options: format.options().with_conf_fallbacks(
-                    &format.options().without_session_confs(&options),
-                    &env.config,
-                ),
-                store: store.key().to_owned(),
-                dir: at.path.as_ref().to_owned(),
-                job_uuid: job,
-                max_records_per_file: max_records,
-                target_file_bytes: 0,
-                partition_by: partitions.iter().map(|(i, _)| *i).collect(),
-                column_types,
-                bucket: bucket_write,
+            let plan = physical.try_map(|p| {
+                p.into_write(WritePlan {
+                    format: format.name().to_owned(),
+                    // The session's conf fallbacks travel with the plan: a
+                    // worker parses these options against its own config.
+                    options: format.options().with_conf_fallbacks(
+                        &format.options().without_session_confs(&options),
+                        &env.config,
+                    ),
+                    store: store.key().to_owned(),
+                    dir: at.path.as_ref().to_owned(),
+                    job_uuid: job,
+                    max_records_per_file: max_records,
+                    target_file_bytes: 0,
+                    partition_by: partitions.iter().map(|(i, _)| *i).collect(),
+                    column_types,
+                    bucket: bucket_write,
+                })
             })?;
             let worker = self.worker(env);
             let (rows, _, row_id) = self
@@ -547,7 +681,12 @@ impl Session {
             // The query's stream has ended and its `system.queries` row says `finished`: a failure
             // of the steps that follow is the write's outcome, so the row is corrected.
             let after_run = async {
-                if let Err(denied) = crate::access::still_physical(self, &checked) {
+                if let Err(denied) = crate::access::still_physical(
+                    self,
+                    &checked,
+                    Privilege::Modify,
+                    StatementClass::Write,
+                ) {
                     // The files the query wrote are under the anchor: remove
                     // them (best effort) before refusing.
                     for f in &files {
@@ -608,7 +747,15 @@ impl Session {
         let denied = written
             .as_ref()
             .is_err_and(|e| e.error_class().name() != "KRISHIV_INSUFFICIENT_PERMISSIONS")
-            .then(|| crate::access::still_physical(self, &checked).err())
+            .then(|| {
+                crate::access::still_physical(
+                    self,
+                    &checked,
+                    Privilege::Modify,
+                    StatementClass::Write,
+                )
+                .err()
+            })
             .flatten()
             .filter(|d| d.error_class().name() == "KRISHIV_INSUFFICIENT_PERMISSIONS");
         hold_guard.settle(denied.as_ref().or(written.as_ref().err()));
@@ -648,7 +795,12 @@ impl Session {
                 Err(krishiv_io::AnchorError::Swapped(_)) => {
                     // A link or file where a directory was checked: the
                     // audited denial if the path now resolves elsewhere.
-                    crate::access::still_physical(self, checked)?;
+                    crate::access::still_physical(
+                        self,
+                        checked,
+                        Privilege::Modify,
+                        StatementClass::Write,
+                    )?;
                     return Err(anchor_failed(
                         at,
                         "a component of the path is not a directory",
@@ -685,6 +837,61 @@ impl Session {
                 .locate(path)?
                 .display,
         )
+    }
+
+    /// Registers `batches` (of `schema`) as the temporary table `name`,
+    /// replacing any table or view of that name.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use arrow_array::{Int32Array, RecordBatch};
+    /// use arrow_schema::{DataType, Field, Schema};
+    ///
+    /// # let session = krishiv_session::Session::new()?;
+    /// let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    /// let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int32Array::from(vec![1, 2]))]).unwrap();
+    /// session.register_batches("t", schema, vec![batch])?;
+    /// let rows = futures::executor::block_on(session.table("t").collect())?;
+    /// assert_eq!(rows[0].num_rows(), 2);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a column type Spark has no
+    /// equivalent of; `INTERNAL_ERROR` when a batch does not have `schema`;
+    /// `UNABLE_TO_ACQUIRE_MEMORY` when the relation store cannot hold the
+    /// batches' bytes (its pool is unbounded, so only a shut-down pool
+    /// refuses); `KRISHIV_RESERVED_TEMP_VIEW_NAME` when `name` starts with
+    /// the reserved snapshot prefix `` `__krishiv_snapshot_` `` or the cache
+    /// prefix `` `__krishiv_cache_` `` (in any letter case), which queries
+    /// cannot spell either. `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session (ON-E1),
+    /// as a temporary view is refused there.
+    pub fn register_batches(
+        &self,
+        name: &str,
+        schema: SchemaRef,
+        batches: Vec<RecordBatch>,
+    ) -> Result<(), KrishivError> {
+        if self.state.mode.restricted() {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
+        if is_unwritable_view_name(name) {
+            return Err(reserved_temp_view_name(name));
+        }
+        let (columns, table) = self.memory_table(schema, batches)?;
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        self.state.catalog.put(
+            name,
+            TempTable::Memory {
+                columns,
+                table: Arc::new(table),
+            },
+            case_sensitive,
+        );
+        // Replacing a table drops what was cached from the old one, and the
+        // registrations over it, as replacing a temporary view does in Spark.
+        self.state.cache.forget_view(name, case_sensitive);
+        Ok(())
     }
 }
 
@@ -738,6 +945,11 @@ impl Session {
             },
             estimate: env.catalog.estimate(),
         };
+        // Only a read returns rows to its caller; a write's or a command's own query (an
+        // `INSERT`'s write) and a query the engine runs for itself (a cache fill, a checkpoint,
+        // a row-level command's find query: `QueryEnv::internal`) are never stopped by a result cap.
+        let returns_rows =
+            request.statement_class == Some(krishiv_sql::StatementClass::Read) && !env.internal;
         let controller = Arc::clone(&self.state.admission);
         let mut admit = std::pin::pin!(controller.admit(&request));
         let mut queued = QueuedRow {
@@ -748,10 +960,12 @@ impl Session {
         let admitted = match std::future::poll_fn(|cx| Poll::Ready(admit.as_mut().poll(cx))).await {
             Poll::Ready(done) => done,
             Poll::Pending => {
-                self.state.queries.set_state(log_id, "queued");
+                // The group first: a reader that sees the row `queued` also sees its group
+                // (`resource_group_infos` shows a queued caller its group from the row).
                 if let Some(group) = controller.queued_group(&request) {
                     self.state.queries.set_group(log_id, &group);
                 }
+                self.state.queries.set_state(log_id, "queued");
                 let done = admit.await;
                 if done.is_ok() {
                     self.state.queries.set_state(log_id, "running");
@@ -768,7 +982,11 @@ impl Session {
                 self.state
                     .queries
                     .mark_started(log_id, permit.group(), queued_ns);
-                Ok(permit)
+                Ok(if returns_rows {
+                    permit
+                } else {
+                    permit.without_result_caps()
+                })
             }
             Err(error) => {
                 self.state.queries.record_failed_row(log_id, &error);

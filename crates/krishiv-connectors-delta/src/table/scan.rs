@@ -340,6 +340,39 @@ impl DeltaScanSource {
         local: &mut Local,
         unit: &ScanUnit,
     ) -> Result<(), KrishivError> {
+        let mut current = self.open_unit(engine, &mut local.memory, unit).await?;
+        current.stream = current.stream.with_gate(Arc::clone(&local.gate));
+        local.current = Some(current);
+        Ok(())
+    }
+
+    /// Reads `unit`'s rows in file order outside a query (the MV sink's position resolution,
+    /// `mv/delta_apply.rs`), each batch as the scan outputs it, its reads reserved from
+    /// `memory`; no runtime filter, no scan gate.
+    ///
+    /// # Errors
+    /// The read's errors and `each`'s.
+    pub(crate) async fn read_unit(
+        &self,
+        engine: &DeltaEngine,
+        memory: &mut Reservation,
+        unit: &ScanUnit,
+        mut each: impl FnMut(RecordBatch) -> Result<(), KrishivError>,
+    ) -> Result<(), KrishivError> {
+        let mut cur = self.open_unit(engine, memory, unit).await?;
+        while let Some(b) = cur.stream.next_batch().await? {
+            each(self.assemble(&b, &cur.partitions, &cur.row_file)?)?;
+        }
+        Ok(())
+    }
+
+    /// `unit` opened for reading (its deletion vector as the row selection).
+    async fn open_unit(
+        &self,
+        engine: &DeltaEngine,
+        memory: &mut Reservation,
+        unit: &ScanUnit,
+    ) -> Result<Current, KrishivError> {
         let url = engine.table_root().join(&unit.path).map_err(|e| {
             KrishivError::from(FailedReadFileNoHint {
                 path: unit.path.clone(),
@@ -360,7 +393,10 @@ impl DeltaScanSource {
         let fmt = format()?;
         let options: FormatOptions = format_options()?;
         // A refusal fails the query, so the growth is unguarded (krishiv-memory's rule).
-        let mut dv_memory = local.memory.split(0).unguarded();
+        let mut dv_memory = memory.split(0).unguarded();
+        // Held until the file is open, which needs it again: a footer the metadata cache has no
+        // room for is served from its holders.
+        let mut footer = None;
         let mut request;
         let req = if unit.dv.has_vector() {
             'dv: {
@@ -410,6 +446,7 @@ impl DeltaScanSource {
                     .ok_or_else(|| {
                         unsupported("a Delta deletion vector on a file of unknown row count")
                     })?;
+                footer = Some(meta);
                 let selection = RowSelection::excluding(rows, deleted);
                 // What stays held while the file is read: the selection's range vector, whose
                 // capacity `RowSelection::excluding` sizes for one more range than deleted rows,
@@ -449,18 +486,17 @@ impl DeltaScanSource {
             ByteRange::whole(unit.size),
             req,
             &options,
-            local.memory.split(0),
+            memory.split(0),
             self.inner.scan_options,
         )
-        .await?
-        .with_gate(Arc::clone(&local.gate));
-        local.current = Some(Current {
+        .await?;
+        drop(footer);
+        Ok(Current {
             stream,
             partitions,
             row_file: Buffer::from(unit.path.as_bytes().to_vec()),
             _dv_memory: dv_memory,
-        });
-        Ok(())
+        })
     }
 
     /// The decoded `batch` with the partition columns between its data columns.

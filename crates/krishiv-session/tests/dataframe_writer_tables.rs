@@ -1132,3 +1132,27 @@ fn append_refusals_come_in_spark_order_and_1164_prints_spark_text() {
         "8 buckets, bucket columns: [id]"
     );
 }
+
+/// CR-18: `writeTo(..).append()` assigns by column name (Spark's `AppendData.byName`), not position.
+#[test]
+fn write_to_append_assigns_columns_by_name() {
+    let s = session();
+    block_on(async {
+        s.sql("CREATE TABLE ab (a INT, b INT) USING parquet")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let src = s.sql("SELECT 20 AS b, 10 AS a").await.unwrap();
+        src.write_to_table("ab").append().await.unwrap();
+        let rows = s
+            .sql("SELECT a, b FROM ab WHERE a = 10 AND b = 20")
+            .await
+            .unwrap()
+            .count()
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
+    });
+}

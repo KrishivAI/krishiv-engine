@@ -720,7 +720,8 @@ fn delta_write_refusals() {
     let features = expected("write-features/FEATURES.json");
     let mut refused = Vec::new();
     for (name, t) in features["tables"].as_object().unwrap() {
-        if !t["refused"].as_bool().unwrap() {
+        // `column-defaults` is written since D5 (DF-7): the session fills the defaults first.
+        if !t["refused"].as_bool().unwrap() || name == "column-defaults" {
             continue;
         }
         let env = Env::fixture(&format!("write-features/{name}"));
@@ -1195,4 +1196,5 @@ mod lifecycle;
 mod merge;
 mod options;
 mod readback;
+mod replace;
 mod streaming;

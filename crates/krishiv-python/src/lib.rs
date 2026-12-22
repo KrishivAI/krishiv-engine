@@ -82,6 +82,31 @@ fn _pressure_epoch() -> u64 {
     krishiv_memory::pressure_epoch()
 }
 
+/// The name Spark's registry gives `srid` (`OGC:CRS84`), `None` for an SRID it does not have or,
+/// with `geographic`, for one that is not geographic.
+#[pyfunction]
+fn _spatial_crs(srid: i32, geographic: bool) -> Option<&'static str> {
+    krishiv_types::Srid::crs(srid, geographic)
+}
+
+/// The SRID a reference system name of Spark's registry stands for.
+#[pyfunction]
+fn _spatial_srid(crs: &str, geographic: bool) -> Option<i32> {
+    krishiv_types::geo::srid_of_crs(Some(crs), geographic).ok()
+}
+
+/// Whether this build carries the MCP server (`krishiv-mcp`).
+const MCP: bool = cfg!(feature = "mcp");
+
+/// `krishiv mcp` in this process: the stdio server over `data` until the client closes it; the
+/// exit code (0 clean, 1 refused or failed, the reason on stderr). The GIL is released, so
+/// other Python threads keep running; stdout carries protocol messages only.
+#[cfg(feature = "mcp")]
+#[pyfunction]
+fn _mcp_main(py: Python<'_>, data: std::path::PathBuf, allow_root: bool) -> i32 {
+    py.detach(|| krishiv_mcp::run_stdio(data, allow_root))
+}
+
 /// The `krishiv._native` module.
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -94,10 +119,15 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__allocator_policy__", allocator_policy())?;
     m.add("__commit__", COMMIT)?;
     m.add("__ui__", console::AVAILABLE)?;
+    m.add("__mcp__", MCP)?;
+    #[cfg(feature = "mcp")]
+    m.add_function(wrap_pyfunction!(_mcp_main, m)?)?;
     m.add_class::<console::PyConsole>()?;
     m.add_class::<stream::ArrowStream>()?;
     m.add_function(wrap_pyfunction!(udf::_udf_pool_shutdown, m)?)?;
     m.add_function(wrap_pyfunction!(_pressure_epoch, m)?)?;
+    m.add_function(wrap_pyfunction!(_spatial_crs, m)?)?;
+    m.add_function(wrap_pyfunction!(_spatial_srid, m)?)?;
     m.add_function(wrap_pyfunction!(udf::runtime::_udf_runner_conf, m)?)?;
     m.add_class::<udf::PyAnonymousUdf>()?;
     m.add_class::<session::PySession>()?;
@@ -112,6 +142,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(column::column, m)?)?;
     m.add_function(wrap_pyfunction!(column::literal, m)?)?;
     m.add_function(wrap_pyfunction!(column::map_literal, m)?)?;
+    m.add_function(wrap_pyfunction!(column::typed_literal, m)?)?;
     m.add_function(wrap_pyfunction!(column::lambda_function, m)?)?;
     m.add_function(wrap_pyfunction!(column::call, m)?)?;
     m.add_function(wrap_pyfunction!(column::count_all, m)?)?;

@@ -5,7 +5,6 @@
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use krishiv_memory::{SpillError, SpillFile, SpillWriter};
-use krishiv_types::batch::Batch;
 
 use super::{Run, Spiller, bump, row_chunks, spill_chunk};
 use crate::aggregate::rowtable::RowTable;
@@ -74,7 +73,7 @@ impl Spiller {
                             }
                             let n = t.state_cut(rest).clamp(1, rest.len());
                             let (now, later) = rest.split_at(n);
-                            if let Err(e) = w.write(&Batch::new(t.state_batch(now)?)) {
+                            if let Err(e) = self.write_states(&mut w, t.state_batch(now)?)? {
                                 return Ok(Err(e));
                             }
                             rest = later;

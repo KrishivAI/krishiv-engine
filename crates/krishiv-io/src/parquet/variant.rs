@@ -33,9 +33,13 @@
 //! - a residual `value` next to a scalar or array `typed_value` is parsed
 //!   here (Spark ignores it), so malformed residual bytes raise here.
 //!
-//! **Writing** is unshredded, as Spark 4.2 writes by default: the group
-//! `{metadata, value}` (both required binary) annotated `VARIANT(1)` at any
-//! depth ([`annotate`]); the footer's Spark schema says `variant` too.
+//! **Writing** shreds variants at the top level and inside structs from
+//! the 4.1 profile on (`write/shred.rs`), and writes the unshredded group
+//! `{metadata, value}` otherwise. Either group is annotated `VARIANT(1)` at
+//! any depth ([`annotate`]); the footer's Spark schema says `variant` too. With
+//! `spark.sql.parquet.variant.annotateLogicalType.enabled` off (the 4.0
+//! profile's default: Spark 4.0.0 writes no annotation and fails reading
+//! one) the group is written plain and only the footer types it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -60,11 +64,11 @@ use crate::error::{FormatError, FormatResult};
 /// Footer key of Spark's schema JSON.
 const ROW_METADATA_KEY: &str = "org.apache.spark.sql.parquet.row.metadata";
 
-fn corrupt(what: &str) -> FormatError {
+pub(super) fn corrupt(what: &str) -> FormatError {
     FormatError::Corrupt(format!("a VARIANT column {what}"))
 }
 
-fn other(e: KrishivError) -> FormatError {
+pub(super) fn other(e: KrishivError) -> FormatError {
     FormatError::Other(e)
 }
 
@@ -85,9 +89,38 @@ pub(crate) struct Variants {
     /// The top-level columns that hold a variant at any depth (read whole:
     /// their shredded leaves are not in the engine schema).
     pub(crate) roots: HashSet<String>,
+    /// The groups annotated `VARIANT` at any depth, which read only as a
+    /// variant ([`super::variant_check`]).
+    pub(crate) annotated: Vec<super::variant_check::Annotated>,
 }
 
 impl Variants {
+    /// The heap these hold beyond the footer, for the metadata cache's
+    /// budget: the root names, the annotation list and each path's steps and
+    /// names. The annotated groups are the footer's own schema nodes
+    /// (shared, counted in `ParquetMetaData::memory_size`).
+    pub(crate) fn heap_size(&self) -> usize {
+        use super::variant_check::{Annotated, Step};
+        let roots = self.roots.capacity() * std::mem::size_of::<(String, u64)>()
+            + self.roots.iter().map(String::capacity).sum::<usize>();
+        let annotated = self.annotated.capacity() * std::mem::size_of::<Annotated>()
+            + self
+                .annotated
+                .iter()
+                .map(|a| {
+                    a.path.capacity() * std::mem::size_of::<Step>()
+                        + a.path
+                            .iter()
+                            .map(|s| match s {
+                                Step::Field(n) => n.capacity(),
+                                Step::Element | Step::Value => 0,
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>();
+        roots + annotated
+    }
+
     /// The engine fields for `fields` (the reader's top-level fields) of a
     /// file with `descr` and `footer`: a group annotated `VARIANT`, or typed
     /// `variant` by the footer's Spark schema at any depth (inside structs,
@@ -140,12 +173,13 @@ impl Variants {
                 engine
             })
             .collect();
-        (out, Self { roots })
+        let annotated = super::variant_check::annotated_groups(descr);
+        (out, Self { roots, annotated })
     }
 }
 
 /// Whether `t` is a group annotated `VARIANT` with a variant's children.
-fn is_variant_group(t: &TypePtr) -> bool {
+pub(super) fn is_variant_group(t: &TypePtr) -> bool {
     t.is_group()
         && has_children(t)
         && matches!(
@@ -157,7 +191,7 @@ fn is_variant_group(t: &TypePtr) -> bool {
 /// The element of a Parquet list group: the repeated child's one field
 /// (three levels), or the repeated child itself (the legacy two levels, or
 /// a repeated variant group).
-fn list_element(t: &TypePtr) -> Option<&TypePtr> {
+pub(super) fn list_element(t: &TypePtr) -> Option<&TypePtr> {
     let repeated = group_fields(t).first()?;
     // parquet-format's backward-compatibility rules: a one-field group
     // named `array` or `<list>_tuple` is the element itself.
@@ -219,7 +253,7 @@ fn parquet_declared(arrow: &DataType, t: &TypePtr) -> SparkType {
 /// The children of `t`: none for a primitive. The parquet crate's
 /// `get_fields` panics on a primitive, which a legacy two-level list's
 /// repeated element (`repeated int32 array`) is.
-fn group_fields(t: &Type) -> &[TypePtr] {
+pub(super) fn group_fields(t: &Type) -> &[TypePtr] {
     if t.is_group() { t.get_fields() } else { &[] }
 }
 
@@ -243,7 +277,11 @@ fn engine_field(field: &FieldRef, spark: Option<&SparkType>) -> FieldRef {
         return Arc::clone(field);
     }
     if krishiv_types::arrow::is_variant_struct(&t) {
-        return Arc::new(SparkType::Variant.to_arrow_field(field.name(), field.is_nullable()));
+        // The file field's own metadata stays: a shredded column is still found by its field id.
+        let variant = SparkType::Variant.to_arrow_field(field.name(), field.is_nullable());
+        let mut metadata = field.metadata().clone();
+        metadata.extend(variant.metadata().clone());
+        return Arc::new(variant.with_metadata(metadata));
     }
     Arc::new(field.as_ref().clone().with_data_type(t))
 }
@@ -370,12 +408,12 @@ pub(super) fn to_engine(a: &ArrayRef, target: &DataType) -> FormatResult<ArrayRe
 }
 
 /// The child `name` of `s`, if any.
-fn child<'a>(s: &'a StructArray, name: &str) -> Option<&'a ArrayRef> {
+pub(super) fn child<'a>(s: &'a StructArray, name: &str) -> Option<&'a ArrayRef> {
     s.column_by_name(name)
 }
 
 /// The bytes of row `i` of a binary child, `None` when NULL.
-fn bytes(a: &ArrayRef, i: usize) -> FormatResult<Option<&[u8]>> {
+pub(super) fn bytes(a: &ArrayRef, i: usize) -> FormatResult<Option<&[u8]>> {
     if a.is_null(i) {
         return Ok(None);
     }
@@ -466,7 +504,7 @@ fn has_typed(col: &ArrayRef) -> bool {
 
 /// Appends the value of row `i` of a `(value, typed_value)` pair to `w`;
 /// `false` (nothing written) when both are NULL (a missing value).
-fn rebuild(
+pub(super) fn rebuild(
     w: &mut VariantWriter,
     metadata: &[u8],
     value: Option<&ArrayRef>,
@@ -565,7 +603,7 @@ fn rebuild(
     Ok(true)
 }
 
-fn to_usize<T: TryInto<usize>>(v: T) -> FormatResult<usize> {
+pub(super) fn to_usize<T: TryInto<usize>>(v: T) -> FormatResult<usize> {
     v.try_into()
         .map_err(|_| corrupt("with a negative list offset"))
 }
@@ -935,6 +973,27 @@ mod tests {
             assert_eq!(got.data_type(), want.data_type(), "{}", want.name());
         }
         assert_eq!(variants.roots.len(), 3);
+    }
+
+    /// A shredded group's arrow type changes; its field id must not go with it.
+    #[test]
+    fn a_shredded_column_keeps_its_field_metadata() {
+        let group = DataType::Struct(
+            vec![
+                Field::new("metadata", DataType::Binary, false),
+                Field::new("value", DataType::Binary, true),
+                Field::new("typed_value", DataType::Int64, true),
+            ]
+            .into(),
+        );
+        let id = ("PARQUET:field_id".to_owned(), "2".to_owned());
+        let file: FieldRef = Arc::new(
+            Field::new("v", group, true)
+                .with_metadata(std::collections::HashMap::from([id.clone()])),
+        );
+        let got = engine_field(&file, Some(&SparkType::Variant));
+        assert!(krishiv_types::arrow::is_variant_struct(got.data_type()));
+        assert_eq!(got.metadata().get(&id.0), Some(&id.1));
     }
 
     /// PY-043: parquet-mr's legacy two-level list (Spark's own

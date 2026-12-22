@@ -29,7 +29,7 @@ SELECT * FROM t NATURAL JOIN u
 SELECT * FROM t, LATERAL (SELECT a)
   => Project [*] | +- Join LateralInner |    :- Read t |    +- SubqueryAlias __auto_generated_subquery_name |       +- Project [a] |          +- OneRowRelation | 
 SELECT * FROM t VERSION AS OF 1
-  => Project [*] | +- Read t {__krishiv.timeTravel=Version} | 
+  => Project [*] | +- Read t VERSION AS OF '1' | 
 SELECT a FROM t CLUSTER BY a
   => Sort [a ASC NULLS FIRST], false | +- Repartition (a) |    +- Project [a] |       +- Read t | 
 SELECT a FROM t DISTRIBUTE BY a
@@ -127,7 +127,7 @@ FROM t SELECT a UNION SELECT b
 WITH RECURSIVE c MAX RECURSION LEVEL 3 AS (SELECT a FROM t) SELECT a FROM c
   => WithCte [c] | :- Project [a] | :  +- Read t | +- Project [a] |    +- Read c | 
 SELECT explode(a) AS (x, y) FROM t
-  => Project [__krishiv_generate_0.*] | +- Generate explode(a), false, [] |    +- Read t | 
+  => Project [__krishiv_generate_0_names.*] | +- Generate explode(a), false, [] |    +- Read t | 
 SELECT * FROM t JOIN LATERAL (SELECT a) s
   => Project [*] | +- Join LateralInner |    :- Read t |    +- SubqueryAlias s |       +- Project [a] |          +- OneRowRelation | 
 SELECT * FROM t WITH (k = true, n = 2) RIGHT JOIN (SELECT a FROM u) USING (a)

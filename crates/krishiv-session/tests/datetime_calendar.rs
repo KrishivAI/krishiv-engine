@@ -24,6 +24,7 @@ use arrow_array::{Array, ArrayRef, Date32Array, Int32Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 use serde_json::Value;
 
@@ -53,7 +54,11 @@ const FUNCTIONS: &[&str] = &[
 ];
 
 fn session(ansi: bool) -> Session {
-    let s = Session::new().unwrap();
+    session_for(SparkProfile::default(), ansi)
+}
+
+fn session_for(profile: SparkProfile, ansi: bool) -> Session {
+    let s = Session::builder().profile(profile).build().unwrap();
     block_on(s.sql(&format!("SET spark.sql.ansi.enabled = {ansi}"))).unwrap();
     // The matrix was recorded in UTC.
     block_on(s.sql("SET spark.sql.session.timeZone = UTC")).unwrap();
@@ -132,9 +137,6 @@ struct Tally {
     passed: usize,
     failures: String,
     not_run: BTreeMap<String, usize>,
-    /// Cells compared after dropping the registry's missing `ansiConfig`
-    /// parameter from Spark's `CAST_INVALID_INPUT`.
-    normalized_cast_invalid_input: usize,
     /// Cells compared after filling Spark's default `roundOff` into the
     /// `months_between` call shown in its `sqlExpr`.
     normalized_months_between: usize,
@@ -206,12 +208,9 @@ fn check(tally: &mut Tally, s: &Session, case: &Value, mode: &str) {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), v.clone()))
                 .collect();
+            // The matrix is a Spark 4.2.0 run, so the session runs the 4.2 profile (the suggestion
+            // sub-class and its `ansiConfig` are 4.2's; 4.3 dropped them).
             let mut params = params.clone();
-            // The registry's `CAST_INVALID_INPUT` has no `ansiConfig`.
-            if class == "CAST_INVALID_INPUT" {
-                params.remove("ansiConfig");
-                tally.normalized_cast_invalid_input += 1;
-            }
             // Spark shows `months_between`'s default `roundOff` in the call.
             if let Some(shown) = params.get_mut("sqlExpr")
                 && let Some(plain) = ours.get("sqlExpr")
@@ -261,7 +260,7 @@ fn matrix_cells_match_spark() {
     assert!(cases.len() > 400, "{}", cases.len());
     let mut tally = Tally::default();
     for (mode, ansi) in [("ansi_on", true), ("ansi_off", false)] {
-        let s = session(ansi);
+        let s = session_for(SparkProfile::V4_2, ansi);
         for case in &cases {
             if case["conf"].as_object().is_some_and(|c| !c.is_empty()) {
                 *tally
@@ -279,8 +278,8 @@ fn matrix_cells_match_spark() {
     }
     let _ = writeln!(
         report,
-        "normalized: {} CAST_INVALID_INPUT, {} months_between",
-        tally.normalized_cast_invalid_input, tally.normalized_months_between
+        "normalized: {} months_between",
+        tally.normalized_months_between
     );
     println!("{report}");
     let shown: Vec<&str> = tally.failures.lines().take(25).collect();
@@ -290,7 +289,6 @@ fn matrix_cells_match_spark() {
     // `unsupported` (or any new skip) changes these counts and fails here
     // instead of passing silently.
     assert_eq!(tally.not_run, expected_not_run(), "{report}");
-    assert_eq!(tally.normalized_cast_invalid_input, 109, "{report}");
     assert_eq!(tally.normalized_months_between, 60, "{report}");
 }
 
@@ -392,8 +390,6 @@ fn register(s: &Session, name: &str, field: Field, values: ArrayRef) {
     s.register_batches(name, schema, vec![batch]).unwrap();
 }
 
-const ANSI_CONF: &str = "\"spark.sql.ansi.enabled\"";
-
 #[test]
 fn make_date_goldens() {
     let s = session(true);
@@ -417,12 +413,9 @@ fn make_date_goldens() {
         let e = failure(&s, expr);
         assert_eq!(
             e.error_class(),
-            ErrorClass::DatetimeFieldOutOfBoundsWithSuggestion
+            ErrorClass::DatetimeFieldOutOfBoundsWithoutSuggestion
         );
-        assert_eq!(
-            params(&e),
-            map(&[("ansiConfig", ANSI_CONF), ("rangeMessage", range)])
-        );
+        assert_eq!(params(&e), map(&[("rangeMessage", range)]));
     }
     // datetime-special.sql
     let special = ["make_date(999999, 3, 18)", "make_date(-1, 1, 28)"];
@@ -537,8 +530,7 @@ fn next_day_goldens() {
     let e = failure(&s, "next_day(\"2015-07-23\", \"xx\")");
     assert_eq!(e.error_class(), ErrorClass::IllegalDayOfWeek);
     assert_eq!(params(&e), map(&[("string", "xx")]));
-    // ... and `CAST_INVALID_INPUT` for a date that is not one (the registry's
-    // `CAST_INVALID_INPUT` carries no `ansiConfig`: a cast concern).
+    // ... and `CAST_INVALID_INPUT` for a date that is not one.
     let e = failure(&s, "next_day(\"xx\", \"Mon\")");
     assert_eq!(e.error_class(), ErrorClass::CastInvalidInput);
     assert_eq!(
@@ -546,7 +538,8 @@ fn next_day_goldens() {
         map(&[
             ("expression", "'xx'"),
             ("sourceType", "\"STRING\""),
-            ("targetType", "\"DATE\"")
+            ("targetType", "\"DATE\""),
+            ("ansiConfig", "\"spark.sql.ansi.enabled\"")
         ])
     );
     // With ANSI off the unknown name is NULL.
@@ -648,7 +641,7 @@ fn calendar_functions_in_queries_over_columns() {
         .unwrap_err();
     assert_eq!(
         e.error_class(),
-        ErrorClass::DatetimeFieldOutOfBoundsWithSuggestion,
+        ErrorClass::DatetimeFieldOutOfBoundsWithoutSuggestion,
         "{e}"
     );
 }

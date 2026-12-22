@@ -7,9 +7,11 @@ use krishiv_session::Session;
 use krishiv_session::auth::{Authenticated, Method, Role};
 
 use super::{SessionLimits, SessionManager};
+use crate::artifacts::{ArtifactLimits, ArtifactStore};
 
 const ID: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d10";
 const ID2: &str = "1d6a3c1e-77b2-4c55-8d0f-0a6c2e9b4f21";
+const ID3: &str = "2b1c6e0a-0f3d-4f7e-9a51-7c6d5e4f3a21";
 
 fn user(name: &str) -> Authenticated {
     Authenticated::new(
@@ -394,6 +396,46 @@ fn sessions_are_bound_without_groups() {
         .expect("same owner, other groups");
     assert!(Arc::ptr_eq(&a, &b));
     assert_eq!(m.counts().live, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime"
+)]
+async fn a_clone_counts_against_an_impersonated_principals_cap() {
+    // The cap is per principal without the act-as groups, which are part of the owner: a
+    // clone must count under the same key as a create, and its release give back that slot.
+    let m = manager(SessionLimits {
+        max_sessions_per_principal: 2,
+        ..SessionLimits::default()
+    });
+    let store = Arc::new(ArtifactStore::new(ArtifactLimits::default()));
+    let mut front = with_groups(alice(), &["etl"]);
+    front.principal.delegated_by = Some("gateway".to_owned());
+    let source = m.get_or_create(&front, ID, None, "u").expect("create");
+    m.clone_session(&store, &front, &source, ID2)
+        .await
+        .expect("the second slot");
+    let e = m.get_or_create(&front, ID3, None, "u").unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("krishiv.connect.maxSessionsPerPrincipal"),
+        "the clone fills the cap: {e}"
+    );
+    let e = m
+        .clone_session(&store, &front, &source, ID3)
+        .await
+        .unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_SESSION_LIMIT");
+    // Releasing the clone frees exactly its own slot.
+    m.release(&front, ID2, false);
+    m.get_or_create(&front, ID3, None, "u")
+        .expect("one slot free");
+    let e = m
+        .get_or_create(&front, "3c2d7f1b-1a4e-4a8f-8b62-8d7e6f5a4b32", None, "u")
+        .unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_SESSION_LIMIT");
 }
 
 #[test]
@@ -805,4 +847,236 @@ fn the_profile_choice_parses_auto_and_release_lines() {
     );
     assert_eq!(ProfileChoice::parse("3.4"), None);
     assert_eq!(ProfileChoice::Auto.for_client(Some("no version")), None);
+}
+
+/// A statement holds the aliases of its DataFrame arguments: another naming one of them waits, one
+/// naming other aliases does not, an alias named twice in one statement is not waited for by itself,
+/// a wait that is cancelled takes nothing, and the aliases are compared as the catalog does.
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime"
+)]
+async fn statements_wait_only_for_the_aliases_they_share() {
+    let m = manager(SessionLimits::default());
+    let e = m.get_or_create(&alice(), ID, None, "u").expect("create");
+    let soon = Duration::from_millis(100);
+    let held = e.argument_views(&["f"]).await;
+    // Another alias: no wait.
+    let other = tokio::time::timeout(soon, e.argument_views(&["g"]))
+        .await
+        .expect("a different alias does not wait");
+    // The same alias, in another case, together with a free one: waits, and takes nothing meanwhile.
+    assert!(
+        tokio::time::timeout(soon, e.argument_views(&["G2", "F"]))
+            .await
+            .is_err()
+    );
+    let third = tokio::time::timeout(soon, e.argument_views(&["g2"]))
+        .await
+        .expect("the cancelled wait took no alias");
+    drop(third);
+    // A waiter that is started wakes when the alias is freed.
+    let waiter = tokio::spawn({
+        let e = Arc::clone(&e);
+        async move {
+            let _g = e.argument_views(&["f", "f", "F"]).await;
+        }
+    });
+    tokio::time::sleep(soon).await;
+    assert!(!waiter.is_finished());
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), waiter)
+        .await
+        .expect("freed")
+        .expect("joined");
+    drop(other);
+    // Everything is free again.
+    drop(
+        tokio::time::timeout(soon, e.argument_views(&["f", "g"]))
+            .await
+            .expect("all freed"),
+    );
+}
+
+/// MCP-E3: the manager asks its session-open gate once per new session, never for an existing one,
+/// and refuses a create that skipped it.
+mod open_gate {
+    #![expect(
+        clippy::disallowed_methods,
+        reason = "`#[tokio::test]` blocks on a runtime of its own per test, outside any query"
+    )]
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use futures::future::BoxFuture;
+    use krishiv_common::error::ErrorClass;
+    use krishiv_session::Transport;
+
+    use super::{ID, ID2, ID3, SessionLimits, alice, bob, manager};
+    use crate::artifacts::{ArtifactLimits, ArtifactStore};
+    use crate::auth::session_open::{
+        AccessCheckAnswer, AccessCheckRequest, DenyReason, PlatformAway, SessionOpenCheck,
+        SessionOpenGate,
+    };
+
+    #[derive(Debug, Default)]
+    struct Counting {
+        calls: AtomicUsize,
+        deny: AtomicBool,
+    }
+
+    impl SessionOpenCheck for Counting {
+        fn check<'a>(
+            &'a self,
+            _: &'a AccessCheckRequest,
+        ) -> BoxFuture<'a, Result<AccessCheckAnswer, PlatformAway>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let answer = if self.deny.load(Ordering::SeqCst) {
+                AccessCheckAnswer::Denied(DenyReason::NoRun)
+            } else {
+                AccessCheckAnswer::Allowed {
+                    principal: None,
+                    actor: None,
+                    grant: None,
+                }
+            };
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    fn gated(check: &Arc<Counting>) -> super::SessionManager {
+        // Capacity 0: every new session reaches the stub (the cache has tests of its own).
+        let gate = SessionOpenGate::new(Arc::clone(check) as Arc<dyn SessionOpenCheck>, "cmp-1")
+            .with_cache_capacity(0);
+        manager(SessionLimits::default()).with_open_gate(Arc::new(gate))
+    }
+
+    #[tokio::test]
+    async fn a_new_session_is_checked_once_and_an_existing_one_never() {
+        let check = Arc::new(Counting::default());
+        let m = gated(&check);
+        let first = m
+            .open_declared(&alice(), ID, None, "u", None)
+            .await
+            .expect("open");
+        let again = m
+            .open_declared(&alice(), ID, None, "u", None)
+            .await
+            .expect("reopen");
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+        // The synchronous lookups of a live session need no check either.
+        m.get_or_create(&alice(), ID, None, "u").expect("live");
+        m.open_with(&bob(), ID2, None, "u", Transport::FlightSql)
+            .await
+            .expect("flight open");
+        assert_eq!(check.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_denied_open_builds_no_session() {
+        let check = Arc::new(Counting::default());
+        check.deny.store(true, Ordering::SeqCst);
+        let m = gated(&check);
+        let e = m
+            .open_declared(&alice(), ID, None, "u", None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivComputeRunRequired);
+        assert_eq!(m.counts().live, 0);
+        // A malformed id is refused as before, without a call.
+        let e = m
+            .open_declared(&alice(), "not-a-uuid", None, "u", None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::InvalidHandleFormat);
+        assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_create_that_skipped_the_check_is_refused() {
+        let check = Arc::new(Counting::default());
+        let m = gated(&check);
+        let e = m.get_or_create(&alice(), ID, None, "u").unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivComputeAccessCheckUnavailable
+        );
+        assert_eq!(check.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(m.counts().live, 0);
+    }
+
+    #[tokio::test]
+    async fn a_released_id_is_not_checked() {
+        let check = Arc::new(Counting::default());
+        let m = gated(&check);
+        m.open_declared(&alice(), ID, None, "u", None)
+            .await
+            .expect("open");
+        m.release(&alice(), ID, false).expect("release");
+        let e = m
+            .open_declared(&alice(), ID, None, "u", None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::InvalidHandleSessionClosed);
+        assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_caller_at_its_cap_asks_the_platform_nothing() {
+        let check = Arc::new(Counting::default());
+        let gate = SessionOpenGate::new(Arc::clone(&check) as Arc<dyn SessionOpenCheck>, "cmp-1")
+            .with_cache_capacity(0);
+        let m = manager(SessionLimits {
+            max_sessions_per_principal: 1,
+            ..SessionLimits::default()
+        })
+        .with_open_gate(Arc::new(gate));
+        m.open_declared(&alice(), ID, None, "u", None)
+            .await
+            .expect("open");
+        for _ in 0..3 {
+            let e = m
+                .open_declared(&alice(), ID2, None, "u", None)
+                .await
+                .unwrap_err();
+            assert_eq!(e.error_class(), ErrorClass::KrishivSessionLimit);
+        }
+        assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_clone_is_checked_and_a_denied_clone_builds_nothing() {
+        let check = Arc::new(Counting::default());
+        let m = gated(&check);
+        let store = Arc::new(ArtifactStore::new(ArtifactLimits::default()));
+        let source = m
+            .open_declared(&alice(), ID, None, "u", None)
+            .await
+            .expect("open");
+        m.clone_session(&store, &alice(), &source, ID2)
+            .await
+            .expect("clone");
+        assert_eq!(check.calls.load(Ordering::SeqCst), 2);
+        check.deny.store(true, Ordering::SeqCst);
+        let e = m
+            .clone_session(&store, &alice(), &source, ID3)
+            .await
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivComputeRunRequired);
+        assert_eq!(check.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(m.counts().live, 2);
+    }
+
+    #[tokio::test]
+    async fn without_a_gate_open_is_get_or_create() {
+        let m = manager(SessionLimits::default());
+        m.open_declared(&alice(), ID, None, "u", None)
+            .await
+            .expect("open");
+        m.get_or_create(&bob(), ID2, None, "u")
+            .expect("sync create");
+    }
 }

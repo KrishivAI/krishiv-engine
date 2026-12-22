@@ -15,7 +15,7 @@ use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_session::catalog_registry::IdentityKey;
 use krishiv_store::CacheScope;
 
-use super::{Key, VendedAnswer, VendedCache, VendedPaths, cache_scope};
+use super::{Key, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_scope};
 use crate::iceberg_rest::vended::VendedPrefix;
 
 fn user(name: &str, tenant: Option<&str>) -> Principal {
@@ -30,7 +30,13 @@ fn key(identity: IdentityKey, table: &str) -> Key {
 
 /// The key of `table` in the catalog instance `instance`.
 fn key_of(instance: u64, identity: IdentityKey, table: &str) -> Key {
-    (instance, identity, vec!["db".to_owned()], table.to_owned())
+    (
+        instance,
+        identity,
+        vec!["db".to_owned()],
+        table.to_owned(),
+        VendedOp::Read,
+    )
 }
 
 /// A cache with the catalog instances the tests key by (0 to 15) alive.
@@ -129,7 +135,7 @@ fn vended_cache_orders_answers_by_receipt_not_by_the_clock() {
     assert_eq!(cache.get(&k()).unwrap().location(), "s3://b/second");
     let mut third = VendedAnswer::new(Vec::new(), BTreeMap::new(), "s3://b/third".to_owned());
     third.fetched -= Duration::from_secs(120);
-    let published = cache.publish(k(), Arc::new(third), TTL, 10, cache.drops());
+    let published = cache.publish(k(), Arc::new(third), TTL, 10, cache.drops(), |_| true);
     assert_eq!(published.location(), "s3://b/third");
     // The cache now holds the refresh, not only `publish`'s answer.
     assert_eq!(cache.get(&k()).unwrap().location(), "s3://b/third");
@@ -387,7 +393,7 @@ fn vended_cache_publish_keeps_the_newer_and_respects_refresh_table() {
     cache.put_if_newer(k(), Arc::clone(&late), TTL, 10);
     let drops = cache.drops();
     let slow = answer_fetched("s3://b/slow", now - Duration::from_secs(5));
-    let kept = cache.publish(k(), slow, TTL, 10, drops);
+    let kept = cache.publish(k(), slow, TTL, 10, drops, |_| true);
     assert_eq!(
         kept.location(),
         "s3://b/late",
@@ -397,7 +403,9 @@ fn vended_cache_publish_keeps_the_newer_and_respects_refresh_table() {
     // A refresh newer than the held one replaces it.
     let fresh = answer_fetched("s3://b/fresh", now + Duration::from_secs(1));
     assert_eq!(
-        cache.publish(k(), fresh, TTL, 10, drops).location(),
+        cache
+            .publish(k(), fresh, TTL, 10, drops, |_| true)
+            .location(),
         "s3://b/fresh"
     );
     assert_eq!(cache.get(&k()).unwrap().location(), "s3://b/fresh");
@@ -406,7 +414,9 @@ fn vended_cache_publish_keeps_the_newer_and_respects_refresh_table() {
     cache.drop_table(1, &["db".to_owned()], "t");
     let stale = answer_fetched("s3://b/stale", now + Duration::from_secs(2));
     assert_eq!(
-        cache.publish(k(), stale, TTL, 10, before).location(),
+        cache
+            .publish(k(), stale, TTL, 10, before, |_| true)
+            .location(),
         "s3://b/stale"
     );
     assert!(
@@ -415,7 +425,7 @@ fn vended_cache_publish_keeps_the_newer_and_respects_refresh_table() {
     );
     // One that began after it is kept.
     let after = answer_fetched("s3://b/after", now + Duration::from_secs(3));
-    cache.publish(k(), after, TTL, 10, cache.drops());
+    cache.publish(k(), after, TTL, 10, cache.drops(), |_| true);
     assert_eq!(cache.get(&k()).unwrap().location(), "s3://b/after");
 }
 
@@ -469,6 +479,43 @@ fn token_fixture(
     token_fixture_refreshing(max_entries, &["s3://bucket/wh"])
 }
 
+/// The refetch of `lake.db.t`, at `s3://bucket/wh/db/t`, for `op` from `server`.
+fn refetch(server: &crate::http_test_server::Server, op: super::VendedOp) -> super::Refetch {
+    use crate::declared::tests::{decl, deps};
+    use krishiv_session::catalog_decl::DeclMode;
+    use krishiv_store::egress::PrivateAddresses;
+
+    let d = decl(
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+        ],
+        DeclMode::Embedded,
+    );
+    let config = super::super::IcebergRestFactory::config(
+        &d,
+        &deps(DeclMode::Embedded, PrivateAddresses::Allow),
+        true,
+    )
+    .unwrap();
+    let client = crate::iceberg_rest::RestClient::new(
+        "lake",
+        config,
+        Arc::new(super::super::table::EmbeddedLocations::default()),
+    )
+    .unwrap();
+    super::Refetch {
+        client: Arc::new(client),
+        caller: crate::iceberg_rest::RestCaller::server(),
+        namespace: vec!["db".to_owned()],
+        table: "t".to_owned(),
+        catalog: "lake".to_owned(),
+        relation: "`lake`.`db`.`t`".to_owned(),
+        location: "s3://bucket/wh/db/t".to_owned(),
+        op,
+    }
+}
+
 /// [`token_fixture`] whose `loadCredentials` answers one credential per prefix of `refreshed` (key ids
 /// `AKIANEWKEY0`, `AKIANEWKEY1`, ...; a single prefix gets `AKIANEWKEY`).
 fn token_fixture_refreshing(
@@ -480,10 +527,8 @@ fn token_fixture_refreshing(
     super::VendedTable,
     VendedAnswer,
 ) {
-    use crate::declared::tests::{decl, deps, path};
+    use crate::declared::tests::path;
     use crate::iceberg_rest::test_server::{Reply, serve};
-    use krishiv_session::catalog_decl::DeclMode;
-    use krishiv_store::egress::PrivateAddresses;
 
     let long = ms(SystemTime::now() + Duration::from_secs(3600));
     // A refreshed credential expires at `REFRESHED_EXPIRY_MS`, never at the first answer's expiry, so a test can
@@ -515,25 +560,6 @@ fn token_fixture_refreshing(
             r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#.into(),
         ),
     });
-    let d = decl(
-        &[
-            ("krishiv.catalog.lake.type", "iceberg-rest"),
-            ("krishiv.catalog.lake.uri", server.base.as_str()),
-        ],
-        DeclMode::Embedded,
-    );
-    let config = super::super::IcebergRestFactory::config(
-        &d,
-        &deps(DeclMode::Embedded, PrivateAddresses::Allow),
-        true,
-    )
-    .unwrap();
-    let client = crate::iceberg_rest::RestClient::new(
-        "lake",
-        config,
-        Arc::new(super::super::table::EmbeddedLocations::default()),
-    )
-    .unwrap();
     let cache = Arc::new(test_cache());
     let table = super::VendedTable {
         cache: Arc::clone(&cache),
@@ -541,15 +567,7 @@ fn token_fixture_refreshing(
         max_entries,
         default_ttl: TTL,
         skew: Duration::from_secs(300),
-        refetch: super::Refetch {
-            client: Arc::new(client),
-            caller: crate::iceberg_rest::RestCaller::server(),
-            namespace: vec!["db".to_owned()],
-            table: "t".to_owned(),
-            catalog: "lake".to_owned(),
-            relation: "`lake`.`db`.`t`".to_owned(),
-            location: "s3://bucket/wh/db/t".to_owned(),
-        },
+        refetch: Arc::new(refetch(&server, super::VendedOp::Read)),
     };
     // The `loadTable` answer, with the table's own token.
     let first: crate::iceberg_rest::types::StorageCredential =
@@ -719,4 +737,28 @@ fn a_refresh_narrowed_to_two_different_credentials_is_refused() {
     futures::executor::block_on(source.current()).unwrap();
     let e = futures::executor::block_on(source.current()).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivCatalogLocationRefused);
+}
+
+/// A held write answer of an earlier table of this name, at another location, never serves this table (no `loadTable`
+/// answer replaces it, as one does a read's): it is fetched again and replaced.
+#[test]
+fn a_held_write_answer_of_an_earlier_table_is_fetched_again() {
+    let (server, cache, mut table, _) = token_fixture(10);
+    table.key.4 = super::VendedOp::ReadWrite;
+    table.refetch = Arc::new(refetch(&server, super::VendedOp::ReadWrite));
+    let at = |location: &str| {
+        Arc::new(VendedAnswer::new(
+            Vec::new(),
+            BTreeMap::new(),
+            location.to_owned(),
+        ))
+    };
+    cache.put(table.key.clone(), at("s3://bucket/wh/db/t"), TTL, 10);
+    futures::executor::block_on(table.answer(None)).unwrap();
+    assert!(credential_bearers(&server).is_empty(), "this table's");
+    cache.put(table.key.clone(), at("s3://bucket/wh/db/old"), TTL, 10);
+    let fresh = futures::executor::block_on(table.answer(None)).unwrap();
+    assert_eq!(credential_bearers(&server).len(), 1);
+    assert_eq!(fresh.location(), "s3://bucket/wh/db/t");
+    assert!(Arc::ptr_eq(&fresh, &cache.get(&table.key).unwrap()));
 }

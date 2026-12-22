@@ -17,17 +17,20 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
-    UnsupportedFeatureTableOperation,
+    SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
+    UnsupportedFeatureCatalogOperation, UnsupportedFeatureTableOperation,
 };
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
-    BoxFuture, Catalog, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
+    BoxFuture, Catalog, FileMetadata, NameForm, TableColumn, TableIdent, TableInfo, TableKind,
+    TableMeta,
 };
 use krishiv_types::{DataType, parse_data_type};
 
-use super::client::{UcColumn, UcTable, UnityClient};
+use super::client::{UcColumn, UcNewTable, UcTable, UcWriteError, UnityClient};
 use super::config::UnityConfig;
 use super::error::{quoted, shortened};
+use crate::auth::delegated::RestCaller;
 use crate::location::{LocationPolicy, check_location};
 
 /// The longest `char(n)`/`varchar(n)` or column type string Krishiv parses.
@@ -61,11 +64,22 @@ pub struct UnityTable {
     pub table_type: Option<String>,
     /// The table's string-valued properties.
     pub properties: BTreeMap<String, String>,
+    /// The `table_id` `temporary-table-credentials` takes; `None` when UC gave none usable (no vended credential).
+    pub table_id: Option<String>,
+}
+
+/// What UC says a table is, for a declared catalog that also reads UC's Iceberg REST endpoint.
+#[cfg(feature = "unity-session")]
+pub(crate) enum UnityRouted {
+    /// A table read through this client (Delta, Parquet or CSV).
+    Table(Box<UnityTable>),
+    /// A `MANAGED` or `EXTERNAL` Iceberg table: its metadata and files come from the Iceberg REST endpoint.
+    Iceberg,
 }
 
 struct Inner {
     name: String,
-    client: UnityClient,
+    client: Arc<UnityClient>,
     policy: Arc<dyn LocationPolicy + Send + Sync>,
 }
 
@@ -100,7 +114,7 @@ impl UnityCatalog {
         Ok(Self {
             inner: Arc::new(Inner {
                 name,
-                client,
+                client: Arc::new(client),
                 policy,
             }),
         })
@@ -112,6 +126,12 @@ impl UnityCatalog {
     /// `KRISHIV_CATALOG_FAILURE` or `KRISHIV_CATALOG_LIMIT_EXCEEDED`.
     pub fn list_schemas(&self) -> Result<Vec<String>, KrishivError> {
         self.inner.client.list_schemas()
+    }
+
+    /// The client, for the calls a declared catalog makes per caller.
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn client(&self) -> &Arc<UnityClient> {
+        &self.inner.client
     }
 
     /// The tables of `schema` (blocking).
@@ -128,25 +148,311 @@ impl UnityCatalog {
     /// `KRISHIV_CATALOG_FAILURE`, `KRISHIV_CATALOG_LIMIT_EXCEEDED`, `KRISHIV_CATALOG_LOCATION_REFUSED`,
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a format other than Delta, Parquet and CSV.
     pub fn load(&self, schema: &str, table: &str) -> Result<Option<UnityTable>, KrishivError> {
-        let Some(raw) = self.inner.client.get_table(schema, table)? else {
+        self.load_as(&RestCaller::server(), schema, table)
+    }
+
+    /// [`Self::load`] as `caller` sees the table (blocking).
+    ///
+    /// # Errors
+    /// As [`Self::load`]; `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+    pub fn load_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<UnityTable>, KrishivError> {
+        let Some(raw) = self.inner.client.get_table_as(caller, schema, table)? else {
             return Ok(None);
         };
-        let relation = format!(
+        self.checked(schema, table, raw).map(Some)
+    }
+
+    /// [`Self::load_as`], but an Iceberg table is named instead of refused (blocking).
+    ///
+    /// # Errors
+    /// As [`Self::load_as`].
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn route_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<UnityRouted>, KrishivError> {
+        let Some(raw) = self.inner.client.get_table_as(caller, schema, table)? else {
+            return Ok(None);
+        };
+        let iceberg = raw
+            .data_source_format
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case("ICEBERG"));
+        if iceberg {
+            check_table_type(&self.relation(schema, table), raw.table_type.as_deref())?;
+            return Ok(Some(UnityRouted::Iceberg));
+        }
+        self.checked(schema, table, raw)
+            .map(|t| Some(UnityRouted::Table(Box::new(t))))
+    }
+
+    fn relation(&self, schema: &str, table: &str) -> String {
+        format!(
             "{}.{}.{}",
             quoted(&self.inner.name),
             quoted(schema),
             quoted(table)
-        );
+        )
+    }
+
+    fn checked(&self, schema: &str, table: &str, raw: UcTable) -> Result<UnityTable, KrishivError> {
         convert(
             &self.inner.name,
-            &relation,
+            &self.relation(schema, table),
             schema,
             table,
             raw,
             self.inner.policy.as_ref(),
             self.inner.client.limits().max_columns,
         )
-        .map(Some)
+    }
+}
+
+/// The write calls (UC-8, `0.4-unity.md` §5.3): `EXTERNAL` tables and schemas only. Each is blocking, runs as `caller`,
+/// and sends its request once (see [`UnityClient::create_schema_as`]). A caller's session decides whether any of this
+/// is reachable: the declared catalog offers it only with `option.write`.
+impl UnityCatalog {
+    fn unsupported_operation(&self, operation: &str) -> KrishivError {
+        UnsupportedFeatureCatalogOperation {
+            catalog_name: quoted(&self.inner.name),
+            operation: operation.to_owned(),
+        }
+        .into()
+    }
+
+    /// The one schema part of a namespace, as UC is asked for it (lower case: UC folds names).
+    fn schema_part(&self, namespace: &[String]) -> Result<String, KrishivError> {
+        match namespace {
+            [schema] => Ok(krishiv_types::fold_name(schema)),
+            _ => Err(self.unsupported_operation(
+                "a nested namespace (a Unity Catalog schema has one level)",
+            )),
+        }
+    }
+
+    /// `CREATE SCHEMA`.
+    ///
+    /// # Errors
+    /// `SCHEMA_ALREADY_EXISTS`; `UNSUPPORTED_FEATURE.CATALOG_OPERATION` for a location or properties (UC takes a
+    /// comment only); the catalog's failure.
+    pub fn create_schema_as(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        comment: Option<&str>,
+        has_location_or_properties: bool,
+    ) -> Result<(), KrishivError> {
+        let schema = self.schema_part(namespace)?;
+        if has_location_or_properties {
+            return Err(self.unsupported_operation(
+                "CREATE SCHEMA with a location or properties (a Unity Catalog schema takes a comment only)",
+            ));
+        }
+        match self.inner.client.create_schema_as(caller, &schema, comment) {
+            Ok(()) => Ok(()),
+            Err(UcWriteError::AlreadyExists) => Err(SchemaAlreadyExists {
+                schema_name: quoted(&schema),
+            }
+            .into()),
+            Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
+            Err(UcWriteError::Failed(e)) => Err(e),
+        }
+    }
+
+    fn not_found_schema(&self, schema: &str) -> KrishivError {
+        SchemaNotFound {
+            schema_name: quoted(schema),
+        }
+        .into()
+    }
+
+    /// `DROP SCHEMA`; without `cascade` a schema with tables is `SCHEMA_NOT_EMPTY` (checked by listing first: the
+    /// server's own refusal code is unverified, and a table created between the two calls is the server's to refuse).
+    /// With `cascade` every listed table must be `EXTERNAL`, checked before anything is deleted; they are then dropped
+    /// one by one, each name pushed to `dropped` (also when a later request fails). The schema's own delete is never
+    /// forced: UC's `force` deletes `MANAGED` data, volumes and functions, so a schema that still holds any of those,
+    /// or a table the caller cannot see, is the server's to refuse.
+    ///
+    /// # Errors
+    /// `SCHEMA_NOT_FOUND`, `SCHEMA_NOT_EMPTY`; `UNSUPPORTED_FEATURE.TABLE_OPERATION` for `cascade` over a table that
+    /// is not `EXTERNAL`; the catalog's failure.
+    pub fn drop_schema_as(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        cascade: bool,
+        dropped: &mut Vec<String>,
+    ) -> Result<(), KrishivError> {
+        let schema = self.schema_part(namespace)?;
+        let Some(tables) = self.inner.client.find_tables_as(caller, &schema)? else {
+            return Err(self.not_found_schema(&schema));
+        };
+        if !cascade && !tables.is_empty() {
+            return Err(SchemaNotEmpty {
+                schema_name: quoted(&schema),
+            }
+            .into());
+        }
+        for table in &tables {
+            if let Some(raw) = self.inner.client.get_table_as(caller, &schema, table)? {
+                self.check_droppable(&schema, table, &raw)?;
+            }
+        }
+        for table in tables {
+            if self.drop_table_as(caller, namespace, &table)? {
+                dropped.push(table);
+            }
+        }
+        match self.inner.client.delete_schema_as(caller, &schema, false) {
+            Ok(()) => Ok(()),
+            Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
+            Err(UcWriteError::AlreadyExists) => Err(self.unsupported_operation("DROP SCHEMA")),
+            Err(UcWriteError::Failed(e)) => Err(e),
+        }
+    }
+
+    /// `CREATE TABLE` of an `EXTERNAL` table at `info.location`, which goes through the location policy first.
+    /// Returns whether it was created (`false`: it existed and `ignore_existing`).
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for no location (a `MANAGED` table is UC-7's), a format other than
+    /// Delta, Parquet or CSV, partition columns or table properties (not sent yet); `KRISHIV_CATALOG_LOCATION_REFUSED`;
+    /// `SCHEMA_NOT_FOUND`; `TABLE_OR_VIEW_ALREADY_EXISTS`; the catalog's failure.
+    pub fn create_table_as(
+        &self,
+        caller: &RestCaller,
+        info: &TableInfo,
+        ignore_existing: bool,
+    ) -> Result<bool, KrishivError> {
+        let schema = self.schema_part(&info.ident.namespace)?;
+        let name = krishiv_types::fold_name(&info.ident.name);
+        let relation = self.relation(&schema, &name);
+        let refuse = |operation: &str| {
+            KrishivError::from(UnsupportedFeatureTableOperation {
+                table_name: relation.clone(),
+                operation: operation.to_owned(),
+            })
+        };
+        let Some(location) = info.location.as_deref() else {
+            return Err(refuse(
+                "creating a MANAGED Unity Catalog table (give the table a LOCATION: managed tables are not written yet)",
+            ));
+        };
+        if !info.partition_columns.is_empty() {
+            return Err(refuse("creating a partitioned Unity Catalog table"));
+        }
+        let mut properties = info.properties.clone();
+        let provider = properties.remove("provider");
+        let comment = info
+            .comment
+            .clone()
+            .or_else(|| properties.remove("comment"));
+        if !properties.is_empty() {
+            return Err(refuse(
+                "creating a Unity Catalog table with table properties",
+            ));
+        }
+        let format = match provider.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("delta") => "DELTA",
+            None | Some("parquet") => "PARQUET",
+            Some("csv") => "CSV",
+            Some(_) => {
+                return Err(refuse(
+                    "creating a Unity Catalog table in a format other than Delta, Parquet or CSV",
+                ));
+            }
+        };
+        check_location(
+            &self.inner.name,
+            &relation,
+            location,
+            self.inner.policy.as_ref(),
+        )?;
+        let columns = info
+            .columns
+            .iter()
+            .map(|c| UcColumn {
+                name: c.name.clone(),
+                type_text: c
+                    .char_varchar
+                    .clone()
+                    .unwrap_or_else(|| c.data_type.catalog_string()),
+                nullable: c.nullable,
+                position: None,
+                partition_index: None,
+                comment: None,
+                data_type: Some(c.data_type.clone()),
+            })
+            .collect();
+        let new = UcNewTable {
+            schema: schema.clone(),
+            name,
+            format,
+            columns,
+            location: location.to_owned(),
+            comment,
+        };
+        match self.inner.client.create_table_as(caller, &new) {
+            Ok(()) => Ok(true),
+            Err(UcWriteError::AlreadyExists) if ignore_existing => Ok(false),
+            Err(UcWriteError::AlreadyExists) => Err(TableOrViewAlreadyExists {
+                relation_name: info.ident.to_string(),
+            }
+            .into()),
+            Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
+            Err(UcWriteError::Failed(e)) => Err(e),
+        }
+    }
+
+    fn check_droppable(&self, schema: &str, name: &str, raw: &UcTable) -> Result<(), KrishivError> {
+        let external = raw
+            .table_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("EXTERNAL"));
+        if external {
+            return Ok(());
+        }
+        Err(UnsupportedFeatureTableOperation {
+            table_name: self.relation(schema, name),
+            operation: "dropping a Unity Catalog table that is not EXTERNAL (dropping a managed table deletes its data and is not supported yet)".to_owned(),
+        }
+        .into())
+    }
+
+    /// `DROP TABLE` of an `EXTERNAL` table (its files are never touched). Whether it existed.
+    ///
+    /// The type check is a GET and the delete a second call by name: UC v0.7.0 has no conditional delete (no table id
+    /// or etag precondition), so a table dropped and recreated as MANAGED between the two is deleted with its data. A
+    /// server version that takes a `table_id` precondition should use it. A `MANAGED` table (or
+    /// one of another type) is refused by name before the delete: dropping it deletes data (UC-7).
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a table that is not `EXTERNAL`; the catalog's failure.
+    pub fn drop_table_as(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: &str,
+    ) -> Result<bool, KrishivError> {
+        let schema = self.schema_part(namespace)?;
+        let name = krishiv_types::fold_name(table);
+        let Some(raw) = self.inner.client.get_table_as(caller, &schema, &name)? else {
+            return Ok(false);
+        };
+        self.check_droppable(&schema, &name, &raw)?;
+        match self.inner.client.delete_table_as(caller, &schema, &name) {
+            Ok(()) => Ok(true),
+            Err(UcWriteError::NotFound) => Ok(false),
+            Err(UcWriteError::AlreadyExists) => Err(self.unsupported_operation("DROP TABLE")),
+            Err(UcWriteError::Failed(e)) => Err(e),
+        }
     }
 }
 
@@ -185,12 +491,7 @@ impl Catalog for UnityCatalog {
             }
             _ => return Box::pin(async { Ok(None) }),
         };
-        let relation = format!(
-            "{}.{}.{}",
-            quoted(&self.inner.name),
-            quoted(&schema),
-            quoted(&table)
-        );
+        let relation = self.relation(&schema, &table);
         Box::pin(async move {
             let name = catalog.inner.name.clone();
             match tokio::task::spawn_blocking(move || {
@@ -262,8 +563,8 @@ fn format_of(relation: &str, declared: Option<&str>) -> Result<UnityFormat, Kris
         "PARQUET" => Ok(UnityFormat::Parquet),
         "CSV" => Ok(UnityFormat::Csv),
         "ICEBERG" => Err(refused(
-            "reading a Unity Catalog Iceberg table (Unity Catalog serves Iceberg tables through its own Iceberg REST \
-             endpoint, which Krishiv does not read yet)"
+            "reading a Unity Catalog Iceberg table through the Unity Catalog client (a declared `unity` catalog reads it \
+             through Unity Catalog's Iceberg REST endpoint)"
                 .to_owned(),
         )),
         other => {
@@ -423,5 +724,6 @@ fn convert(
         partition_columns,
         table_type: raw.table_type,
         properties: raw.properties,
+        table_id: raw.table_id,
     })
 }

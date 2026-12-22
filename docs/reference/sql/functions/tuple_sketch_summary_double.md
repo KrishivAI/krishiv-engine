@@ -10,7 +10,7 @@ Aggregates the summary values from a double summary type
 Datasketches TupleSketch. The mode can be 'sum', 'min', 'max', or 'alwaysone'
 (defaults to 'sum').
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -41,7 +41,7 @@ tuple_sketch_summary_double(child, mode)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

@@ -35,7 +35,13 @@
 //! - Every Delta table is checked at Serializable, also one whose stored level is
 //!   `WriteSerializable` (stricter, never looser).
 
+pub mod actions;
+pub mod column_mapping;
+mod committer;
 pub mod conflict;
+pub(crate) mod metadata;
+pub(crate) mod protocol;
+pub(crate) mod replace;
 mod run;
 pub mod winner;
 
@@ -47,7 +53,10 @@ use delta_kernel::actions::deletion_vector::DeletionVectorDescriptor;
 use delta_kernel::expressions::PredicateRef;
 
 pub use self::run::commit;
-pub(crate) use self::run::{map_row, write_id_row, write_id_schema};
+pub(crate) use self::run::{
+    commit_info, commit_info_schema, latest_snapshot, map_row, replace_lost, write_id_row,
+    write_id_schema,
+};
 use self::winner::FileAction;
 
 /// The commitInfo tag holding a write's id.
@@ -86,6 +95,17 @@ pub enum CommitOperation {
     Update,
     /// `MERGE`.
     Merge,
+    /// `ALTER TABLE`: a metadata-only commit of kernel schema operations
+    /// ([`actions::SchemaOp`]); committed with `dataChange = false`.
+    AlterTable,
+    /// Another operation name, recorded verbatim (`SET TBLPROPERTIES`, `CHANGE COLUMN`,
+    /// `UPGRADE PROTOCOL`, …): for commits of injected actions ([`actions`]). Never one of the
+    /// names above or a create/replace name (the kernel refuses those).
+    Custom(&'static str),
+    /// `VACUUM START`: no actions, before a VACUUM's deletes.
+    VacuumStart,
+    /// `VACUUM END`: no actions, after a VACUUM's deletes (`status` `COMPLETED` or `FAILED`).
+    VacuumEnd,
 }
 
 impl CommitOperation {
@@ -96,7 +116,16 @@ impl CommitOperation {
             Self::Delete => K::Delete,
             Self::Update => K::Update,
             Self::Merge => K::Merge,
+            Self::AlterTable => K::AlterTable,
+            Self::Custom(name) => K::Custom(name.to_owned()),
+            Self::VacuumStart => K::Custom("VACUUM START".to_owned()),
+            Self::VacuumEnd => K::Custom("VACUUM END".to_owned()),
         }
+    }
+
+    /// The kernel's `data_change` flag for the operation.
+    fn data_change(self) -> bool {
+        !matches!(self, Self::AlterTable)
     }
 }
 
@@ -141,6 +170,28 @@ pub struct StagedCommit {
     pub read_set: ReadSet,
     /// `commitInfo.userMetadata`: Delta's `userMetadata` write option.
     pub user_metadata: Option<String>,
+    /// A streaming sink's commit (an MV sink's, design `0.4-M3-lake-mvs.md` §3.2): its `txn`
+    /// and tags, and the sink's conflict rule in place of the read set's.
+    pub sink: Option<SinkTxn>,
+    /// The actions beyond files the commit writes: kernel schema operations and the actions
+    /// Krishiv writes itself ([`actions`]).
+    pub actions: actions::TableActions,
+}
+
+/// A streaming sink's commit (commit protocol D-8): a `txn` action `(app_id, version)` and
+/// extra `commitInfo.tags`. With one, the commit is not a blind append and its winners are
+/// checked by the sink's rule (see [`conflict`]): a winner carrying `app_id` at `version` or
+/// above means the group already landed (the commit is [`Committed::deduplicated`]), a
+/// winner carrying `app_id` below it is the sink's own and passes, a winner that changes no
+/// data (a compaction) passes, and any other data-changing winner conflicts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinkTxn {
+    /// The `txn` app id (`<query id>/<sink id>`).
+    pub app_id: String,
+    /// The `txn` version: the epoch.
+    pub version: i64,
+    /// Extra `commitInfo.tags`, after the write id's.
+    pub tags: Vec<(String, String)>,
 }
 
 /// The bounds of the commit loop.
@@ -205,8 +256,9 @@ pub struct Committed {
     pub found_by_landed_check: bool,
     /// Commits since the last checkpoint, when the commit reported it (section 4.3).
     pub commits_since_checkpoint: Option<u64>,
-    /// The idempotency key was already committed: nothing was written, `version` is the table
-    /// version the lookup saw, and the statement's data files are orphans.
+    /// The idempotency key, or a sink's `txn` at this epoch or above, was already committed:
+    /// nothing was written, `version` is the table version the lookup saw, and the
+    /// statement's data files are orphans.
     pub deduplicated: bool,
 }
 

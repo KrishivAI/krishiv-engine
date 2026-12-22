@@ -113,20 +113,27 @@ fn object_paths_qualify_without_building_stores() {
     );
 }
 
-/// Without the `cloud` feature a cloud path locates to the unsupported
-/// error rather than a store, with or without per-read options.
+/// Without the cloud store builders a cloud path locates to the unsupported error rather than a
+/// store, with or without per-read options. Another crate in the build (`krishiv-catalogs`) can
+/// turn the builders on without this crate's `cloud` feature; then the path locates to its bucket.
 #[cfg(not(feature = "cloud"))]
 #[test]
 fn cloud_paths_need_the_cloud_feature_to_locate() {
     let paths = object_paths();
     let options = BTreeMap::new();
-    for e in [
-        paths.locate("s3://bucket/k").unwrap_err(),
-        paths
-            .locate_with_options("s3://bucket/k", &options)
-            .unwrap_err(),
-    ] {
-        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    let located = [
+        paths.locate("s3://bucket/k"),
+        paths.locate_with_options("s3://bucket/k", &options),
+    ];
+    for result in located {
+        if krishiv_io::CLOUD_BUILDERS {
+            assert_eq!(result.unwrap().display, "s3://bucket/k");
+        } else {
+            assert_eq!(
+                result.unwrap_err().error_class().name(),
+                "KRISHIV_UNSUPPORTED_FEATURE"
+            );
+        }
     }
 }
 
@@ -349,6 +356,24 @@ fn merging_timestamp_fields_of_two_precisions_is_refused() {
     // Equal precisions merge and keep it.
     let merged = merge_field(&ntz(7, "t"), &ntz(7, "t"), true).map_err(|e| e.to_string());
     assert_eq!(merged.map(|f| nanos_precision(&f)), Ok(Some(7)),);
+}
+
+#[test]
+fn merged_decimals_of_one_scale_take_the_larger_precision_and_its_carrier() {
+    use arrow_schema::DataType as Arrow;
+    let merged = |a: Arrow, b: Arrow| {
+        let field = |t| Arc::new(arrow_schema::Field::new("c", t, true));
+        merge_field(&field(a), &field(b), true)
+            .map(|f| f.data_type().clone())
+            .map_err(|e| e.error_class().name())
+    };
+    let (narrow, wide) = (Arrow::Decimal64(9, 2), Arrow::Decimal128(20, 2));
+    assert_eq!(merged(narrow.clone(), wide.clone()), Ok(wide.clone()));
+    assert_eq!(merged(wide.clone(), narrow.clone()), Ok(wide));
+    assert_eq!(
+        merged(narrow, Arrow::Decimal64(9, 3)),
+        Err("CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE")
+    );
 }
 
 fn reads_with(session: Config) -> FileReads {

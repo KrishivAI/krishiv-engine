@@ -235,7 +235,9 @@ impl Resolver<'_> {
                 && matches!(lk, Kind::Date | Kind::Timestamp)
                 && matches!(rk, Kind::Date | Kind::Timestamp);
             let calendar = lk == Kind::Calendar || rk == Kind::Calendar;
-            if !ansi(lk) && !ansi(rk) && !datetimes && !calendar {
+            // `time + NULL`, `time - NULL` and `time - time` follow the operator.
+            let times = matches!(op, "+" | "-") && kids.iter().any(is_time);
+            if !ansi(lk) && !ansi(rk) && !datetimes && !calendar && !times {
                 return Ok(None);
             }
             let Some(inner) = self.operator(op, origin, kids, cx, true)? else {
@@ -806,7 +808,6 @@ impl Resolver<'_> {
         exact: bool,
         subtract: bool,
     ) -> Result<Option<Bound>, AnalysisError> {
-        let is_time = |b: &Bound| matches!(b.ty.data_type, Some(DataType::Time { .. }));
         if !is_time(l) && !is_time(r) {
             return Ok(None);
         }
@@ -1045,6 +1046,11 @@ impl Resolver<'_> {
     }
 }
 
+/// Whether the value is a `TIME`.
+fn is_time(b: &Bound) -> bool {
+    matches!(b.ty.data_type, Some(DataType::Time { .. }))
+}
+
 /// A `try_*` function, in any case: its name and the operator it evaluates.
 fn try_operator(name: &str) -> Option<(&'static str, &'static str)> {
     [
@@ -1070,6 +1076,7 @@ fn legacy_difference(origin: Origin) -> AnalysisError {
 fn registry_call(name: &str, args: Vec<Arc<Expr>>, origin: Origin) -> Arc<Expr> {
     Arc::new(
         Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
             name: name.to_owned(),
             qualifier: Vec::new(),
             args,
@@ -1096,6 +1103,7 @@ fn legacy_date_difference(end: &Arc<Expr>, start: &Arc<Expr>, origin: Origin) ->
     let f = |name: &str, args: Vec<Arc<Expr>>| {
         Arc::new(
             Expr::new(ExprNode::Function(crate::FunctionCall {
+                sql_operator: None,
                 name: name.to_owned(),
                 qualifier: Vec::new(),
                 args,

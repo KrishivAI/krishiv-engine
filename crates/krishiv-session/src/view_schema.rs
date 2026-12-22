@@ -335,6 +335,8 @@ pub(crate) struct StoredRead {
     /// Whether the view is a definer view or lies inside one's text (review r2 R1): a failure of its check is
     /// the definer's, told to the reader redacted (`Session::definer_failure`).
     pub(crate) in_definer: bool,
+    /// The view's `DEFAULT COLLATION` (`UTF8_BINARY` when it has none): its text analyses under it.
+    pub(crate) collation: krishiv_types::Collation,
 }
 
 /// What `Session::check_stored_views` returns: the evolved view entries to store (as found, as changed) and the
@@ -539,12 +541,20 @@ fn view_ddl(entry: &CatalogTable, query_names: &[String]) -> String {
 /// The attribute `id` (named `name`) as Spark's `Attribute.sql` prints it: qualified by the table or subquery it
 /// was read from (a catalog table's qualifier is `spark_catalog.namespace.table`), bare when it was computed.
 fn attribute_sql(root: &Arc<LogicalPlan>, id: AttrId, name: &str, namespace: &str) -> String {
-    let column = crate::introspection::quote_if_needed(name);
+    let column =
+        krishiv_common::names::quote_if_needed(name, krishiv_common::names::NameRule::Spark4)
+            .into_owned();
     match qualifier(root, id, namespace) {
         Some(parts) => {
             let mut out: Vec<String> = parts
                 .iter()
-                .map(|p| crate::introspection::quote_if_needed(p))
+                .map(|p| {
+                    krishiv_common::names::quote_if_needed(
+                        p,
+                        krishiv_common::names::NameRule::Spark4,
+                    )
+                    .into_owned()
+                })
                 .collect();
             out.push(column);
             out.join(".")

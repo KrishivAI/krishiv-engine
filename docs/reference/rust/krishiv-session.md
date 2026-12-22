@@ -154,6 +154,11 @@ Everything, including durable writes, DDL and cluster changes.
     unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
     ```
 
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
 - **Copy**
 - **Debug**
   - ```rust
@@ -167,6 +172,10 @@ Everything, including durable writes, DDL and cluster changes.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -255,6 +264,7 @@ pub enum Surface {
     Metrics,
     Ui,
     FlightSql,
+    Statement,
 }
 ```
 
@@ -280,6 +290,10 @@ The web UI and its `/api/internal` routes.
 
 The Arrow Flight SQL service (on the Spark Connect listener).
 
+###### `Statement`
+
+The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener).
+
 ##### Implementations
 
 ###### Methods
@@ -292,7 +306,7 @@ The Arrow Flight SQL service (on the Spark Connect listener).
 - ```rust
   pub fn as_str(self: Self) -> &'static str { /* ... */ }
   ```
-  The label value: `connect`, `admin`, `metrics`, `ui` or `flight-sql`.
+  The label value: `connect`, `admin`, `metrics`, `ui`, `flight-sql` or `statement`.
 
 ###### Trait Implementations
 
@@ -331,6 +345,10 @@ The Arrow Flight SQL service (on the Spark Connect listener).
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -481,6 +499,10 @@ principal's name as the user name.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -688,6 +710,8 @@ pub struct Authenticated {
     pub method: Method,
     pub token_id: Option<String>,
     pub credential: Option<InboundCredential>,
+    pub read_only: bool,
+    pub no_paths: bool,
 }
 ```
 
@@ -700,6 +724,8 @@ pub struct Authenticated {
 | `method` | `Method` | How it authenticated. |
 | `token_id` | `Option<String>` | The credential's own id (an OIDC token's `jti`), for the audit record; never enforced. |
 | `credential` | `Option<InboundCredential>` | The user token itself, kept for delegated catalogs: an OIDC token or a<br>signed assertion; `None` for a static token, a certificate or plain act-as metadata. |
+| `read_only` | `bool` | Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped<br>in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for<br>less than its role allows. |
+| `no_paths` | `bool` | Whether the caller asked for a session that runs reads, writes and DDL under its grants but<br>uses no path and no client code (WR-1). A read-only request wins over it. |
 
 ##### Implementations
 
@@ -709,6 +735,16 @@ pub struct Authenticated {
   pub fn new(principal: Principal, role: Option<Role>, method: Method) -> Self { /* ... */ }
   ```
   An authentication result.
+
+- ```rust
+  pub fn with_read_only(self: Self, read_only: bool) -> Self { /* ... */ }
+  ```
+  This result asking for a read-only session when `read_only` is true.
+
+- ```rust
+  pub fn with_no_paths(self: Self, no_paths: bool) -> Self { /* ... */ }
+  ```
+  This result asking for a no-paths session when `no_paths` is true (WR-1).
 
 - ```rust
   pub fn with_credential(self: Self, credential: Option<InboundCredential>) -> Self { /* ... */ }
@@ -756,6 +792,10 @@ pub struct Authenticated {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -911,6 +951,10 @@ The peer failed too often and is refused for a while.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1246,8 +1290,9 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
+                                         (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 krishiv.catalog.<name>.warehouse       = analytics
 krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
@@ -1262,7 +1307,17 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
+krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
+                                                                                 principal's name only: for a catalog that binds each session's user itself;
+                                                                                 with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
+krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
+krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
+krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
+krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
 krishiv.catalog.default                = <name>
 ```
 
@@ -1354,6 +1409,10 @@ reads `${env:..}` / `${system:..}` as Spark does. Never for a runtime that serve
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -1438,7 +1497,8 @@ AWS Glue.
 
 ###### `Sqlite`
 
-A SQLite catalog file.
+Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
+(`type = sql`, or `sqlite`).
 
 ###### `Memory`
 
@@ -1482,6 +1542,11 @@ An in-memory catalog.
     unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
     ```
 
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
 - **Copy**
 - **Debug**
   - ```rust
@@ -1490,6 +1555,10 @@ An in-memory catalog.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1624,6 +1693,10 @@ The user's own token, when its audience names the catalog.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -1730,6 +1803,10 @@ pub struct ActorClient {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1912,6 +1989,10 @@ Fields:
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -2028,6 +2109,10 @@ The server's credentials under `krishiv.io.objectStore.allowedPrefixes`.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -2173,6 +2258,10 @@ pub struct CatalogDecl {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -2296,6 +2385,10 @@ pub struct CatalogDeclarations {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -2446,7 +2539,8 @@ pub mod catalog_registry { /* ... */ }
 
 - `NonExhaustive`
 
-Who a declared catalog answers: for a `delegated` catalog the catalog,
+Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
+`option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
 the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 acting for it; for every other mode the catalog alone (every caller is the server). No token,
 token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
@@ -2458,6 +2552,7 @@ pub struct IdentityKey {
     pub tenant: Option<String>,
     pub delegated_by: Option<String>,
     pub limit_key: Option<String>,
+    pub name: Option<String>,
 }
 ```
 
@@ -2470,6 +2565,7 @@ pub struct IdentityKey {
 | `tenant` | `Option<String>` | The principal's tenant. |
 | `delegated_by` | `Option<String>` | `Principal::delegated_by`: the service acting for the principal. |
 | `limit_key` | `Option<String>` | The principal without its groups (kind, tenant, name, `delegated_by`): what per-principal<br>limits count by, so a caller cannot get a fresh budget by varying its groups. |
+| `name` | `Option<String>` | `Principal::name` (already part of `principal_id`): the end user a catalog with<br>`option.actAsUser` names; `None` for the server identity. |
 
 ##### Implementations
 
@@ -2514,6 +2610,11 @@ pub struct IdentityKey {
     unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
     ```
 
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
 - **Debug**
   - ```rust
     fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
@@ -2521,6 +2622,10 @@ pub struct IdentityKey {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -3087,7 +3192,20 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
     ```
 
   - ```rust
+    fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+    ```
+
+  - ```rust
     fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
+    ```
+
+- **CallerSoftDelete**
+  - ```rust
+    fn list_dropped<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, scope: &'a [String]) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
     ```
 
 - **CastableFrom**
@@ -3150,6 +3268,7 @@ pub struct CatalogDeps {
     pub max_response_bytes: u64,
     pub max_exchanges_per_minute: usize,
     pub max_distinct_exchanges_per_minute: usize,
+    pub local_roots: Vec<std::path::PathBuf>,
 }
 ```
 
@@ -3164,6 +3283,7 @@ pub struct CatalogDeps {
 | `max_response_bytes` | `u64` | The largest response a catalog call may read. |
 | `max_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxExchangesPerMinute`. |
 | `max_distinct_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`. |
+| `local_roots` | `Vec<std::path::PathBuf>` | In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under<br>which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.<br>Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that<br>at startup): a remote catalog's `file://` location is then refused. |
 
 ##### Implementations
 
@@ -3173,6 +3293,11 @@ pub struct CatalogDeps {
   pub fn new(mode: DeclMode, egress: Arc<EgressPolicy>) -> Self { /* ... */ }
   ```
   Dependencies with the default limits and no proxy.
+
+- ```rust
+  pub fn with_local_roots(self: Self, roots: Vec<std::path::PathBuf>) -> Self { /* ... */ }
+  ```
+  The same with `roots` as the server's canonical local roots ([`Self::local_roots`]).
 
 - ```rust
   pub fn with_proxy(self: Self, proxy: Option<String>) -> Self { /* ... */ }
@@ -3486,6 +3611,60 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
 
 - `open`: The table's provider, read with `inputs`.
 
+##### Provided Methods
+
+- ```rust
+  fn open_for_write(self: Arc<Self>, inputs: ScanInputs) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> { /* ... */ }
+  ```
+  The table's provider as the target of a write (Spark's `loadTable(ident, writePrivileges)`):
+  a catalog that grants storage access per operation asks for write access here, never in
+  `open`, whose provider may then refuse writes. The default opens it as a scan does.
+
+#### Trait `CallerSoftDelete`
+
+The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
+each call: [`CatalogSoftDelete`] for a catalog whose answers depend on who asks.
+
+```rust
+pub trait CallerSoftDelete: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `list_dropped`: As [`CatalogSoftDelete::list_dropped`], for `caller`.
+- `undrop`: As [`CatalogSoftDelete::undrop`], for `caller`.
+
+##### Implementations
+
+This trait is implemented for the following types:
+
+- `ServerIdentity`
+
+#### Trait `CallerWrite`
+
+The write half of a declared catalog (UC-8), with the caller of each call: the part of
+[`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
+declared catalog refuses them by name.
+
+```rust
+pub trait CallerWrite: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `create_namespace`: As [`CatalogWrite::create_namespace`], for `caller`.
+- `drop_namespace`: As [`CatalogWrite::drop_namespace`], for `caller`.
+- `create_table`: As [`CatalogWrite::create_table`], for `caller`.
+- `drop_table`: As [`CatalogWrite::drop_table`], for `caller`.
+
 #### Trait `CallerCatalog`
 
 A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
@@ -3505,6 +3684,17 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 ##### Provided Methods
 
 - ```rust
+  fn as_write(self: &Self) -> Option<&dyn CallerWrite> { /* ... */ }
+  ```
+  The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+  The default is read-only.
+
+- ```rust
+  fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+  ```
+  The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
+
+- ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
   ```
   As `Catalog::epoch`.
@@ -3514,6 +3704,14 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   ```
   [`Self::load_table`] with what a scan of the table opens. The default resolves the name
   only: a scan of the table is refused.
+
+- ```rust
+  fn load_declared_with<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
+  ```
+  [`Self::load_declared`] inside a query, with what the query's scans read with (`None` outside
+  one: a listing, a `spark.catalog` lookup). A catalog whose table schema lives in a file the
+  catalog only names (an Iceberg table of a metastore) reads it here with `inputs`, so the
+  analyzer gets the file's columns. The default ignores `inputs`.
 
 - ```rust
   fn load_procedure<'a>(self: &'a Self, caller: &'a CatalogCaller, inputs: ScanInputs, name: &'a str) -> BoxFuture<'a, Result<Option<Arc<dyn krishiv_plan::procedure::Procedure>>, KrishivError>> { /* ... */ }
@@ -3722,6 +3920,10 @@ pub struct SchemaVersion {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -3849,6 +4051,10 @@ pub struct QueryRef {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -4107,7 +4313,7 @@ Fields:
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain` or `client_gone`; `None` when unknown. |
+| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone`, `scan_limit` or `result_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
 
 ##### Implementations
@@ -4383,6 +4589,10 @@ The exact figures at the query's end.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -4508,6 +4718,10 @@ pub struct UsageRecordId {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -4825,6 +5039,10 @@ pub enum EventKindTag {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -5355,6 +5573,7 @@ This trait is implemented for the following types:
 - `f32`
 - `f64`
 - `String`
+- `krishiv_plan::Literal`
 - `&str`
 
 ### Functions
@@ -5456,6 +5675,27 @@ let call = call_function("transform", [col("xs"), plus_one]);
 
 ```rust
 pub fn lambda<S: Into<String>>(params: impl IntoIterator<Item = S>, body: crate::Column) -> crate::Column { /* ... */ }
+```
+
+#### Function `when`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+Starts a `CASE WHEN`: `value` where `condition` is true, as PySpark's `functions.when`.
+More branches come from [`Column::when`], the default from [`Column::otherwise`].
+
+```
+fn example() -> Result<(), krishiv_common::error::KrishivError> {
+    use krishiv_session::functions::{col, lit, when};
+    let size = when(col("a").gt(lit(10)), lit("big")).otherwise(lit("small"))?;
+    Ok(())
+}
+```
+
+```rust
+pub fn when(condition: crate::Column, value: crate::Column) -> crate::Column { /* ... */ }
 ```
 
 #### Function `lit_null`
@@ -5681,6 +5921,38 @@ let c = coalesce([col("a"), lit(0)]);
 pub fn coalesce(cols: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
 ```
 
+### Re-exports
+
+#### Re-export `BoolOrColumn`
+
+```rust
+pub use args::BoolOrColumn;
+```
+
+#### Re-export `IntOrColumn`
+
+```rust
+pub use args::IntOrColumn;
+```
+
+#### Re-export `NumberOrColumn`
+
+```rust
+pub use args::NumberOrColumn;
+```
+
+#### Re-export `generated::*`
+
+```rust
+pub use generated::*;
+```
+
+#### Re-export `lambda::*`
+
+```rust
+pub use lambda::*;
+```
+
 ## Module `grants`
 
 The `grants` access-policy provider.
@@ -5785,6 +6057,10 @@ The `system` policy (the role matrix).
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -5906,6 +6182,10 @@ pub struct DeniedCount {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -6243,6 +6523,10 @@ The `external` provider: a `krishiv.access.v1` policy service.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -6636,6 +6920,10 @@ pub struct Database {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -6753,6 +7041,10 @@ pub struct Table {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -6880,6 +7172,10 @@ pub struct Column {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7001,6 +7297,10 @@ pub struct Function {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7073,8 +7373,9 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn qualified(database: &str, name: &str) -> String { /* ... */ }
   ```
-  `database.name` as one name for the one-name calls: the database is read as a (possibly
-  dotted) namespace and the name as a single part, as Spark's two-argument overloads do.
+  `database.name` as one name for the one-name calls: the database and the name are each
+  read as a single part, dots included, as Spark's two-argument overloads do
+  (`tableExists("t", "spark_catalog.default")` is `false`; Spark 4.0.0 and 4.2.0 runs).
 
 - ```rust
   pub fn list_catalogs_matching(self: &Self, pattern: Option<&str>) -> Vec<String> { /* ... */ }
@@ -7150,7 +7451,8 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn current_database(self: &Self) -> String { /* ... */ }
   ```
-  The current namespace.
+  The current namespace: under a declared catalog its own, parts joined as Spark's
+  `currentNamespace.quoted` (`db.inner`; empty after `USE <catalog>`).
 
 - ```rust
   pub async fn set_current_database(self: &Self, name: &str) -> Result<(), KrishivError> { /* ... */ }
@@ -7224,7 +7526,9 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn drop_temp_view(self: &Self, name: &str) -> bool { /* ... */ }
   ```
-  Drops the local temporary view; whether it existed.
+  Drops the local temporary view; whether it existed. A read-only session (ON-E1) drops
+  nothing and answers `false` ([`Session::drop_temp_view`] audits the refusal): this call has no
+  error to refuse with, as the other drops do.
 
 - ```rust
   pub async fn drop_global_temp_view(self: &Self, name: &str) -> Result<bool, KrishivError> { /* ... */ }
@@ -7238,6 +7542,14 @@ pub struct Catalog<'a> {
   Checks that `name` can be cached (`CACHE TABLE name`): the access check of the statement, then the
   name is analysed, so a missing table is `TABLE_OR_VIEW_NOT_FOUND` here and not a failure that only a
   later query would meet. For a cache entry registered another way, such as at a storage level.
+
+- ```rust
+  pub async fn cache_table_at(self: &Self, name: &str, level: crate::StorageLevel) -> Result<crate::DataFrame, KrishivError> { /* ... */ }
+  ```
+  `spark.catalog.cacheTable(name, storageLevel)`: caches `name` at `level` under that name
+  (`EXPLAIN` prints `Scan In-memory table <name>`), after the checks of
+  `check_cache_target`. The returned frame reads the table;
+  nothing is filled until an action runs.
 
 - ```rust
   pub async fn cache_table(self: &Self, name: &str) -> Result<(), KrishivError> { /* ... */ }
@@ -7631,6 +7943,10 @@ The stream was cancelled.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7744,6 +8060,10 @@ pub struct AgentResult {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -7967,6 +8287,10 @@ The query was cancelled ([`AgentStatus::StoppedCancelled`]).
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -8131,6 +8455,28 @@ rows or its time is up; one call renders whatever it read.
 pub fn render_batches(schema: &arrow_schema::Schema, batches: &[arrow_array::RecordBatch], opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
 ```
 
+#### Function `render_stopped_counted`
+
+Renders a read that a cap or a cancel stopped, of which `batches` kept the first rows and
+`seen` counts every row read (`≥ seen` in the footer). [`render_batches`] with
+[`AgentRender::stop`] set, when the caller counted rows it did not keep.
+
+```rust
+pub fn render_stopped_counted(schema: &arrow_schema::Schema, batches: &[arrow_array::RecordBatch], seen: usize, opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
+```
+
+#### Function `render_counted`
+
+Renders a result that was read to its end but of which only the first
+and last rows were kept: `head` holds the first rows, `tail` the last
+ones (together at most `max_rows`) and `total` is the exact row count.
+The status is [`AgentStatus::Truncated`] with the rows that fit
+`max_bytes`; no hash (the rows in between were dropped).
+
+```rust
+pub fn render_counted(schema: &arrow_schema::Schema, head: &[arrow_array::RecordBatch], tail: &[arrow_array::RecordBatch], total: usize, opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
+```
+
 #### Function `escape_text`
 
 **Attributes:**
@@ -8271,6 +8617,12 @@ pub use profile_history::StoredProfile;
 pub use profile_history::read_history as read_profile_history;
 ```
 
+### Re-export `AnalysisStage`
+
+```rust
+pub use access::AnalysisStage;
+```
+
 ### Re-export `IntersectionPolicy`
 
 ```rust
@@ -8293,6 +8645,12 @@ pub use access::READ_ONLY_PRIVILEGES;
 
 ```rust
 pub use access::ReadOnlyPolicy;
+```
+
+### Re-export `StageWatch`
+
+```rust
+pub use access::StageWatch;
 ```
 
 ### Re-export `StatementContext`
@@ -8397,6 +8755,30 @@ pub use config_defaults::ConfigSource;
 pub use sessions::Transport;
 ```
 
+### Re-export `DeliveryGuarantee`
+
+```rust
+pub use streams::DeliveryGuarantee;
+```
+
+### Re-export `StreamInfo`
+
+```rust
+pub use streams::StreamInfo;
+```
+
+### Re-export `StreamRegistry`
+
+```rust
+pub use streams::StreamRegistry;
+```
+
+### Re-export `StreamState`
+
+```rust
+pub use streams::StreamState;
+```
+
 ### Re-export `capabilities`
 
 ```rust
@@ -8431,6 +8813,12 @@ pub use column::Column;
 
 ```rust
 pub use conf::RuntimeConf;
+```
+
+### Re-export `SparkConfValue`
+
+```rust
+pub use conf::SparkConfValue;
 ```
 
 ### Re-export `DataFrame`
@@ -8793,6 +9181,24 @@ pub use profile::VERBOSE_FORMAT;
 pub use profile::VERBOSE_VERSION;
 ```
 
+### Re-export `PythonSourceIdentity`
+
+```rust
+pub use python_sources::PythonSourceIdentity;
+```
+
+### Re-export `SourceGuard`
+
+```rust
+pub use python_sources::SourceGuard;
+```
+
+### Re-export `SourceLoad`
+
+```rust
+pub use python_sources::SourceLoad;
+```
+
 ### Re-export `ANONYMOUS_VERSION_BIT`
 
 ```rust
@@ -8875,6 +9281,24 @@ pub use session::Session;
 
 ```rust
 pub use session::SessionBuilder;
+```
+
+### Re-export `IfTableExists`
+
+```rust
+pub use table_commands::ingest::IfTableExists;
+```
+
+### Re-export `IfTableMissing`
+
+```rust
+pub use table_commands::ingest::IfTableMissing;
+```
+
+### Re-export `IngestTarget`
+
+```rust
+pub use table_commands::ingest::IngestTarget;
 ```
 
 ### Re-export `SessionFunctions`

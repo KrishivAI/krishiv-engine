@@ -1,0 +1,15 @@
+{
+  "cases": {
+    "sql-commands": [
+      4,
+      8,
+      13,
+      17,
+      23,
+      25,
+      29
+    ]
+  },
+  "file": "view-schema-binding",
+  "format_version": 1
+}

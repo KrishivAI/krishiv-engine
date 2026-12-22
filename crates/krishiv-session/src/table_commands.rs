@@ -55,8 +55,7 @@ use crate::store::{
 };
 use crate::table_commands::namespace_names::written_namespace;
 
-/// The file formats a table can have.
-pub(crate) const PROVIDERS: &[&str] = &["parquet", "csv", "json", "text", "orc", "avro"];
+pub(crate) use provider::PROVIDERS;
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {
@@ -81,9 +80,23 @@ pub(crate) fn check_new_name(name: &str) -> Result<(), KrishivError> {
     }
 }
 
+/// The parts of a name as written, each quoted (`` `db`.`t` ``); `None` for a computed name.
+fn written_parts(name: &DdlName) -> Option<String> {
+    match name {
+        DdlName::Parts(n) => Some(
+            n.parts
+                .iter()
+                .map(|p| format!("`{}`", p.value.replace('`', "``")))
+                .collect::<Vec<_>>()
+                .join("."),
+        ),
+        _ => None,
+    }
+}
+
 /// `spark_catalog`.`ns`.`name`, as Spark prints a table.
 fn quoted(namespace: &str, name: &str) -> String {
-    format!("`spark_catalog`.`{namespace}`.`{name}`")
+    krishiv_common::names::quote_parts(&["spark_catalog", namespace, name].map(str::to_owned))
 }
 
 /// What a `DELETE`, `UPDATE` or `MERGE` asks of a table, for the checks that come before Spark finds
@@ -158,6 +171,9 @@ pub(crate) struct TableName {
     pub(crate) written: String,
     /// The name had no namespace part.
     pub(crate) bare: bool,
+    /// Written `session.view` or `system.session.view` and taken as that temporary view: it names
+    /// no permanent table, also once the view is gone (only the view was authorized).
+    pub(crate) session_view: bool,
 }
 
 impl TableName {
@@ -188,11 +204,18 @@ impl TableName {
             name,
             written: krishiv_common::names::quote_parts(parts),
             bare,
+            session_view: false,
         })
     }
 
     pub(crate) fn quoted(&self) -> String {
         quoted(&self.namespace, &self.name)
+    }
+
+    /// The name as delta-spark's errors print a session catalog table: `` `ns`.`name` ``, no catalog.
+    #[cfg(feature = "delta")]
+    pub(crate) fn delta_quoted(&self) -> String {
+        krishiv_common::names::quote_parts(&[self.namespace.clone(), self.name.clone()])
     }
 
     /// Spark's `TABLE_OR_VIEW_NOT_FOUND` for this name: as written, with the search path.
@@ -213,6 +236,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
         let parts = crate::access::ddl_parts(name, env)?;
+        self.refuse_declared_ddl(&parts)?;
         TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)
     }
 
@@ -261,12 +285,27 @@ impl Session {
                 .exists(&name.name, env.analysis.conf.case_sensitive)
     }
 
+    /// Whether `name` is a global temporary view (`global_temp.v`) of the session.
+    pub(crate) fn global_entry_of(&self, name: &TableName, env: &QueryEnv) -> bool {
+        !name.bare
+            && name
+                .namespace
+                .eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
+            && self.state.catalog.exists(
+                &crate::catalog::global_key(&name.name),
+                env.analysis.conf.case_sensitive,
+            )
+    }
+
     /// `CREATE DATABASE|SCHEMA|NAMESPACE [IF NOT EXISTS] name ...`.
     pub(crate) async fn exec_create_namespace(
         &self,
         n: &CreateNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_namespace(n, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.namespace_name(&n.name, &env)?;
         check_new_name(&name)?;
@@ -352,6 +391,9 @@ impl Session {
         &self,
         n: &DropNamespace,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_namespace(n).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.database_name(&n.name, &env)?;
         let written = written_namespace(&n.name, &env)?;
@@ -359,12 +401,18 @@ impl Session {
         // Every check on every table's files comes before the first change, so a refused delete leaves the
         // namespace as it was.
         let mut dirs = Vec::new();
-        if cascade {
-            for t in self.state.catalog.store.tables_in(&name) {
-                dirs.extend(self.deletable_dir(&t).await?);
-            }
+        let held = cascade.then(|| self.state.catalog.store.tables_in(&name));
+        for t in held.iter().flatten() {
+            dirs.extend(self.deletable_dir(t).await?);
         }
-        match self.state.catalog.store.drop_namespace(&name, cascade) {
+        // Drops only if the namespace still holds the entries the policy was asked about: a table
+        // another session made meanwhile is never removed on an answer about another one.
+        match self
+            .state
+            .catalog
+            .store
+            .drop_namespace_matching(&name, cascade, held.as_deref())
+        {
             Ok(tables) => {
                 for t in &tables {
                     self.state
@@ -411,6 +459,28 @@ impl Session {
         self.empty_frame().await
     }
 
+    /// `USE` of `namespace` in the declared catalog `catalog` (canonical): `SCHEMA_NOT_FOUND` when
+    /// the catalog lacks it or the principal may not list it (ADR 0046 §8). A catalog that lists
+    /// no namespaces takes any, as Spark's `CatalogManager` checks only a `SupportsNamespaces` one.
+    async fn use_declared(
+        &self,
+        catalog: &str,
+        namespace: Vec<String>,
+    ) -> Result<DataFrame, KrishivError> {
+        match self.declared_namespaces(catalog, &namespace).await {
+            Some(Ok(_)) => {}
+            Some(Err(e)) if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" => {}
+            Some(Err(e)) => return Err(e),
+            None => {
+                return Err(crate::catalog_registry::schema_not_found(
+                    catalog, &namespace,
+                ));
+            }
+        }
+        self.state.catalog.use_declared_position(catalog, namespace);
+        self.empty_frame().await
+    }
+
     /// `USE [NAMESPACE|DATABASE|SCHEMA] name`.
     pub(crate) async fn exec_use(&self, u: &Use) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
@@ -438,12 +508,9 @@ impl Session {
                     self.state.catalog.use_catalog(&catalog);
                     return self.empty_frame().await;
                 }
-                (c, _) if c != "system" && c != crate::catalog::CATALOG => {
-                    // A declared catalog's namespaces are its own: `USE cat.ns` arrives with them.
-                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                        feature: format!("USE of a namespace in the declared catalog `{c}`"),
-                    }
-                    .into());
+                (c, rest) if c != "system" && c != crate::catalog::CATALOG => {
+                    // A declared catalog's namespaces are its own, any number of parts.
+                    return self.use_declared(c, rest.to_vec()).await;
                 }
                 ("system", rest) => {
                     return Err(SchemaNotFound {
@@ -461,6 +528,10 @@ impl Session {
                     .into());
                 }
             }
+        } else if let Some(current) = self.declared_current() {
+            // Under a declared catalog every part is one of its namespaces (Spark 4.1:
+            // `USE db` and `USE nocat.db` in `ice` name `ice`.`db` and `ice`.`nocat`.`db`).
+            return self.use_declared(&current, parts).await;
         } else if self.names_a_system_namespace() {
             return Err(SchemaNotFound {
                 schema_name: quoted(&[vec!["system".to_owned()], parts].concat()),
@@ -504,8 +575,8 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
         let cte_precedence = env.analysis.conf.cte_precedence;
-        if v.global && v.using.is_none() {
-            return self.create_global_temp_view(v, &env, ids).await;
+        if v.using.is_none() && (v.global || self.is_requalified_temp_view(v, &env)?) {
+            return self.create_named_temp_view(v, &env, ids).await;
         }
         let frozen_path = env.catalog.sql_path_snapshot();
         let frozen_namespace = env
@@ -556,6 +627,19 @@ impl Session {
                 .into());
             }
         }
+        // The view's `DEFAULT COLLATION`: its query analyses under it, and it is stored with the view.
+        let collation = match &v.collation {
+            Some(c) => krishiv_types::Collation::parse(
+                &c.parts
+                    .iter()
+                    .map(|p| p.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+            )?,
+            None => krishiv_types::Collation::UTF8_BINARY,
+        };
+        let mut env = env;
+        env.analysis.conf.default_collation = collation;
         let sql = original
             .get(query.span.start..query.span.end)
             .unwrap_or_default()
@@ -576,10 +660,11 @@ impl Session {
             &self.state.catalog,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(crate::view_session_refs::refusal(
                 &name.quoted(),
-                format!("`{temp}`"),
+                temp.in_view(),
                 "VIEW",
             ));
         }
@@ -690,9 +775,11 @@ impl Session {
                 revision: 0,
                 author: self.state.principal.name.clone(),
                 kind: crate::store::ViewKind::Sql,
+                collation,
             }),
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -713,48 +800,19 @@ impl Session {
             done?;
             return self.empty_frame().await;
         }
+        let parts = crate::access::ddl_parts(&d.name, &env)?;
+        if let Some(view) = self.session_view_target(&parts, &env)? {
+            self.state
+                .catalog
+                .drop_table(&view.name, env.analysis.conf.case_sensitive);
+            self.state
+                .cache
+                .forget_view(&view.name, env.analysis.conf.case_sensitive);
+            return self.empty_frame().await;
+        }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
         self.empty_frame().await
-    }
-
-    /// `CREATE [OR REPLACE] GLOBAL TEMPORARY VIEW name [(columns)] AS query`, kept in `global_temp`.
-    async fn create_global_temp_view(
-        &self,
-        v: &CreatePermanentView,
-        env: &QueryEnv,
-        ids: &[krishiv_sql::ast::Span],
-    ) -> Result<DataFrame, KrishivError> {
-        let parts = crate::access::ddl_parts(&v.name, env)?;
-        let (Some(query), [name]) = (&v.query, parts.as_slice()) else {
-            return Err(unsupported("qualified global temporary views"));
-        };
-        let columns = v
-            .columns
-            .iter()
-            .map(|c| match &c.name {
-                ColumnName::Ident(name) => Ok(ViewColumn {
-                    name: name.clone(),
-                    comment: c.comment.clone(),
-                    span: c.span,
-                }),
-                _ => Err(unsupported("IDENTIFIER() column names in views")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let view = CreateView {
-            or_replace: v.or_replace,
-            if_not_exists: v.if_not_exists,
-            name: Ident {
-                value: name.clone(),
-                quoted: false,
-                span: v.span,
-            },
-            columns,
-            collation: None,
-            query: query.clone(),
-            span: v.span,
-        };
-        self.create_temp_view(&view, true, ids, None).await
     }
 
     /// `CREATE TEMPORARY VIEW name (col type, ...) USING format [OPTIONS (...)]`: a read of the
@@ -767,10 +825,10 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let parts = crate::access::ddl_parts(&v.name, env)?;
-        let [name] = parts.as_slice() else {
+        let Some(name) = self.own_temp_view_name(&parts) else {
             return Err(unsupported("qualified datasource temporary views"));
         };
-        if crate::catalog::is_reserved_view_name(name) {
+        if crate::catalog::is_unwritable_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
         // The parser rejects IF NOT EXISTS on temporary views, as Spark does.
@@ -853,7 +911,9 @@ impl Session {
         if let Some(path) = paths.first().and_then(OptionValue::as_plain) {
             let local = path.strip_prefix("file:").unwrap_or(path);
             let native = krishiv_exec::files::native_path(local);
-            if !path.contains("://") && !native.exists() {
+            // A glob names no file itself: the listing below expands it, and is `PATH_NOT_FOUND` for no match.
+            let glob = krishiv_io::partition::glob::has_glob(local);
+            if !path.contains("://") && !glob && !native.exists() {
                 let path = krishiv_exec::files::file_display(&native);
                 return Err(krishiv_common::error::PathNotFound { path }.into());
             }
@@ -932,9 +992,12 @@ impl Session {
                 permanent: false,
                 partitions: (!has_files).then(Default::default),
             },
+            env.analysis.conf.case_sensitive,
         );
         // A replaced view must not keep serving the rows of the old one.
-        self.state.cache.invalidate_table(name);
+        self.state
+            .cache
+            .forget_view(name, env.analysis.conf.case_sensitive);
         self.empty_frame().await
     }
 
@@ -986,8 +1049,8 @@ impl Session {
         let key = crate::catalog::global_key(name);
         let cs = self.query_env().analysis.conf.case_sensitive;
         if self.state.catalog.exists(&key, cs) {
-            self.state.catalog.drop_table(&key);
-            self.state.cache.invalidate_table(name);
+            self.state.catalog.drop_table(&key, cs);
+            self.state.cache.forget_view(name, cs);
             return Some(Ok(()));
         }
         Some(if if_exists {
@@ -1051,8 +1114,7 @@ impl Session {
         }
     }
 
-    /// `ALTER VIEW name ...`: `AS query`, `WITH SCHEMA ...` and `SET|UNSET TBLPROPERTIES`; `RENAME TO` is not
-    /// executed yet.
+    /// `ALTER VIEW name ...`: `AS query`, `WITH SCHEMA ...` and `SET|UNSET TBLPROPERTIES` and `RENAME TO`.
     pub(crate) async fn exec_alter_view(
         &self,
         a: &AlterView,
@@ -1077,28 +1139,73 @@ impl Session {
                     .into(),
             );
         }
+        if let AlterViewAction::RenameTo { name: to, .. } = &a.action {
+            self.check_new_name_parts(&a.name, to, &env)?;
+            if let Some(done) = self.rename_if_temporary(&a.name, &name, to, &env).await? {
+                return Ok(done);
+            }
+        }
         let Some(existing) = self.state.catalog.store.table(&name.namespace, &name.name) else {
-            return Err(name.not_found(self.search_path()));
+            let path = self.search_path();
+            // `ALTER VIEW .. RENAME TO` resolves its view with a path that lacks `system.builtin` (4.2 and 4.3 runs).
+            let path = if matches!(a.action, AlterViewAction::RenameTo { .. }) {
+                path.replacen("`system`.`builtin`, ", "", 1)
+            } else {
+                path
+            };
+            return Err(name.not_found(path));
         };
         if existing.view.is_none() {
-            return Err(krishiv_common::error::ExpectViewNotTableUseAlterTable {
-                table_name: name.quoted(),
-                operation: "ALTER VIEW".to_owned(),
-            }
-            .into());
+            let rename = matches!(a.action, AlterViewAction::RenameTo { .. });
+            // `verifyAlterTableType` (the rename) names the stored table alone; the other actions resolve an
+            // `UnresolvedView`, whose error carries the full name and the action in the operation.
+            let table_name = if rename {
+                format!("`{}`", existing.name.replace('`', "``"))
+            } else {
+                written_view_target(&a.name, &name)
+            };
+            // One operation per action (`AstBuilder` `createUnresolvedView` callers); `AS` and
+            // `WITH SCHEMA` have no `ALTER TABLE` form to point at.
+            let (no_alternative, operation) = match &a.action {
+                AlterViewAction::SetQuery { .. } => (true, "ALTER VIEW ... AS"),
+                AlterViewAction::SetSchemaBinding(_) => (true, "ALTER VIEW ... WITH SCHEMA ..."),
+                AlterViewAction::SetTblProperties(..) => {
+                    (false, "ALTER VIEW ... SET TBLPROPERTIES")
+                }
+                AlterViewAction::UnsetTblProperties { .. } => {
+                    (false, "ALTER VIEW ... UNSET TBLPROPERTIES")
+                }
+                _ => (false, "ALTER VIEW"),
+            };
+            let operation = operation.to_owned();
+            return Err(if no_alternative {
+                krishiv_common::error::ExpectViewNotTableNoAlternative {
+                    table_name,
+                    operation,
+                }
+                .into()
+            } else {
+                krishiv_common::error::ExpectViewNotTableUseAlterTable {
+                    table_name,
+                    operation,
+                }
+                .into()
+            });
         }
-        let metric = existing
-            .view
-            .as_ref()
-            .is_some_and(crate::store::ViewDef::is_metric);
-        if let (true, AlterViewAction::RenameTo { name: to, .. }) = (metric, &a.action) {
-            // A metric view keeps its kind, YAML and column metadata under the new name (4.2.1
-            // golden). A plain view's rename is not built yet.
+        if let AlterViewAction::RenameTo { name: to, .. } = &a.action {
+            // A view keeps its kind, text and column metadata under the new name (a metric view: 4.2.1
+            // golden; a plain view: Spark 4.2.0 `AlterTableRenameCommand`, same checks as a table's).
             return self
                 .rename_table(&existing, &self.table_name(to, &env)?)
                 .await;
         }
         let mut changed = (*existing).clone();
+        let collation = existing
+            .view
+            .as_ref()
+            .map_or(krishiv_types::Collation::UTF8_BINARY, |v| v.collation);
+        let mut env = env;
+        env.analysis.conf.default_collation = collation;
         match &a.action {
             AlterViewAction::SetQuery {
                 query,
@@ -1120,10 +1227,11 @@ impl Session {
                     &self.state.catalog,
                     plan.root(),
                     env.analysis.conf.case_sensitive,
+                    self.session_qualifier(),
                 ) {
                     return Err(crate::view_session_refs::refusal(
                         &name.quoted(),
-                        format!("`{temp}`"),
+                        temp.in_view(),
                         "VIEW",
                     ));
                 }
@@ -1178,6 +1286,8 @@ impl Session {
                         .view
                         .as_ref()
                         .map_or(crate::store::ViewKind::Sql, |v| v.kind.clone()),
+                    // `ALTER VIEW .. AS` keeps the view's default collation (design 3.2).
+                    collation,
                 });
             }
             AlterViewAction::SetSchemaBinding(binding) => {
@@ -1217,14 +1327,34 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
+        if let AlterTableAction::RenameTo { name: to, .. } = &a.action {
+            // `AlterTableRenameCommand` renames a temporary view before it checks the table's type.
+            self.check_new_name_parts(&a.table, to, &env)?;
+            let name = self.table_name(&a.table, &env)?;
+            if let Some(done) = self.rename_if_temporary(&a.table, &name, to, &env).await? {
+                return Ok(done);
+            }
+        }
+        if matches!(
+            a.action,
+            AlterTableAction::CreateRef(_) | AlterTableAction::DropRef { .. }
+        ) {
+            return self.exec_alter_refs(a).await;
+        }
         let (name, table) = self.altered_table(a, &env)?;
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            return self
+                .alter_delta_table(a, &name, &table, original, &env)
+                .await;
+        }
         let mut changed = (*table).clone();
         match &a.action {
-            AlterTableAction::AddColumns(defs) => {
+            AlterTableAction::AddColumns(defs, positions) => {
                 let mut added = Vec::with_capacity(defs.len());
                 for def in defs {
                     let ColumnName::Ident(ident) = &def.name else {
-                        return Err(unsupported("IDENTIFIER() column names"));
+                        return Err(unsupported_column_name(&def.name));
                     };
                     added.push(ident);
                 }
@@ -1237,13 +1367,58 @@ impl Session {
                         .chain(added.iter().map(|i| i.value.as_str())),
                     env.analysis.conf.case_sensitive,
                 )?;
-                for (def, ident) in defs.iter().zip(added) {
+                for ((def, ident), position) in defs.iter().zip(added).zip(positions) {
+                    // Spark 4.2.0 runs `FIRST` and `AFTER` on a file table but ignores the position: the
+                    // columns are appended in statement order. An `AFTER` column must exist among the table's
+                    // columns and the ones added before it (`AlterTableAddColumnsCommand`).
+                    if let Some(ChangeColumnAction::After(ColumnName::Ident(after))) = position {
+                        let same = |c: &str| {
+                            if env.analysis.conf.case_sensitive {
+                                c == after.value
+                            } else {
+                                c.eq_ignore_ascii_case(&after.value)
+                            }
+                        };
+                        if !changed.columns.iter().any(|c| same(&c.name)) {
+                            return Err(krishiv_common::error::FieldNotFound {
+                                // Spark names the column being added, not the `AFTER` target.
+                                field_name: format!("`{}`", ident.value.replace('`', "``")),
+                                // Spark lists every column, the partition columns included.
+                                fields: changed
+                                    .columns
+                                    .iter()
+                                    .map(|c| c.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            }
+                            .into());
+                        }
+                    }
                     // Spark alters the data schema: new columns go before the partition columns.
                     let at = changed.data_columns().count();
                     // Existing files have no such column: it reads as NULL.
+                    // A table `DEFAULT COLLATION` applies to the new string column too.
+                    let spec = match changed.collation.filter(|c| !c.is_utf8_binary()) {
+                        Some(c) => create::with_default_collation(
+                            &def.data_type,
+                            &krishiv_sql::ast::ObjectName {
+                                parts: vec![krishiv_sql::ast::Ident {
+                                    value: c.name(),
+                                    quoted: false,
+                                    span: Default::default(),
+                                }],
+                                span: Default::default(),
+                            },
+                        ),
+                        None => def.data_type.clone(),
+                    };
+                    // Spark checks the resolved type: a table default can collate a map key.
+                    crate::collation_defaults::refuse_collated_map_key(
+                        &spec.without_char_varchar().to_data_type()?,
+                    )?;
                     let column = StoreColumn::declared(
                         ident.value.clone(),
-                        &def.data_type,
+                        &spec,
                         None,
                         def.comment.clone(),
                     )?;
@@ -1341,6 +1516,12 @@ impl Session {
                     .await?;
                 return self.empty_frame().await;
             }
+            // `ALTER TABLE .. RECOVER PARTITIONS` is `MSCK REPAIR TABLE .. ADD PARTITIONS`.
+            AlterTableAction::RecoverPartitions => {
+                return self
+                    .repair_resolved(&name, "ALTER TABLE RECOVER PARTITIONS", None)
+                    .await;
+            }
             AlterTableAction::SetTblProperties(props) => {
                 // The `comment` property is the table comment (`AlterTableSetPropertiesCommand`); the
                 // catalog shows it as `Comment`, not among the properties (Spark 4.2 golden
@@ -1404,6 +1585,7 @@ impl Session {
             name: table.name.clone(),
             written: String::new(),
             bare: false,
+            session_view: false,
         };
         match change {
             ColumnChange::Position => {
@@ -1474,11 +1656,9 @@ impl Session {
                 }
                 .into());
             }
-            let metric = self
-                .state
-                .catalog
-                .store
-                .table(&name.namespace, &name.name)
+            let stored = self.state.catalog.store.table(&name.namespace, &name.name);
+            let stored_name = stored.as_ref().map(|t| t.name.clone());
+            let metric = stored
                 .and_then(|t| t.view.as_ref().map(crate::store::ViewDef::is_metric))
                 .unwrap_or(false);
             // The partition commands resolve a table by name (`UnresolvedTable`, `AstBuilder`);
@@ -1492,25 +1672,39 @@ impl Session {
                     Some("ALTER TABLE ... RENAME TO PARTITION")
                 }
                 AlterTableAction::RecoverPartitions => Some("ALTER TABLE ... RECOVER PARTITIONS"),
+                AlterTableAction::SetLocation(..) if !metric => {
+                    Some("ALTER TABLE ... SET LOCATION ...")
+                }
+                AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
                 _ => None,
             };
-            if let (true, Some(operation)) = (metric, partition_operation) {
+            // Spark 4.2.0 refuses these on a plain view the same way (goldens `view_partition_actions`).
+            if let Some(operation) = partition_operation {
                 return Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
                     operation: operation.to_owned(),
                     view_name: name.quoted(),
                 }
                 .into());
             }
+            // `AlterTableRenameCommand` (`verifyAlterTableType`) names the operation and the view as written,
+            // for a plain view too (4.0 to 4.3 goldens `alter_view_rename_plain`).
+            let as_written = metric || matches!(a.action, AlterTableAction::RenameTo { .. });
             return Err(krishiv_common::error::ExpectTableNotViewUseAlterView {
                 // Spark quotes the operation for a plain view only (4.2.1 goldens).
-                operation: if metric {
+                operation: if as_written {
                     "ALTER TABLE"
+                } else if matches!(a.action, AlterTableAction::SetTblProperties(..)) {
+                    "ALTER TABLE ... SET TBLPROPERTIES"
                 } else {
                     "`ALTER TABLE`"
                 }
                 .to_owned(),
-                // ... and names a metric view as written, a plain one fully qualified.
-                view_name: if metric {
+                // ... and names a metric view as written, a plain view renamed by its stored name alone
+                // (`ddl.scala` passes `tableMetadata.identifier.table`), any other fully qualified.
+                view_name: if as_written && !metric {
+                    stored_name
+                        .map_or_else(|| name.quoted(), |n| format!("`{}`", n.replace('`', "``")))
+                } else if as_written {
                     match &a.table {
                         DdlName::Parts(n) => n
                             .parts
@@ -1537,6 +1731,10 @@ impl Session {
         } else {
             "ALTER TABLE"
         };
+        #[cfg(feature = "delta")]
+        if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
+            return Ok((name, table));
+        }
         let table = self.table_for_write(&name, operation, env)?;
         Ok((name, table))
     }
@@ -1553,16 +1751,13 @@ impl Session {
         if to.bare {
             to.namespace.clone_from(&table.namespace);
         }
+        // `SessionCatalog.renameTable` compares the databases before it looks the new one up.
+        if to.namespace != table.namespace {
+            return Err(self.database_mismatch(&table.namespace, &to.namespace));
+        }
         check_new_name(&to.namespace)?;
         check_new_name(&to.name)?;
         self.check_namespace(&to)?;
-        if to.namespace != table.namespace {
-            return Err(krishiv_common::error::LegacyErrorTemp1073 {
-                db: table.namespace.clone(),
-                new_db: to.namespace.clone(),
-            }
-            .into());
-        }
         if self
             .state
             .catalog
@@ -1571,72 +1766,16 @@ impl Session {
             .is_some()
         {
             return Err(krishiv_common::error::TableOrViewAlreadyExists {
-                relation_name: to.quoted(),
+                // Spark's `TableAlreadyExistsException(db, table)`: no catalog.
+                relation_name: format!(
+                    "`{}`.`{}`",
+                    to.namespace.replace('`', "``"),
+                    to.name.replace('`', "``")
+                ),
             }
             .into());
         }
         Ok(to)
-    }
-
-    /// `ALTER TABLE old RENAME TO new`: a managed table's directory moves first, then the metadata; a failure in
-    /// between puts the directory back.
-    async fn rename_table(
-        &self,
-        table: &Arc<CatalogTable>,
-        to: &TableName,
-    ) -> Result<DataFrame, KrishivError> {
-        let to = &self.rename_target(table, to)?;
-        let store = &self.state.catalog.store;
-        let mut renamed = (**table).clone();
-        renamed.namespace.clone_from(&to.namespace);
-        renamed.name.clone_from(&to.name);
-        // The canonical directories moved (to, from), to move back on a failure.
-        let mut moved: Option<(PathBuf, PathBuf)> = None;
-        if table.managed {
-            let warehouse = self.warehouse_dir()?;
-            renamed.location = managed_location(&warehouse, &to.namespace, &to.name);
-            renamed.root = warehouse;
-            // Partitions inside the table's directory move with it.
-            for p in &mut renamed.layout.partitions {
-                if let Ok(rest) = p.location.strip_prefix(&table.location) {
-                    p.location = renamed.location.join(rest);
-                }
-            }
-            // Authorized before any file moves: the source must be deletable and the target creatable.
-            // Ordering: the files move first, on the canonical paths checked and verified after the move
-            // (`move_checked_dir`, which moves them back if a link was swapped in), then the catalog. If the
-            // catalog change fails the files move back. A move back that fails is the one state left where
-            // the catalog names an empty location: it is logged at error level with both paths and the
-            // statement fails with an internal error; the catalog is never pointed outside the checked paths.
-            let source = self.deletable_dir(table).await?;
-            self.allow_managed_location(&renamed.namespace, &renamed.name, &renamed.location);
-            let target = self
-                .authorize_path(&renamed.location, &[Privilege::Create], StatementClass::Ddl)
-                .await?;
-            let source = source.unwrap_or_else(|| table.location.clone());
-            self.move_checked_dir(&source, &target, StatementClass::Ddl)?;
-            moved = Some((target.path, source));
-        }
-        self.state
-            .cache
-            .invalidate_table(&format!("{}.{}", table.namespace, table.name));
-        // The entry read, swapped for the renamed one under one store lock: both names or neither,
-        // and no window where a reader finds neither or a restore replaces a newer object.
-        let failed = match store.rename_table_entry(table, renamed) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(internal(format!(
-                "{} was changed by another statement while this one ran; retry",
-                quoted(&table.namespace, &table.name)
-            ))),
-            Err(e) => Some(e),
-        };
-        if let Some(e) = failed {
-            if let Some((target, source)) = moved {
-                self.move_back(&target, &source)?;
-            }
-            return Err(e);
-        }
-        self.empty_frame().await
     }
 }
 
@@ -1661,34 +1800,6 @@ fn explicit_key<'a, V: 'a>(
         .and_then(|(_, v)| plain(v))
 }
 
-/// The writer of `df` into `table` with `mode` and the write's own idempotency `key` (never the stored options'); into a bucketed table each row goes to its bucket's file.
-fn table_writer(
-    table: &CatalogTable,
-    df: &DataFrame,
-    mode: &str,
-    key: Option<&str>,
-) -> Result<crate::dataframe::DataFrameWriter, KrishivError> {
-    let mut writer = df.write().format(&table.provider).mode(mode);
-    if let Some(bucket) = &table.layout.bucket {
-        writer = writer.for_table_bucket(bucket);
-    }
-    if table.is_partitioned() {
-        writer = writer.partition_by(&table.layout.partition_columns);
-    }
-    for (k, v) in &table.options {
-        // A key stored before this rule would deduplicate every later write.
-        if k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION) {
-            continue;
-        }
-        writer = writer.option(k, v);
-    }
-    if let Some(key) = key {
-        writer = writer.option(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION, key);
-    }
-    // Stored when an admin (or a `Manage` holder) created or altered the table: not asked again.
-    Ok(writer.options_are_the_tables())
-}
-
 /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for `operation` on the table `name`.
 fn table_operation(name: &TableName, operation: &str) -> KrishivError {
     UnsupportedFeatureTableOperation {
@@ -1696,41 +1807,6 @@ fn table_operation(name: &TableName, operation: &str) -> KrishivError {
         operation: operation.to_owned(),
     }
     .into()
-}
-
-/// The index of the column `column` names in `table` (Spark's `ResolveAlterTableCommands`): an unknown one is
-/// `UNRESOLVED_COLUMN.WITH_SUGGESTION` listing the table's columns.
-fn resolve_column(
-    table: &CatalogTable,
-    column: &ColumnName,
-    env: &QueryEnv,
-) -> Result<usize, KrishivError> {
-    let ColumnName::Ident(ident) = column else {
-        return Err(unsupported("IDENTIFIER() column names"));
-    };
-    let case_sensitive = env.analysis.conf.case_sensitive;
-    table
-        .columns
-        .iter()
-        .position(|c| {
-            if case_sensitive {
-                c.name == ident.value
-            } else {
-                c.name.eq_ignore_ascii_case(&ident.value)
-            }
-        })
-        .ok_or_else(|| {
-            UnresolvedColumnWithSuggestion {
-                object_name: format!("`{}`", ident.value.replace('`', "``")),
-                proposal: table
-                    .columns
-                    .iter()
-                    .map(|c| format!("`{}`", c.name.replace('`', "``")))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            }
-            .into()
-        })
 }
 
 /// Where an insert's rows go: the listed columns (empty: all, by position, or by name with `by_name`), and
@@ -1758,12 +1834,10 @@ struct InsertTarget<'a> {
     )]
     delta_writer_options: bool,
     /// The statement's `INSERT .. WITH (..)` options: a Delta table's write options
-    /// ([`delta_options`]); empty for the DataFrame writers.
-    #[cfg_attr(
-        not(feature = "delta"),
-        expect(dead_code, reason = "read by the Delta write path only")
-    )]
+    /// ([`delta_options`]) and a declared table's; empty for the DataFrame writers.
     sql_options: &'a [(String, String)],
+    /// A declared catalog's table (W1 step 2), written by its own writer.
+    declared: Option<&'a declared_writes::DeclaredTarget>,
 }
 
 /// A clause of a multi-table insert as a single-table one: its query reads `FROM source`, as
@@ -1779,62 +1853,6 @@ fn from_source(source: &krishiv_sql::ast::FromClause, c: &InsertClause) -> Inser
 struct LayoutRequest<'a> {
     partition_by: &'a [String],
     bucket: Option<&'a krishiv_sql::ast::BucketSpec>,
-}
-
-/// The `PARTITIONED BY` elements as column names and typed columns (Spark refuses a mix of both).
-fn partition_fields(
-    fields: &[krishiv_sql::ast::PartitionField],
-) -> Result<(Vec<String>, Vec<&krishiv_sql::ast::PartitionColumn>), KrishivError> {
-    use krishiv_sql::ast::PartitionFieldKind;
-    let mut names = Vec::new();
-    let mut typed = Vec::new();
-    let mut references = Vec::new();
-    for f in fields {
-        match &f.kind {
-            PartitionFieldKind::Column(c) => {
-                let ColumnName::Ident(ident) = &c.name else {
-                    return Err(unsupported("IDENTIFIER() column names"));
-                };
-                names.push(ident.value.clone());
-                typed.push(c);
-            }
-            PartitionFieldKind::Transform(t) => match (&t.name, t.args.is_empty()) {
-                (DdlName::Parts(n), true) if n.parts.len() == 1 => {
-                    names.push(n.parts[0].value.clone());
-                    references.push(n.parts[0].value.clone());
-                }
-                _ => return Err(unsupported("partition transforms")),
-            },
-            _ => return Err(unsupported("this PARTITIONED BY element")),
-        }
-    }
-    if !typed.is_empty() && !references.is_empty() {
-        // `AstBuilder.partitionExpressions` (`operationNotAllowed`).
-        let columns = typed
-            .iter()
-            .map(|c| {
-                let name = match &c.name {
-                    ColumnName::Ident(i) => i.value.clone(),
-                    _ => String::new(),
-                };
-                let t = c
-                    .data_type
-                    .to_data_type()
-                    .map(|t| t.catalog_string())
-                    .unwrap_or_default();
-                format!("{name} {t}")
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(krishiv_common::error::LegacyErrorTemp0035 {
-            message: format!(
-                "PARTITION BY: Cannot mix partition expressions and partition columns:\nExpressions: {}\nColumns: {columns}",
-                references.join(", ")
-            ),
-        }
-        .into());
-    }
-    Ok((names, typed))
 }
 
 /// What [`Session::exec_write_v2`] writes: the table name as written and
@@ -1857,32 +1875,6 @@ pub(crate) struct V2WriteSpec {
     pub bucket: Option<krishiv_sql::ast::BucketSpec>,
 }
 
-/// `CLUSTERED BY (columns) SORTED BY (sort) INTO buckets BUCKETS` as `bucketBy`/`sortBy` give it.
-pub(crate) fn bucket_spec(
-    buckets: u64,
-    columns: &[String],
-    sort: &[String],
-) -> krishiv_sql::ast::BucketSpec {
-    let ident = |name: &String| krishiv_sql::ast::Ident {
-        value: name.clone(),
-        quoted: false,
-        span: krishiv_sql::ast::Span::default(),
-    };
-    krishiv_sql::ast::BucketSpec {
-        clustered_by: columns.iter().map(ident).collect(),
-        sorted_by: sort
-            .iter()
-            .map(|c| krishiv_sql::ast::OrderedIdent {
-                name: ident(c),
-                asc: None,
-                span: krishiv_sql::ast::Span::default(),
-            })
-            .collect(),
-        buckets,
-        span: krishiv_sql::ast::Span::default(),
-    }
-}
-
 /// What [`Session::exec_write_v2`] does with the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V2Mode {
@@ -1902,6 +1894,13 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+mod partition_fields;
+mod rename;
+mod resolve_column;
+use crate::catalog::TempRename;
+use partition_fields::partition_fields;
+use rename::written_view_target;
+use resolve_column::{resolve_column, unsupported_column_name};
 mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
@@ -1910,7 +1909,7 @@ use assign::{Source, assign, can_store, overflow_in_table_insert};
 mod files;
 pub(crate) use files::CheckedDir;
 mod questions;
-use files::remove_dir;
+use files::{clear_dir, remove_dir};
 mod location;
 mod options;
 use location::qualified_namespace_location;
@@ -1920,6 +1919,7 @@ use options::options_of;
 mod tests;
 
 mod namespace_names;
+mod temp_view_names;
 pub(crate) use namespace_names::nested_namespace;
 mod owned_directory;
 pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
@@ -1927,23 +1927,35 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 #[cfg(test)]
 mod owned_directory_tests;
 
+mod bucket;
+mod declared_refs;
+pub(crate) use bucket::bucket_spec;
+mod declared_ddl;
+mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod writes;
 
 mod create;
+pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
 mod metric_view;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
 #[cfg(feature = "delta")]
+mod delta_alter;
+#[cfg(feature = "delta")]
+mod delta_defaults;
+#[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;
+mod insert_default;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, delta_source};
 
+pub(crate) mod ingest;
 mod merge;
 mod merge_checks;
 mod merge_source;

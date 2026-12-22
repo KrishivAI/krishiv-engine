@@ -45,6 +45,11 @@ mod scope;
 mod settings;
 mod stores;
 
+/// Whether this build has the cloud store builders (the `cloud` feature). Another crate in the
+/// build can turn the feature on, so a dependent's own `cloud` feature does not decide it.
+#[doc(hidden)]
+pub const CLOUD_BUILDERS: bool = cfg!(feature = "cloud");
+
 pub use credentials::{
     CredentialScope, CredentialSource, DEFAULT_REFRESH_SKEW, RefreshingProvider, ScopedCredential,
     effective_skew,
@@ -54,7 +59,7 @@ pub use error::Result;
 pub use http_clients::DataOnlyClients;
 pub use http_clients::SharedHttpClients;
 #[cfg(feature = "cloud")]
-pub use http_clients::policy::{PolicyConnector, Redirects};
+pub use http_clients::policy::{NO_TLS_ROOTS, PolicyConnector, Redirects, is_missing_tls_roots};
 pub use id::StoreId;
 pub use policy::StorePolicy;
 pub use refreshing::RefreshingStore;

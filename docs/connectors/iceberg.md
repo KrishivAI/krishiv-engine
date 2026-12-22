@@ -1,0 +1,35 @@
+---
+description: "Read Apache Iceberg tables through a declared REST catalog: what is supported, limits and which artifact has it."
+---
+
+# Apache Iceberg tables
+
+**Source: yes. Sink: no.** Batch only. **Artifacts:** the Docker image, the `krishiv` release binary, and the Python wheel from 0.3.1 (the 0.3.0 wheel does not have it).
+
+An Iceberg table is read through a [declared REST catalog](iceberg-rest-catalog.md): there is no `read.format("iceberg").load(path)` on a
+metadata file. Point a declared catalog at an Iceberg REST catalog you run, then:
+
+<!-- no-run: needs a configured Iceberg REST catalog named lake -->
+```python
+spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").show()
+```
+
+| Feature | Support |
+|---|---|
+| Read, including partitioned tables | yes |
+| Position deletes, deletion vectors, equality deletes | read |
+| Schema evolution by field id, name mapping for files without ids | yes |
+| `INSERT INTO`, `INSERT OVERWRITE` (whole table), `insertInto`, `writeTo(...).append()`, append-mode `saveAsTable` | yes, on a catalog declared with `option.write = true`; without it every table is read-only and a write is refused with `UNSUPPORTED_FEATURE.TABLE_OPERATION` (the log names the option) |
+| `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `CREATE TABLE ... USING iceberg`, `REPLACE`, a writer's create, replace or overwrite | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write; a `DELETE` whose condition selects whole data files removes them without rewriting; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
+| `MERGE INTO` | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `USE lake.ns` | yes: bare names then resolve in that namespace |
+| Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
+| Streaming | no |
+
+**Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials
+come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
+returns (`storage = vended`).
+
+**Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.

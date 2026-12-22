@@ -1,0 +1,13 @@
+{
+  "adr": "0023",
+  "category": "divergence-python-test-udtfs",
+  "format_version": 1,
+  "kind": "divergence",
+  "rules": [
+    {
+      "file": "^udtf/udtf$",
+      "order": 58
+    }
+  ],
+  "summary": "udtf/udtf.sql calls the Python test table functions Spark's test harness registers (AllTestUDTFs); the SQL golden runner has no Python worker and cannot register them. All 73 statements of the 4.2.0 result file, with the same classes registered, are replayed on real Python workers by krishiv-udf-pool `tests/udtf_goldens.rs`. Owner decision 2026-11-29 (accepted exclusion)."
+}

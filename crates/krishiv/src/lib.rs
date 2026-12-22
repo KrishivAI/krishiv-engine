@@ -10,12 +10,12 @@
 //!
 //! # Cargo features
 //!
-//! `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `wasm-udf`,
-//! `celeborn` and `mimalloc` are reserved names: they enable no code in this crate
-//! yet (features are additive, so they can gain code later without breaking
-//! anyone who names them). The ones that do something are `delta`, `cloud`,
-//! `collations-icu` (on by default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and
-//! `telemetry-otlp`; `full` turns on the reserved names and the optional backends together.
+//! Every feature links something. `iceberg` (`catalogs`: declared `iceberg-rest` catalogs), `connect`
+//! (`connect`: Spark Connect server), `flight-sql` (`flight_sql`, implies `connect`) and `mcp` (`mcp`) re-export
+//! the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `collations-icu` (on by
+//! default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
+//! optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
+//! gone: a `Cargo.toml` that names one fails with "feature not found".
 //!
 //! ```
 //! use std::sync::Arc;
@@ -69,6 +69,21 @@ pub mod arrow {
     /// Schemas, fields and Arrow data types (`arrow-schema`).
     pub use arrow_schema as datatypes;
 }
+
+/// Declared catalogs on the session builder (features `iceberg`, `unity`).
+#[cfg(any(feature = "iceberg", feature = "unity"))]
+pub use krishiv_catalogs as catalogs;
+/// The Spark Connect server (feature `connect`). It hosts the Python UDF worker pool, which an embedder builds with
+/// the `krishiv-udf-pool` crate: the binary must call `krishiv_udf_pool::run_trampoline_if_requested()` first thing in
+/// `main`.
+#[cfg(feature = "connect")]
+pub use krishiv_connect_server as connect;
+/// Arrow Flight SQL on the Connect port (feature `flight-sql`, implies `connect`).
+#[cfg(feature = "flight-sql")]
+pub use krishiv_flight_sql as flight_sql;
+/// The MCP server (feature `mcp`).
+#[cfg(feature = "mcp")]
+pub use krishiv_mcp as mcp;
 
 /// Admin and UI server (feature `ui`).
 #[cfg(feature = "ui")]

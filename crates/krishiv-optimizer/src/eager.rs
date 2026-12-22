@@ -103,6 +103,23 @@ use crate::payload_above;
 use crate::restrict::{MAX_ID, max_id};
 use crate::stats::{RelStats, Statistics};
 
+/// Whether `p` is a distinct (an aggregate grouped by columns that outputs
+/// exactly them) directly over a semi or anti join: the `INTERSECT` and
+/// `EXCEPT` shape [`semi`] splits (K5), which `SemiJoinThroughJoin` leaves
+/// in place for it.
+pub(crate) fn distinct_over_semi(p: &LogicalPlan) -> bool {
+    let PlanNode::Aggregate { input, .. } = &p.node else {
+        return false;
+    };
+    matches!(
+        input.node,
+        PlanNode::Join {
+            kind: JoinKind::LeftSemi | JoinKind::LeftAnti,
+            ..
+        }
+    ) && semi::distinct_keys(p).is_some()
+}
+
 mod expand;
 
 /// The least fraction of `S`'s rows the join must keep.
@@ -310,10 +327,16 @@ impl<'a> Shape<'a> {
             input,
             grouping: Grouping::GroupBy(keys),
             aggregates: outputs,
+            unsorted_map_keys_from,
         } = &plan.node
         else {
             return None;
         };
+        // Map keys compared by entry order (the distinct rewrite under profiles before 4.3)
+        // would group by sorted entries in a partial phase: left as it is.
+        if unsorted_map_keys_from.is_some() {
+            return None;
+        }
         let mut spine = Vec::new();
         let mut at = input;
         loop {
@@ -444,6 +467,7 @@ impl<'a> Shape<'a> {
             keys: keys.iter().map(column).collect(),
             aggregates: calls.iter().map(|(c, _)| Arc::clone(c)).collect(),
             states: states.clone(),
+            merged: false,
         }));
         let (new_left, new_right) = if left_side {
             (partial, Arc::clone(right))
@@ -492,6 +516,7 @@ impl<'a> Shape<'a> {
                 input: below,
                 grouping: Grouping::GroupBy(self.keys.to_vec()),
                 aggregates: outputs,
+                unsorted_map_keys_from: None,
             })
             .with_origin(self.plan.origin),
         ))

@@ -434,7 +434,15 @@ fn randstr_matches_spark_single_partition() {
     );
     let e = error(&s, "SELECT randstr(10, 0, 1) AS result");
     assert_eq!(e.error_class(), ErrorClass::WrongNumArgsWithoutSuggestion);
+    // Spark 4.3 refuses a negative literal length at analysis; 4.2 fails
+    // when a row reaches the call.
     let e = error(&s, "SELECT randstr(-1, 0) AS result");
+    assert_eq!(e.error_class(), ErrorClass::DatatypeMismatchValueOutOfRange);
+    let v42 = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V4_2)
+        .build()
+        .unwrap();
+    let e = error(&v42, "SELECT randstr(-1, 0) AS result");
     assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueLength);
     // A string seed is neither an `int` nor a `bigint`.
     let e = error(&s, "SELECT randstr(10, 'a') AS result");
@@ -484,6 +492,33 @@ fn nondeterministic_queries_are_deterministic_per_partition() {
     assert_eq!(value("SELECT input_file_name()"), [""]);
     assert_eq!(value("SELECT input_file_block_start()"), ["-1"]);
     assert_eq!(value("SELECT input_file_block_length()"), ["-1"]);
+    // `equal_null` compares arrays and structs (CR-11; Spark 4.2.0: true, true, false, true).
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT equal_null(array(1), array(1)), equal_null(struct(1, 'a'), struct(1, 'a')), \
+                    equal_null(array(1), NULL), \
+                    equal_null(array(cast(null AS INT)), array(cast(null AS INT)))"
+        )
+        .1,
+        [["true", "true", "false", "true"]
+            .map(str::to_owned)
+            .to_vec()]
+    );
+    // `range` keeps its empty slices (CR-9; Spark 4.2.0: (0, 1, 8589934592),
+    // (1, 3, 25769803776)).
+    let got = rows(
+        &s,
+        "SELECT id, spark_partition_id(), monotonically_increasing_id() \
+         FROM range(0, 2, 1, 4) ORDER BY id",
+    )
+    .1;
+    assert_eq!(
+        got,
+        [["0", "1", "8589934592"], ["1", "3", "25769803776"]]
+            .map(|r| r.map(str::to_owned).to_vec())
+            .to_vec()
+    );
     // UNION ALL numbers its children's partitions one after another, as
     // Spark's `UnionRDD` does (Spark 4.2.0, local[1]: 0, 1, 2 and
     // 0, 8589934592).

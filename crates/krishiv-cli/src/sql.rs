@@ -8,6 +8,7 @@ use std::time::Instant;
 use crate::common::{build_session, key_value, read_input, split_statements};
 use crate::deadline::Deadline;
 use crate::format::{OutputMode, render_mode};
+use crate::pipe::ClosablePipe;
 use clap::{Args, ValueEnum};
 use krishiv::DataFrame;
 use krishiv::agent::{field_cell, session_zone};
@@ -249,7 +250,7 @@ fn run_inner(args: &SqlArgs) -> Result<i32, String> {
     let session = build_session(&args.conf, &args.table)?;
     let agent = is_agent(args);
     let mode = args.output_mode();
-    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut out = ClosablePipe::new(io::BufWriter::new(io::stdout().lock()));
     for (idx, (line_offset, stmt)) in split_statements(&input).into_iter().enumerate() {
         let start = Instant::now();
         let query_id = format!("q{}", idx.saturating_add(1));
@@ -583,8 +584,9 @@ fn print_agent_result(
     };
     let zone = session_zone(session.conf().get("spark.sql.session.timeZone").as_deref())?;
     let max_rows = args.max_rows.unwrap_or(DEFAULT_MAX_ROWS);
-    let mut stream = futures::executor::block_on(df.execute_stream()).map_err(|e| fail(out, &e))?;
+    // Before the run: over files it analyzes again, and `warnings` below wants the run's analysis.
     let schema = futures::executor::block_on(df.schema()).map_err(|e| fail(out, &e))?;
+    let mut stream = futures::executor::block_on(df.execute_stream()).map_err(|e| fail(out, &e))?;
     let (batches, stop) = read_batches(&mut stream, max_rows, args.max_seconds, *stmt.start)
         .map_err(|e| fail(out, &e))?;
     drop(stream);

@@ -28,8 +28,8 @@ doctest = false
 [features]
 # Default wheel: one abi3 wheel for CPython >= 3.11. The free-threaded (cp314t)
 # build cannot use abi3, so it builds with
-# `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest`.
-default = ["abi3-py311", "mimalloc", "cloud", "ui", "delta", "catalog-iceberg-rest"]
+# `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp`.
+default = ["abi3-py311", "mimalloc", "cloud", "ui", "delta", "catalog-iceberg-rest", "catalog-unity", "mcp"]
 abi3-py311 = ["pyo3/abi3-py311"]
 # mimalloc is the global allocator of the extension module (P2-T012).
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
@@ -38,8 +38,15 @@ mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
 cloud = ["krishiv-session/cloud"]
 # The web console of a session, served in-process by `krishiv.ui()` (ADR 0024). In every wheel.
 ui = ["dep:krishiv-server"]
+# The MCP server over stdio (`krishiv-mcp` console script, `krishiv._mcp`; ADR 0025). In every wheel.
+mcp = ["dep:krishiv-mcp"]
 # Declared `iceberg-rest` catalogs on the session builder (`krishiv.catalog.<name>.*`, design P3-T067 §2.3). In every wheel.
-catalog-iceberg-rest = ["dep:krishiv-catalogs", "krishiv-catalogs/session"]
+catalog-iceberg-rest = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "catalog-sql"]
+# Declared `sql` catalogs (Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens; IF-2a),
+# brought by `catalog-iceberg-rest`, so in every wheel. A C build (bundled SQLite).
+catalog-sql = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/sqlite"]
+# Declared `unity` catalogs (Unity Catalog: Delta and unpartitioned Parquet tables; design 0.4-unity §3). In every wheel.
+catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # Delta tables (`USING delta`, `format("delta")`, DML, MERGE, the idempotency key) in every wheel: without it
 # every Delta statement fails with DATA_SOURCE_NOT_FOUND. A wheel smoke test pins it.
 delta = ["krishiv-session/delta"]
@@ -56,8 +63,9 @@ krishiv-exec = { path = "../krishiv-exec" }
 krishiv-io = { path = "../krishiv-io" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-plan = { path = "../krishiv-plan" }
+krishiv-mcp = { path = "../krishiv-mcp", optional = true }
 krishiv-server = { path = "../krishiv-server", features = ["session"], optional = true }
-krishiv-session = { path = "../krishiv-session" }
+krishiv-session = { path = "../krishiv-session", features = ["unstable-ir"] }
 krishiv-sql = { path = "../krishiv-sql" }
 krishiv-types = { path = "../krishiv-types" }
 futures = { workspace = true, features = ["executor"] }

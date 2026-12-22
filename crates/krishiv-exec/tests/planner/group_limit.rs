@@ -124,6 +124,7 @@ fn every_limit_form_spark_reads() {
         ("r <= 2.5", 2),
         ("r < 3.0D", 2),
         ("r = 2L", 2),
+        ("CAST(r AS DOUBLE) <= 2", 2),
         // The threshold, inclusive.
         ("r <= 1000", 1000),
     ] {
@@ -146,6 +147,10 @@ fn every_limit_form_spark_reads() {
         "r <= 3000000000L",
         // Spark's `Int`: `MinValue - 1` wraps to a limit past the threshold.
         "r < -2147483648",
+        // A cast that rounds (FLOAT) or overflows (DECIMAL(1, 0)) is not the column's
+        // own comparison (CR-1): the filter stays, no limit is read.
+        "CAST(r AS FLOAT) <= 2",
+        "CAST(r AS DECIMAL(1, 0)) <= 1",
     ] {
         assert_eq!(limit("row_number()", cond), None, "{cond}");
     }
@@ -220,8 +225,12 @@ fn the_threshold_and_bounded_inputs() {
     assert!(has(Some("2")));
     assert!(!has(Some("1")));
     assert!(!has(Some("-1")));
-    // Spark refuses values below -1; they turn the rule off here.
-    assert!(!has(Some("-5")));
+    // Values below -1 are refused, as Spark refuses them.
+    assert!(
+        Config::new()
+            .set("spark.sql.optimizer.windowGroupLimitThreshold", "-5")
+            .is_err()
+    );
     // Krishiv's own key works as Spark's does.
     let mut config = Config::new();
     config
@@ -377,6 +386,39 @@ fn limited_plans_return_sparks_rows() {
             *want,
             "{sql} without the limit"
         );
+    }
+}
+
+/// One key holds seven of eight rows: the top rows of each key come back
+/// under a limit a small part of that key's rows, with the group limit and
+/// without it (then the whole key is sorted and read back from disk).
+#[test]
+fn the_top_rows_of_one_huge_group_fit_a_small_memory_limit() {
+    const ROWS: i64 = 400_000;
+    const HUGE: i64 = 350_000;
+    let env = env();
+    let sql = format!(
+        "SELECT k, id, length(p), r FROM (SELECT k, id, p, row_number() OVER (PARTITION BY k \
+         ORDER BY id DESC) AS r FROM (SELECT CASE WHEN id < {HUGE} THEN 0 ELSE 1 + id % 10000 \
+         END AS k, id, concat(repeat('x', 100), id) AS p FROM range(0, {ROWS}, 1, 8))) \
+         WHERE r <= 2"
+    );
+    // The two last rows of each key: an id has six digits here.
+    let mut want = vec!["0|349999|106|1".to_owned(), "0|349998|106|2".to_owned()];
+    for id in ROWS - 20_000..ROWS {
+        let rank = if id < ROWS - 10_000 { 2 } else { 1 };
+        want.push(format!("{}|{id}|106|{rank}", 1 + id % 10_000));
+    }
+    want.sort();
+    for threshold in [None, Some("-1")] {
+        let plan = plan_with(&env, &sql, threshold);
+        let limited = find(plan.explain(), "WindowGroupLimit").is_some();
+        assert_eq!(limited, threshold.is_none(), "{}", plan.explain());
+        let (mut rows, files) = super::split_order::run_spilling(plan, 16 << 20);
+        rows.sort();
+        assert_eq!(rows.len(), want.len(), "{threshold:?}");
+        assert!(rows == want, "other rows than the top ones, {threshold:?}");
+        assert!(files > 0, "nothing spilled, {threshold:?}");
     }
 }
 

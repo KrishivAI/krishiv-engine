@@ -60,12 +60,12 @@ mod admit;
 mod lane;
 mod pair;
 mod schema_check;
+mod shape;
 pub(crate) mod sink;
 
 pub use schema_check::{SchemaCheck, VALIDATE_SCHEMA};
-pub use sink::{
-    DEFAULT_WINDOW, InputColumn, RelationLane, RelationLimits, RelationShape, RelationSink,
-};
+pub use shape::RelationShape;
+pub use sink::{DEFAULT_WINDOW, InputColumn, RelationLane, RelationLimits, RelationSink};
 
 /// What a runtime prepares one relation call site from.
 #[derive(Debug, Clone, PartialEq, Eq)]

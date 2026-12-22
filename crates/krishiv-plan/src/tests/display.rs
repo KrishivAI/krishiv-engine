@@ -88,6 +88,7 @@ fn shared_subtrees_print_once() {
     );
     let e = (0..40).fold(Arc::new(Expr::column(["a"])), |e, _| {
         Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: Builtin::And.name().to_owned(),
             qualifier: Vec::new(),
@@ -155,6 +156,7 @@ fn options_print_as_typed_values() {
     .chain([("token".to_owned(), OptionValue::reference("prod", "kafka"))])
     .collect();
     let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        time_travel: None,
         format: "csv".to_owned(),
         paths: vec![OptionValue::from_user("path", "/d")],
         options,

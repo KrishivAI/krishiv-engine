@@ -11,7 +11,7 @@ Returns the unioned TupleSketch compact binary representation.
 `lgNomEntries` is the log-base-2 of nominal entries for the union operation. Default is 12.
 `mode` is the aggregation mode for numeric summaries during union (sum, min, max, alwaysone). Default is sum.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -42,7 +42,7 @@ tuple_union_agg_integer(child, lgNomEntries, mode)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

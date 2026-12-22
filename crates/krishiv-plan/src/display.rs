@@ -243,7 +243,7 @@ fn columns(f: &mut Formatter<'_>, output: &[crate::BoundColumn]) -> fmt::Result 
 }
 
 /// One node's line, without its children.
-struct NodeLine<'a>(&'a LogicalPlan);
+pub(crate) struct NodeLine<'a>(pub(crate) &'a LogicalPlan);
 
 impl Display for NodeLine<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -305,16 +305,21 @@ impl Display for NodeLine<'_> {
             }
             PlanNode::Filter { predicate, .. } => write!(f, "Filter {}", Text(predicate)),
             PlanNode::PartialAggregate {
-                keys, aggregates, ..
+                keys,
+                aggregates,
+                merged,
+                ..
             } => write!(
                 f,
-                "PartialAggregate [{}], [{}]",
+                "PartialAggregate{} [{}], [{}]",
+                if *merged { "[merged]" } else { "" },
                 List(keys),
                 List(aggregates)
             ),
             PlanNode::Aggregate {
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
                 ..
             } => {
                 f.write_str("Aggregate ")?;
@@ -330,7 +335,11 @@ impl Display for NodeLine<'_> {
                         f.write_str(")")?;
                     }
                 }
-                write!(f, ", [{}]", List(aggregates))
+                write!(f, ", [{}]", List(aggregates))?;
+                match unsorted_map_keys_from {
+                    Some(n) => write!(f, ", map keys from {n} unsorted"),
+                    None => Ok(()),
+                }
             }
             PlanNode::Join {
                 kind, condition, ..
@@ -751,7 +760,7 @@ struct SourceText<'a>(&'a ReadSource);
 impl Display for SourceText<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let options = match self.0 {
-            ReadSource::Table { name, options } => {
+            ReadSource::Table { name, options, .. } => {
                 write!(f, "{}", Name(name))?;
                 options
             }
@@ -760,6 +769,7 @@ impl Display for SourceText<'_> {
                 paths,
                 options,
                 schema,
+                ..
             } => {
                 write!(f, "{format} [")?;
                 for (i, p) in paths.iter().enumerate() {
@@ -783,6 +793,18 @@ impl Display for SourceText<'_> {
                 return Ok(());
             }
         };
+        match self.0.time_travel() {
+            None => {}
+            Some(crate::TimeTravel::Spec(crate::TableVersionSpec::Version(v))) => {
+                // Spark's `AsOfVersion` quotes the version, a number too.
+                write!(f, " VERSION AS OF '{v}'")?;
+            }
+            Some(crate::TimeTravel::Spec(crate::TableVersionSpec::TimestampMicros(m))) => {
+                write!(f, " TIMESTAMP AS OF {m}us")?;
+            }
+            Some(crate::TimeTravel::Timestamp(e)) => write!(f, " TIMESTAMP AS OF {}", Text(e))?,
+            Some(crate::TimeTravel::Unlowered) => f.write_str(" TIMESTAMP AS OF <expression>")?,
+        }
         if !options.is_empty() {
             f.write_str(" {")?;
             for (i, (k, v)) in options.iter().enumerate() {
@@ -1014,6 +1036,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             distinct,
             filter,
             within_group,
+            sql_operator: _,
         }) => {
             let qualified = crate::function::shown_call_name(&Name(qualifier).to_string(), name);
             call(
@@ -1147,6 +1170,19 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
         ExprNode::Resolved(ResolvedExpr::StateInput { columns, .. }) => {
             out.push(Piece::Str("state("));
             list(columns, out);
+            out.push(Piece::Str(")"));
+        }
+        // The function and the state columns' ids: the exec planner matches
+        // moved subexpressions by this text, so two finalisations of one
+        // function over different states must differ.
+        ExprNode::Resolved(ResolvedExpr::FinalizeState {
+            function, columns, ..
+        }) => {
+            out.push(Piece::Owned(format!("finalize({}", function.id.name())));
+            for c in columns {
+                out.push(Piece::Str(", "));
+                out.push(Piece::Expr(c));
+            }
             out.push(Piece::Str(")"));
         }
         ExprNode::Resolved(ResolvedExpr::Field {

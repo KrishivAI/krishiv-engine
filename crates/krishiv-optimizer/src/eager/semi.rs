@@ -171,6 +171,7 @@ fn build(
         let PlanNode::Aggregate {
             grouping,
             aggregates,
+            unsorted_map_keys_from,
             ..
         } = &plan.node
         else {
@@ -181,6 +182,7 @@ fn build(
                 input: joined,
                 grouping: grouping.clone(),
                 aggregates: aggregates.clone(),
+                unsorted_map_keys_from: *unsorted_map_keys_from,
             })
             .with_origin(plan.origin),
         )
@@ -193,7 +195,7 @@ fn build(
 
 /// The keys of a distinct: an aggregate grouped by columns that outputs
 /// exactly those columns, in order, and nothing else.
-fn distinct_keys(p: &LogicalPlan) -> Option<Vec<BoundColumn>> {
+pub(super) fn distinct_keys(p: &LogicalPlan) -> Option<Vec<BoundColumn>> {
     let PlanNode::Aggregate {
         grouping: Grouping::GroupBy(keys),
         aggregates,
@@ -385,6 +387,7 @@ fn distinct(
             input: Arc::clone(input),
             grouping: Grouping::GroupBy(cols.clone()),
             aggregates: cols,
+            unsorted_map_keys_from: None,
         })
         .with_origin(like.origin),
     )

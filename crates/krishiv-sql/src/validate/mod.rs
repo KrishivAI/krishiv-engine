@@ -40,8 +40,10 @@
 //! which needs expression evaluation.
 
 mod analyze;
+mod helpers;
 pub(crate) mod interval;
 mod keys;
+use helpers::{ddl_label, foldable, non_optional};
 pub(crate) mod literal;
 mod metric_view;
 mod pipe;
@@ -50,6 +52,7 @@ mod relation;
 mod sample;
 mod script;
 mod spans;
+mod temporal;
 mod transform;
 mod types;
 
@@ -59,22 +62,24 @@ use self::analyze::analyze_option;
 use self::keys::{duplicate_key, key_text, misvalued_keys, reserved_namespace_properties};
 use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
-    CreateTableColumnDescriptorDuplicate, DescribeJsonNotExtended, DuplicateClauses,
-    DuplicatedCteNames, FeatureNotEnabled, IdentityColumnsDuplicatedSequenceGeneratorOption,
-    IdentityColumnsIllegalStep, IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
+    AlterTableColumnDescriptorDuplicate, CreateTableColumnDescriptorDuplicate,
+    DescribeJsonNotExtended, DuplicateClauses, DuplicatedCteNames, FeatureNotEnabled,
+    IdentityColumnsDuplicatedSequenceGeneratorOption, IdentityColumnsIllegalStep,
+    IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
     InsertReplaceWhereTableAliasNotAllowed, InvalidBucketCount,
     InvalidInlineTableNumColumnsMismatch, InvalidParameterValueDatetimeUnit, InvalidSetSyntax,
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
     InvalidSqlSyntaxCreateFuncWithGeneratedColumnsAsParameters, InvalidSqlSyntaxEmptyInPredicate,
-    InvalidSqlSyntaxEmptyPartitionValue, InvalidSqlSyntaxInvalidWindowReference,
-    InvalidSqlSyntaxRepetitiveWindowDefinition, InvalidSqlSyntaxShowFunctionsInvalidPattern,
-    InvalidSqlSyntaxUnresolvedWindowReference, InvalidSqlSyntaxVariableTypeOrDefaultRequired,
-    InvalidStatementOrClause, KrishivError, LegacyErrorTemp0035, LegacyErrorTemp0051,
-    LegacyErrorTemp0064, LegacyErrorTemp1292, UnsupportedFeatureContinueExceptionHandler,
-    UnsupportedFeatureDescTableColumnJson, UnsupportedFeatureDescTableColumnPartition,
-    UnsupportedFeatureLateralJoinUsing, UnsupportedFeatureSchemaLevelCollations,
-    UnsupportedFeatureSetPropertiesAndDbproperties, UnsupportedFeatureSqlCursor,
-    UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
+    InvalidSqlSyntaxEmptyPartitionValue, InvalidSqlSyntaxEmptyQuantifiedPattern,
+    InvalidSqlSyntaxInvalidTableValuedFuncName, InvalidSqlSyntaxInvalidWindowFrameBound,
+    InvalidSqlSyntaxInvalidWindowReference, InvalidSqlSyntaxRepetitiveWindowDefinition,
+    InvalidSqlSyntaxShowFunctionsInvalidPattern, InvalidSqlSyntaxUnresolvedWindowReference,
+    InvalidSqlSyntaxVariableTypeOrDefaultRequired, InvalidStatementOrClause, KrishivError,
+    LegacyErrorTemp0035, LegacyErrorTemp0051, LegacyErrorTemp0064, LegacyErrorTemp1292,
+    UnsupportedFeatureContinueExceptionHandler, UnsupportedFeatureDescTableColumnJson,
+    UnsupportedFeatureDescTableColumnPartition, UnsupportedFeatureLateralJoinUsing,
+    UnsupportedFeatureSchemaLevelCollations, UnsupportedFeatureSetPropertiesAndDbproperties,
+    UnsupportedFeatureSqlCursor, UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
 };
 
 pub(crate) use self::types::data_type;
@@ -87,11 +92,11 @@ use crate::ast::{
     FromClause, Function, FunctionBodyKind, FunctionReturnsKind, GeneratedKind, GroupBy, GroupItem,
     GroupItemKind, GroupWith, GroupingSet, Insert, InsertClause, Join, JoinConstraint, Literal,
     Merge, MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind, ObjectName,
-    PartitionFieldKind, PartitionSpec, Query, RefreshKind, Relation, RelationExt, RowFormat,
-    RowFormatKind, SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind,
-    Show, ShowKind, SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind,
-    TableElement, TableFactor, TableFactorKind, TableOption, TemporalClause, TemporalFault,
-    Truncate, Update, UpdateAssignment, WindowRef, WindowSpec, With,
+    PartitionFieldKind, PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind,
+    SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind,
+    SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind, TableElement,
+    TableFactor, TableFactorKind, TableOption, TemporalClause, Truncate, Update, UpdateAssignment,
+    WindowRef, WindowSpec, With,
 };
 use crate::error::{self, ParseError};
 use crate::lexer::tokenize;
@@ -132,6 +137,8 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::DropVariable(_)
             | Statement::AddResource(_)
             | Statement::ListResource(_)
+            | Statement::Undrop(_)
+            | Statement::ShowDropped(_)
             | Statement::AccessControl(_) => return Ok(()),
             // A procedure's name, and each argument as the expression it is.
             Statement::Call(c) => {
@@ -164,12 +171,10 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             }
             Statement::Show(s) => return Checker { sql, opts }.show(s),
             Statement::Refresh(r) => {
-                return match &r.kind {
-                    RefreshKind::Table { name, .. } | RefreshKind::Function { name, .. } => {
-                        Checker { sql, opts }.ddl_name(name)
-                    }
-                    _ => Ok(()),
-                };
+                return r
+                    .kind
+                    .name()
+                    .map_or(Ok(()), |n| Checker { sql, opts }.ddl_name(n));
             }
             Statement::Repair(r) => return Checker { sql, opts }.ddl_name(&r.table),
             Statement::CreatePermanentView(v) => {
@@ -691,9 +696,10 @@ impl Checker<'_> {
             return Ok(());
         };
         let words: Vec<&str> = name.parts.iter().map(|p| p.value.as_str()).collect();
-        if v.global && v.query.is_none() {
+        if v.query.is_none() && (v.global || !self.opts.qualified_temp_functions) {
             // A global datasource view keeps its database, which Spark
-            // rejects when it builds the command.
+            // rejects when it builds the command; before 4.2 so does a
+            // session one.
             if words.len() > 1 {
                 return Err(at(
                     LegacyErrorTemp1292 {
@@ -703,6 +709,15 @@ impl Checker<'_> {
                 ));
             }
             return Ok(());
+        }
+        // Before Spark 4.2 a temporary view's name has one part.
+        if !v.global && !self.opts.qualified_temp_functions && words.len() > 1 {
+            let shown: Vec<String> = words.iter().map(|w| quote(w)).collect();
+            return Err(if words.len() == 2 {
+                error::temp_view_name_too_many_name_parts(shown.join("."), v.span)
+            } else {
+                error::identifier_too_many_name_parts(shown.join("."), 2, v.span)
+            });
         }
         // `normalizeTempViewIdentifier`: `session.v` and
         // `system.session.v` are a temporary view's own qualifiers.
@@ -728,9 +743,22 @@ impl Checker<'_> {
     fn alter_table(&self, a: &AlterTable) -> R {
         self.ddl_name(&a.table)?;
         match &a.action {
-            AlterTableAction::AddColumns(columns) => {
-                columns.iter().try_for_each(|c| self.column_def(c, a.span))
-            }
+            AlterTableAction::AddColumns(columns, _) => columns.iter().try_for_each(|c| {
+                // A repeated `FIRST`/`AFTER` is the only descriptor `ADD COLUMNS` can repeat; Spark reports it
+                // at the column, with its own class.
+                if let Some(option) = c.duplicate_descriptor {
+                    self.column_name(&c.name)?;
+                    return Err(at(
+                        AlterTableColumnDescriptorDuplicate {
+                            r#type: "ADD".to_owned(),
+                            column_name: self.column_label(&c.name),
+                            option_name: option.to_owned(),
+                        },
+                        c.span,
+                    ));
+                }
+                self.column_def(c, a.span)
+            }),
             AlterTableAction::DropColumns(columns) => {
                 columns.iter().try_for_each(|c| self.column_name(c))
             }
@@ -800,7 +828,9 @@ impl Checker<'_> {
             }
             AlterTableAction::SetLocation(_)
             | AlterTableAction::SetComment(_)
-            | AlterTableAction::RecoverPartitions => Ok(()),
+            | AlterTableAction::RecoverPartitions
+            | AlterTableAction::CreateRef(_)
+            | AlterTableAction::DropRef { .. } => Ok(()),
         }
     }
 
@@ -958,7 +988,10 @@ impl Checker<'_> {
     /// A `TRUNCATE`: its table and partition values.
     fn truncate(&self, t: &Truncate) -> R {
         self.ddl_name(&t.table)?;
-        self.partition_values(t.partition.as_ref())
+        self.partition_values(t.partition.as_ref())?;
+        // `visitNonOptionalPartitionSpec`: every key of a TRUNCATE's spec carries a value.
+        t.partition.as_ref().map_or(Ok(()), non_optional)?;
+        Ok(())
     }
 
     /// A `DESCRIBE`: its names and query, with the checks Spark's builder
@@ -1016,6 +1049,7 @@ impl Checker<'_> {
             DescribeKind::Function { name, .. } | DescribeKind::Namespace { name, .. } => {
                 self.ddl_name(name)
             }
+            DescribeKind::History { table, .. } => self.ddl_name(table),
             DescribeKind::Query { query, .. } => self.query(query),
         }
     }
@@ -1247,7 +1281,6 @@ impl Checker<'_> {
     /// string of `IDENTIFIER('name')`, or else the expression's text.
     fn column_label(&self, name: &ColumnName) -> String {
         match name {
-            ColumnName::Ident(i) => i.value.clone(),
             ColumnName::Dynamic(d) => match &d.expr.kind {
                 ExprKind::Literal(Literal::String(s)) => s.clone(),
                 _ => self
@@ -1256,6 +1289,7 @@ impl Checker<'_> {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            other => other.error_label(),
         }
     }
 
@@ -1364,7 +1398,9 @@ impl Checker<'_> {
         }
         self.select_items(&s.projection)?;
         for view in &s.lateral_views {
+            // `withGenerate` visits the arguments before the name.
             view.args.iter().try_for_each(|e| self.expr(e))?;
+            relation::lateral_view_name(view)?;
         }
         if let Some(e) = &s.selection {
             self.expr(e)?;
@@ -1382,7 +1418,7 @@ impl Checker<'_> {
         for hint in &s.hints {
             hint.params.iter().try_for_each(|e| self.expr(e))?;
         }
-        Ok(())
+        self.lookup_hints(s)
     }
 
     fn select_items(&self, items: &[SelectItem]) -> R {
@@ -1396,7 +1432,9 @@ impl Checker<'_> {
     fn from(&self, f: &FromClause) -> R {
         f.relations.iter().try_for_each(|r| self.relation(r))?;
         for view in &f.lateral_views {
+            // `withGenerate` visits the arguments before the name.
             view.args.iter().try_for_each(|e| self.expr(e))?;
+            relation::lateral_view_name(view)?;
         }
         if let Some(p) = &f.pivot {
             self.select_items(&p.aggregates)?;
@@ -1441,7 +1479,7 @@ impl Checker<'_> {
                 return Err(at(UnsupportedFeatureLateralJoinUsing {}, j.span));
             }
         }
-        self.factor(&j.right)?;
+        self.join_right(j)?;
         match &j.constraint {
             JoinConstraint::On(e) => self.expr(e),
             _ => Ok(()),
@@ -1461,22 +1499,7 @@ impl Checker<'_> {
         options: &[TableOption],
     ) -> R {
         if let Some(t) = temporal {
-            self.expr(&t.value)?;
-            match &t.fault {
-                Some(TemporalFault::AtSyntaxDisabled(span)) => {
-                    return Err(error::time_travel_at_syntax(*span));
-                }
-                Some(TemporalFault::InvalidAtTimestamp(digits, span)) => {
-                    return Err(error::invalid_time_travel_timestamp_format(
-                        digits.clone(),
-                        *span,
-                    ));
-                }
-                Some(TemporalFault::Multiple(span)) => {
-                    return Err(error::multiple_time_travel_spec(*span));
-                }
-                None => {}
-            }
+            self.temporal_clause(t)?;
         }
         self.property_keys(options)?;
         let missing = misvalued_keys(options, true);
@@ -1521,8 +1544,24 @@ impl Checker<'_> {
             TableFactorKind::Values(rows) => self.inline_table(rows, f.alias.as_ref(), f.span),
             TableFactorKind::Unnest { args, .. } => args.iter().try_for_each(|a| self.expr(a)),
             TableFactorKind::TableFunction {
-                dynamic_name, args, ..
+                name,
+                dynamic_name,
+                args,
+                ..
             } => {
+                // Before Spark 4.2 a table function's name has one part (`builtin.range`,
+                // `db.f` included; Spark 3.5.7, 4.0.0 and 4.1.0 runs).
+                if dynamic_name.is_none()
+                    && name.parts.len() > 1
+                    && !self.opts.qualified_temp_functions
+                {
+                    return Err(at(
+                        InvalidSqlSyntaxInvalidTableValuedFuncName {
+                            func_name: relation::quoted_name(name),
+                        },
+                        f.span,
+                    ));
+                }
                 if let Some(d) = dynamic_name {
                     self.expr(&d.expr)?;
                 }
@@ -1658,12 +1697,16 @@ impl Checker<'_> {
             if let FrameBoundKind::Preceding(e) | FrameBoundKind::Following(e) = &bound.kind {
                 self.expr(e)?;
                 if !foldable(e) {
-                    return Err(at(
+                    // Spark 4.3 gave the refusal its own class.
+                    let error: KrishivError = if self.opts.spark_4_3 {
+                        InvalidSqlSyntaxInvalidWindowFrameBound {}.into()
+                    } else {
                         LegacyErrorTemp0064 {
                             msg: "Frame bound value must be a literal.".to_owned(),
-                        },
-                        bound.span,
-                    ));
+                        }
+                        .into()
+                    };
+                    return Err(at(error, bound.span));
                 }
             }
         }
@@ -1796,12 +1839,14 @@ impl Checker<'_> {
                 self.expr(expr)?;
                 if patterns.is_empty() {
                     let start = self.token_after(expr.span.end);
-                    return Err(at(
-                        LegacyErrorTemp0064 {
-                            msg: "Expected something between '(' and ')'.".to_owned(),
-                        },
-                        Span::new(start, e.span.end),
-                    ));
+                    let span = Span::new(start, e.span.end);
+                    // Spark 4.3 gave the empty list its own class.
+                    return Err(if self.opts.spark_4_3 {
+                        at(InvalidSqlSyntaxEmptyQuantifiedPattern {}, span)
+                    } else {
+                        let msg = "Expected something between '(' and ')'.".to_owned();
+                        at(LegacyErrorTemp0064 { msg }, span)
+                    });
                 }
                 patterns.iter().try_for_each(|p| self.expr(p))
             }
@@ -1852,67 +1897,8 @@ impl Checker<'_> {
     }
 }
 
-/// Whether a frame bound is a value Spark can fold: literals, and
-/// operators and casts over them (no columns, calls or subqueries).
-fn foldable(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Literal(_) => true,
-        ExprKind::Nested(inner)
-        | ExprKind::Unary(_, inner)
-        | ExprKind::Not(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::IsNull { expr: inner, .. } => foldable(inner),
-        ExprKind::Binary(a, _, b) => foldable(a) && foldable(b),
-        ExprKind::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            operand.as_deref().is_none_or(foldable)
-                && branches
-                    .iter()
-                    .all(|b| foldable(&b.condition) && foldable(&b.result))
-                && else_result.as_deref().is_none_or(foldable)
-        }
-        _ => false,
-    }
-}
-
-/// Spark's `visitNonOptionalPartitionSpec` (`ALTER TABLE` ADD, DROP, RENAME and SET LOCATION of a partition):
-/// a key without a value is `INVALID_SQL_SYNTAX.EMPTY_PARTITION_VALUE`, the first in the spec map's order.
-fn non_optional(spec: &PartitionSpec) -> R {
-    let keys: Vec<&str> = spec.parts.iter().map(|p| p.key.value.as_str()).collect();
-    match keys::to_map_order(&keys).into_iter().find(|k| {
-        spec.parts
-            .iter()
-            .any(|p| p.key.value == *k && p.value.is_none())
-    }) {
-        Some(key) => Err(at(
-            InvalidSqlSyntaxEmptyPartitionValue {
-                part_key: quote(key),
-            },
-            spec.span,
-        )),
-        None => Ok(()),
-    }
-}
-
 fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
-}
-
-/// A [`DdlName`] as Spark's `DESCRIBE ... AS JSON` error shows it: the
-/// dotted parts, or the text of a computed name.
-fn ddl_label(name: &DdlName, sql: &str) -> String {
-    match name {
-        DdlName::Parts(name) => name
-            .parts
-            .iter()
-            .map(|p| p.value.clone())
-            .collect::<Vec<_>>()
-            .join("."),
-        DdlName::Dynamic(name) => name.span.text(sql).to_owned(),
-    }
 }
 
 /// The checks `AstBuilder` makes on a script, in source order: the refusals of `CONTINUE` handlers

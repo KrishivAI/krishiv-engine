@@ -540,6 +540,9 @@ pub struct Buffer {
     /// Lets the driver join small input batches
     /// ([`Sink::coalesce_input`]); off by default.
     pub joins_input: AtomicBool,
+    /// Lets the driver join small input batches once `sunk` reached it
+    /// ([`Sink::coalesce_input_now`]); 0 (the default): never.
+    pub joins_after: AtomicU64,
     /// `sunk` at each spill.
     spilled_at: Mutex<Vec<u64>>,
     /// Every driver's spill signal.
@@ -582,6 +585,7 @@ impl Buffer {
             sunk: AtomicU64::new(0),
             finalizing: AtomicBool::new(false),
             joins_input: AtomicBool::new(false),
+            joins_after: AtomicU64::new(0),
             spilled_at: Mutex::new(Vec::new()),
             signals: Mutex::new(Vec::new()),
         })
@@ -611,6 +615,15 @@ impl Buffer {
 impl Sink for Buffer {
     fn coalesce_input(&self) -> bool {
         self.joins_input.load(Ordering::Relaxed)
+    }
+
+    fn may_coalesce_later(&self) -> bool {
+        self.joins_after.load(Ordering::Relaxed) > 0
+    }
+
+    fn coalesce_input_now(&self, _l: &LocalState) -> bool {
+        let after = self.joins_after.load(Ordering::Relaxed);
+        after > 0 && self.sunk.load(Ordering::Relaxed) >= after
     }
 
     fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
@@ -820,3 +833,31 @@ macro_rules! named_debug {
     )*};
 }
 named_debug!(Scan, Pipe);
+
+/// A task context of its own (a query with an unlimited pool, a fresh executor), for tests of code
+/// above this crate that needs one to open a sink's writer.
+///
+/// # Errors
+/// `INTERNAL_ERROR` if the executor's runtimes cannot be started.
+pub fn standalone_task_context() -> Result<Arc<TaskContext>> {
+    use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};
+
+    use crate::context::{ExecConfig, OperatorId, QueryContext, QueryId};
+    use crate::executor::{ExecutorConfig, TokioExecutor, WorkloadClass};
+
+    let executor = TokioExecutor::new(&ExecutorConfig::default())?;
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = QueryContext::new(
+        QueryId(1),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("standalone", None),
+    );
+    Ok(Arc::new(TaskContext::new(
+        query,
+        executor,
+        SpillOwner::new(),
+        OperatorId(0),
+        "standalone",
+    )))
+}

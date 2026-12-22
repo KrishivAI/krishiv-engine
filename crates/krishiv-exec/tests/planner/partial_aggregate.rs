@@ -109,6 +109,7 @@ fn split(
             keys: vec![resolved(ResolvedExpr::Column(k))],
             aggregates: calls.clone(),
             states: states.clone(),
+            merged: false,
         }))
     };
     // Projections above the join only pass the raw columns the calls read.
@@ -144,6 +145,7 @@ fn split(
         input: below,
         grouping: Grouping::GroupBy(keys.to_vec()),
         aggregates: merged,
+        unsorted_map_keys_from: None,
     }))
 }
 
@@ -156,6 +158,7 @@ fn eager(plan: &Plan, states_of: &dyn Fn(Vec<BoundColumn>) -> Vec<BoundColumn>) 
                     input,
                     grouping: Grouping::GroupBy(keys),
                     aggregates,
+                    unsorted_map_keys_from: _,
                 } => split(input, keys, aggregates, states_of),
                 _ => p,
             })
@@ -406,6 +409,7 @@ fn with_partial(plan: &Plan, edit: &Edit<'_>) -> Plan {
                     keys,
                     aggregates,
                     states,
+                    merged,
                 } => {
                     let (mut keys, mut aggregates) = (keys.clone(), aggregates.clone());
                     edit(&mut keys, &mut aggregates);
@@ -414,6 +418,7 @@ fn with_partial(plan: &Plan, edit: &Edit<'_>) -> Plan {
                         keys,
                         aggregates,
                         states: states.clone(),
+                        merged: *merged,
                     }))
                 }
                 _ => p,
@@ -553,6 +558,7 @@ fn a_filter_on_a_merge_is_refused() {
                     input,
                     grouping,
                     aggregates,
+                    unsorted_map_keys_from: _,
                 } => {
                     let merged = aggregates
                         .iter()
@@ -567,6 +573,7 @@ fn a_filter_on_a_merge_is_refused() {
                         input: Arc::clone(input),
                         grouping: grouping.clone(),
                         aggregates: merged,
+                        unsorted_map_keys_from: None,
                     }))
                 }
                 _ => p,
@@ -633,6 +640,7 @@ fn a_merge_of_the_wrong_columns_is_refused() {
                     input,
                     grouping,
                     aggregates,
+                    unsorted_map_keys_from: _,
                 } => {
                     let merged = aggregates
                         .iter()
@@ -659,6 +667,7 @@ fn a_merge_of_the_wrong_columns_is_refused() {
                         input: Arc::clone(input),
                         grouping: grouping.clone(),
                         aggregates: merged,
+                        unsorted_map_keys_from: None,
                     }))
                 }
                 _ => p,

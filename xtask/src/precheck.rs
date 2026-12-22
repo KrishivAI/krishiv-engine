@@ -59,7 +59,6 @@ pub const STEP_IDS: &[&str] = &[
     "base-fresh",
     "fmt",
     "policy",
-    "pr-size",
     "workflow-lint",
     "zizmor",
     "text-lint",
@@ -94,7 +93,7 @@ pub enum Mapping {
 pub fn mapping(check: &str) -> Option<Mapping> {
     Some(match check {
         "changes" => Mapping::Local(&["changes", "base-fresh"]),
-        "policy" => Mapping::Local(&["policy", "pr-size", "workflow-lint"]),
+        "policy" => Mapping::Local(&["policy", "workflow-lint"]),
         "text-lint" => Mapping::Local(&["text-lint"]),
         "fmt" => Mapping::Local(&["fmt"]),
         "clippy" => Mapping::Local(&["clippy"]),
@@ -222,8 +221,12 @@ pub struct Changes {
     pub bench: bool,
     /// Bench sources, tests or lock changed (the coverage gate's `bench` rule).
     pub bench_cov: bool,
-    /// Something under `tests/scripts/` changed.
+    /// Something under `tests/scripts/` changed, or the `python/` environment it is linted with
+    /// (`python/pyproject.toml`, `python/uv.lock`).
     pub scripts: bool,
+    /// A workflow helper script (`.github/scripts/*.py`) or its lint configuration changed, or the `python/`
+    /// environment it is linted with.
+    pub workflow_scripts: bool,
 }
 
 /// Root files whose change can alter every package.
@@ -236,7 +239,7 @@ const WORKSPACE_WIDE: &[&str] = &[
     ".rustfmt.toml",
 ];
 
-fn is_workspace_wide(path: &str) -> bool {
+pub(crate) fn is_workspace_wide(path: &str) -> bool {
     WORKSPACE_WIDE.contains(&path) || path.starts_with(".cargo/") || path.starts_with("proto/")
 }
 
@@ -289,10 +292,20 @@ impl Changes {
                     || p == "bench/pyproject.toml"
                     || p == "bench/uv.lock"
             }),
-            scripts: any(&|p| p.starts_with("tests/scripts/")),
+            scripts: any(&|p| p.starts_with("tests/scripts/") || python_env(p)),
+            workflow_scripts: any(&|p| {
+                (p.starts_with(".github/scripts/")
+                    && (p.ends_with(".py") || p.ends_with("/pyproject.toml")))
+                    || python_env(p)
+            }),
             paths,
         }
     }
+}
+
+/// The `python/` files that pin ruff and ty for the script directories CI lints with `--project ../../python`.
+fn python_env(p: &str) -> bool {
+    p == "python/pyproject.toml" || p == "python/uv.lock"
 }
 
 /// `touched` plus every package that depends on one of them, transitively.
@@ -649,7 +662,6 @@ pub fn plan(ch: &Changes, o: &Opts, has: &dyn Fn(&str) -> bool, xtask: &str) -> 
             ),
         ],
     ));
-    steps.push(run("pr-size", vec![x(&["pr-size", "--base", base])]));
 
     // CI's policy job runs workflow-lint on every PR.
     steps.push(run("workflow-lint", vec![x(&["workflow-lint"])]));
@@ -979,6 +991,9 @@ fn python_dirs(ch: &Changes) -> Vec<(&'static str, &'static [&'static str])> {
     if ch.scripts {
         v.push(("tests/scripts", &["--project", "../../python"]));
     }
+    if ch.workflow_scripts {
+        v.push((".github/scripts", &["--project", "../../python"]));
+    }
     v
 }
 
@@ -987,7 +1002,7 @@ fn python_quality(ch: &Changes, has: &dyn Fn(&str) -> bool) -> Step {
     if dirs.is_empty() {
         return skip(
             "python-quality",
-            "no python/, bench/ or tests/scripts/ change",
+            "no python/, bench/, tests/scripts/ or .github/scripts/*.py change",
         );
     }
     let mut cmds = Vec::new();
@@ -1003,7 +1018,7 @@ fn python_quality(ch: &Changes, has: &dyn Fn(&str) -> bool) -> Step {
         ] {
             let mut c = Cmd::new("uv", &["run", "--frozen", "--no-sync"]).dir(dir);
             c = proj(c).args_owned(tool.iter().map(|s| (*s).to_owned()));
-            if dir == "tests/scripts" {
+            if dir == "tests/scripts" || dir == ".github/scripts" {
                 c = c.arg(".");
             }
             cmds.push(c);

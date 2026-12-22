@@ -98,8 +98,12 @@ pub struct EngineRuntime {
     pub(crate) admission: Option<Arc<dyn crate::admission::AdmissionController>>,
     /// The same controller as `admission`, kept by its own type for `system.resource_groups`.
     pub(crate) resource_groups: Option<Arc<crate::resource_groups::ResourceGroups>>,
+    /// The global temporary views, one set per principal, shared by its sessions.
+    pub(crate) global_views: crate::catalog::GlobalViewSets,
     /// The sessions, live and recently ended (`system.sessions`).
     pub(crate) sessions: Arc<crate::sessions::SessionRegistry>,
+    /// The streaming queries (`system.streams`).
+    pub(crate) streams: Arc<crate::streams::StreamRegistry>,
     /// The session actions running now, cancellable before their query exists.
     pub(crate) actions: Arc<crate::action::Actions>,
     /// The I/O scheduler: pacing, the file-metadata and block caches and
@@ -500,7 +504,9 @@ impl EngineRuntime {
             deadlines: OnceLock::new(),
             live: Mutex::new(LiveSet::default()),
             admin_defaults: RwLock::default(),
+            global_views: crate::catalog::GlobalViewSets::default(),
             sessions: Arc::default(),
+            streams: Arc::default(),
             admission,
             resource_groups,
             actions: Arc::default(),
@@ -656,7 +662,7 @@ impl EngineRuntime {
         &self,
         index: u64,
         query: &Arc<QueryContext>,
-        limit: Option<std::time::Duration>,
+        limit: Option<crate::cancel::TimeLimit>,
     ) -> Attached {
         let attached = {
             let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
@@ -905,6 +911,7 @@ impl EngineRuntime {
         Arc::new(crate::sessions::SessionView {
             registry: Arc::clone(&self.sessions),
             running: Box::new(move || runtime.running_counts()),
+            streams: Arc::clone(&self.streams),
         })
     }
 
@@ -1000,7 +1007,7 @@ impl EngineRuntime {
         let bus = crate::events::EventBus::new(
             config
                 .get(&c::COMPUTE_ID)
-                .and_then(|v| v.as_str().map(str::to_owned))
+                .and_then(|v| v.as_str().map(|id| id.trim().to_owned()))
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(crate::events::host_name),
             config

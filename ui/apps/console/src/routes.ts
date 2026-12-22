@@ -13,6 +13,7 @@ export const ROUTES = [
   "/queries/{id}/profile",
   "/history",
   "/sessions",
+  "/streams",
   "/workload",
   "/advisor",
   "/resources",

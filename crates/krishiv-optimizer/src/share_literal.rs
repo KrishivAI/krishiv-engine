@@ -408,6 +408,7 @@ fn rewrite_group(
             input,
             grouping,
             aggregates,
+            unsorted_map_keys_from,
         } => {
             // An item only some instances output runs on the other literals'
             // groups too, which those instances never computed: only an item
@@ -497,6 +498,7 @@ fn rewrite_group(
                     input: Arc::clone(input),
                     grouping: grouping.clone(),
                     aggregates: items,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
                 })
                 .with_origin(lifted.origin),
             )
@@ -585,6 +587,7 @@ fn canonical_states(plan: &Arc<LogicalPlan>) -> (Arc<LogicalPlan>, HashMap<AttrI
                 keys,
                 aggregates,
                 states,
+                merged,
             } = &p.node
             {
                 let states = states
@@ -604,6 +607,7 @@ fn canonical_states(plan: &Arc<LogicalPlan>) -> (Arc<LogicalPlan>, HashMap<AttrI
                         keys: keys.clone(),
                         aggregates: aggregates.clone(),
                         states,
+                        merged: *merged,
                     })
                     .with_origin(p.origin),
                 ));
@@ -915,6 +919,7 @@ impl<'a> Lift<'a> {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
             } => {
                 let input = self.walk(input, g, false)?;
                 let aggregates = match self.mode {
@@ -928,6 +933,7 @@ impl<'a> Lift<'a> {
                         input,
                         grouping: grouping.clone(),
                         aggregates,
+                        unsorted_map_keys_from: *unsorted_map_keys_from,
                     })
                     .with_origin(top.origin),
                 ))
@@ -1004,6 +1010,7 @@ impl<'a> Lift<'a> {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from: _,
             } if is_bare(keys, g) && is_bare(aggregates, g) => {
                 let input = self.walk(input, g, found)?;
                 Some(with_child(plan, &input))

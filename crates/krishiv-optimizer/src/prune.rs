@@ -91,7 +91,7 @@ impl Graph {
             PlanNode::Project { input, exprs } if placeholder(input, exprs, req) => {
                 child(input, Some(Attrs::default()));
             }
-            PlanNode::Project { input, exprs } => child(input, Some(refs(&keep(exprs, req)))),
+            PlanNode::Project { input, exprs } => child(input, Some(refs(&kept_exprs(exprs, req)))),
             PlanNode::Aggregate {
                 input, aggregates, ..
             } => {
@@ -285,10 +285,19 @@ impl Rewrite<'_> {
                 if output.is_empty() && !reads_rows_without_columns(scan, self.stats) {
                     output.extend(scan.output.first().cloned());
                 }
+                // A variant request of a column the scan no longer reads
+                // leaves with it (as the exec planner's `narrow_scan`).
+                let variant_requests = scan
+                    .variant_requests
+                    .iter()
+                    .filter(|r| output.iter().any(|c| r.column.root() == c.name))
+                    .cloned()
+                    .collect();
                 replace(
                     &rebuilt,
                     PlanNode::Scan(Scan {
                         output,
+                        variant_requests,
                         ..scan.clone()
                     }),
                 )
@@ -302,11 +311,7 @@ impl Rewrite<'_> {
                 narrow_as(input, &Attrs::default(), rebuilt.origin)
             }
             PlanNode::Project { input, exprs } => {
-                let kept = if has_required_cse(exprs, req) {
-                    exprs.clone()
-                } else {
-                    keep(exprs, req)
-                };
+                let kept = kept_exprs(exprs, req);
                 if kept.len() == exprs.len() {
                     rebuilt
                 } else {
@@ -341,6 +346,7 @@ impl Rewrite<'_> {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
             } => {
                 // As for projections below: when a common-subexpression
                 // projection sits below, CSE may have orphaned an output
@@ -358,6 +364,7 @@ impl Rewrite<'_> {
                     input: narrow(input, &need),
                     grouping: grouping.clone(),
                     aggregates,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
                 };
                 replace(&rebuilt, node)
             }
@@ -549,6 +556,16 @@ fn has_required_cse(exprs: &[Arc<Expr>], req: &Attrs) -> bool {
     })
 }
 
+/// The entries a projection keeps, which are what it reads of its input: all of them when a
+/// common-subexpression column of it is required, else those read above.
+fn kept_exprs(exprs: &[Arc<Expr>], req: &Attrs) -> Vec<Arc<Expr>> {
+    if has_required_cse(exprs, req) {
+        exprs.to_vec()
+    } else {
+        keep(exprs, req)
+    }
+}
+
 /// Whether a projection is read for its row count alone: nothing above reads
 /// its output and every entry is a bare column, so dropping it changes no
 /// value and raises nothing. Directly over a scan, a rename of a bare column
@@ -582,6 +599,72 @@ fn keep(exprs: &[Arc<Expr>], req: &Attrs) -> Vec<Arc<Expr>> {
         kept.extend(exprs.first().cloned());
     }
     kept
+}
+
+/// `p` with every aggregate on its top chain keeping only the outputs read above it, as
+/// [`prune`] would keep them (a common-subexpression input aside): the walk goes from `p`
+/// through filters, projections and aggregates, each aggregate and projection narrowed to what
+/// the node above reads, and stops at any other node, which stays the same `Arc` (a scan read elsewhere stays
+/// shared). A node whose input did not change is returned as it is.
+pub(crate) fn narrow_aggregate_outputs(p: &Arc<LogicalPlan>, req: &Attrs) -> Arc<LogicalPlan> {
+    match &p.node {
+        PlanNode::Aggregate {
+            input,
+            grouping,
+            aggregates,
+            unsorted_map_keys_from,
+        } => {
+            if contains_cse(input) {
+                return Arc::clone(p);
+            }
+            let kept = keep(aggregates, req);
+            let mut need = refs(&kept);
+            grouping_refs(p, &mut need);
+            let narrowed = narrow_aggregate_outputs(input, &need);
+            if kept.len() == aggregates.len() && Arc::ptr_eq(&narrowed, input) {
+                return Arc::clone(p);
+            }
+            replace(
+                p,
+                PlanNode::Aggregate {
+                    input: narrowed,
+                    grouping: grouping.clone(),
+                    aggregates: kept,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
+                },
+            )
+        }
+        PlanNode::Filter { input, predicate } => {
+            let mut need = req.clone();
+            references_into(predicate, &mut need);
+            let narrowed = narrow_aggregate_outputs(input, &need);
+            if Arc::ptr_eq(&narrowed, input) {
+                return Arc::clone(p);
+            }
+            replace(
+                p,
+                PlanNode::Filter {
+                    input: narrowed,
+                    predicate: Arc::clone(predicate),
+                },
+            )
+        }
+        PlanNode::Project { input, exprs } => {
+            let kept = keep(exprs, req);
+            let narrowed = narrow_aggregate_outputs(input, &refs(&kept));
+            if kept.len() == exprs.len() && Arc::ptr_eq(&narrowed, input) {
+                return Arc::clone(p);
+            }
+            replace(
+                p,
+                PlanNode::Project {
+                    input: narrowed,
+                    exprs: kept,
+                },
+            )
+        }
+        _ => Arc::clone(p),
+    }
 }
 
 /// The output columns of an expansion that are read (by position), keeping
@@ -698,15 +781,19 @@ const COUNTED_WITHOUT_COLUMNS: &[&str] = &["parquet", "csv", "json"];
 /// without tokenizing, as Spark's `UnivocityParser` with column pruning) or
 /// JSON (records parsed, no value converted: as Spark's `JacksonParser` with
 /// an empty schema, a `DROPMALFORMED` read drops only the records that are not
-/// JSON objects), or a table (a temporary view over files, a catalog table) whose
-/// provider says so through `stats` ([`Statistics::reads_rows_without_columns`]).
+/// JSON objects), or any other read (a table format by path, a temporary view over files, a catalog
+/// table) whose provider says so through `stats` ([`Statistics::reads_rows_without_columns`]).
 /// Any other source, or one whose rows on disk are not its rows (deletion
 /// files), keeps one.
 fn reads_rows_without_columns(scan: &Scan, stats: Option<&dyn Statistics>) -> bool {
     match &scan.source {
-        ReadSource::Files { format, .. } => COUNTED_WITHOUT_COLUMNS
-            .iter()
-            .any(|f| format.eq_ignore_ascii_case(f)),
+        ReadSource::Files { format, .. }
+            if COUNTED_WITHOUT_COLUMNS
+                .iter()
+                .any(|f| format.eq_ignore_ascii_case(f)) =>
+        {
+            true
+        }
         _ => stats.is_some_and(|s| s.reads_rows_without_columns(scan)),
     }
 }

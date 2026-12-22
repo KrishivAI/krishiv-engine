@@ -45,6 +45,7 @@ criterion.workspace = true
 # Benchmarks run under the shipped allocator (design note: relative, mimalloc).
 mimalloc.workspace = true
 proptest = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
 
 [[bench]]
 name = "binary_add"
@@ -76,4 +77,8 @@ harness = false
 
 [[bench]]
 name = "datetime_zone"
+harness = false
+
+[[bench]]
+name = "float_sum"
 harness = false

@@ -143,7 +143,7 @@ impl<'a> Walker<'a> {
             ResolvedExpr::Alias { expr, .. } | ResolvedExpr::EvalMode { expr, .. } => {
                 self.value(expr, offset)
             }
-            ResolvedExpr::StateInput { .. } => Err(internal(
+            ResolvedExpr::StateInput { .. } | ResolvedExpr::FinalizeState { .. } => Err(internal(
                 "a partial aggregate's state (optimizer only) in an analyzed plan",
             )),
         }

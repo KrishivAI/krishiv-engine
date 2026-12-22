@@ -35,8 +35,10 @@ impl SessionCatalog {
             (name.clone(), Arc::clone(&entry)),
         );
         // The caller's reference keeps the new entry through this collection.
-        Self::collect_garbage(&mut tables);
+        let dropped = Self::collect_garbage(&mut tables);
         self.epoch.fetch_add(1, Ordering::AcqRel);
+        drop(tables);
+        drop(dropped);
         (name, entry)
     }
 }
@@ -60,8 +62,10 @@ impl SessionCatalog {
             krishiv_types::fold_name(&name),
             (name.clone(), Arc::clone(&entry)),
         );
-        Self::collect_garbage(&mut tables);
+        let dropped = Self::collect_garbage(&mut tables);
         self.epoch.fetch_add(1, Ordering::AcqRel);
+        drop(tables);
+        drop(dropped);
         (name, entry)
     }
 
@@ -69,23 +73,35 @@ impl SessionCatalog {
     /// hidden tables, such as a `MERGE` source's spill file, go when the statement ends).
     pub(crate) fn sweep_hidden(&self) {
         let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
-        Self::collect_garbage(&mut tables);
+        let dropped = Self::collect_garbage(&mut tables);
         self.epoch.fetch_add(1, Ordering::AcqRel);
+        drop(tables);
+        drop(dropped);
     }
 }
 
-/// Drops the hidden entries nothing needs: those no live view pins (`live`) and, of the script
+/// Takes out the hidden entries nothing needs: those no live view pins (`live`) and, of the script
 /// results, those nothing but the catalog holds: a result frame, and every frame derived from it
-/// (`DataFrame::keep`), owns its table.
+/// (`DataFrame::keep`), owns its table. The caller drops what comes back once it has released the map's
+/// lock: a dropped entry can run arbitrary drops.
+#[must_use = "drop the entries after releasing the map's lock"]
 pub(super) fn retain(
     tables: &mut BTreeMap<String, (String, Arc<TempTable>)>,
     live: &BTreeSet<String>,
-) {
-    tables.retain(|key, (_, table)| {
-        !is_hidden_name(key)
-            || live.contains(key)
-            || (key.starts_with(SCRIPT_RESULT_PREFIX) && Arc::strong_count(table) > 1)
-    });
+) -> Vec<(String, Arc<TempTable>)> {
+    let mut dropped = Vec::new();
+    let all = std::mem::take(tables);
+    for (key, entry) in all {
+        if !is_hidden_name(&key)
+            || live.contains(&key)
+            || (key.starts_with(SCRIPT_RESULT_PREFIX) && Arc::strong_count(&entry.1) > 1)
+        {
+            tables.insert(key, entry);
+        } else {
+            dropped.push(entry);
+        }
+    }
+    dropped
 }
 
 /// Drops the script results no view in `tables` pins (a copy of another catalog's map): the copy

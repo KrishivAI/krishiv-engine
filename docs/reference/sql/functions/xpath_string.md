@@ -8,7 +8,7 @@ description: "Returns the text contents of the first xml node that matches the X
 
 Returns the text contents of the first xml node that matches the XPath expression.
 
-**Applies to:** not available in Krishiv yet. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.4.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -20,7 +20,7 @@ xpath_string(xml, xpath)
 
 | | |
 |---|---|
-| Krishiv | Not implemented yet |
+| Krishiv | Implemented |
 | Group | `xml_funcs` |
 | Kind | scalar (function) |
 | Added in Spark | 2.0.0 |
@@ -33,12 +33,13 @@ xpath_string(xml, xpath)
 ```sql
 -- xpath_string, example 1
 > SELECT xpath_string('<a><b>b</b><c>cc</c></a>','a/c');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+cc
 ```
 
 ## Version history
 
 - Added in Spark 2.0.0.
+- Added in Krishiv 0.4.0.
 
 ## Related
 

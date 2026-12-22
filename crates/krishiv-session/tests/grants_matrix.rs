@@ -16,7 +16,7 @@
 //! `grants_views.rs`), and a generator over the IR node kinds (`PlanNode` is `#[non_exhaustive]`
 //! outside `krishiv-plan`).
 #![cfg(test)]
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 
 use std::fmt::Write as _;

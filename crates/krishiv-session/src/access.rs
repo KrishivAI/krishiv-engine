@@ -29,22 +29,29 @@ use krishiv_sql::{
     statement_targets,
 };
 
+mod analysis_stage;
 mod intersection;
+mod no_paths;
 mod own_refusals;
 mod path_prefix;
+mod read_only;
 mod statement_context;
 
+pub use analysis_stage::{AnalysisStage, StageWatch};
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
+pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
 
 use crate::dataframe::DataFrame;
-use crate::session::{QueryEnv, Session, sql_context};
+use crate::session::{QueryEnv, Session, SessionMode, SessionState, sql_context};
+pub(crate) use no_paths::mode_not_allowed;
+use no_paths::{no_paths_refusal, no_paths_statement, refusal_provider};
 
 /// The namespace global temporary views live in (Spark's default
 /// `spark.sql.globalTempDatabase`).
-const GLOBAL_TEMP: &str = "global_temp";
+pub(crate) const GLOBAL_TEMP: &str = "global_temp";
 
 /// What a statement is and what it reads: the input of a read-only
 /// surface's allow-list (over [`Self::class`]) and of the analyze API.
@@ -111,7 +118,7 @@ impl Session {
     /// securables are then its targets only.
     pub(crate) async fn statement_parts(&self, sql: &str) -> Result<StatementParts, KrishivError> {
         let env = self.query_env();
-        let sql = &*self.substituted(sql);
+        let sql = &*self.substituted(sql)?;
         let redacted = krishiv_sql::redact_sql(sql);
         let statement = krishiv_sql::parse_statement(sql, &env.parser)
             .map_err(|e| sql_context(e.error, &redacted, e.span.start, e.span.end))?;
@@ -318,12 +325,12 @@ pub(crate) fn audit<T>(
     class: StatementClass,
     result: Result<T, KrishivError>,
 ) -> Result<T, KrishivError> {
-    if let Err(e) = &result
-        && e.error_class() == ErrorClass::KrishivInsufficientPermissions
-    {
-        log_denial(session, class, e);
-    }
-    result
+    result.map_err(|e| {
+        if e.error_class() == ErrorClass::KrishivInsufficientPermissions {
+            log_denial(&session.state, class, &e);
+        }
+        session.read_only_refusal(class, e)
+    })
 }
 
 /// [`audit`] of a query's read check, unless `env` is a trial analysis
@@ -348,9 +355,36 @@ pub(crate) fn audit_read<T>(
 /// `roles` (the role matrix decides `System(..)` and the `system` catalog), without it `roles`;
 /// `policy_epoch` is the policy's version (the grants epoch mixed in); the query id is the
 /// enclosing span's.
-fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
+pub(crate) fn log_denial(session: &SessionState, class: StatementClass, e: &KrishivError) {
+    log_denial_by(session, class, e, None);
+}
+
+/// The `provider` label of a refusal the read-only rule of a read-only session made itself, before
+/// any policy was asked (ON-E1): a statement class, a setting, a temporary view.
+const READ_ONLY_PROVIDER: &str = "read_only";
+
+/// ON-E1: writes the one `krishiv::audit` record of `e`, a `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` the
+/// read-only rule of `session` made itself (no policy was asked, so [`audit`] never sees it), with
+/// `provider` `read_only`, and returns `e`. It is not counted: the session's denial counts are by
+/// privilege, and no privilege was asked.
+pub(crate) fn audit_read_only(
+    session: &SessionState,
+    class: StatementClass,
+    e: KrishivError,
+) -> KrishivError {
+    log_denial_by(session, class, &e, Some(refusal_provider(session.mode)));
+    e
+}
+
+/// [`log_denial`] with the `provider` label given (`None`: the policy that decided).
+fn log_denial_by(
+    session: &SessionState,
+    class: StatementClass,
+    e: &KrishivError,
+    provider: Option<&'static str>,
+) {
     if e.error_class() == ErrorClass::KrishivInsufficientPermissions
-        && let Some((counts, surface)) = session.state.denials.get()
+        && let Some((counts, surface)) = session.denials.get()
         && let Some((_, privilege)) = e
             .message_parameters()
             .iter()
@@ -359,21 +393,21 @@ fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
         counts.record_named(*surface, privilege);
     }
     // ADR 0046 §5: the client's own `user_id` is recorded, marked unverified, never used.
-    let client_user_id = session.state.activity.client_user_id();
-    let provider = if session.state.grants.is_some() {
+    let client_user_id = session.activity.client_user_id();
+    let provider = if let Some(provider) = provider {
+        provider
+    } else if session.grants.is_some() {
         crate::grants::denial_provider(e).as_str()
     } else {
         // Another provider in a list (`external`, ADR 0049 §3) names itself; the role matrix otherwise.
         session
-            .state
             .policy
             .refusal_label()
             .unwrap_or(crate::grants::DecidedBy::Roles.as_str())
     };
     // A refusal of a principal acting for this one (the definer of a `SQL SECURITY DEFINER` view
     // the session read, P3-T062 §2.4) names it: the record shows both.
-    let own =
-        krishiv_common::names::quote_parts(std::slice::from_ref(&session.state.principal.name));
+    let own = krishiv_common::names::quote_parts(std::slice::from_ref(&session.principal.name));
     let acting_as = e
         .message_parameters()
         .iter()
@@ -382,17 +416,17 @@ fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
         .filter(|p| *p != own);
     tracing::warn!(
         target: "krishiv::audit",
-        principal = %session.state.principal.name,
+        principal = %session.principal.name,
         acting_as = acting_as.as_deref(),
-        delegated_by = session.state.principal.delegated_by.as_deref(),
-        definer_for = session.state.principal.definer_for.as_deref(),
+        delegated_by = session.principal.delegated_by.as_deref(),
+        definer_for = session.principal.definer_for.as_deref(),
         client_user_id_unverified = client_user_id.as_deref(),
         statement_class = class.name(),
         error_class = e.error_class().name(),
         denial = %e,
         decision = "deny",
         provider,
-        policy_epoch = session.state.policy.version().0,
+        policy_epoch = session.policy.version().0,
         "access denied"
     );
     // The same refusal as an audit event (SN3; design P3-E9 §3.2), for a host's sink.
@@ -404,18 +438,17 @@ fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
             .unwrap_or_default()
     };
     session
-        .state
         .runtime
         .events()
         .audit(crate::events::AuditEventKind::AccessDenied {
-            principal: session.state.principal.name.clone(),
+            principal: session.principal.name.clone(),
             acting_as,
-            delegated_by: session.state.principal.delegated_by.clone(),
+            delegated_by: session.principal.delegated_by.clone(),
             securable: param("securable"),
             privilege: param("privilege"),
             provider: provider.to_owned(),
             error_class: e.error_class().name().to_owned(),
-            session_id: Some(session.state.queries.session_id().to_owned()),
+            session_id: Some(session.queries.session_id().to_owned()),
             query_id: statement_context::StatementContext::current().and_then(|c| c.query_id()),
         });
 }
@@ -437,20 +470,108 @@ impl Session {
     /// needs `Manage` on the cluster (ADR 0046 §4). Names are located as analysis locates
     /// them and asked about as written and, unless analysis is
     /// case-sensitive, folded; paths in their qualified form.
+    ///
+    /// In a read-only session (ON-E1) every statement that is not a `READ`, and every target that
+    /// needs a privilege outside [`READ_ONLY_PRIVILEGES`], is refused here first with
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`: the one check both `Session::sql` and the catalog API
+    /// (`spark.catalog.*`, through `authorize_as`) pass. The one exception is a statement that is
+    /// itself a `USE` (`setCurrentCatalog` and `setCurrentDatabase` run one): it changes only which
+    /// names this session writes short, and `Session::exec_use` answers for an object the principal
+    /// may not see as for a missing one. A `USE` inside a script, an `EXECUTE IMMEDIATE` or an
+    /// `EXPLAIN ANALYZE` is refused with the statement that holds it.
     pub(crate) async fn authorize_statement(
         &self,
         statement: &Statement,
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
+        match self.state.mode {
+            SessionMode::ReadOnly if matches!(statement, Statement::Use(_)) => {}
+            SessionMode::ReadOnly => read_only_statement(
+                class,
+                required_targets(statement, &env.parser)
+                    .iter()
+                    .map(|t| t.privilege),
+            )
+            .map_err(|e| audit_read_only(&self.state, class, e))?,
+            SessionMode::NoPaths => {
+                no_paths_statement(class, statement)
+                    .map_err(|e| audit_read_only(&self.state, class, e))?;
+            }
+            SessionMode::Full => {}
+        }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
+    }
+
+    /// ON-E1: the refusal of a change a read-only session makes no matter what it names (a
+    /// setting, a temporary view, a request class a transport refuses),
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming `class`, with its one `krishiv::audit` record
+    /// (provider `read_only`; not counted, since no privilege was asked).
+    ///
+    /// Public for server adapters that refuse a request of a read-only session before the session
+    /// sees it (Spark Connect's request classes), so the refusal is audited as the session's own
+    /// are; not meant as user API.
+    #[must_use = "the refusal to return"]
+    pub fn refuse_read_only(&self, class: StatementClass) -> KrishivError {
+        let e = match self.state.mode {
+            SessionMode::NoPaths => mode_not_allowed(
+                SessionMode::NoPaths,
+                format!("a statement of class {}", class.name()),
+            ),
+            _ => statement_not_allowed(class.name().to_owned()),
+        };
+        audit_read_only(&self.state, class, e)
+    }
+
+    /// ON-E1: in a read-only session, a refusal the read-only rule made (a privilege outside
+    /// [`READ_ONLY_PRIVILEGES`], or any question about a path: [`ReadOnlyPolicy::for_session`]) is
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, so a client can tell "the session only reads" from "you lack
+    /// the grant". The audit record written before keeps the privilege and securable. A read the inner
+    /// policy denies stays `KRISHIV_INSUFFICIENT_PERMISSIONS`; any other error and any other session
+    /// passes as it is.
+    pub(crate) fn read_only_refusal(&self, class: StatementClass, e: KrishivError) -> KrishivError {
+        if !self.state.mode.restricted()
+            || e.error_class() != ErrorClass::KrishivInsufficientPermissions
+        {
+            return e;
+        }
+        let parameter = |name: &str| {
+            e.message_parameters()
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        if self.state.mode == SessionMode::NoPaths {
+            let of = |name| parameter(name).unwrap_or_default().to_owned();
+            return no_paths_refusal(&of("securable"), &of("privilege"), e);
+        }
+        let not_a_read = parameter("privilege")
+            .filter(|p| !READ_ONLY_PRIVILEGES.iter().any(|r| r.to_string() == *p));
+        // `Securable::Path`'s `Display` starts with this prefix (krishiv-plan `analyzer/catalog.rs`).
+        let a_path = parameter("securable").is_some_and(|s| s.starts_with("path '"));
+        let reason = |because: String| {
+            if class == StatementClass::Read {
+                because
+            } else {
+                class.name().to_owned()
+            }
+        };
+        match (not_a_read, a_path) {
+            (Some(privilege), _) => statement_not_allowed(reason(read_but_needs(privilege))),
+            (None, true) => statement_not_allowed(reason(format!(
+                "{}, but it reads by path",
+                StatementClass::Read.name()
+            ))),
+            (None, false) => e,
+        }
     }
 
     /// Ends whatever prefetch stage an earlier statement left (one cancelled before its checks
     /// consumed the answers it prefetched): an empty [`AccessPolicy::prefetch`] clears a
     /// provider's stage state without asking anything, so the checks that follow, made outside
-    /// any analysis stage, ask the provider rather than reuse an earlier answer.
+    /// any analysis stage, ask the provider rather than reuse an earlier answer. The quiet
+    /// trials (`targets_allowed_quietly`, `allowed_quietly`) start one too.
     async fn fresh_access_stage(&self) {
         self.state.policy.prefetch(&self.state.principal, &[]).await;
     }
@@ -466,6 +587,7 @@ impl Session {
         statement: &Statement,
         env: &QueryEnv,
     ) -> bool {
+        self.fresh_access_stage().await;
         self.check_targets(statement, env, None).await.is_ok()
     }
 
@@ -482,6 +604,7 @@ impl Session {
         let Ok(securables) = self.securables_of(object, env) else {
             return false;
         };
+        self.fresh_access_stage().await;
         for securable in &securables {
             let r = authorize_quietly(
                 &*self.state.policy,
@@ -508,19 +631,24 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let denied = |e: KrishivError| {
             if let Some(class) = class {
-                log_denial(self, class, &e);
+                log_denial(&self.state, class, &e);
             }
-            e
+            self.read_only_refusal(class.unwrap_or(StatementClass::Read), e)
         };
         reject_system_namespace(statement).map_err(denied)?;
         let targets = required_targets(statement, &env.parser);
         let mut checked: Vec<(Securable, Privilege)> = Vec::new();
         for target in targets {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
-            for securable in securables {
-                reject_system_write(&securable, target.privilege).map_err(denied)?;
-                if class.is_some() {
-                    env.used.note_write(&securable, target.privilege);
+            // The last one is the folded name when folding changes it: one write, not one per spelling.
+            let last = securables.len().saturating_sub(1);
+            for (i, securable) in securables.into_iter().enumerate() {
+                if !self.names_session_view(statement, &securable, target.privilege, env) {
+                    reject_system_write(&securable, target.privilege).map_err(denied)?;
+                    // A session's own view is no catalog object: only the others are writes.
+                    if class.is_some() && i == last {
+                        env.used.note_write(&securable, target.privilege);
+                    }
                 }
                 if checked
                     .iter()
@@ -1043,6 +1171,35 @@ impl Session {
         }
     }
 
+    /// Whether `statement`, one that takes the name (`INSERT`, `DROP TABLE`, `DROP VIEW`), drops or
+    /// writes to `securable` as the temporary view named `system.session.view` (4.2 on), which is no object of the `system` catalog. The policy is
+    /// still asked about the name as written, so a view that goes away meanwhile gives nothing.
+    fn names_session_view(
+        &self,
+        statement: &Statement,
+        securable: &Securable,
+        privilege: Privilege,
+        env: &QueryEnv,
+    ) -> bool {
+        let takes_the_name = matches!(
+            statement,
+            Statement::Insert(_)
+                | Statement::DropTable(_)
+                | Statement::DropView(_)
+                | Statement::DropPermanentView(_)
+        );
+        let (Securable::Table(t) | Securable::View(t)) = securable else {
+            return false;
+        };
+        takes_the_name
+            && matches!(privilege, Privilege::Drop | Privilege::Modify)
+            && self.session_qualifier()
+            && crate::system::is_system(&t.catalog)
+            && matches!(t.namespace.as_slice(), [n] if n.eq_ignore_ascii_case("session"))
+            && !crate::catalog::is_reserved_view_name(&t.name)
+            && self.is_temp_name(&t.name, env)
+    }
+
     /// The securables `object` stands for: as written, then folded.
     pub(crate) fn securables_of(
         &self,
@@ -1340,7 +1497,10 @@ pub(crate) fn canonical_dir(
     privilege: Privilege,
     class: StatementClass,
 ) -> Result<Checked, KrishivError> {
-    let lexical = lexical_dir(path).inspect_err(|e| log_denial(session, class, e))?;
+    let lexical = lexical_dir(path).map_err(|e| {
+        log_denial(&session.state, class, &e);
+        session.read_only_refusal(class, e)
+    })?;
     physical(session, lexical, privilege, class)
 }
 
@@ -1421,8 +1581,8 @@ pub(crate) fn unresolved(
 ) -> KrishivError {
     let securable = Securable::Path(OptionValue::from_user("path", display.to_owned()));
     let e = insufficient_permissions(&session.state.principal, &securable, privilege);
-    log_denial(session, class, &e);
-    e
+    log_denial(&session.state, class, &e);
+    session.read_only_refusal(class, e)
 }
 
 /// The components of the absolute local path `local` with every symbolic link resolved in the part of
@@ -1450,16 +1610,15 @@ pub(crate) fn canonical_parts(local: &Path) -> Option<Vec<String>> {
 
 /// Fails closed (`KRISHIV_INSUFFICIENT_PERMISSIONS`, naming `checked.shown`) when `checked.at`, a path
 /// [`physical`] resolved and the policy allowed, now resolves elsewhere (a symbolic link was swapped
-/// into it) or no longer resolves.
-pub(crate) fn still_physical(session: &Session, checked: &Checked) -> Result<(), KrishivError> {
-    let deny = || {
-        unresolved(
-            session,
-            StatementClass::Write,
-            &checked.shown,
-            Privilege::Modify,
-        )
-    };
+/// into it) or no longer resolves. The denial names `privilege` and is audited as `class`: the ones
+/// the statement asked first, as [`unresolved`] takes them.
+pub(crate) fn still_physical(
+    session: &Session,
+    checked: &Checked,
+    privilege: Privilege,
+    class: StatementClass,
+) -> Result<(), KrishivError> {
+    let deny = || unresolved(session, class, &checked.shown, privilege);
     let Some(local) = checked.at.display.strip_prefix("file:") else {
         return Ok(());
     };
@@ -1469,103 +1628,46 @@ pub(crate) fn still_physical(session: &Session, checked: &Checked) -> Result<(),
     }
 }
 
+/// The refusal of a read-only session (ON-E1) for a statement of `class`.
+/// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` whose `statementClass` is `class`: the class name, or for a
+/// `READ` the read-only rule refuses, the reason (`READ, but it needs MONITOR`), so the caller can
+/// tell what to change.
+fn statement_not_allowed(class: String) -> KrishivError {
+    krishiv_common::error::KrishivMcpStatementNotAllowed {
+        statement_class: class,
+    }
+    .into()
+}
+
+/// Whether a read-only session may run a statement of `class` whose targets need `privileges`
+/// (ON-E1): only a `READ` whose every privilege is in [`READ_ONLY_PRIVILEGES`].
+///
+/// # Errors
+/// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming the class, or `READ, but it needs <privilege>`.
+fn read_only_statement(
+    class: StatementClass,
+    mut privileges: impl Iterator<Item = Privilege>,
+) -> Result<(), KrishivError> {
+    if class != StatementClass::Read {
+        return Err(statement_not_allowed(class.name().to_owned()));
+    }
+    match privileges.find(|p| !READ_ONLY_PRIVILEGES.contains(p)) {
+        Some(p) => Err(statement_not_allowed(read_but_needs(&p.to_string()))),
+        None => Ok(()),
+    }
+}
+
+/// `READ, but it needs <privilege>`: a read whose target needs a privilege outside
+/// [`READ_ONLY_PRIVILEGES`].
+fn read_but_needs(privilege: &str) -> String {
+    format!("{}, but it needs {privilege}", StatementClass::Read.name())
+}
+
 /// The privileges a read-only surface allows: `Select` and `Browse` (metadata, which reads nothing a
 /// `Select` would not). [`ReadOnlyPolicy`] denies every other one, and the MCP server's analyze check
 /// refuses a statement that needs any other (design `P3-T063-analyze-api.md` §3.4): `Monitor` (other
 /// principals' `system.*` rows) and `Usage` (on `system.udf`, sending code the server runs) stay out.
 pub const READ_ONLY_PRIVILEGES: [Privilege; 2] = [Privilege::Select, Privilege::Browse];
-
-/// A policy that allows `Select` as `inner` decides and denies every other
-/// privilege: the read-only surfaces (the MCP server) enforce read-only
-/// through the same [`authorize`] path as every other check, even if a
-/// statement classifier missed a write.
-///
-/// ```
-/// use std::sync::Arc;
-/// use krishiv_session::{AllowAll, ReadOnlyPolicy, Session};
-///
-/// let s = Session::builder().access_policy(Arc::new(ReadOnlyPolicy::new(Arc::new(AllowAll)))).build()?;
-/// let e = futures::executor::block_on(s.sql("CREATE TABLE t (a INT)")).unwrap_err();
-/// assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
-/// # Ok::<(), krishiv_common::error::KrishivError>(())
-/// ```
-#[derive(Clone)]
-pub struct ReadOnlyPolicy {
-    inner: Arc<dyn AccessPolicy>,
-    /// Its own read-only refusals: never told to `inner`, labelled `roles` (G6 review of 7f535d472).
-    own: own_refusals::OwnRefusals,
-}
-
-impl std::fmt::Debug for ReadOnlyPolicy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReadOnlyPolicy").finish_non_exhaustive()
-    }
-}
-
-impl ReadOnlyPolicy {
-    /// Read-only over `inner`, which decides every `Select` and `Browse`.
-    #[must_use]
-    pub fn new(inner: Arc<dyn AccessPolicy>) -> Self {
-        Self {
-            inner,
-            own: own_refusals::OwnRefusals::default(),
-        }
-    }
-}
-
-impl AccessPolicy for ReadOnlyPolicy {
-    fn version(&self) -> PolicyVersion {
-        self.inner.version()
-    }
-
-    fn check<'a>(
-        &'a self,
-        principal: &'a Principal,
-        securable: &'a Securable,
-        privilege: Privilege,
-    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
-        // `Browse` (metadata) reads nothing a `Select` would not; the inner policy decides both.
-        if !READ_ONLY_PRIVILEGES.contains(&privilege) {
-            self.own.refused(securable, privilege);
-            return Box::pin(std::future::ready(Ok(AccessDecision::Deny {
-                reason: "the session is read-only".to_owned(),
-            })));
-        }
-        self.own.passed_on();
-        self.inner.check(principal, securable, privilege)
-    }
-
-    fn column_level(&self) -> bool {
-        self.inner.column_level()
-    }
-
-    fn denied(&self, principal: &Principal, securable: &Securable, privilege: Privilege) {
-        // A read-only refusal is this policy's own, not `inner`'s.
-        if self.own.take(securable, privilege) {
-            return;
-        }
-        self.inner.denied(principal, securable, privilege);
-    }
-
-    fn prefetch<'a>(
-        &'a self,
-        principal: &'a Principal,
-        items: &'a [(Securable, Privilege)],
-    ) -> BoxFuture<'a, ()> {
-        self.inner.prefetch(principal, items)
-    }
-
-    fn decides(&self, securable: &Securable) -> bool {
-        self.inner.decides(securable)
-    }
-
-    fn refusal_label(&self) -> Option<&'static str> {
-        if self.own.latest() {
-            return None;
-        }
-        self.inner.refusal_label()
-    }
-}
 
 /// The policy of a trial analysis ([`crate::session::QueryEnv::set_quiet_denials`], P3 PR-14d):
 /// decides exactly as `inner` does, but is never told of a refusal, so a trial's read denials,
@@ -1810,122 +1912,11 @@ fn calls_secret(t: &str) -> bool {
 }
 
 #[cfg(test)]
-mod denial_event_tests {
-    use std::sync::{Arc, Mutex};
-
-    use krishiv_sql::StatementClass;
-
-    use crate::events::{AuditEventKind, EngineEvent, EventSink};
-
-    #[derive(Default)]
-    struct Collect(Mutex<Vec<AuditEventKind>>);
-
-    impl EventSink for Collect {
-        fn name(&self) -> &str {
-            "c"
-        }
-
-        fn deliver(&self, batch: &[Arc<EngineEvent>]) {
-            for e in batch {
-                if let EngineEvent::Audit(a) = &**e {
-                    self.0.lock().unwrap().push(a.kind.clone());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_check_that_fails_closed_names_its_error_class() {
-        // Review finding 4: a refusal that names no securable still says what it was.
-        let sink = Arc::new(Collect::default());
-        let rt = crate::EngineRuntime::builder()
-            .event_sink(Arc::clone(&sink) as Arc<dyn EventSink>)
-            .build()
-            .unwrap();
-        let s = crate::Session::builder()
-            .runtime(Arc::clone(&rt))
-            .build()
-            .unwrap();
-        let e = super::lexical_dir(std::path::Path::new("relative/dir")).unwrap_err();
-        super::log_denial(&s, StatementClass::Write, &e);
-        rt.events().shutdown(std::time::Duration::from_secs(5));
-        let seen = sink.0.lock().unwrap().clone();
-        let [
-            AuditEventKind::AccessDenied {
-                securable,
-                privilege,
-                error_class,
-                ..
-            },
-        ] = seen.as_slice()
-        else {
-            panic!("{seen:?}");
-        };
-        assert_eq!(
-            (securable.as_str(), privilege.as_str(), error_class.as_str()),
-            ("", "", "KRISHIV_UNSUPPORTED_FEATURE")
-        );
-    }
-}
+mod canonical_path_tests;
+#[cfg(test)]
+mod denial_event_tests;
 
 #[cfg(test)]
-mod canonical_path_tests {
-    use std::path::Path;
-
-    use super::{canonical_parts, lexical_dir};
-
-    /// `path` as the directory checks see it: `..` folded in the text, then links resolved.
-    fn canonical(path: &Path) -> Option<String> {
-        let lexical = lexical_dir(path).ok()?;
-        let local = lexical.display.strip_prefix("file:")?.to_owned();
-        canonical_parts(&krishiv_exec::files::native_path(&local))
-            .map(|p| format!("file:/{}", p.join("/")))
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn folds_dot_dot_in_the_text_then_resolves_links_and_appends_the_rest() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let real = root.join("real");
-        std::fs::create_dir(&real).unwrap();
-        std::fs::create_dir(root.join("x")).unwrap();
-        std::fs::create_dir(root.join("elsewhere")).unwrap();
-        std::os::unix::fs::symlink(&real, root.join("link")).unwrap();
-        // `l/..` is `root`, not the parent of the link's target.
-        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("l")).unwrap();
-        let expected = format!("file:{}/new/t", real.display());
-        for written in [
-            real.join("new/t"),
-            root.join("link/new/t"),
-            root.join("x/../link/./new/t"),
-            root.join("l/../link/new/t"),
-            root.join("missing/../link/new/t"),
-        ] {
-            assert_eq!(
-                canonical(&written).as_deref(),
-                Some(&*expected),
-                "{written:?}"
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn refuses_paths_it_cannot_make_canonical() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("dangling")).unwrap();
-        std::os::unix::fs::symlink(dir.join("loop"), dir.join("loop")).unwrap();
-        for path in [Path::new("relative/wh"), Path::new("file:/wh")] {
-            assert!(lexical_dir(path).is_err(), "{path:?} was not refused");
-        }
-        for path in [
-            &dir.join("dangling/t"),
-            &dir.join("dangling"),
-            &dir.join("loop/t"),
-        ] {
-            assert_eq!(canonical(path), None, "{path:?} was not refused");
-        }
-    }
-}
+mod read_only_refusal_tests;
+#[cfg(test)]
+mod write_uses_tests;

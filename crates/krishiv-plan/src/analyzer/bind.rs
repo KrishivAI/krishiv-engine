@@ -9,16 +9,20 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     KrishivCatalogFailure, KrishivUnsupportedFeature, NamedParametersNotSupported,
-    RequiresSinglePartNamespace, TableOrViewNotFound, UnresolvedRoutine,
+    NotAScalarFunction, RequiresSinglePartNamespace, TableOrViewNotFound, UnresolvedRoutine,
     UnsupportedDatasourceForDirectQuery,
 };
 use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
 
 use super::catalog::quoted;
+
+/// Spark's session catalog (`CatalogManager.SESSION_CATALOG_NAME`).
+const SESSION_CATALOG: &str = "spark_catalog";
+use super::time_window;
 use super::{
     AnalysisContext, AnalysisError, Catalog, FunctionLookup, NameForm, Privilege, Securable,
-    SourceKind, TableColumn, TableIdent, TableKind, TableMeta,
+    SourceKind, SparkProfile, TableColumn, TableIdent, TableKind, TableMeta,
 };
 use crate::walk::{self, Node};
 use crate::{
@@ -125,7 +129,11 @@ pub(super) fn same(a: &str, b: &str, case_sensitive: bool) -> bool {
     krishiv_types::equals_ignore_case(a, b)
 }
 
-pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings, AnalysisError> {
+pub(super) async fn bind(
+    plan: &Plan,
+    ctx: &AnalysisContext,
+    first_source: u32,
+) -> Result<Bindings, AnalysisError> {
     let mut b = Bindings {
         search_path: search_path(ctx),
         ..Bindings::default()
@@ -141,10 +149,23 @@ pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings,
         ControlFlow::Continue(())
     });
     let mut roots = vec![Arc::clone(plan.root())];
+    // The texts whose window keys took an input of unknown columns to have none called like a select item.
+    let mut guarded = Vec::new();
     for (p, query, args) in sql {
-        let root = lower_sql(ctx, query, args, p.origin, &b)?;
+        let count = u32::try_from(b.sql.len()).unwrap_or(u32::MAX);
+        let source = SourceId(count.saturating_add(first_source));
+        let (root, guards) = lower_sql_guarded(ctx, query, args, p.origin, source, true)?;
+        if !guards.is_empty() {
+            guarded.push((addr(p), query, args, p.origin, source, guards));
+        }
         if std::ptr::eq(p, &**plan.root()) {
-            b.query_text = ctx.sql.as_ref().map(|f| f.redact(query));
+            // The text the spans index: the one the arguments are bound into.
+            b.query_text = ctx.sql.as_ref().map(|f| match args {
+                SqlArgs::None => f.redact(query),
+                _ => f
+                    .bind(query, args)
+                    .map_or_else(|_| f.redact(query), |t| f.redact(&t)),
+            });
         }
         b.sql.insert(addr(p), Arc::clone(&root));
         roots.push(root);
@@ -195,6 +216,15 @@ pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings,
     b.under_definer = true;
     load(ctx, &mut b, owner.into_iter().map(|(f, _)| f).collect()).await?;
     b.under_definer = false;
+    // Now the tables' columns are known: a text whose input has a column called like the alias or `all`
+    // lowers again without the guess (the column comes first, so the key is no select item).
+    for (key, query, args, origin, source, guards) in guarded {
+        let shadowed = time_window::shadowed(&guards, &b, ctx.conf.case_sensitive);
+        if shadowed {
+            let (root, _) = lower_sql_guarded(ctx, query, args, origin, source, false)?;
+            b.sql.insert(key, root);
+        }
+    }
     Ok(b)
 }
 
@@ -254,7 +284,11 @@ fn visit<'a>(
     match node {
         Node::Plan(p) => {
             match &p.node {
-                PlanNode::Read(ReadSource::Table { name, options }) => {
+                PlanNode::Read(ReadSource::Table {
+                    time_travel: _,
+                    name,
+                    options,
+                }) => {
                     let scopes = super::access::secret_scopes(options.values());
                     if !scopes.is_empty() {
                         found.push(Found::Secrets(scopes, p.origin));
@@ -275,7 +309,11 @@ fn visit<'a>(
                 // to load and no securable to check.
                 // A plan resolved elsewhere is checked like a fresh one.
                 PlanNode::Scan(s) => match &s.source {
-                    ReadSource::Table { name, options } => {
+                    ReadSource::Table {
+                        time_travel: _,
+                        name,
+                        options,
+                    } => {
                         let scopes = super::access::secret_scopes(options.values());
                         if !scopes.is_empty() {
                             found.push(Found::Secrets(scopes, p.origin));
@@ -319,7 +357,7 @@ fn visit<'a>(
                         match node {
                             Node::Plan(q) => next.push((Node::Plan(q), Arc::clone(env))),
                             Node::Expr(e) => {
-                                if let Some(path) = descriptors::descriptor_path(e) {
+                                if let Some(path) = descriptors::descriptor_path(e, ctx.profile) {
                                     found.push(Found::Descriptor(path, e.origin));
                                 }
                                 walk::children(Node::Expr(e), &mut stack);
@@ -337,7 +375,7 @@ fn visit<'a>(
             if let ExprNode::Function(f) = &e.node {
                 check_function(ctx, f, e.origin)?;
             }
-            if let Some(path) = descriptors::descriptor_path(e) {
+            if let Some(path) = descriptors::descriptor_path(e, ctx.profile) {
                 found.push(Found::Descriptor(path, e.origin));
             }
             if let ExprNode::Subquery { plan, .. } = &e.node {
@@ -525,7 +563,7 @@ pub(super) fn sql_call(
     ctx: &AnalysisContext,
     f: &crate::FunctionCall,
 ) -> Option<Arc<super::SqlFunction>> {
-    if !is_registry_call(&f.name) || is_builtin_qualifier(&f.qualifier) {
+    if !is_registry_call(&f.name) || is_builtin_qualifier(&f.qualifier, ctx.profile) {
         return None;
     }
     let parts = if f.qualifier.is_empty() {
@@ -565,9 +603,17 @@ pub(super) fn check_function_namespace(
 ) -> Result<(), AnalysisError> {
     if f.qualifier.len() < 2
         || is_session_qualifier(&f.qualifier)
-        || is_builtin_qualifier(&f.qualifier)
+        || is_builtin_qualifier(&f.qualifier, ctx.profile)
     {
         return Ok(());
+    }
+    // Before 4.2 `system.builtin` names no catalog (Krishiv's own `system` catalog
+    // included): the name falls to the current catalog as a two-part namespace (Spark 3.5.7,
+    // 4.0.0 and 4.1.0 runs), as `system.builtin.f` of no built-in does from 4.2 on.
+    if names_builtin(&f.qualifier) {
+        let mut parts = f.qualifier.clone();
+        parts.push(f.name.clone());
+        return Err(builtin_miss(ctx, &parts, &search_path(ctx), origin));
     }
     let mut named = f.qualifier.clone();
     named.push(f.name.clone());
@@ -608,9 +654,15 @@ fn check_function(
     // UDF only; any other qualifier is an unresolved routine.
     // A function stored in a namespace of the session's catalog is named by
     // its qualifier.
+    // Spark 3.5 has neither the `builtin` nor the `session` namespace: there such a qualifier is
+    // a name like any other (a Spark 3.5.9 run). `builtin` qualifies built-ins from 4.2 only
+    // (`is_builtin_qualifier`); on 4.0 and 4.1 it is an ordinary namespace.
+    let system_qualifier = is_session_qualifier(&f.qualifier) || names_builtin(&f.qualifier);
+    let pre_4_0 = ctx.profile < SparkProfile::V4_0;
     if !f.qualifier.is_empty()
-        && !is_session_qualifier(&f.qualifier)
-        && !is_builtin_qualifier(&f.qualifier)
+        && (pre_4_0
+            || !(is_session_qualifier(&f.qualifier)
+                || is_builtin_qualifier(&f.qualifier, ctx.profile)))
     {
         let mut named = f.qualifier.clone();
         named.push(f.name.clone());
@@ -621,8 +673,14 @@ fn check_function(
             return Ok(());
         }
     }
+    // An unregistered Python UDF call is `session.<NUL-marked name>`, built by the DataFrame
+    // API, not written in SQL: it keeps its session namespace on every profile.
+    let internal_udf = is_session_qualifier(&f.qualifier) && f.name.starts_with('\u{0}');
+    if pre_4_0 && system_qualifier && !internal_udf {
+        return Err(unresolved_as_written(ctx, f, origin));
+    }
     check_function_namespace(ctx, f, origin)?;
-    let (parts, builtin) = qualified_parts(f, &search_path(ctx), origin)?;
+    let (parts, builtin) = qualified_parts(f, ctx.profile, &search_path(ctx), origin)?;
     // A session-qualified call resolves through the full parts (UDFs only).
     if is_session_qualifier(&f.qualifier) {
         let named = f.arg_names.iter().any(Option::is_some);
@@ -666,32 +724,7 @@ fn check_function(
             .first()
             .is_some_and(|a| matches!(a.node, crate::ExprNode::Literal(crate::Literal::String(_))))
     {
-        // Written with a qualifier, as Spark names it: `system.builtin.f` is looked up in the
-        // session catalog (a namespace of two parts), `builtin.f` is not found as written.
-        let mut written = f.qualifier.clone();
-        written.push(f.name.clone());
-        if f.qualifier.len() >= 2
-            && let Some((catalog, _)) = locate(ctx, &written)
-        {
-            return Err(AnalysisError::new(
-                RequiresSinglePartNamespace {
-                    session_catalog: catalog.name().to_owned(),
-                    identifier: quoted(&written),
-                },
-                origin,
-            ));
-        }
-        return Err(AnalysisError::new(
-            UnresolvedRoutine {
-                routine_name: quoted(if f.qualifier.is_empty() {
-                    &parts
-                } else {
-                    &written
-                }),
-                search_path: search_path(ctx),
-            },
-            origin,
-        ));
+        return Err(unresolved_as_written(ctx, f, origin));
     }
     let named = f.arg_names.iter().any(Option::is_some);
     // The canonical operators exist in every profile; the analyzer types
@@ -711,17 +744,58 @@ fn check_function(
         )
     };
     // A builtin-qualified call (`builtin.f`, `system.builtin.f`) reaches
-    // built-ins only: a session UDF of the same name stays unresolved.
-    let unresolved = matches!(&registry, Some(FunctionLookup::NotFound) | None)
-        || (builtin.is_some()
-            && matches!(
-                &registry,
-                Some(FunctionLookup::Found(entry))
-                    if matches!(entry.id, crate::FunctionId::Udf { .. })
+    // built-ins only: a session function of the same name (a Rust or Python
+    // UDF, a temporary SQL function) stays unresolved.
+    let session_function = matches!(
+        &registry,
+        Some(FunctionLookup::Found(entry))
+            if matches!(
+                entry.id,
+                crate::FunctionId::Udf { .. } | crate::FunctionId::PythonUdf { .. }
+            )
+    ) || matches!(&registry, Some(FunctionLookup::Sql(_)));
+    let unresolved = matches!(&registry, Some(FunctionLookup::NotFound) | None);
+    // On Spark 3.5 the built-in `percentile_cont` / `percentile_disc` exist only as the
+    // bare `WITHIN GROUP` grammar form: a plain or qualified call is a routine its catalog
+    // lacks (a session function of that name still answers).
+    let grammar_only = super::builtins::is_grammar_percentile(name, ctx.profile)
+        && (f.within_group.is_empty() || builtin.is_some())
+        && matches!(
+            &registry,
+            Some(FunctionLookup::Found(entry)) if matches!(entry.id, crate::FunctionId::Registry { .. })
+        );
+    // A built-in Spark registers as a table function only is, wherever an
+    // expression is, `NOT_A_SCALAR_FUNCTION` from 4.2 (`LookupFunctions`) and
+    // `UNRESOLVED_ROUTINE` before, ahead of its arguments; a session function
+    // of the name wins (Spark 3.5.7, 4.0.1, 4.1.0 and 4.2.0 runs).
+    if !builtin_op && !grouping && !session_function && is_table_function_only(name) {
+        if ctx.profile < SparkProfile::V4_2 {
+            return Err(AnalysisError::new(
+                UnresolvedRoutine {
+                    routine_name: quoted(&parts),
+                    search_path: search_path(ctx),
+                },
+                origin,
             ));
+        }
+        let mut written = f.qualifier.clone();
+        written.push(f.name.clone());
+        return Err(AnalysisError::new(
+            NotAScalarFunction {
+                function_name: quoted(&written),
+            },
+            origin,
+        ));
+    }
     // Unknown functions fail before any named-argument check (Spark never
     // reaches a builder for them).
-    if !builtin_op && !grouping && unresolved {
+    if !builtin_op
+        && !grouping
+        && (unresolved || (builtin.is_some() && session_function) || grammar_only)
+    {
+        if builtin.is_some() {
+            return Err(builtin_miss(ctx, &parts, &search_path(ctx), origin));
+        }
         return Err(AnalysisError::new(
             UnresolvedRoutine {
                 routine_name: quoted(&parts),
@@ -758,13 +832,136 @@ fn check_function(
     }
 }
 
+/// The error of a qualified call no catalog holds, naming the function as written: `a.b.f` is
+/// looked up in the session catalog (a namespace of two parts), `a.f` is not found.
+fn unresolved_as_written(
+    ctx: &AnalysisContext,
+    f: &crate::FunctionCall,
+    origin: Origin,
+) -> AnalysisError {
+    let mut parts = f.qualifier.clone();
+    parts.push(f.name.clone());
+    // Spark 3.5 has no `system` catalog, so `system.builtin.f` is looked up in the current
+    // catalog under the namespace `system`.`builtin`. The session catalog refuses a namespace of
+    // two parts and names it without the function (`spark_catalog requires a single-part
+    // namespace, but got `system`.`builtin`.`, a Spark 3.5.9 run); Krishiv renders 4.x's
+    // template, whose text has the word `identifier` before the name. Any other current catalog
+    // answers for itself (a JDBC catalog: `IDENTIFIER_TOO_MANY_NAME_PARTS`, a Spark 3.5.9 run);
+    // one without the function is `UNRESOLVED_ROUTINE`, below.
+    if ctx.profile < SparkProfile::V4_0 && f.qualifier.len() >= 2 {
+        let (catalog, namespace) = if f.qualifier[0].eq_ignore_ascii_case("system") {
+            let current = ctx.catalogs.current_catalog();
+            let session = current.eq_ignore_ascii_case(SESSION_CATALOG);
+            (
+                session.then(|| ctx.catalogs.catalog(current)).flatten(),
+                &f.qualifier[..],
+            )
+        } else {
+            let catalog = locate(ctx, &parts).map(|(c, _)| c);
+            let namespace = if ctx.catalogs.catalog(&f.qualifier[0]).is_none() {
+                &f.qualifier[..]
+            } else {
+                &f.qualifier[1..]
+            };
+            (catalog, namespace)
+        };
+        if let Some(catalog) = catalog {
+            return AnalysisError::new(
+                RequiresSinglePartNamespace {
+                    session_catalog: catalog.name().to_owned(),
+                    identifier: quoted(namespace),
+                },
+                origin,
+            );
+        }
+        if f.qualifier[0].eq_ignore_ascii_case("system") {
+            return AnalysisError::new(
+                UnresolvedRoutine {
+                    routine_name: quoted(&parts),
+                    search_path: search_path(ctx),
+                },
+                origin,
+            );
+        }
+    }
+    if f.qualifier.len() >= 2
+        && let Some((catalog, _)) = locate(ctx, &parts)
+    {
+        return AnalysisError::new(
+            RequiresSinglePartNamespace {
+                session_catalog: catalog.name().to_owned(),
+                identifier: quoted(&parts),
+            },
+            origin,
+        );
+    }
+    AnalysisError::new(
+        UnresolvedRoutine {
+            routine_name: quoted(&parts),
+            search_path: search_path(ctx),
+        },
+        origin,
+    )
+}
+
 /// Whether `qualifier` names the built-in catalog (`builtin` or
-/// `system.builtin`, case-insensitively): such a call reaches built-ins
-/// only.
-pub(crate) fn is_builtin_qualifier(qualifier: &[String]) -> bool {
+/// `system.builtin`, case-insensitively) under `profile`: such a call reaches
+/// built-ins only. The qualified forms are Spark 4.2's; before it (3.5.7,
+/// 4.0.0, 4.1.0 runs) `builtin` is a namespace like any other, so `builtin.abs`
+/// is an unresolved routine and `system.builtin.abs` a two-part namespace of
+/// the session catalog (`REQUIRES_SINGLE_PART_NAMESPACE`).
+pub(crate) fn is_builtin_qualifier(qualifier: &[String], profile: super::SparkProfile) -> bool {
+    profile >= super::SparkProfile::V4_2 && names_builtin(qualifier)
+}
+
+/// Whether `qualifier` is spelled `builtin` or `system.builtin`
+/// (case-insensitively), whatever the profile: for shape checks made where no
+/// profile is known, or only on 4.2+ constructs, whose call is resolved (and
+/// refused before 4.2) later.
+pub(crate) fn names_builtin(qualifier: &[String]) -> bool {
     matches!(qualifier, [q] if q.eq_ignore_ascii_case("builtin"))
         || matches!(qualifier, [s, b]
         if s.eq_ignore_ascii_case("system") && b.eq_ignore_ascii_case("builtin"))
+}
+
+/// The error of a builtin-qualified call (`builtin.f`, `system.builtin.f`)
+/// no built-in answers, a session function of that name included (Spark
+/// 3.5.7, 4.1.0, 4.2.0 and 4.3.0 runs): `builtin.f` is an unresolved routine;
+/// `system.builtin.f` falls to the current catalog (`system` names no function
+/// catalog there) as a two-part namespace, so in the session catalog it is
+/// `REQUIRES_SINGLE_PART_NAMESPACE`. Before 4.2 Spark's parameter is the
+/// namespace alone (`system`.`builtin`, Spark 3.5.7, 4.0.0 and 4.1.0 runs); from
+/// 4.2 it is the whole identifier, the function included (Spark 4.2.0 run).
+pub(super) fn builtin_miss(
+    ctx: &AnalysisContext,
+    parts: &[String],
+    search_path: &str,
+    origin: Origin,
+) -> AnalysisError {
+    if parts.len() == 3
+        && let Some(catalog) = ctx.catalogs.catalog(ctx.catalogs.current_catalog())
+        && catalog.single_part_namespace()
+    {
+        let named = if ctx.profile < SparkProfile::V4_2 {
+            &parts[..2]
+        } else {
+            parts
+        };
+        return AnalysisError::new(
+            RequiresSinglePartNamespace {
+                session_catalog: catalog.name().to_owned(),
+                identifier: quoted(named),
+            },
+            origin,
+        );
+    }
+    AnalysisError::new(
+        UnresolvedRoutine {
+            routine_name: quoted(parts),
+            search_path: search_path.to_owned(),
+        },
+        origin,
+    )
 }
 
 /// Whether `qualifier` names a session UDF catalog (`session` or
@@ -781,6 +978,7 @@ pub(super) fn is_session_qualifier(qualifier: &[String]) -> bool {
 /// carries no builtin name; any other qualifier is `UNRESOLVED_ROUTINE`.
 pub(super) fn qualified_parts(
     f: &crate::FunctionCall,
+    profile: super::SparkProfile,
     search_path: &str,
     origin: Origin,
 ) -> Result<(Vec<String>, Option<String>), AnalysisError> {
@@ -792,7 +990,7 @@ pub(super) fn qualified_parts(
     if is_session_qualifier(&f.qualifier) {
         return Ok((parts, None));
     }
-    if !is_builtin_qualifier(&f.qualifier) {
+    if !is_builtin_qualifier(&f.qualifier, profile) {
         return Err(AnalysisError::new(
             UnresolvedRoutine {
                 routine_name: quoted(&parts),
@@ -809,42 +1007,72 @@ pub(super) fn search_path(ctx: &AnalysisContext) -> String {
     format!("[{}]", entries.join(", "))
 }
 
-fn lower_sql(
+pub(super) fn lower_sql(
     ctx: &AnalysisContext,
     query: &str,
     args: &SqlArgs,
     origin: Origin,
-    b: &Bindings,
+    source: SourceId,
 ) -> Result<Arc<LogicalPlan>, AnalysisError> {
-    if !matches!(args, SqlArgs::None) {
-        return Err(unsupported("SQL parameters", origin));
-    }
+    lower_sql_guarded(ctx, query, args, origin, source, false).map(|(root, _)| root)
+}
+
+/// [`lower_sql`]; with `optimistic`, the window keys that rest on an input of unknown columns are returned
+/// as guards for Bind to check against the loaded tables.
+fn lower_sql_guarded(
+    ctx: &AnalysisContext,
+    query: &str,
+    args: &SqlArgs,
+    origin: Origin,
+    source: SourceId,
+    optimistic: bool,
+) -> Result<(Arc<LogicalPlan>, Vec<time_window::Guard>), AnalysisError> {
     let Some(frontend) = &ctx.sql else {
         return Err(unsupported("SQL text without a SQL front end", origin));
     };
-    let source = SourceId(u32::try_from(b.sql.len()).unwrap_or(u32::MAX));
-    let lowered = super::time_window::rewrite(Arc::clone(frontend.lower(query, source)?.root()))?;
+    let bound;
+    let query = if matches!(args, SqlArgs::None) {
+        query
+    } else {
+        bound = frontend
+            .bind(query, args)
+            .map_err(|e| AnalysisError::new(e, origin))?;
+        &bound
+    };
+    let names = time_window::Names::of(&ctx.conf);
+    let (lowered, guards) = time_window::rewrite_guarded(
+        Arc::clone(frontend.lower(query, source)?.root()),
+        if optimistic {
+            names.optimistic()
+        } else {
+            names
+        },
+    )?;
     // SQL text follows the session's CTE precedence like the plan around it.
     let policy = super::legacy::CtePolicy {
         precedence: ctx.conf.cte_precedence,
         case_sensitive: ctx.conf.case_sensitive,
     };
-    match policy.precedence {
-        super::CtePrecedencePolicy::Corrected => Ok(lowered),
+    let lowered = match policy.precedence {
+        super::CtePrecedencePolicy::Corrected => lowered,
         super::CtePrecedencePolicy::Exception => {
-            match super::legacy::nested_conflict(&lowered, policy)? {
-                Some(conflict) => Err(conflict),
-                None => Ok(lowered),
+            if let Some(conflict) = super::legacy::nested_conflict(&lowered, policy)? {
+                return Err(conflict);
             }
+            lowered
         }
         super::CtePrecedencePolicy::Legacy => {
-            super::legacy::eliminate(&lowered, policy).map_err(|e| AnalysisError::new(e, origin))
+            super::legacy::eliminate(&lowered, policy).map_err(|e| AnalysisError::new(e, origin))?
         }
-    }
+    };
+    Ok((lowered, guards))
 }
 
 /// Where name `parts` live: the catalog and the identity to load.
-fn locate(ctx: &AnalysisContext, parts: &[String]) -> Option<(Arc<dyn Catalog>, TableIdent)> {
+pub(super) fn locate(
+    ctx: &AnalysisContext,
+    parts: &[String],
+) -> Option<(Arc<dyn Catalog>, TableIdent)> {
     let (last, init) = parts.split_last()?;
     let named = (parts.len() > 1)
         .then(|| ctx.catalogs.catalog(&parts[0]))
@@ -876,6 +1104,18 @@ fn form(parts: &[String], case_sensitive: bool, temporary_only: bool) -> NameFor
         qualified: parts.len() > 1,
         temporary_only,
     }
+}
+
+/// The name a table is authorized under. A catalog names a temporary table that shadows a stored
+/// one in the [`crate::SHADOWING_TEMPORARY_NAMESPACE`] to tell their scans apart; rules are
+/// written for the name a user knows, in the session catalog's `default` namespace.
+fn securable_ident(ident: &TableIdent) -> TableIdent {
+    let mut ident = ident.clone();
+    if ident.catalog == "spark_catalog" && ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE]
+    {
+        ident.namespace = vec!["default".to_owned()];
+    }
+    ident
 }
 
 /// `ident` as a catalog resolving case-insensitively sees it.
@@ -1004,7 +1244,7 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
             Found::Table(name, _) | Found::Scan(name, ..) => *name,
             _ => continue,
         };
-        let Some((_, ident)) = locate(ctx, name) else {
+        let Some((_, ident)) = locate(ctx, crate::table_parts(name)) else {
             continue;
         };
         for ident in [fold(&ident, cs), ident] {
@@ -1087,21 +1327,34 @@ async fn load(
         {
             continue;
         }
+        // A temporary table named past a `WITH` definition is bound as its bare name, keyed by the
+        // parts the plan holds.
+        let (parts, temporary) = match name {
+            [mark, bare] if mark == crate::TEMPORARY_TABLE_PART => {
+                (std::slice::from_ref(bare), true)
+            }
+            _ => (crate::table_parts(name), false),
+        };
+        // What a table the catalog lacks may name as files: the name as written.
+        let written = match name {
+            [mark, _] if mark == crate::TEMPORARY_TABLE_PART => parts,
+            _ => crate::written_parts(name),
+        };
         let search_path = b.search_path.clone();
         let not_found = || {
             AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(name),
+                    relation_name: quoted(written),
                     search_path: search_path.clone(),
                 },
                 origin,
             )
         };
-        let Some((catalog, ident)) = locate(ctx, name) else {
+        let Some((catalog, ident)) = locate(ctx, parts) else {
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, name, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, written, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
@@ -1119,7 +1372,7 @@ async fn load(
         // A bare name tries each schema of the SQL path in order, in the catalog of its entry (the
         // current namespace when the path names none of this catalog's).
         let mut candidates: Vec<(Arc<dyn Catalog>, TableIdent)> = Vec::new();
-        if name.len() == 1 && !scan {
+        if parts.len() == 1 && !scan && !temporary {
             for entry in ctx.catalogs.sql_path() {
                 let (c, namespace) = match entry.as_slice() {
                     // `system.builtin` and `system.session` hold functions, never tables: not candidates.
@@ -1145,16 +1398,18 @@ async fn load(
                 candidates.push((entry_catalog, ident));
             }
         }
-        let mut temporary_only = false;
-        if candidates.is_empty() {
+        let mut temporary_only = temporary;
+        if temporary {
+            candidates.push((Arc::clone(&catalog), ident.clone()));
+        } else if candidates.is_empty() {
             // A path with no schema of this catalog finds a bare name only
             // among the session's temporary views.
             let session = |e: &Vec<String>| {
                 matches!(e.as_slice(), [s, q]
                     if s.eq_ignore_ascii_case("system") && q.eq_ignore_ascii_case("session"))
             };
-            if name.len() > 1 || scan || ctx.catalogs.sql_path().iter().any(session) {
-                temporary_only = name.len() == 1 && !scan;
+            if parts.len() > 1 || scan || ctx.catalogs.sql_path().iter().any(session) {
+                temporary_only = parts.len() == 1 && !scan;
                 candidates.push((Arc::clone(&catalog), ident.clone()));
             }
         }
@@ -1163,7 +1418,7 @@ async fn load(
             // Asked as written, and folded the way a case-insensitive catalog
             // folds, so no spelling of a name dodges a rule on another (the
             // catalog's own identifier is asked below once the table is loaded).
-            for first in [ident.clone(), fold(&ident, cs)] {
+            for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
                 authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
             }
             let failed = |e: krishiv_common::error::KrishivError| {
@@ -1187,7 +1442,7 @@ async fn load(
                 AnalysisError::new(
                     KrishivCatalogFailure {
                         catalog: quoted(std::slice::from_ref(&ident.catalog)),
-                        relation_name: quoted(name),
+                        relation_name: quoted(parts),
                         reason: format!(
                             "the catalog's answer ({}) is not shown; the server log has the detail",
                             e.error_class().name()
@@ -1198,7 +1453,7 @@ async fn load(
             };
             b.epochs.insert(catalog.name().to_owned(), catalog.epoch());
             meta = catalog
-                .load_table(&ident, version, form(name, cs, temporary_only))
+                .load_table(&ident, version, form(parts, cs, temporary_only))
                 .await
                 .map_err(failed)?;
             if let Some(m) = &meta
@@ -1210,7 +1465,7 @@ async fn load(
                 }
                 // Another spelling of a table already pinned: read the pin.
                 meta = catalog
-                    .load_table(&ident, Some(pinned), form(name, cs, temporary_only))
+                    .load_table(&ident, Some(pinned), form(parts, cs, temporary_only))
                     .await
                     .map_err(failed)?;
             }
@@ -1222,13 +1477,13 @@ async fn load(
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, name, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, written, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
         let securable = match meta.kind {
-            TableKind::Table => Securable::Table(meta.ident.clone()),
-            TableKind::View => Securable::View(meta.ident.clone()),
+            TableKind::Table => Securable::Table(securable_ident(&meta.ident)),
+            TableKind::View => Securable::View(securable_ident(&meta.ident)),
         };
         let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
         if let Some(v) = meta.version {
@@ -1370,6 +1625,7 @@ async fn bind_files(
     }
     let (
         ReadSource::Files {
+            time_travel,
             format,
             paths,
             options,
@@ -1433,6 +1689,7 @@ async fn bind_files(
     b.files.push(BoundFiles {
         source: source.clone(),
         read: ReadSource::Files {
+            time_travel: time_travel.clone(),
             format: format.to_lowercase(),
             paths: qualified,
             options: options.clone(),
@@ -1441,4 +1698,19 @@ async fn bind_files(
         columns,
     });
     Ok(b.files.len() - 1)
+}
+
+/// Whether `name` is a built-in Spark 4.2 registers as a table function only
+/// (its `TableFunctionRegistry` alone; function matrix `registry: table_function`).
+pub(crate) fn is_table_function_only(name: &str) -> bool {
+    [
+        "collations",
+        "python_worker_logs",
+        "range",
+        "sql_keywords",
+        "variant_explode",
+        "variant_explode_outer",
+    ]
+    .iter()
+    .any(|n| n.eq_ignore_ascii_case(name))
 }

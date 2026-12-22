@@ -17,7 +17,10 @@ pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 mod source;
 pub(crate) use source::GENERATED_METADATA_KEY;
-pub use source::{ReadSource, Scan, TableVersion, without_generated_marker};
+pub use source::{
+    ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
+    without_generated_marker,
+};
 
 /// The IR version a [`Plan`] is written in. It changes when a node changes
 /// meaning; adding a node or field does not change it before 1.0.
@@ -230,11 +233,21 @@ pub enum PlanNode {
         grouping: Grouping,
         /// Output expressions: keys and aggregates.
         aggregates: Vec<Arc<Expr>>,
+        /// Under Spark profiles before 4.3, the grouping keys from this
+        /// position on are the distinct arguments `RewriteDistinctAggregates`
+        /// added (the analyzer's distinct rewrite): their map values group by
+        /// entry order, as Spark 4.2 compares maps, instead of sorted entries.
+        /// `None` everywhere else: every key compares maps as sorted entries.
+        unsorted_map_keys_from: Option<usize>,
     },
-    /// The partial phase of an aggregation: one row per key per task, with
-    /// each call's mergeable state instead of its result. Only the optimizer
-    /// produces it, below a join; an [`PlanNode::Aggregate`] above merges the
-    /// states through [`ResolvedExpr::StateInput`](crate::ResolvedExpr).
+    /// The partial phase of an aggregation: each call's mergeable state
+    /// instead of its result. Only the optimizer produces it. Unmerged, it
+    /// has one row per key per task (below a join, or below a shared rollup
+    /// level), and an [`PlanNode::Aggregate`] above merges the states through
+    /// [`ResolvedExpr::StateInput`](crate::ResolvedExpr). Merged, it has one
+    /// row per key over the whole input, so a
+    /// [`ResolvedExpr::FinalizeState`](crate::ResolvedExpr) can finish each
+    /// row on its own.
     PartialAggregate {
         /// Input.
         input: Arc<LogicalPlan>,
@@ -246,6 +259,10 @@ pub enum PlanNode {
         /// ([`partial_state_columns`](crate::partial_state_columns)); the
         /// output is the keys, then these.
         states: Vec<BoundColumn>,
+        /// One row per key over the whole input rather than per task: the
+        /// exec planner merges the states by key (an exchange on the keys
+        /// and a merge phase, unless the input is already clustered on them).
+        merged: bool,
     },
     /// A join; a comma in `FROM` is an inner join without a condition.
     Join {
@@ -1028,6 +1045,7 @@ impl LogicalPlan {
     #[must_use]
     pub fn table<S: Into<String>>(name: impl IntoIterator<Item = S>) -> Self {
         Self::new(PlanNode::Read(ReadSource::Table {
+            time_travel: None,
             name: name.into_iter().map(Into::into).collect(),
             options: BTreeMap::new(),
         }))
@@ -1058,6 +1076,7 @@ impl LogicalPlan {
             input: Arc::new(self),
             grouping: Grouping::GroupBy(arcs(group_by)),
             aggregates: arcs(aggregates),
+            unsorted_map_keys_from: None,
         })
     }
 

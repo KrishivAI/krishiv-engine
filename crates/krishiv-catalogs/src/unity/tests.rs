@@ -11,7 +11,7 @@ use krishiv_common::secret::SecretString;
 use krishiv_plan::analyzer::{Catalog, NameForm, TableIdent};
 use krishiv_types::DataType;
 
-use super::{UnityCatalog, UnityConfig, UnityFormat};
+use super::{RestAuth, UnityCatalog, UnityConfig, UnityFormat};
 use crate::http_test_server::{Reply, Seen, Server, serve};
 use crate::location::RemoteLocationPolicy;
 
@@ -65,7 +65,7 @@ fn a_delta_table_has_ordered_columns_partitions_location_properties_and_a_bearer
         _ => Reply::Json(404, "{}".into()),
     });
     let mut config = config_for(&server);
-    config.token = Some(SecretString::new("tok-1"));
+    config.auth = RestAuth::Token(SecretString::new("tok-1"));
     let t = load(&catalog_with(config)).unwrap().unwrap();
     assert_eq!(t.format, UnityFormat::Delta);
     assert_eq!(t.location, "s3://bucket/warehouse/marksheet");
@@ -239,7 +239,7 @@ fn an_error_status_names_the_catalog_and_table_and_not_the_servers_words_or_the_
         )
     });
     let mut config = config_for(&server);
-    config.token = Some(SecretString::new("tok-secret"));
+    config.auth = RestAuth::Token(SecretString::new("tok-secret"));
     let e = load(&catalog_with(config)).unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
     let text = e.to_string();
@@ -314,7 +314,7 @@ fn a_redirect_is_not_followed() {
         )
     });
     let mut config = config_for(&server);
-    config.token = Some(SecretString::new("tok"));
+    config.auth = RestAuth::Token(SecretString::new("tok"));
     let e = load(&catalog_with(config)).unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
     assert!(
@@ -613,5 +613,179 @@ fn every_request_goes_through_the_egress_policy_client() {
         .unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
     assert!(!e.to_string().contains("127.0.0.1"), "{e}");
+    assert!(
+        e.to_string().contains("the egress policy refused the host"),
+        "named as the policy's refusal, not a failed call (SK3 E1): {e}"
+    );
     assert!(server.seen().is_empty());
+}
+
+#[test]
+fn temporary_table_credentials_post_the_table_id_and_operation_with_the_bearer() {
+    let server = serve(|r| match path(r) {
+        "/api/2.1/unity-catalog/tables/unity.default.marksheet" => {
+            Reply::Json(200, table("DELTA", "s3://bucket/warehouse/marksheet"))
+        }
+        "/api/2.1/unity-catalog/temporary-table-credentials" => Reply::Json(
+            200,
+            r#"{"aws_temp_credentials": {"access_key_id": "AKID-v", "secret_access_key": "SAK-v",
+                "session_token": "ST-v"}, "expiration_time": 1700000000000,
+                "url": "s3://bucket/warehouse/marksheet"}"#
+                .into(),
+        ),
+        _ => Reply::Json(404, "{}".into()),
+    });
+    let mut config = config_for(&server);
+    config.auth = RestAuth::Token(SecretString::new("tok-1"));
+    let client = super::UnityClient::new("uc", config).unwrap();
+    let t = client.get_table("default", "marksheet").unwrap().unwrap();
+    assert_eq!(t.table_id.as_deref(), Some("id-1"));
+    let caller = super::RestCaller::server();
+    for op in [super::UcOperation::Read, super::UcOperation::ReadWrite] {
+        let answer = client
+            .temporary_table_credentials_as(&caller, "id-1", op, "`uc`.`default`.`marksheet`")
+            .unwrap();
+        assert!(matches!(answer.credential, super::UcCredential::Aws { .. }));
+        assert_eq!(answer.expiration_time_ms, Some(1_700_000_000_000));
+        assert_eq!(
+            answer.url.as_deref(),
+            Some("s3://bucket/warehouse/marksheet")
+        );
+        assert!(!format!("{answer:?}").contains("SAK-v"));
+    }
+    let posts: Vec<_> = server
+        .seen()
+        .into_iter()
+        .filter(|s| path(s).ends_with("/temporary-table-credentials"))
+        .collect();
+    assert_eq!(posts.len(), 2);
+    for (seen, op) in posts.iter().zip(["READ", "READ_WRITE"]) {
+        assert_eq!(seen.method, "POST");
+        assert_eq!(seen.header("authorization"), Some("Bearer tok-1"));
+        assert!(
+            seen.header("content-type")
+                .is_some_and(|c| c.starts_with("application/json"))
+        );
+        let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"table_id": "id-1", "operation": op})
+        );
+    }
+}
+
+#[test]
+fn temporary_table_credentials_refusals_name_no_server_text_and_bad_ids_send_nothing() {
+    let server = serve(|r| match path(r) {
+        "/api/2.1/unity-catalog/temporary-table-credentials" => Reply::Json(
+            403,
+            r#"{"error_code": "PERMISSION_DENIED", "message": "user-secret-detail"}"#.into(),
+        ),
+        _ => Reply::Json(404, "{}".into()),
+    });
+    let client = super::UnityClient::new("uc", config_for(&server)).unwrap();
+    let caller = super::RestCaller::server();
+    let e = client
+        .temporary_table_credentials_as(&caller, "id-1", super::UcOperation::Read, "`uc`.`s`.`t`")
+        .unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
+    assert!(!e.to_string().contains("user-secret-detail"), "{e}");
+    let before = server.seen().len();
+    let e = client
+        .temporary_table_credentials_as(&caller, "a\nb", super::UcOperation::Read, "`uc`.`s`.`t`")
+        .unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
+    assert_eq!(
+        server.seen().len(),
+        before,
+        "an unusable table_id never reaches a request"
+    );
+}
+
+/// Review 58e797d8d F2: a managed table's credential comes from the Delta REST API, by name: `GET` with the operation
+/// as a query parameter and the bearer, answered as `DeltaCredentialsResponse`; a 400 `INVALID_ARGUMENT` on the
+/// legacy call is the generic failure (no server text), and a name that would reshape the URL sends nothing.
+#[test]
+fn delta_table_credentials_are_asked_by_name_from_the_delta_api() {
+    const DELTA: &str =
+        "/api/2.1/unity-catalog/delta/v1/catalogs/unity/schemas/s/tables/t/credentials";
+    let server = serve(|r| match path(r) {
+        DELTA => {
+            let op = if r.target.ends_with("operation=READ_WRITE") {
+                "READ_WRITE"
+            } else {
+                "READ"
+            };
+            Reply::Json(
+                200,
+                format!(
+                    r#"{{"storage-credentials": [{{"prefix": "s3://bucket/t", "operation": "{op}",
+                        "config": {{"s3.access-key-id": "AK", "s3.secret-access-key": "SAK-v"}},
+                        "expiration-time-ms": 1700000000000}}]}}"#
+                ),
+            )
+        }
+        "/api/2.1/unity-catalog/temporary-table-credentials" => Reply::Json(
+            400,
+            r#"{"error_code": "INVALID_ARGUMENT", "message": "user-secret-detail"}"#.into(),
+        ),
+        _ => Reply::Json(404, "{}".into()),
+    });
+    let mut config = config_for(&server);
+    config.auth = RestAuth::Token(SecretString::new("tok-1"));
+    let client = super::UnityClient::new("uc", config).unwrap();
+    let caller = super::RestCaller::server();
+    for op in [super::UcOperation::Read, super::UcOperation::ReadWrite] {
+        let answer = client
+            .delta_table_credentials_as(&caller, "s", "t", op, "`uc`.`s`.`t`")
+            .unwrap();
+        assert!(matches!(answer.credential, super::UcCredential::Aws { .. }));
+        assert_eq!(answer.url.as_deref(), Some("s3://bucket/t"));
+        assert_eq!(answer.expiration_time_ms, Some(1_700_000_000_000));
+    }
+    let gets: Vec<_> = server
+        .seen()
+        .into_iter()
+        .filter(|r| path(r) == DELTA)
+        .collect();
+    assert_eq!(gets.len(), 2);
+    for (seen, op) in gets.iter().zip(["READ", "READ_WRITE"]) {
+        assert_eq!(seen.method, "GET");
+        assert!(
+            seen.target.ends_with(&format!("?operation={op}")),
+            "{}",
+            seen.target
+        );
+        assert_eq!(seen.header("authorization"), Some("Bearer tok-1"));
+    }
+    let legacy = client
+        .temporary_table_credentials_as(&caller, "id-1", super::UcOperation::Read, "`uc`.`s`.`t`")
+        .unwrap_err();
+    assert_eq!(
+        class(&legacy),
+        ErrorClass::KrishivCatalogFailure,
+        "{legacy}"
+    );
+    assert!(
+        !legacy.to_string().contains("user-secret-detail"),
+        "{legacy}"
+    );
+    let before = server.seen().len();
+    for (schema, table) in [("s", "a/b"), ("..", "t"), ("s", "")] {
+        let e = client
+            .delta_table_credentials_as(
+                &caller,
+                schema,
+                table,
+                super::UcOperation::Read,
+                "`uc`.`s`.`t`",
+            )
+            .unwrap_err();
+        assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
+    }
+    assert_eq!(
+        server.seen().len(),
+        before,
+        "an unsendable name never reaches a request"
+    );
 }

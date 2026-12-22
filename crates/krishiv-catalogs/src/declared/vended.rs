@@ -20,6 +20,10 @@
 //!   store refused that credential (`CredentialCache::invalidate`), so it fetches a new answer instead of serving it
 //!   again (§4.3, the forced refresh after a 403).
 //!   Refresh endpoints and signer URLs a catalog sends are never followed (they are not even kept).
+//! - **Writes.** [`VendedOp::ReadWrite`] asks for a write credential before the first file is opened, whatever the
+//!   `loadTable` answer vended (a Krishiv catalog vends a read one there), and every refresh asks for one again, so a
+//!   rewrite longer than a credential's life goes on. A catalog without `loadCredentials` answers with the table
+//!   reloaded: its credentials are what the caller's grants give. A write never uses a read's answer.
 //! - **Scopes.** One store scope per vended prefix: a full URL or bucket prefix is its own scope; a bare scheme prefix
 //!   becomes the buckets of the table's location and metadata location in that family; with no `storage-credentials`,
 //!   the table location. [`VendedPaths`] refuses any location outside those scopes
@@ -37,7 +41,7 @@ use async_trait::async_trait;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::SecretString;
 use krishiv_exec::files::{LocatedPath, PathLocator};
-use krishiv_session::catalog_registry::IdentityKey;
+use krishiv_session::catalog_registry::{IdentityKey, ScanInputs};
 use krishiv_store::{
     CacheScope, CredentialScope, CredentialSource, ObjectScheme, ParsedUrl, ScopedCredential,
     effective_skew, parse_object_url,
@@ -50,9 +54,20 @@ use crate::iceberg_rest::vended::{
 use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient};
 use crate::location::{LocationRule, refused};
 
+/// What a vended credential is asked for: part of the cache key, so an answer for a read never serves a write (design
+/// 0.4-unity §4.2). An Iceberg REST catalog is asked for [`VendedOp::ReadWrite`] by `loadCredentials` with
+/// `X-Krishiv-Access: write`; its `loadTable` answer is a read's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum VendedOp {
+    /// Scans.
+    Read,
+    /// Writes: an Iceberg procedure's reads, files and deletes; Unity's `READ_WRITE` (UC-6 and UC-7).
+    ReadWrite,
+}
+
 /// A vended-answer cache key: the catalog instance (two runtimes declaring a catalog of one name against different
-/// servers never share an answer), the identity, the namespace and the table as asked.
-pub(crate) type Key = (u64, IdentityKey, Vec<String>, String);
+/// servers never share an answer), the identity, the namespace, the table as asked and the operation.
+pub(crate) type Key = (u64, IdentityKey, Vec<String>, String, VendedOp);
 
 /// The vended part of one catalog answer (module docs). Holds secrets: its `Debug` shows none.
 pub(crate) struct VendedAnswer {
@@ -105,7 +120,7 @@ impl VendedAnswer {
     }
 
     /// An answer received at `fetched`.
-    fn at(
+    pub(crate) fn at(
         credentials: Vec<StorageCredential>,
         config: BTreeMap<String, SecretString>,
         location: String,
@@ -129,6 +144,19 @@ impl VendedAnswer {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             },
         }
+    }
+
+    /// This answer as received after every other one (tests of a held answer that won a race).
+    #[cfg(all(test, feature = "unity-session"))]
+    pub(crate) fn received_last(mut self) -> Self {
+        self.received = u64::MAX;
+        self
+    }
+
+    /// The storage credentials it holds (tests of the catalogs that build answers).
+    #[cfg(all(test, feature = "unity-session"))]
+    pub(crate) fn credentials(&self) -> &[StorageCredential] {
+        &self.credentials
     }
 
     /// The table location the answer was given for.
@@ -358,7 +386,7 @@ impl VendedCache {
         state.drops += 1;
         state
             .entries
-            .retain(|(i, _, ns, n), _| !(*i == instance && ns == namespace && n == name));
+            .retain(|(i, _, ns, n, _), _| !(*i == instance && ns == namespace && n == name));
     }
 
     /// The count of `REFRESH TABLE` drops so far: read before a refresh fetches, given to [`Self::publish`].
@@ -366,11 +394,14 @@ impl VendedCache {
         self.lock().drops
     }
 
-    /// Keeps the refreshed `answer` for `key` and returns it, under one lock, unless a live entry fetched later is
-    /// held (another query's newer answer: that one is returned and kept) or a `REFRESH TABLE` dropped answers
-    /// since `drops` was read (the answer is returned for this use only, so no later query reads credentials the
-    /// refresh discarded). Any `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not
-    /// cached.
+    /// Keeps the refreshed `answer` for `key` and returns it, under one lock, unless a live entry fetched later that
+    /// `serves` accepts is held (another query's newer answer for this table: that one is returned and kept) or a
+    /// `REFRESH TABLE` dropped answers since `drops` was read (the answer is returned for this use only, so no later
+    /// query reads credentials the refresh discarded). A newer entry `serves` rejects (an answer for an earlier table
+    /// of this name) is replaced, so later opens do not refetch until it expires (review 32eba71b4 nit). Any
+    /// `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not cached. A query still
+    /// running on the earlier table of this name can likewise replace the newer table's answer here; that costs the
+    /// newer table's next open one refetch (`serves` refuses the answer it finds), and no read is given a wrong one.
     pub(crate) fn publish(
         &self,
         key: Key,
@@ -378,6 +409,7 @@ impl VendedCache {
         default_ttl: Duration,
         max: usize,
         drops: u64,
+        serves: impl Fn(&VendedAnswer) -> bool,
     ) -> Arc<VendedAnswer> {
         let expires = answer.expires_at(default_ttl);
         let mut state = self.lock();
@@ -388,6 +420,7 @@ impl VendedCache {
         if let Some((held, _, held_expires)) = state.entries.get(&key)
             && *held_expires > now
             && held.received > answer.received
+            && serves(held)
         {
             return Arc::clone(held);
         }
@@ -404,7 +437,7 @@ impl VendedCache {
     pub(crate) fn drop_instance(&self, instance: u64) {
         let mut state = self.lock();
         state.live.remove(&instance);
-        state.entries.retain(|(i, _, _, _), _| *i != instance);
+        state.entries.retain(|(i, _, _, _, _), _| *i != instance);
     }
 
     #[cfg(test)]
@@ -413,7 +446,57 @@ impl VendedCache {
     }
 }
 
-/// How one table's credentials are asked for again, and how its faults are named.
+/// How one table's credentials are asked for again, and how its faults are named: the catalog's own call behind
+/// one seam, so the cache, scopes, paths and refresh above it serve every catalog kind (design 0.4-unity §4.2).
+pub(crate) trait VendedFetch: Send + Sync + std::fmt::Debug {
+    /// The declared catalog's name, for errors and logs.
+    fn catalog(&self) -> &str;
+    /// The table as the query named it, for errors and logs.
+    fn relation(&self) -> &str;
+    /// A new answer for this table and caller, stamped with `clock`; `token` is the table token the last answer
+    /// carried (catalogs without table tokens ignore it).
+    fn fetch_blocking(
+        &self,
+        token: Option<&SecretString>,
+        clock: &VendedClock,
+    ) -> Result<VendedAnswer, KrishivError>;
+
+    /// Whether a held `answer` was fetched for this table, so it may serve this read. The key names the table by its
+    /// name only; a catalog whose answers are not replaced at each load (Unity's) checks that the name still names
+    /// the same table (review f0a0a3e2c F1). The default serves every held answer.
+    fn serves(&self, _answer: &VendedAnswer) -> bool {
+        true
+    }
+}
+
+/// The location refusal `rule` for `fetch`'s table.
+pub(crate) fn refused_for(fetch: &dyn VendedFetch, rule: LocationRule) -> KrishivError {
+    refused(fetch.catalog(), fetch.relation(), rule)
+}
+
+/// [`VendedFetch::fetch_blocking`] off the compute workers.
+async fn fetch_off_workers(
+    fetch: Arc<dyn VendedFetch>,
+    token: Option<SecretString>,
+    clock: Arc<VendedClock>,
+) -> Result<VendedAnswer, KrishivError> {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let this = Arc::clone(&fetch);
+            handle
+                .spawn_blocking(move || this.fetch_blocking(token.as_ref(), &clock))
+                .await
+                .map_err(|e| {
+                    // A panic or cancellation of the blocking fetch: a Krishiv fault, logged as one (no secrets).
+                    tracing::warn!(target: "krishiv::catalog", catalog = fetch.catalog(), table = fetch.relation(), panicked = e.is_panic(), "the vended credential fetch did not finish");
+                    refused_for(&*fetch, LocationRule::NoVendedCredential)
+                })?
+        }
+        Err(_) => fetch.fetch_blocking(token.as_ref(), &clock),
+    }
+}
+
+/// [`VendedFetch`] of an Iceberg REST table: `loadCredentials`, else the table reloaded.
 #[derive(Clone)]
 pub(crate) struct Refetch {
     pub(crate) client: Arc<RestClient>,
@@ -423,6 +506,8 @@ pub(crate) struct Refetch {
     pub(crate) catalog: String,
     pub(crate) relation: String,
     pub(crate) location: String,
+    /// What the credentials are for; the same operation as the cache key's.
+    pub(crate) op: VendedOp,
 }
 
 impl std::fmt::Debug for Refetch {
@@ -433,9 +518,13 @@ impl std::fmt::Debug for Refetch {
     }
 }
 
-impl Refetch {
-    fn refused(&self, rule: LocationRule) -> KrishivError {
-        refused(&self.catalog, &self.relation, rule)
+impl VendedFetch for Refetch {
+    fn catalog(&self) -> &str {
+        &self.catalog
+    }
+
+    fn relation(&self) -> &str {
+        &self.relation
     }
 
     /// A new answer: `loadCredentials`, or the table reloaded when the catalog does not advertise it or answers it
@@ -456,14 +545,24 @@ impl Refetch {
             ns,
             t,
         )? {
+            // A table that asks for signing now is refused, as at its first load (§4.5).
+            Some(table) if super::table::asks_for_signing(&table) => {
+                Err(super::unsupported(format!(
+                    "Iceberg REST remote signing for the table {}",
+                    self.relation
+                )))
+            }
             // A refresh's answer: `publish` checks the drops it read.
             Some(table) => Ok(VendedAnswer::of_table(&table, 0, clock.now())),
-            None => Err(self.refused(LocationRule::NoVendedCredential)),
+            None => Err(refused_for(self, LocationRule::NoVendedCredential)),
         };
-        match self
-            .client
-            .load_credentials_for(&self.caller, &mut token, ns, t)
-        {
+        match self.client.load_credentials_for(
+            &self.caller,
+            &mut token,
+            ns,
+            t,
+            self.op == VendedOp::ReadWrite,
+        ) {
             Ok(Some(credentials)) => {
                 let mut answer = VendedAnswer::at(
                     credentials,
@@ -480,24 +579,10 @@ impl Refetch {
         }
     }
 
-    /// [`Self::fetch_blocking`] off the compute workers.
-    pub(crate) async fn fetch(
-        &self,
-        token: Option<SecretString>,
-        clock: Arc<VendedClock>,
-    ) -> Result<VendedAnswer, KrishivError> {
-        let this = self.clone();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => handle
-                .spawn_blocking(move || this.fetch_blocking(token.as_ref(), &clock))
-                .await
-                .map_err(|e| {
-                    // A panic or cancellation of the blocking fetch: a Krishiv fault, logged as one (no secrets).
-                    tracing::warn!(target: "krishiv::catalog", catalog = self.catalog.as_str(), table = self.relation.as_str(), panicked = e.is_panic(), "the vended credential fetch did not finish");
-                    self.refused(LocationRule::NoVendedCredential)
-                })?,
-            Err(_) => this.fetch_blocking(token.as_ref(), &clock),
-        }
+    /// A read's held answer is replaced by each `loadTable` answer; a write's is not, so one fetched for an earlier
+    /// table of this name, elsewhere, is fetched again instead of refusing this table's files until it expires.
+    fn serves(&self, answer: &VendedAnswer) -> bool {
+        self.op == VendedOp::Read || answer.location() == self.location
     }
 }
 
@@ -509,7 +594,7 @@ pub(crate) struct VendedTable {
     pub(crate) max_entries: usize,
     pub(crate) default_ttl: Duration,
     pub(crate) skew: Duration,
-    pub(crate) refetch: Refetch,
+    pub(crate) refetch: Arc<dyn VendedFetch>,
 }
 
 impl VendedTable {
@@ -519,10 +604,16 @@ impl VendedTable {
         &self,
         own: Option<&Arc<VendedAnswer>>,
     ) -> Result<Arc<VendedAnswer>, KrishivError> {
-        if let Some(a) = self.cache.get(&self.key).or_else(|| own.cloned()) {
+        if let Some(a) = self.held().or_else(|| own.cloned()) {
             return Ok(a);
         }
         self.refreshed(None).await
+    }
+
+    /// The cached answer, when it was fetched for this table ([`VendedFetch::serves`]); one that was not is
+    /// replaced by the next refresh, which publishes under the same key.
+    fn held(&self) -> Option<Arc<VendedAnswer>> {
+        self.cache.get(&self.key).filter(|a| self.refetch.serves(a))
     }
 
     /// A new answer, kept; `previous` is the answer it replaces (its table token is sent with the refresh).
@@ -533,17 +624,28 @@ impl VendedTable {
         let token = previous.and_then(|p| p.table_token.clone());
         let drops = self.cache.drops();
         let fresh = Arc::new(
-            self.refetch
-                .fetch(token, Arc::clone(self.cache.clock()))
-                .await?,
+            fetch_off_workers(
+                Arc::clone(&self.refetch),
+                token,
+                Arc::clone(self.cache.clock()),
+            )
+            .await?,
         );
-        Ok(self.cache.publish(
+        let kept = self.cache.publish(
             self.key.clone(),
             fresh,
             self.default_ttl,
             self.max_entries,
             drops,
-        ))
+            // A held answer for an earlier table of this name never serves this one (review 7ab36697b F1).
+            |held| self.refetch.serves(held),
+        );
+        Ok(kept)
+    }
+
+    /// "No vended credential" for this table.
+    pub(crate) fn refused(&self) -> KrishivError {
+        refused_for(&*self.refetch, LocationRule::NoVendedCredential)
     }
 
     /// Keeps the `loadTable` answer `answer` unless the cache holds a newer one.
@@ -560,8 +662,8 @@ impl VendedTable {
         url: &ParsedUrl,
     ) -> Result<Option<ScopedCredential>, KrishivError> {
         let fault = |detail: String| {
-            tracing::warn!(target: "krishiv::catalog", catalog = self.refetch.catalog.as_str(), table = self.refetch.relation.as_str(), detail, "an Iceberg REST catalog vended a credential Krishiv cannot use");
-            self.refetch.refused(LocationRule::NoVendedCredential)
+            tracing::warn!(target: "krishiv::catalog", catalog = self.refetch.catalog(), table = self.refetch.relation(), detail, "a catalog vended a credential Krishiv cannot use");
+            self.refused()
         };
         let covered = covering(&answer.credentials, &answer.config, &answer.location, url)
             .map_err(|f| fault(f.0))?
@@ -584,7 +686,7 @@ impl VendedTable {
         answer: &VendedAnswer,
         metadata_location: &str,
     ) -> Result<Vec<String>, KrishivError> {
-        let fault = || self.refetch.refused(LocationRule::NoVendedCredential);
+        let fault = || self.refused();
         let mut out = Vec::new();
         let mut add = |s: String| {
             if !out.contains(&s) {
@@ -618,8 +720,7 @@ impl VendedTable {
         location: &str,
         own: Option<Arc<VendedAnswer>>,
     ) -> Result<VendedSource, KrishivError> {
-        let url = parse_object_url(location)
-            .map_err(|_| self.refetch.refused(LocationRule::NoVendedCredential))?;
+        let url = parse_object_url(location).map_err(|_| self.refused())?;
         Ok(VendedSource {
             table: self.clone(),
             url,
@@ -662,8 +763,7 @@ impl VendedSource {
         let (served_before, candidate) = {
             let served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
             let candidate = t
-                .cache
-                .get(&t.key)
+                .held()
                 .or_else(|| served.clone())
                 .or_else(|| self.own.clone());
             let before = matches!((&*served, &candidate), (Some(s), Some(c)) if Arc::ptr_eq(s, c));
@@ -680,9 +780,7 @@ impl VendedSource {
         }
         // The answer replaced carries the table token.
         let fresh = t.refreshed(candidate.as_deref()).await?;
-        let c = t
-            .pick(&fresh, &self.url)?
-            .ok_or_else(|| t.refetch.refused(LocationRule::NoVendedCredential))?;
+        let c = t.pick(&fresh, &self.url)?.ok_or_else(|| t.refused())?;
         self.serve(&fresh);
         Ok(c)
     }
@@ -714,6 +812,121 @@ pub(crate) fn cache_scope(identity: &IdentityKey, delegated: bool) -> CacheScope
         }
     }
     CacheScope::Principal(out)
+}
+
+/// A catalog's part of every vended key, shared by all its clones: retired from the vended cache when the last clone
+/// goes (a `CALL` clones the catalog; its clone's drop must not retire the live catalog's entries).
+#[derive(Debug)]
+pub(crate) struct Instance {
+    pub(crate) id: u64,
+    vended: Arc<VendedCache>,
+}
+
+impl Instance {
+    /// A new instance id, unique in the process, registered with `vended`.
+    pub(crate) fn register(vended: &Arc<VendedCache>) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        vended.register_instance(id);
+        Arc::new(Self {
+            id,
+            vended: Arc::clone(vended),
+        })
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        self.vended.drop_instance(self.id);
+    }
+}
+
+/// What a vended read of one table needs (module docs).
+#[derive(Debug)]
+pub(crate) struct VendedRead {
+    pub(crate) cache: Arc<VendedCache>,
+    pub(crate) key: Key,
+    pub(crate) identity: IdentityKey,
+    pub(crate) delegated: bool,
+    pub(crate) refetch: Arc<dyn VendedFetch>,
+}
+
+impl VendedRead {
+    /// The path locator of a vended read of `relation` (module docs): `own` is the answer the table load gave, if
+    /// any (Iceberg's `loadTable`, for a write only the bearer of the first request: module docs; Unity has none, so its first answer is fetched here, at the first open, never at
+    /// a load or `DESCRIBE`). `None` when the answer holds no credential and names no object store (Unity's `file:`
+    /// answer); the caller decides what that means.
+    pub(crate) async fn paths(
+        &self,
+        inputs: &ScanInputs,
+        own: Option<Arc<VendedAnswer>>,
+        metadata_location: &str,
+        relation: &str,
+    ) -> Result<Option<Arc<dyn PathLocator>>, KrishivError> {
+        use krishiv_common::config::{
+            CATALOG_VENDED_DEFAULT_TTL, CATALOG_VENDED_MAX_ENTRIES, ConfigValue,
+            IO_CREDENTIALS_REFRESH_SKEW,
+        };
+        let config = &inputs.config;
+        let duration = |e| config.get(e).and_then(ConfigValue::as_duration);
+        let table = VendedTable {
+            cache: Arc::clone(&self.cache),
+            key: self.key.clone(),
+            max_entries: config
+                .get(&CATALOG_VENDED_MAX_ENTRIES)
+                .and_then(ConfigValue::as_int)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(10_000),
+            default_ttl: duration(&CATALOG_VENDED_DEFAULT_TTL).unwrap_or(Duration::from_secs(900)),
+            skew: duration(&IO_CREDENTIALS_REFRESH_SKEW)
+                .unwrap_or(krishiv_store::DEFAULT_REFRESH_SKEW),
+            refetch: Arc::clone(&self.refetch),
+        };
+        // The answer the load gave, kept unless the cache holds a newer one for this identity or a `REFRESH TABLE`
+        // came since its request; either way this query reads with it when the cache holds nothing.
+        let (own, answer) = match own {
+            Some(load) if self.key.4 == VendedOp::ReadWrite => {
+                let answer = match table.held() {
+                    Some(a) => a,
+                    None => table.refreshed(Some(&load)).await?,
+                };
+                (Some(Arc::clone(&answer)), answer)
+            }
+            own => {
+                if let Some(a) = &own {
+                    table.offer(Arc::clone(a));
+                }
+                let answer = table.answer(own.as_ref()).await?;
+                (own, answer)
+            }
+        };
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        let refuse = |rule| refused(table.refetch.catalog(), relation, rule);
+        let scopes = table.scopes(&answer, metadata_location)?;
+        let mut sources = Vec::new();
+        let mut prefixes = Vec::new();
+        for location in &scopes {
+            let scope = CredentialScope::new(location)
+                .map_err(|_| refuse(LocationRule::NoVendedCredential))?;
+            let source: Arc<dyn CredentialSource> = Arc::new(table.source(location, own.clone())?);
+            sources.push((scope, source));
+            prefixes.push(
+                VendedPrefix::parse(location)
+                    .map_err(|_| refuse(LocationRule::NoVendedCredential))?,
+            );
+        }
+        let inner = inputs
+            .stores
+            .paths(cache_scope(&self.identity, self.delegated), sources);
+        Ok(Some(Arc::new(VendedPaths {
+            inner,
+            prefixes,
+            catalog: table.refetch.catalog().to_owned(),
+            relation: relation.to_owned(),
+        })))
+    }
 }
 
 /// The locator of one vended table read: only locations under a registered scope, else refused (module docs).

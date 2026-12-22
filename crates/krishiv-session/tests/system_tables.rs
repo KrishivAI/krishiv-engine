@@ -277,8 +277,8 @@ fn a_profile_carries_the_planning_time_its_row_shows() {
 #[test]
 fn queries_records_an_action_that_fails_in_physical_planning() {
     let s = Session::new().unwrap();
-    // Analyzes, so `sql` succeeds; the planner has no window form of `approx_count_distinct` yet.
-    let q = "SELECT approx_count_distinct(id) OVER (PARTITION BY id % 2) FROM range(4)";
+    // Analyzes, so `sql` succeeds; the planner has no window form of `hll_sketch_agg` yet.
+    let q = "SELECT hll_sketch_agg(id) OVER (PARTITION BY id % 2) FROM range(4)";
     let df = block_on(s.sql(q)).unwrap();
     assert!(block_on(df.collect()).is_err());
     let rows = strings_in(
@@ -287,7 +287,7 @@ fn queries_records_an_action_that_fails_in_physical_planning() {
     );
     assert_eq!(rows.len(), 1, "one row, no duplicate: {rows:?}");
     assert!(
-        rows[0].starts_with("failed|SELECT approx_count_distinct"),
+        rows[0].starts_with("failed|SELECT hll_sketch_agg"),
         "{rows:?}"
     );
 }
@@ -749,7 +749,8 @@ fn show_tables_in_system_lists_the_tables() {
             "partition_advice",
             "queries",
             "resource_groups",
-            "sessions"
+            "sessions",
+            "streams"
         ]
     );
     assert_eq!(
@@ -966,7 +967,7 @@ fn a_scan_records_the_files_it_opened() {
             .await
     })
     .unwrap();
-    let q = format!("SELECT count(*) FROM parquet.`{}`", out.display());
+    let q = format!("SELECT max(id) FROM parquet.`{}`", out.display());
     block_on(async { s.sql(&q).await?.collect().await }).unwrap();
     let r = strings_in(
         &s,
@@ -1004,7 +1005,8 @@ fn use_system_shows_no_default_database() {
             "partition_advice",
             "queries",
             "resource_groups",
-            "sessions"
+            "sessions",
+            "streams"
         ]
     );
 }

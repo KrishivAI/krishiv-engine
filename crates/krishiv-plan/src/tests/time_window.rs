@@ -308,6 +308,7 @@ fn session_window_errors() {
             f("session_window", vec![c("ts"), s("5 minutes")]).into(),
         ]),
         aggregates: vec![c("a").into(), count_star().into()],
+        unsorted_map_keys_from: None,
     });
     assert_eq!(class(&run(rollup)), "INTERNAL_ERROR");
     // In a WHERE: one range per row.
@@ -610,4 +611,124 @@ fn a_window_in_a_pivot_is_no_aggregate_and_window_time_takes_one_argument() {
         ],
     );
     assert_eq!(class(&run(wrong)), "WRONG_NUM_ARGS.WITHOUT_SUGGESTION");
+}
+
+#[test]
+fn window_time_reads_a_renamed_window_column() {
+    // `SELECT window_time(w2) FROM (SELECT w AS w2 FROM (SELECT window(ts, ..) AS w FROM t GROUP BY ..))`.
+    let renamed = |time: &str| {
+        let by = window("ts", &["5 minutes"]);
+        run(LogicalPlan::table(["t"])
+            .aggregate(
+                vec![by.clone()],
+                vec![by.alias("w"), count_star().alias("cnt")],
+            )
+            .project(vec![c("w").alias("w2")])
+            .project(vec![f("window_time", vec![c(time)])]))
+    };
+    let r = renamed("w2");
+    assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+    assert_eq!(types(&r), vec![DataType::Timestamp]);
+    // Grouped by the window alone, its time is neither a key nor an aggregate; grouped by the time, it is one.
+    let source =
+        || LogicalPlan::table(["t"]).project(vec![window("ts", &["5 minutes"]).alias("w")]);
+    let by_window = source().aggregate(
+        vec![c("w")],
+        vec![f("window_time", vec![c("w")]), count_star()],
+    );
+    assert_eq!(class(&run(by_window)), "MISSING_AGGREGATION");
+    let time = || f("window_time", vec![c("w")]);
+    let by_time = run(source().aggregate(vec![time()], vec![time(), count_star()]));
+    assert_eq!(
+        class(&by_time),
+        "OK",
+        "{:?}",
+        by_time.as_ref().err().map(|e| &e.error)
+    );
+    // Inside an aggregate the column is named after Spark's function.
+    let max = run(source().aggregate(vec![], vec![f("max", vec![time()])]));
+    assert_eq!(
+        max.map(|p| p.output[0].name.clone()).ok(),
+        Some("max(window_time(w))".to_owned())
+    );
+    // A struct of the same shape that no window made is still refused under another name.
+    let made = LogicalPlan::table(["t"])
+        .project(vec![
+            f("named_struct", vec![s("start"), c("ts"), s("end"), c("ts")]).alias("w"),
+        ])
+        .project(vec![f("window_time", vec![c("w")])]);
+    assert_eq!(class(&run(made)), "_LEGACY_ERROR_TEMP_3101");
+}
+
+#[test]
+fn sequence_takes_a_timestamp_and_a_timestamp_ntz_bound() {
+    for (from, to) in [("n", "ts"), ("ts", "n")] {
+        let r = run(LogicalPlan::table(["t"]).project(vec![f("sequence", vec![c(from), c(to)])]));
+        assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+        let DataType::Array(array) = &types(&r)[0] else {
+            panic!("not an array: {:?}", types(&r));
+        };
+        assert_eq!(*array.element_type(), DataType::Timestamp);
+    }
+}
+
+/// A window call as a pivot's aggregate is `_LEGACY_ERROR_TEMP_1006` for both window kinds,
+/// and `window` takes two to four arguments (Spark 4.2.0 runs).
+#[test]
+fn a_window_call_is_no_pivot_aggregate_and_five_arguments_are_too_many() {
+    for name in ["window", "session_window"] {
+        let plan = LogicalPlan::new(PlanNode::Pivot {
+            input: std::sync::Arc::new(LogicalPlan::table(["t"])),
+            pivot_columns: vec![std::sync::Arc::new(c("a"))],
+            values: vec![crate::PivotValue {
+                exprs: vec![std::sync::Arc::new(s("x"))],
+                alias: None,
+            }],
+            aggregates: vec![std::sync::Arc::new(f(name, vec![c("ts"), s("5 minutes")]))],
+        });
+        assert_eq!(class(&run(plan)), "_LEGACY_ERROR_TEMP_1006", "{name}");
+    }
+    let five = window("ts", &["1 minute", "1 minute", "0 minutes", "x"]);
+    assert_eq!(
+        class(&run(grouped(five))),
+        "WRONG_NUM_ARGS.WITHOUT_SUGGESTION"
+    );
+}
+
+/// A grouped window inside an `EXISTS` or `IN` subquery is rewritten in the subquery's plan
+/// (Spark 4.2.0: both queries answer).
+#[test]
+fn a_window_inside_a_subquery_is_rewritten_there() {
+    use super::dsl::{exists, in_subquery};
+    let inner = || grouped(window("ts", &["5 minutes"]));
+    let r = run(LogicalPlan::table(["t"])
+        .filter(exists(inner()))
+        .project(vec![c("x")]));
+    assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+    let counted =
+        LogicalPlan::table(["t"]).aggregate(vec![window("ts", &["5 minutes"])], vec![count_star()]);
+    let r = run(LogicalPlan::table(["t"])
+        .filter(in_subquery(c("x"), counted))
+        .project(vec![c("x")]));
+    assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+}
+
+/// `GROUP BY 1, session_window(..)` and `GROUP BY all, session_window(..)` are refused, not guessed.
+/// This is Krishiv's own refusal (a `KRISHIV_*` class), not a Spark answer, and no Spark run pins it: the
+/// session-window rewrite does not resolve positional or `ALL` keys.
+#[test]
+fn a_session_window_next_to_a_positional_or_all_key_is_refused() {
+    for other in [int(1), c("all")] {
+        let plan = LogicalPlan::table(["t"]).aggregate(
+            vec![other, f("session_window", vec![c("ts"), s("5 minutes")])],
+            vec![c("a"), count_star()],
+        );
+        let r = run(plan);
+        assert_eq!(class(&r), "KRISHIV_UNSUPPORTED_FEATURE");
+        let message = r.err().map(|e| e.error.to_string()).unwrap_or_default();
+        assert!(
+            message.contains("positional or ALL grouping key"),
+            "{message}"
+        );
+    }
 }

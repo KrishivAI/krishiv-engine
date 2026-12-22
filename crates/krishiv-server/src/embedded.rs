@@ -123,7 +123,10 @@ impl UiSource for EmbeddedSource {
                     Ok(rows)
                 }
                 // The groups are a server's, and the advice is folded from every session's queries.
-                SystemTable::ResourceGroups | SystemTable::PartitionAdvice => Ok(Vec::new()),
+                // Streams belong to the runtime, not to a session: the single-session console lists none.
+                SystemTable::ResourceGroups
+                | SystemTable::PartitionAdvice
+                | SystemTable::Streams => Ok(Vec::new()),
             }
         })
     }

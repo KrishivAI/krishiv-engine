@@ -93,6 +93,18 @@ impl Reservation {
         self
     }
 
+    /// Whether growth may take the pools' spill-scratch floors
+    /// ([`for_spill_scratch`](Self::for_spill_scratch)).
+    pub(crate) fn is_spill_scratch(&self) -> bool {
+        self.scratch
+    }
+
+    /// How long a spill write refused its scratch waits for other writes
+    /// to give the floor back ([`MemoryPool::spill_wait_timeout`]).
+    pub(crate) fn spill_wait_timeout(&self) -> std::time::Duration {
+        self.pool.spill_wait_timeout()
+    }
+
     /// Makes `try_grow` take what credit does not cover with
     /// [`MemoryPool::try_reserve_unguarded`], outside the resident-set
     /// guard's cut. For growth whose refusal fails the query rather than
@@ -258,6 +270,33 @@ impl Reservation {
             scratch: self.scratch,
             unguarded: self.unguarded,
         }
+    }
+
+    /// Moves all of `other`, a reservation of the same consumer and the same
+    /// kind (equal `to_credit`, `scratch` and `unguarded` flags, as two plain
+    /// reservations have), into this one without touching the pool: for
+    /// state that joins other state (pending runs moved into a hash table
+    /// that a spill then writes). Bytes of another kind would be released
+    /// as this reservation's kind is, so a mixed pair is a caller's bug
+    /// (checked in debug builds).
+    ///
+    /// # Errors
+    /// [`MemoryError::UnknownConsumer`] if `other` belongs to another
+    /// consumer; this reservation is unchanged and `other` is dropped
+    /// (its bytes released).
+    pub fn absorb(&mut self, mut other: Reservation) -> Result<(), MemoryError> {
+        if other.id != self.id {
+            return Err(MemoryError::UnknownConsumer { id: other.id });
+        }
+        debug_assert!(
+            other.to_credit == self.to_credit
+                && other.scratch == self.scratch
+                && other.unguarded == self.unguarded,
+            "absorb joins reservations of one kind"
+        );
+        self.bytes += other.bytes;
+        other.bytes = 0;
+        Ok(())
     }
 
     /// Re-charges this reservation to `to` (a consumer of the same pool),

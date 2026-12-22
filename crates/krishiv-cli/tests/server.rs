@@ -248,6 +248,7 @@ fn start_with(spill: &std::path::Path, conf: &[String]) -> Running {
 }
 
 /// [`start_with`] with the JSON logs on (`KRISHIV_LOG=json`), so records reach stderr.
+#[cfg(feature = "telemetry-logs")]
 fn start_logging(spill: &std::path::Path, conf: &[String]) -> Running {
     spawn_server(spill, conf, true)
 }
@@ -256,6 +257,8 @@ fn spawn_server(spill: &std::path::Path, conf: &[String], json_logs: bool) -> Ru
     let mut command = krishiv();
     if json_logs {
         command.env("KRISHIV_LOG", "json");
+    } else {
+        command.env_remove("KRISHIV_LOG");
     }
     let mut child = command
         // `--allow-root`: CI containers may run as root.
@@ -770,6 +773,140 @@ fn the_editors_denials_count_under_the_ui_surface() {
     );
 }
 
+/// R1-AD-4: with the `external` access provider and nothing listening at its endpoint, a statement
+/// is refused and `krishiv server` says so on standard error without `KRISHIV_LOG` (the defect:
+/// nothing in the server's output, only a missing privilege for the client).
+#[cfg(all(unix, feature = "ui"))]
+#[test]
+fn an_unreachable_access_service_is_named_on_standard_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let token = "editor-external-token-0123456789abcdef";
+    let path = dir.path().join("op");
+    std::fs::write(&path, token).expect("write secret");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    let conf = [
+        format!("krishiv.auth.tokens.op.secret=file:{}", path.display()),
+        "krishiv.auth.tokens.op.principal=editor".to_owned(),
+        "krishiv.auth.tokens.op.role=operator".to_owned(),
+        "krishiv.access.provider=external".to_owned(),
+        // Nothing listens on the discard port.
+        "krishiv.access.external.endpoint=http://127.0.0.1:9".to_owned(),
+    ];
+    let mut server = start_with(dir.path(), &conf);
+    let started = http_post_as(
+        &server.admin,
+        "/api/internal/sql",
+        r#"{"sql": "SHOW TABLES"}"#,
+        token,
+    );
+    assert!(started.starts_with("HTTP/1.1 202"), "{started}");
+    let run = started
+        .split("\"run_id\":\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("run id")
+        .to_owned();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        let status = http_get_as(
+            &server.admin,
+            &format!("/api/internal/sql/{run}"),
+            Some(token),
+        );
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        if !status.contains("\"running\"") && !status.contains("\"queued\"") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the run did not end: {status}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // The outage is a refusal for the client...
+    assert!(status.contains(r#""state":"failed""#), "{status}");
+    // ...and a line for the operator, with the logs off. A thread of the server writes it, so it
+    // is waited for before the server is killed.
+    let stderr = server.child.stderr.take().expect("stderr");
+    let (found, line) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
+        let wanted = "krishiv server: a call to the access policy service failed";
+        if lines.any(|l| l.starts_with(wanted)) {
+            let _ = found.send(());
+        }
+    });
+    line.recv_timeout(Duration::from_secs(30))
+        .expect("the outage line on standard error");
+    let _ = server.child.kill();
+    let _ = server.child.wait();
+}
+
+/// The line `krishiv server` prints on standard error when it refuses Python UDFs, from a server started with
+/// `python` as its only interpreter and the logs off.
+#[cfg(target_os = "linux")]
+fn udf_refusal_line(dir: &std::path::Path, python: &std::path::Path) -> String {
+    let conf = [format!(
+        "krishiv.python.worker.executables={}",
+        python.display()
+    )];
+    let mut server = start_with(dir, &conf);
+    let stderr = server.child.stderr.take().expect("stderr");
+    let (found, line) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
+        if let Some(l) = lines.find(|l| l.starts_with("krishiv server: Python UDFs are refused: "))
+        {
+            let _ = found.send(l);
+        }
+    });
+    line.recv_timeout(Duration::from_secs(60))
+        .expect("the refusal line on standard error")
+}
+
+#[cfg(target_os = "linux")]
+fn executable_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// Triage 2026-12-11 row 6: a server whose interpreter lacks the packages says so on standard error, with the
+/// logs off: the class the client gets, and for the operator the interpreter's path and the missing packages.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_without_a_usable_python_says_so_on_stderr() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let record =
+        r#"{"version": [3, 12, 1], "prefixes": [], "path": [], "pyspark": null, "pyarrow": null}"#;
+    let python = executable_script(
+        dir.path(),
+        "python-without-pyspark",
+        &format!("echo '{record}'"),
+    );
+    let line = udf_refusal_line(dir.path(), &python);
+    assert!(
+        line.contains("KRISHIV_PYTHON_WORKER_MODULE_MISSING"),
+        "{line}"
+    );
+    assert!(
+        line.contains("python-without-pyspark: missing pyspark and pyarrow"),
+        "{line}"
+    );
+}
+
+/// An interpreter that cannot be inspected at all is `KRISHIV_PYTHON_WORKER_UNAVAILABLE`, again with its path
+/// and the reason on the line.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_whose_python_does_not_run_says_so_on_stderr() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let python = executable_script(dir.path(), "python-that-fails", "exit 3");
+    let line = udf_refusal_line(dir.path(), &python);
+    assert!(line.contains("KRISHIV_PYTHON_WORKER_UNAVAILABLE"), "{line}");
+    assert!(line.contains("python-that-fails"), "{line}");
+}
+
 /// Code health I-1 through the console's editor on what `krishiv server` builds (its sessions come
 /// from the server-mode runtime too): a statement's `${env:..}` stays as written.
 #[cfg(all(unix, feature = "ui"))]
@@ -873,6 +1010,101 @@ fn the_admin_v1_surface_is_served_behind_the_guard() {
     // with the UI router and the admin routes merged.
     let missing = http_get_host(&server.admin, "/api/nowhere", "localhost", Some(token));
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+}
+
+/// Unpadded base64url.
+fn b64url(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut acc = 0u32;
+        for (i, b) in chunk.iter().enumerate() {
+            acc |= u32::from(*b) << (16 - 8 * i);
+        }
+        for i in 0..=chunk.len() {
+            out.push(char::from(A[((acc >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
+}
+
+/// An ES256 access token of `issuer` for `sub` in `groups`, signed by `key` under the id `k1`.
+fn oidc_token(
+    key: &aws_lc_rs::signature::EcdsaKeyPair,
+    issuer: &str,
+    sub: &str,
+    groups: &[&str],
+) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let header = serde_json::json!({"alg": "ES256", "typ": "JWT", "kid": "k1"});
+    let claims = serde_json::json!({
+        "iss": issuer, "aud": "krishiv", "sub": sub, "groups": groups, "iat": now, "exp": now + 120,
+    });
+    let input = format!(
+        "{}.{}",
+        b64url(header.to_string().as_bytes()),
+        b64url(claims.to_string().as_bytes())
+    );
+    let sig = key
+        .sign(&aws_lc_rs::rand::SystemRandom::new(), input.as_bytes())
+        .expect("sign");
+    format!("{input}.{}", b64url(sig.as_ref()))
+}
+
+/// The `server` feature carries OIDC: the server starts with the settings, fetches the issuer's
+/// keys and takes the role from the token's groups.
+#[test]
+fn an_oidc_token_signs_in() {
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+    let generate = || EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("key");
+    let (key, other) = (generate(), generate());
+    // An uncompressed point: 0x04, x, y.
+    let (x, y) = key.public_key().as_ref()[1..].split_at(32);
+    let keys = serde_json::json!({"keys": [{
+        "kty": "EC", "crv": "P-256", "kid": "k1", "use": "sig", "alg": "ES256",
+        "x": b64url(x), "y": b64url(y),
+    }]})
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the issuer");
+    let issuer = format!("http://{}/", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{keys}",
+                keys.len()
+            );
+        }
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start_with(
+        dir.path(),
+        &[
+            format!("krishiv.auth.oidc.issuer={issuer}"),
+            "krishiv.auth.oidc.audience=krishiv".to_owned(),
+            format!("krishiv.auth.oidc.jwksUri={issuer}jwks"),
+            "krishiv.auth.oidc.algorithms=ES256".to_owned(),
+            "krishiv.auth.oidc.roles.viewer=analysts".to_owned(),
+            "krishiv.auth.oidc.allowInsecureIssuer=true".to_owned(),
+        ],
+    );
+    let status = |token: Option<&str>| {
+        let answer = http_get_as(&server.admin, "/metrics", token);
+        answer.lines().next().unwrap_or_default().to_owned()
+    };
+    let analyst = oidc_token(&key, &issuer, "ana", &["analysts"]);
+    assert_eq!(status(Some(&analyst)), "HTTP/1.1 200 OK");
+    let no_role = oidc_token(&key, &issuer, "bo", &["visitors"]);
+    assert_eq!(status(Some(&no_role)), "HTTP/1.1 403 Forbidden");
+    let forged = oidc_token(&other, &issuer, "ana", &["analysts"]);
+    assert_eq!(status(Some(&forged)), "HTTP/1.1 401 Unauthorized");
+    assert_eq!(status(None), "HTTP/1.1 401 Unauthorized");
 }
 
 #[cfg(unix)]

@@ -182,7 +182,7 @@ fn one(error: &KrishivError, i: usize) -> fed::Error {
         .then(|| i32::try_from(i + 1).ok())
         .flatten();
     fed::Error {
-        error_type_hierarchy: exception_classes(class)
+        error_type_hierarchy: exception_classes(class, e.message_parameters())
             .iter()
             .map(|c| (*c).to_owned())
             .collect(),

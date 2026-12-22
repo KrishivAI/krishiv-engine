@@ -47,7 +47,7 @@ fn a_credential_in_a_value_is_hidden_in_the_error() {
         ),
         (
             "spark.sql.ansi.enabled",
-            ErrorClass::KrishivInvalidConfigValue,
+            ErrorClass::InvalidConfValueTypeMismatch,
         ),
         (
             "krishiv.sql.defaultPath",
@@ -67,7 +67,7 @@ fn a_secret_like_word_in_a_value_is_hidden_in_the_error() {
         let e = s.conf().set("spark.sql.ansi.enabled", value).unwrap_err();
         hides(
             &e,
-            ErrorClass::KrishivInvalidConfigValue,
+            ErrorClass::InvalidConfValueTypeMismatch,
             "spark.sql.ansi.enabled",
             value,
         );

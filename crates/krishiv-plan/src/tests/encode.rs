@@ -432,20 +432,27 @@ fn keys_are_stable() {
         ))
         .project(vec![Expr::column(["a"]).alias("b")]);
     let (hash, encoding) = key(plan);
-    assert_eq!(encoding.len(), 512, "{encoding:?}");
-    assert_eq!(hash.to_string(), "6caa85d634abbebcc8424cd0f5eed116");
+    assert_eq!(encoding.len(), 514, "{encoding:?}");
+    assert_eq!(hash.to_string(), "4b5ede423836127062957d03016eea3c");
     // Options other than inline secrets, whose keys are per process.
     let options = [
         ("header", OptionValue::Plain("true".to_owned())),
         ("password", OptionValue::reference("prod", "pg")),
     ];
     let read = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+        time_travel: None,
         name: vec!["t".to_owned()],
         options: options.map(|(k, v)| (k.to_owned(), v)).into(),
     }));
     let (hash, encoding) = key(read);
     assert_eq!(encoding.len(), 124, "{encoding:?}");
-    assert_eq!(hash.to_string(), "a281da3cb345bb6658be4d9536a21972");
+    assert_eq!(hash.to_string(), "cc850de58536df9636693a4a79c32fd3");
+    // An aggregate, whose record carries the map-order boundary.
+    let agg =
+        LogicalPlan::table(["t"]).aggregate(vec![Expr::column(["a"])], vec![Expr::column(["a"])]);
+    let (hash, encoding) = key(agg);
+    assert_eq!(encoding.len(), 139, "{encoding:?}");
+    assert_eq!(hash.to_string(), "f782a5b396af5de49be59936fcf1fa4e");
 }
 
 /// A plan whose subtrees are shared (`p = p.join(p)` 30 times) is keyed in
@@ -488,6 +495,7 @@ fn shared_expressions_are_encoded_once() {
     let start = Instant::now();
     let e = (0..30).fold(Arc::new(Expr::column(["a"])), |e, _| {
         Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: Builtin::And.name().to_owned(),
             qualifier: Vec::new(),
@@ -516,6 +524,7 @@ fn qualifier_and_arg_names_enter_the_key() {
         Plan::try_new(
             LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Function(
                 crate::FunctionCall {
+                    sql_operator: None,
                     within_group: Vec::new(),
                     name: "mask".to_owned(),
                     qualifier: qualifier.iter().map(|q| (*q).to_owned()).collect(),

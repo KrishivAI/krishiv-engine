@@ -130,6 +130,26 @@ fn a_finished_query_names_what_it_read_and_wrote() {
     assert_eq!(select.reads.len(), 1, "{select:#?}");
 }
 
+#[test]
+fn a_write_lists_its_table_once_however_the_name_is_spelled() {
+    // The checks ask for the name as written and folded; the event names the one table.
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sink) = runtime(dir.path());
+    let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+    run(&s, "CREATE TABLE t (a INT) USING parquet");
+    run(&s, "INSERT INTO T SELECT 1");
+    let ends = sink.finished("WRITE", 1);
+    let insert = ends
+        .iter()
+        .find(|f| f.statement_class.as_deref() == Some("WRITE"))
+        .unwrap_or_else(|| panic!("{ends:#?}"));
+    let [write] = insert.writes.as_slice() else {
+        panic!("{insert:#?}");
+    };
+    assert!(write.name.ends_with("`t`"), "{write:?}");
+    assert_eq!(write.privilege, "MODIFY");
+}
+
 /// The tables named in a finished query's `reads`, in order.
 fn read_names(f: &FinishedEvent) -> Vec<String> {
     f.reads.iter().map(|r| r.name.clone()).collect()

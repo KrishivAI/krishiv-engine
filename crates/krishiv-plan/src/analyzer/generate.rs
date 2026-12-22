@@ -9,18 +9,19 @@
 //! input's attributes followed by them.
 
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use krishiv_common::error::{
-    DatatypeMismatchStackColumnDiffTypes, DatatypeMismatchUnexpectedInputType,
-    DatatypeMismatchValueOutOfRange, ErrorClass, InternalError, UdtfAliasNumberMismatch,
-    UnresolvedColumnWithoutSuggestion, UnsupportedGeneratorMultiGenerator,
-    UnsupportedGeneratorNestedInExpressions,
+    DatatypeMismatchNonFoldableInput, DatatypeMismatchStackColumnDiffTypes,
+    DatatypeMismatchUnexpectedInputType, DatatypeMismatchValueOutOfRange, ErrorClass,
+    InternalError, UdtfAliasNumberMismatch, UnresolvedColumnWithoutSuggestion,
+    UnsupportedGeneratorMultiGenerator, UnsupportedGeneratorNestedInExpressions,
 };
 use krishiv_types::DataType;
 
 use super::AnalysisError;
-use super::bind::unsupported;
+use super::bind::{is_builtin_qualifier, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{Bound, Cx, pretty};
@@ -113,6 +114,24 @@ fn generated(kind: GeneratorKind, ty: &DataType) -> Option<Vec<(String, DataType
         },
         _ => None,
     }
+}
+
+/// `json_tuple(..)` as the array of its one struct (`array(json_tuple(..))`), the
+/// rows `inline` generates a `LATERAL VIEW`'s one row from; any other
+/// argument gives `None`.
+fn json_tuple_rows(arg: &Arc<Expr>) -> Option<Arc<Expr>> {
+    let ExprNode::Function(f) = &arg.node else {
+        return None;
+    };
+    if !f
+        .unqualified()
+        .is_some_and(|n| n.eq_ignore_ascii_case("json_tuple"))
+    {
+        return None;
+    }
+    Some(Arc::new(
+        Expr::function("array", vec![(**arg).clone()]).with_origin(arg.origin),
+    ))
 }
 
 impl Resolver<'_> {
@@ -220,7 +239,34 @@ impl Resolver<'_> {
         let cx = Self::cx(&scope, &rels, env, "Generate");
         let arg = &self.stack_rows(arg, &cx)?;
         let arg = &self.unnest_rows(arg, &cx)?;
+        let json_tuple = json_tuple_rows(arg);
+        let arg = json_tuple.as_ref().unwrap_or(arg);
         let mut b = self.bind(arg, &cx)?;
+        // A column a `USING` join merged away (`t1.c1`) is read from the join's output.
+        let c = self.reveal(&c, std::slice::from_ref(&b))?;
+        if json_tuple.is_some() {
+            // The call is an ordinary scalar call of the kernel here (as in a select list,
+            // `Resolver::generator_project`): the node leaves no generator call in the plan.
+            // Only the call the wrapper introduced (the outermost generator) is demoted: a
+            // generator nested in its argument stays one, for the nested-generator check below.
+            let mut demoted = false;
+            b.expr = b.expr.transform_down(&mut |e| match &e.node {
+                ExprNode::Resolved(ResolvedExpr::Function(f))
+                    if f.kind == crate::FunctionKind::Generator && !demoted =>
+                {
+                    demoted = true;
+                    let call = crate::ResolvedFunction {
+                        kind: crate::FunctionKind::Scalar,
+                        ..f.clone()
+                    };
+                    Ok::<_, AnalysisError>(Arc::new(
+                        Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call)))
+                            .with_origin(e.origin),
+                    ))
+                }
+                _ => Ok(e),
+            })?;
+        }
         // `variant_explode` expects a VARIANT: an untyped NULL is cast to one
         // (and gives no rows), as `ExpectsInputTypes` casts it.
         if kind == GeneratorKind::VariantExplode
@@ -239,15 +285,25 @@ impl Resolver<'_> {
             };
         }
         if super::ops::has_generator(&b.expr) {
+            // A wrapped `json_tuple` is the call itself in Spark: the `array(..)` the wrapper
+            // added (and the kind name) are an engine detail that never reaches the message.
+            let wrapped = json_tuple.as_ref().and_then(|_| match &b.expr.node {
+                ExprNode::Resolved(ResolvedExpr::Function(f)) => f.args.first(),
+                _ => None,
+            });
+            let expression = match wrapped {
+                Some(call) => format!("\"{}\"", pretty(call, self.ctx.conf.session_zone)),
+                None => format!(
+                    "\"{}{}({})\"",
+                    kind.name(),
+                    if outer { "_outer" } else { "" },
+                    pretty(&b.expr, self.ctx.conf.session_zone)
+                ),
+            };
             return Err(AnalysisError::new(
                 UnsupportedGeneratorNestedInExpressions {
                     // Spark names the whole generator call, the nested one inside it.
-                    expression: format!(
-                        "\"{}{}({})\"",
-                        kind.name(),
-                        if outer { "_outer" } else { "" },
-                        pretty(&b.expr, self.ctx.conf.session_zone)
-                    ),
+                    expression,
                 },
                 b.expr.origin,
             ));
@@ -262,7 +318,7 @@ impl Resolver<'_> {
         // does not carry: an exploded array is not copied once per element.
         // A resolved node read again already has it as a column.
         let (below, arg_col) = match crate::generator_arg(&b.expr) {
-            Some(_) if resolved => (c.clone(), Arc::clone(&b.expr)),
+            Some(_) if resolved => (c, Arc::clone(&b.expr)),
             _ => {
                 let col = self.attr("_generate_arg", &b.ty);
                 let mut items: Vec<Arc<Expr>> = c
@@ -411,6 +467,12 @@ impl Resolver<'_> {
             ExprNode::Literal(Literal::Integer(n)) => Some(i64::from(*n)),
             _ => match self.fold(&count.expr, self.ctx.conf.ansi) {
                 Some(super::Constant::Integral(n)) => Some(n),
+                // A NULL count reads as 0, which Spark's range check refuses.
+                Some(super::Constant::Null) => Some(0),
+                // A count that fails to fold raises that error at the argument.
+                Some(super::Constant::Error(e)) => {
+                    return Err(AnalysisError::new(e, count.expr.origin));
+                }
                 _ => None,
             },
         };
@@ -423,6 +485,19 @@ impl Resolver<'_> {
                     value_range: "(0, 2147483647]".to_owned(),
                     current_value: n.to_string(),
                     sql_expr: shown,
+                },
+                origin,
+            ));
+        }
+        if count_value.is_none() {
+            // A count that is not a constant (a column of the outer query) is
+            // Spark's non-foldable input.
+            return Err(AnalysisError::new(
+                DatatypeMismatchNonFoldableInput {
+                    sql_expr: shown,
+                    input_name: "`n`".to_owned(),
+                    input_type: "\"INT\"".to_owned(),
+                    input_expr: format!("\"{}\"", pretty(&count.expr, self.ctx.conf.session_zone)),
                 },
                 origin,
             ));
@@ -695,11 +770,83 @@ impl ExtractedGenerator {
     }
 }
 
+/// Whether an unresolved builtin generator call (unqualified, `builtin.` or
+/// `system.builtin.`) sits anywhere below `e` (not `e` itself). A temporary
+/// function of the same name does not shadow the built-in (Spark 4.2.0).
+fn holds_generator_call(e: &Arc<Expr>, profile: super::SparkProfile) -> bool {
+    let mut seen: crate::walk::PtrSet<*const ()> = crate::walk::PtrSet::default();
+    let mut stack = Vec::new();
+    e.for_each_child(&mut |c| stack.push(Arc::clone(c)));
+    while let Some(x) = stack.pop() {
+        if !seen.insert(Arc::as_ptr(&x).cast::<()>()) {
+            continue;
+        }
+        if let ExprNode::Function(f) = &x.node
+            && (f.qualifier.is_empty() || is_builtin_qualifier(&f.qualifier, profile))
+            && (is_generator_name(&f.name)
+                || f.name.eq_ignore_ascii_case("json_tuple")
+                || f.name.eq_ignore_ascii_case("stack"))
+        {
+            return true;
+        }
+        x.for_each_child(&mut |c| stack.push(Arc::clone(c)));
+    }
+    false
+}
+
+/// `e` with `builtin.` and `system.builtin.` dropped from its calls: Spark
+/// prints a built-in by its bare name.
+fn unqualify_builtins(e: &Arc<Expr>, profile: super::SparkProfile) -> Arc<Expr> {
+    let Ok(out) = Arc::clone(e).transform_up::<Infallible>(&mut |mut x| {
+        if matches!(&x.node, ExprNode::Function(f) if is_builtin_qualifier(&f.qualifier, profile))
+            && let ExprNode::Function(f) = &mut Arc::make_mut(&mut x).node
+        {
+            f.qualifier.clear();
+        }
+        Ok(x)
+    });
+    out
+}
+
 fn generator_kind(name: &str) -> Option<(GeneratorKind, bool)> {
     GeneratorKind::of_name(name)
 }
 
 impl Resolver<'_> {
+    /// Spark's `ExtractGenerator` runs before type checking: a select item
+    /// with a generator inside another expression reports the nesting, not
+    /// the type error the enclosing expression raised while binding.
+    pub(super) fn nesting_before_typing(
+        &self,
+        item: &Arc<Expr>,
+        err: AnalysisError,
+    ) -> AnalysisError {
+        // Consecutive aliases (`.alias("x").alias("y")`) wrap one expression.
+        let mut inner = item;
+        while let ExprNode::Alias { expr, .. } | ExprNode::MultiAlias { expr, .. } = &inner.node {
+            inner = expr;
+        }
+        if !err
+            .error
+            .error_class()
+            .name()
+            .starts_with("DATATYPE_MISMATCH")
+            || !holds_generator_call(inner, self.ctx.profile)
+        {
+            return err;
+        }
+        let zone = self.ctx.conf.session_zone;
+        AnalysisError::new(
+            UnsupportedGeneratorNestedInExpressions {
+                expression: format!(
+                    "\"{}\"",
+                    pretty(&unqualify_builtins(inner, self.ctx.profile), zone)
+                ),
+            },
+            inner.origin,
+        )
+    }
+
     /// Replaces the one top-level generator of `items` by its argument. A
     /// generator inside another expression is
     /// `UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS`; the generators other

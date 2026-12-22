@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Iceberg maintenance procedures behind `CALL cat.system.<name>(..)` (design P3-T027
-//! PR-36e): [`procedure`] gives the four `system` procedures of the design, with Iceberg's
-//! parameter lists in Java's order; `expire_snapshots` runs (`expire.rs`), the others are refused
-//! by name until their units land.
+//! PR-36e): [`procedure`] gives the `system` procedures of this build, with Iceberg's
+//! parameter lists in Java's order; `expire_snapshots` (`expire.rs`), `remove_orphan_files` and
+//! `rewrite_manifests` (`rewrite_manifests.rs`) run here, `rewrite_data_files` in the session;
+//! the procedures that move `main` or a branch, and `ancestors_of`, change refs only (`refs.rs`);
+//! a name outside this build is refused.
 
 use std::fmt;
 use std::sync::Arc;
@@ -21,8 +23,16 @@ use super::sink::io_clock;
 use super::table::IcebergTable;
 
 pub(crate) mod expire;
+pub(crate) mod orphans;
+pub(crate) mod paths;
+pub(crate) mod refs;
+pub(crate) mod rewrite_manifests;
 pub(crate) mod rewrite_options;
 pub(crate) mod rewrite_plan;
+pub(crate) mod sort_order;
+
+/// `(name, location)` of each other table of a namespace.
+pub type SiblingLocations = Vec<(String, String)>;
 
 /// Where a procedure finds its table: the catalog that serves `CALL cat.system.p(table => ..)`.
 pub trait ProcedureTables: fmt::Debug + Send + Sync {
@@ -32,6 +42,20 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
     /// # Errors
     /// `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, or the catalog's failure.
     fn open<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<IcebergTable, KrishivError>>;
+
+    /// The other tables of `name`'s namespace as `(name, location)`, for `remove_orphan_files`'s
+    /// nested-table check (design 36e §4.4); `None` when the catalog cannot list (the check is
+    /// then skipped with a warning).
+    ///
+    /// # Errors
+    /// The catalog's failure.
+    fn sibling_locations<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SiblingLocations>, KrishivError>> {
+        let _ = name;
+        Box::pin(async { Ok(None) })
+    }
 }
 
 const fn req(name: &'static str, data_type: ProcedureType) -> ProcedureParameter {
@@ -89,6 +113,35 @@ const REMOVE_ORPHAN_FILES: &[ProcedureParameter] = &[
     opt("stream_results", T::Boolean),
 ];
 
+/// `op` is `create` or `drop`; `kind` `branch` or `tag`; `mode` is `create`, `if_not_exists`,
+/// `replace` or `create_or_replace` for `create`, `if_exists` or `must_exist` for `drop`.
+const ALTER_REFS_PARAMETERS: &[ProcedureParameter] = &[
+    req("table", T::String),
+    req("op", T::String),
+    req("kind", T::String),
+    req("name", T::String),
+    req("mode", T::String),
+    opt("snapshot_id", T::Long),
+    opt("retain_ms", T::Long),
+    opt("min_snapshots", T::Long),
+    opt("max_snapshot_age_ms", T::Long),
+];
+const FAST_FORWARD: &[ProcedureParameter] = &[
+    req("table", T::String),
+    req("branch", T::String),
+    req("to", T::String),
+];
+const SET_CURRENT_SNAPSHOT: &[ProcedureParameter] = &[
+    req("table", T::String),
+    opt("snapshot_id", T::Long),
+    opt("ref", T::String),
+];
+const ROLLBACK_TO_SNAPSHOT: &[ProcedureParameter] =
+    &[req("table", T::String), req("snapshot_id", T::Long)];
+const ROLLBACK_TO_TIMESTAMP: &[ProcedureParameter] =
+    &[req("table", T::String), req("timestamp", T::Timestamp)];
+const ANCESTORS_OF: &[ProcedureParameter] = &[req("table", T::String), opt("snapshot_id", T::Long)];
+
 /// Spark's candidate order of each procedure's parameter names (`Seq(..).toSet.toSeq` in Scala
 /// 2.13, printed by a Spark 4.1.0 + Iceberg 1.12.0 run, 2026-11-23, and checked through the
 /// proposals of an equidistant unknown name). `rewrite_manifests` has four names: its signature
@@ -125,12 +178,23 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 4] = [
+const NAMES: [&str; 10] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
     "remove_orphan_files",
+    "fast_forward",
+    "set_current_snapshot",
+    "rollback_to_snapshot",
+    "rollback_to_timestamp",
+    "ancestors_of",
+    ALTER_REFS,
 ];
+
+/// The internal procedure behind `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: the session fills
+/// its arguments from the statement. It changes what `CALL` of its name does no more than the
+/// statement does (the same privilege, the same commit).
+pub(crate) const ALTER_REFS: &str = "__alter_refs";
 
 /// The procedure `name` (lower-case) over `tables`; `None` for a name Iceberg's `system`
 /// namespace does not have in this build (Spark's other procedures are not offered).
@@ -190,6 +254,12 @@ impl Procedure for Maintenance {
             "expire_snapshots" => EXPIRE_SNAPSHOTS,
             "rewrite_manifests" => REWRITE_MANIFESTS,
             "rewrite_data_files" => REWRITE_DATA_FILES,
+            "fast_forward" => FAST_FORWARD,
+            "set_current_snapshot" => SET_CURRENT_SNAPSHOT,
+            "rollback_to_snapshot" => ROLLBACK_TO_SNAPSHOT,
+            "rollback_to_timestamp" => ROLLBACK_TO_TIMESTAMP,
+            "ancestors_of" => ANCESTORS_OF,
+            ALTER_REFS => ALTER_REFS_PARAMETERS,
             _ => REMOVE_ORPHAN_FILES,
         }
     }
@@ -204,7 +274,11 @@ impl Procedure for Maintenance {
     }
 
     fn modifies_table(&self) -> bool {
-        self.name != "remove_orphan_files"
+        !matches!(self.name, "remove_orphan_files" | "ancestors_of")
+    }
+
+    fn reads_table(&self) -> bool {
+        self.name == "ancestors_of"
     }
 
     fn table(&self, args: &[ProcedureValue]) -> Option<String> {
@@ -216,7 +290,7 @@ impl Procedure for Maintenance {
 
     fn call<'a>(
         &'a self,
-        _ctx: &'a ProcedureContext,
+        ctx: &'a ProcedureContext,
         args: Vec<ProcedureValue>,
     ) -> BoxFuture<'a, Result<RecordBatch, KrishivError>> {
         Box::pin(async move {
@@ -233,8 +307,19 @@ impl Procedure for Maintenance {
                 .into());
             }
             match self.name {
-                "expire_snapshots" => self.expire(table, &args).await,
+                "expire_snapshots" => self.expire(table, &args, ctx.memory.as_ref()).await,
                 "rewrite_data_files" => self.open_for_rewrite(table).await,
+                "rewrite_manifests" => {
+                    self.rewrite_manifests(table, &args, ctx.memory.as_ref())
+                        .await
+                }
+                "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
+                "ancestors_of" => self.ancestors(table, &args).await,
+                ALTER_REFS => self.alter_refs(table, &args).await,
+                "fast_forward"
+                | "set_current_snapshot"
+                | "rollback_to_snapshot"
+                | "rollback_to_timestamp" => self.move_ref(table, &args).await,
                 other => Err(unsupported(other)),
             }
         })
@@ -242,6 +327,180 @@ impl Procedure for Maintenance {
 }
 
 impl Maintenance {
+    /// `ancestors_of`: the snapshots from the given one (the current one by default) back to the
+    /// oldest the table still has, with their times in milliseconds.
+    async fn ancestors(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+    ) -> Result<RecordBatch, KrishivError> {
+        let t = self.tables.open(table).await?;
+        let (committer, _, _) = t.maintenance_parts(io_clock)?;
+        let meta = committer.load(true).await?;
+        let rows = refs::ancestors_of(&meta, args.get(1).and_then(long))?;
+        let (ids, times): (Vec<i64>, Vec<i64>) = rows.into_iter().unzip();
+        batch(
+            self.name,
+            vec![
+                Field::new("snapshot_id", DataType::Int64, true),
+                Field::new("timestamp", DataType::Int64, true),
+            ],
+            vec![
+                Arc::new(Int64Array::from(ids)),
+                Arc::new(Int64Array::from(times)),
+            ],
+        )
+    }
+
+    /// The procedures that point `main` or a branch at another snapshot: one row, where it
+    /// pointed before and points now.
+    async fn move_ref(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+    ) -> Result<RecordBatch, KrishivError> {
+        // The parameters, in the order of each signature.
+        let arg = |i: usize| args.get(i).unwrap_or(&ProcedureValue::Null);
+        let text = |i: usize| match arg(i) {
+            ProcedureValue::String(s) => Some(s.clone()),
+            _ => None,
+        };
+        let missing = |parameter: &str| -> KrishivError {
+            KrishivIcebergProcedureArgument {
+                message: format!("{parameter} cannot be null"),
+            }
+            .into()
+        };
+        let change = match self.name {
+            "fast_forward" => refs::RefChange::FastForward {
+                branch: text(1).ok_or_else(|| missing("branch"))?,
+                to: text(2).ok_or_else(|| missing("to"))?,
+            },
+            "set_current_snapshot" => match (long(arg(1)), text(2)) {
+                (Some(snapshot_id), None) => refs::RefChange::SetCurrent { snapshot_id },
+                (None, Some(name)) => refs::RefChange::SetCurrentRef { name },
+                _ => {
+                    return Err(KrishivIcebergProcedureArgument {
+                        message: "Either snapshot_id or ref must be provided, not both".to_owned(),
+                    }
+                    .into());
+                }
+            },
+            "rollback_to_snapshot" => refs::RefChange::RollbackTo {
+                snapshot_id: long(arg(1)).ok_or_else(|| missing("snapshot_id"))?,
+            },
+            _ => refs::RefChange::RollbackToTime {
+                timestamp_ms: match arg(1) {
+                    ProcedureValue::TimestampMicros(us) => us.div_euclid(1000),
+                    _ => return Err(missing("timestamp")),
+                },
+            },
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let cx = super::commit::CommitContext {
+            io: &io,
+            clock: clock.as_ref(),
+            max_metadata_bytes: t.max_metadata_bytes(),
+        };
+        let moved = refs::change_refs(committer.as_ref(), cx, &change).await?;
+        let mut fields = Vec::new();
+        let mut columns: Vec<ArrayRef> = Vec::new();
+        let (before, after, before_nullable) = match &change {
+            refs::RefChange::FastForward { branch, .. } => {
+                fields.push(Field::new("branch_updated", DataType::Utf8, false));
+                columns.push(Arc::new(arrow_array::StringArray::from(vec![
+                    branch.as_str(),
+                ])));
+                ("previous_ref", "updated_ref", true)
+            }
+            refs::RefChange::SetCurrent { .. } | refs::RefChange::SetCurrentRef { .. } => {
+                ("previous_snapshot_id", "current_snapshot_id", true)
+            }
+            _ => ("previous_snapshot_id", "current_snapshot_id", false),
+        };
+        fields.push(Field::new(before, DataType::Int64, before_nullable));
+        fields.push(Field::new(after, DataType::Int64, false));
+        columns.push(Arc::new(Int64Array::from(vec![moved.before])));
+        columns.push(Arc::new(Int64Array::from(vec![moved.after])));
+        batch(self.name, fields, columns)
+    }
+
+    /// `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: one commit of ref updates, no rows.
+    async fn alter_refs(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+    ) -> Result<RecordBatch, KrishivError> {
+        let text = |i: usize| match args.get(i) {
+            Some(ProcedureValue::String(s)) => s.as_str(),
+            _ => "",
+        };
+        let number = |i: usize| args.get(i).and_then(long);
+        let refused = |message: String| -> KrishivError {
+            KrishivIcebergProcedureArgument { message }.into()
+        };
+        // `CALL` reaches this procedure too, so every word is checked, not defaulted.
+        let kind = match text(2) {
+            "tag" => refs::RefKind::Tag,
+            "branch" => refs::RefKind::Branch,
+            other => return Err(refused(format!("Invalid ref kind: '{other}'"))),
+        };
+        let name = text(3).to_owned();
+        if name.is_empty() {
+            return Err(refused("A branch or tag name must not be empty".to_owned()));
+        }
+        let drop = match text(1) {
+            "drop" => true,
+            "create" => false,
+            other => return Err(refused(format!("Invalid ref operation: '{other}'"))),
+        };
+        let change = if drop {
+            refs::RefChange::Drop {
+                kind,
+                name,
+                if_exists: match text(4) {
+                    "if_exists" => true,
+                    "must_exist" => false,
+                    other => return Err(refused(format!("Invalid drop mode: '{other}'"))),
+                },
+            }
+        } else {
+            let min_snapshots_to_keep = number(7)
+                .map(|n| {
+                    i32::try_from(n)
+                        .map_err(|_| refused(format!("Min snapshots to keep is out of range: {n}")))
+                })
+                .transpose()?;
+            refs::RefChange::Put {
+                kind,
+                name,
+                mode: match text(4) {
+                    "if_not_exists" => refs::CreateMode::IfNotExists,
+                    "replace" => refs::CreateMode::Replace,
+                    "create_or_replace" => refs::CreateMode::CreateOrReplace,
+                    "create" => refs::CreateMode::Create,
+                    other => return Err(refused(format!("Invalid create mode: '{other}'"))),
+                },
+                snapshot_id: number(5),
+                retention: refs::Retention {
+                    max_ref_age_ms: number(6),
+                    min_snapshots_to_keep,
+                    max_snapshot_age_ms: number(8),
+                },
+            }
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let cx = super::commit::CommitContext {
+            io: &io,
+            clock: clock.as_ref(),
+            max_metadata_bytes: t.max_metadata_bytes(),
+        };
+        refs::change_refs(committer.as_ref(), cx, &change).await?;
+        Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
+    }
+
     /// `rewrite_data_files` runs in the session, which has the query context its scans and
     /// writes need (`krishiv-session` `table_commands/row_level/rewrite_files.rs`); this call only
     /// opens the table for maintenance first, so the call gets the catalog's own refusals (a
@@ -253,10 +512,125 @@ impl Maintenance {
         Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
     }
 
+    /// `rewrite_manifests`: one row, `rewritten_manifests_count`, `added_manifests_count`
+    /// (`int`, not null). `use_caching` is accepted and has no effect (it toggles a Spark
+    /// `cache()`).
+    async fn rewrite_manifests(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+        memory: Option<&Arc<dyn krishiv_memory::MemoryPool>>,
+    ) -> Result<RecordBatch, KrishivError> {
+        // The parameters, in the order of `REWRITE_MANIFESTS`.
+        let arg = |i: usize| args.get(i).unwrap_or(&ProcedureValue::Null);
+        let opts = rewrite_manifests::RewriteManifestsArgs {
+            spec_id: long(arg(2)),
+            sort_by: match arg(3) {
+                ProcedureValue::StringArray(names) => Some(names.clone()),
+                _ => None,
+            },
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let done = rewrite_manifests::rewrite_manifests(
+            committer.as_ref(),
+            &io,
+            clock.as_ref(),
+            t.max_metadata_bytes(),
+            &opts,
+            memory,
+        )
+        .await?;
+        rewrite_manifests_row(done)
+    }
+
+    /// `remove_orphan_files`: one row per orphan file (`orphan_file_location`).
+    async fn orphans(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+        memory: Option<&Arc<dyn krishiv_memory::MemoryPool>>,
+    ) -> Result<RecordBatch, KrishivError> {
+        // The parameters, in the order of `REMOVE_ORPHAN_FILES`.
+        let arg = |i: usize| args.get(i).unwrap_or(&ProcedureValue::Null);
+        check_concurrency(arg(4))?;
+        let map = |v: &ProcedureValue| -> std::collections::BTreeMap<String, String> {
+            match v {
+                ProcedureValue::StringMap(m) => m.iter().cloned().collect(),
+                _ => std::collections::BTreeMap::new(),
+            }
+        };
+        for (i, name) in [(5, "file_list_view"), (9, "prefix_listing")] {
+            let given = !matches!(
+                arg(i),
+                ProcedureValue::Null | ProcedureValue::Boolean(false)
+            );
+            if given {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!("remove_orphan_files with {name}"),
+                }
+                .into());
+            }
+        }
+        let opts = orphans::OrphanArgs {
+            older_than_ms: match arg(1) {
+                ProcedureValue::TimestampMicros(us) => Some(us.div_euclid(1000)),
+                _ => None,
+            },
+            location: match arg(2) {
+                ProcedureValue::String(l) => Some(l.clone()),
+                _ => None,
+            },
+            dry_run: matches!(arg(3), ProcedureValue::Boolean(true)),
+            max_concurrent_deletes: long(arg(4)).and_then(|n| usize::try_from(n).ok()),
+            equivalences: paths::Equivalences::with(&map(arg(6)), &map(arg(7))),
+            mode: orphans::Mode::parse(match arg(8) {
+                ProcedureValue::String(m) => Some(m.as_str()),
+                _ => None,
+            })?,
+            stream_results: matches!(arg(10), ProcedureValue::Boolean(true)),
+            siblings: None,
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let mut opts = opts;
+        opts.siblings = self.tables.sibling_locations(table).await?;
+        let list = |location: String| {
+            let t = &t;
+            async move { t.list_under(&location).await }
+        };
+        let done = orphans::remove(
+            committer.as_ref(),
+            &io,
+            clock.as_ref(),
+            &list,
+            t.max_metadata_bytes(),
+            memory,
+            &opts,
+        )
+        .await?;
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "orphan_file_location",
+            DataType::Utf8,
+            false,
+        )]));
+        RecordBatch::try_new(
+            schema,
+            vec![Arc::new(arrow_array::StringArray::from(done.orphans)) as ArrayRef],
+        )
+        .map_err(|e| {
+            krishiv_common::error::InternalError {
+                message: format!("the remove_orphan_files result: {e}"),
+            }
+            .into()
+        })
+    }
+
     async fn expire(
         &self,
         table: &str,
         args: &[ProcedureValue],
+        memory: Option<&Arc<dyn krishiv_memory::MemoryPool>>,
     ) -> Result<RecordBatch, KrishivError> {
         // The parameters, in the order of `EXPIRE_SNAPSHOTS`.
         let arg = |i: usize| args.get(i).unwrap_or(&ProcedureValue::Null);
@@ -283,6 +657,7 @@ impl Maintenance {
             clock.as_ref(),
             t.max_metadata_bytes(),
             &opts,
+            memory,
         )
         .await?;
         let d = done.deleted;
@@ -321,6 +696,42 @@ impl Maintenance {
     }
 }
 
+/// The result of the procedure `name`.
+fn batch(
+    name: &str,
+    fields: Vec<Field>,
+    columns: Vec<ArrayRef>,
+) -> Result<RecordBatch, KrishivError> {
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).map_err(|e| {
+        krishiv_common::error::InternalError {
+            message: format!("the {name} result: {e}"),
+        }
+        .into()
+    })
+}
+
+/// The result row of `rewrite_manifests` (Java's two `int` columns, not null).
+fn rewrite_manifests_row(
+    done: rewrite_manifests::ManifestsRewritten,
+) -> Result<RecordBatch, KrishivError> {
+    let int = |n: usize| -> Result<ArrayRef, KrishivError> {
+        let n = i32::try_from(n).map_err(|_| krishiv_common::error::InternalError {
+            message: format!("a manifest count of {n} exceeds the int range"),
+        })?;
+        Ok(Arc::new(arrow_array::Int32Array::from(vec![n])))
+    };
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("rewritten_manifests_count", DataType::Int32, false),
+        Field::new("added_manifests_count", DataType::Int32, false),
+    ]));
+    RecordBatch::try_new(schema, vec![int(done.rewritten)?, int(done.added)?]).map_err(|e| {
+        krishiv_common::error::InternalError {
+            message: format!("the rewrite_manifests result: {e}"),
+        }
+        .into()
+    })
+}
+
 #[cfg(test)]
 mod order_tests {
     use super::*;
@@ -341,6 +752,15 @@ mod order_tests {
             assert_eq!(a, b);
         }
         // Four names or fewer: Scala's `Set1`..`Set4` keep insertion order, the default.
-        assert!(REWRITE_MANIFESTS.len() <= 4);
+        for signature in [
+            REWRITE_MANIFESTS,
+            FAST_FORWARD,
+            SET_CURRENT_SNAPSHOT,
+            ROLLBACK_TO_SNAPSHOT,
+            ROLLBACK_TO_TIMESTAMP,
+            ANCESTORS_OF,
+        ] {
+            assert!(signature.len() <= 4);
+        }
     }
 }

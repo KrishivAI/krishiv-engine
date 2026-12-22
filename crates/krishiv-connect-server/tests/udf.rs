@@ -215,8 +215,18 @@ async fn execute(
     plan: pb::Plan,
     token: &str,
 ) -> Result<Vec<pb::ExecutePlanResponse>, tonic::Status> {
+    execute_in(channel, &session_of(token), plan, token).await
+}
+
+/// [`execute`] in the session `session`.
+async fn execute_in(
+    channel: &Channel,
+    session: &str,
+    plan: pb::Plan,
+    token: &str,
+) -> Result<Vec<pb::ExecutePlanResponse>, tonic::Status> {
     let request = pb::ExecutePlanRequest {
-        session_id: session_of(token),
+        session_id: session.to_owned(),
         user_context: Some(pb::UserContext {
             user_id: "someone".to_owned(),
             ..Default::default()
@@ -262,6 +272,36 @@ async fn analyze_schema(
     )
     .await
     .map(tonic::Response::into_inner)
+}
+
+/// The one field `i bigint` that the range UDTFs declare (a DDL field is nullable), asserted exactly.
+fn assert_declared_i_bigint(response: pb::AnalyzePlanResponse) {
+    let schema = response
+        .result
+        .and_then(|r| match r {
+            pb::analyze_plan_response::Result::Schema(s) => Some(s),
+            _ => None,
+        })
+        .expect("a schema result");
+    let row = schema
+        .schema
+        .and_then(|t| t.kind)
+        .and_then(|k| match k {
+            pb::data_type::Kind::Struct(row) => Some(row),
+            _ => None,
+        })
+        .expect("a struct schema");
+    assert_eq!(row.fields.len(), 1, "one field: {row:?}");
+    let field = row.fields.first().expect("the field");
+    assert_eq!(field.name, "i");
+    assert!(field.nullable, "{field:?}");
+    assert!(
+        matches!(
+            field.data_type.as_ref().and_then(|t| t.kind.as_ref()),
+            Some(pb::data_type::Kind::Long(_))
+        ),
+        "{field:?}"
+    );
 }
 
 async fn release(channel: &Channel, token: &str) {
@@ -682,6 +722,26 @@ async fn admin_registers_and_calls_a_python_udf() {
     .expect("the registered UDF runs");
     assert_eq!(longs(&responses), [Some(1), Some(2), Some(3)]);
     assert!(run.pool.live_workers() > 0);
+}
+
+/// Triage 2026-12-11 row 6: without a usable interpreter the client reads what to do, not a redacted
+/// `INTERNAL_ERROR`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_without_a_usable_interpreter_tells_the_client_the_fix() {
+    let run = start(None).await;
+    let status = execute(
+        &run.channel,
+        select(3, call(udf(None, "plus_one", PLUS_ONE, long(), vec![id()]))),
+        ADMIN,
+    )
+    .await
+    .expect_err("no interpreter");
+    assert_eq!(error_class(&status), "KRISHIV_PYTHON_WORKER_UNAVAILABLE");
+    let message = status.message();
+    assert!(
+        message.contains("krishiv.python.worker.executables") && message.contains("pyspark-client"),
+        "{message}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1217,6 +1277,177 @@ async fn admin_runs_each_cogrouped_map_kind() {
     }
 }
 
+/// `f` as [`udf`] makes it, called as `eval_type`.
+fn udf_of_type(
+    python: &Path,
+    body: &str,
+    eval_type: i32,
+    args: Vec<pb::Expression>,
+) -> pb::CommonInlineUserDefinedFunction {
+    let mut f = udf(Some(python), "f", body, long(), args);
+    if let Some(Function::PythonUdf(p)) = &mut f.function {
+        p.eval_type = eval_type;
+    }
+    f
+}
+
+/// `sql(LEFT).groupBy("k").agg(<aggregates>)`.
+fn grouped_by_k(aggregates: Vec<pb::Expression>) -> pb::Plan {
+    root(relation(RelType::Aggregate(Box::new(pb::Aggregate {
+        input: Some(Box::new(sql_relation(LEFT))),
+        group_type: pb::aggregate::GroupType::Groupby as i32,
+        grouping_expressions: vec![col("k")],
+        aggregate_expressions: aggregates,
+        pivot: None,
+        grouping_sets: Vec::new(),
+    }))))
+}
+
+const PANDAS_SUM: &str = "def f(v):\n    return int(v.sum())";
+
+/// A grouped-aggregate `pandas_udf` / `arrow_udf`, plain and iterator forms (R1-D-21).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_runs_each_grouped_aggregate_kind() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let cases = [
+        (202, PANDAS_SUM),
+        (217, "def f(it):\n    return sum(int(v.sum()) for v in it)"),
+        (
+            252,
+            "import pyarrow.compute as pc\ndef f(v):\n    return pc.sum(v).as_py()",
+        ),
+        (
+            254,
+            "import pyarrow.compute as pc\ndef f(it):\n    return sum(pc.sum(v).as_py() for v in it)",
+        ),
+    ];
+    for (eval_type, body) in cases {
+        let f = || call(udf_of_type(&py, body, eval_type, vec![col("v")]));
+        let responses = execute(&run.channel, grouped_by_k(vec![alias(f(), "s")]), ADMIN)
+            .await
+            .unwrap_or_else(|s| panic!("{eval_type} runs on the session's workers: {s:?}"));
+        assert_eq!(long_pairs(&responses), [(0, 6), (1, 9)], "{eval_type}");
+        // A bare select of it is a global aggregate, as Spark's `PythonUDAF`.
+        let global = execute(
+            &run.channel,
+            select(4, call(udf_of_type(&py, body, eval_type, vec![id()]))),
+            ADMIN,
+        )
+        .await
+        .unwrap_or_else(|s| panic!("{eval_type} without a grouping: {s:?}"));
+        assert_eq!(longs(&global), [Some(6)], "{eval_type}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_grouped_aggregate_runs_in_sql_group_by_and_over_a_window() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let mut f = udf_of_type(&py, PANDAS_SUM, 202, Vec::new());
+    f.function_name = "py_sum".to_owned();
+    execute(&run.channel, register(f), ADMIN)
+        .await
+        .expect("registers");
+    let grouped = format!("SELECT k, py_sum(v) AS s FROM ({LEFT}) GROUP BY k");
+    let responses = execute(&run.channel, sql(&grouped), ADMIN)
+        .await
+        .expect("runs in GROUP BY");
+    assert_eq!(long_pairs(&responses), [(0, 6), (1, 9)]);
+    let windowed = format!("SELECT v, py_sum(v) OVER (PARTITION BY k) AS s FROM ({LEFT})");
+    let responses = execute(&run.channel, sql(&windowed), ADMIN)
+        .await
+        .expect("runs over a window");
+    assert_eq!(
+        long_pairs(&responses),
+        [(0, 6), (1, 9), (2, 6), (3, 9), (4, 6), (5, 9)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_python_aggregate_beside_a_builtin_one_is_refused_as_spark_refuses_it() {
+    let run = start(None).await;
+    let mut f = udf(None, "f", PANDAS_SUM, long(), vec![col("v")]);
+    if let Some(Function::PythonUdf(p)) = &mut f.function {
+        p.eval_type = 202;
+    }
+    let count = expr(ExprType::UnresolvedFunction(
+        pb::expression::UnresolvedFunction {
+            function_name: "count".to_owned(),
+            arguments: vec![col("v")],
+            ..Default::default()
+        },
+    ));
+    let s = execute(
+        &run.channel,
+        grouped_by_k(vec![alias(call(f), "s"), alias(count, "n")]),
+        ADMIN,
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(error_class(&s), "INVALID_PANDAS_UDF_PLACEMENT", "{s:?}");
+    assert!(
+        info(&s).metadata["classes"].contains("org.apache.spark.sql.AnalysisException"),
+        "{s:?}"
+    );
+    assert_eq!(run.pool.live_workers(), 0);
+}
+
+/// Spark 4.2.0 refuses every grouped-aggregate Python UDF in a pivot (`checkValidAggregateExpression`), also
+/// below another expression.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_python_aggregate_in_a_pivot_is_refused_as_spark_refuses_it() {
+    let run = start(None).await;
+    for eval_type in [202, 217, 252, 254] {
+        let mut f = udf(None, "py_sum", PANDAS_SUM, long(), Vec::new());
+        if let Some(Function::PythonUdf(p)) = &mut f.function {
+            p.eval_type = eval_type;
+        }
+        execute(&run.channel, register(f), ADMIN)
+            .await
+            .expect("registers");
+        for aggregate in ["py_sum(v)", "py_sum(v) + 1"] {
+            let query = format!(
+                "SELECT * FROM (SELECT k, v, v AS w FROM ({LEFT})) PIVOT ({aggregate} FOR w IN (0, 1))"
+            );
+            let s = execute(&run.channel, sql(&query), ADMIN)
+                .await
+                .expect_err("refused");
+            assert_eq!(
+                error_class(&s),
+                "UNSUPPORTED_FEATURE.PANDAS_UDAF_IN_PIVOT",
+                "{eval_type} {aggregate}: {s:?}"
+            );
+            assert!(
+                info(&s).metadata["classes"].contains("org.apache.spark.sql.AnalysisException"),
+                "{s:?}"
+            );
+        }
+    }
+    assert_eq!(run.pool.live_workers(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_runs_each_scalar_iterator_kind() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    for (eval_type, body) in [
+        (204, "def f(it):\n    for v in it:\n        yield v + 1"),
+        (
+            251,
+            "import pyarrow.compute as pc\ndef f(it):\n    for v in it:\n        yield pc.add(v, 1)",
+        ),
+    ] {
+        let f = udf_of_type(&py, body, eval_type, vec![id()]);
+        let responses = execute(&run.channel, select(3, call(f)), ADMIN)
+            .await
+            .unwrap_or_else(|s| panic!("{eval_type} runs on the session's workers: {s:?}"));
+        let mut got = longs(&responses);
+        got.sort_unstable();
+        assert_eq!(got, [Some(1), Some(2), Some(3)], "{eval_type}");
+    }
+}
+
 async fn semantic_hash(channel: &Channel, plan: pb::Plan) -> i32 {
     let request = pb::AnalyzePlanRequest {
         session_id: SESSION.to_owned(),
@@ -1489,6 +1720,46 @@ async fn sql_creates_and_drops_a_persisted_udf() {
 /// A UDF persisted over the Connect service survives a server restart: a new server on the reopened catalog
 /// file types it in a fresh session whose first request is `AnalyzePlan`; another principal of that file
 /// does not see it (tenants are keyed the same way, `t:<tenant>` instead of `p:<principal>`).
+/// A command sent as a root `spark.sql` relation as a new session's first request sees the persisted functions: they
+/// load before the statement is analyzed, as for `SqlCommand` and a plain query.
+#[cfg(feature = "function-catalog")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_sql_command_as_the_first_request_sees_a_persisted_udf() {
+    let dir = tempfile::tempdir().expect("dir");
+    let file = dir.path().join("functions.db");
+    {
+        let run = start_store(
+            None,
+            Some(Arc::new(Spy::default())),
+            Some(file_store(&file)),
+        )
+        .await;
+        execute(
+            &run.channel,
+            register(udf(None, "plus_one", PLUS_ONE, long(), Vec::new())),
+            ADMIN,
+        )
+        .await
+        .expect("registered");
+        execute(&run.channel, persist("plus_one", false), ADMIN)
+            .await
+            .expect("persisted");
+    }
+    let run = start_store(
+        None,
+        Some(Arc::new(Spy::default())),
+        Some(file_store(&file)),
+    )
+    .await;
+    execute(
+        &run.channel,
+        sql("CREATE TEMPORARY VIEW root_udf_v AS SELECT plus_one(id) AS p FROM range(3)"),
+        ADMIN,
+    )
+    .await
+    .expect("the command analyzes the persisted function");
+}
+
 #[cfg(feature = "function-catalog")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persisted_udf_survives_a_restart_and_is_typed_by_the_first_analysis() {
@@ -1695,4 +1966,896 @@ async fn a_pivot_over_a_registered_udf_is_refused_once_the_privilege_is_revoked(
         "the refused values query prepared nothing"
     );
     drop(stop);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Python UDTFs (PR-26c-4, the Connect side): `register_table_function` (command 10) and a DataFrame call of a
+// UDTF object (`common_inline_user_defined_table_function`, relation 38).
+// ---------------------------------------------------------------------------------------------------------
+
+/// Spark Connect's UDTF `command` for `body` (a Python class `F`): the class alone, cloudpickled, as a client
+/// sends it, and the interpreter's `major.minor`.
+fn pickle_udtf(python: Option<&Path>, body: &str) -> (Vec<u8>, String) {
+    let Some(python) = python else {
+        return (
+            format!("not a pickle: {body}").into_bytes(),
+            "3.12".to_owned(),
+        );
+    };
+    let code = format!(
+        "import sys\nfrom pyspark import cloudpickle\nfrom pyspark.sql.types import *\n\
+         from pyspark.sql.udtf import AnalyzeArgument, AnalyzeResult\n{body}\n\
+         sys.stdout.buffer.write(cloudpickle.dumps(F))"
+    );
+    let out = Command::new(python)
+        .args(["-c", &code])
+        .output()
+        .expect("run the interpreter");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.stdout, python_ver(python))
+}
+
+fn python_ver(python: &Path) -> String {
+    let version = Command::new(python)
+        .args([
+            "-c",
+            "import sys; print('%d.%d' % sys.version_info[:2], end='')",
+        ])
+        .output()
+        .expect("version");
+    String::from_utf8_lossy(&version.stdout).into_owned()
+}
+
+/// A Python UDTF definition as a client sends it: `return_type` as the string a client passes
+/// (`@udtf(returnType="i bigint")` is an `unparsed` type), none for a UDTF with `analyze`.
+fn udtf_message(
+    name: &str,
+    command: (Vec<u8>, String),
+    eval_type: i32,
+    return_type: Option<&str>,
+    arguments: Vec<pb::Expression>,
+) -> pb::CommonInlineUserDefinedTableFunction {
+    pb::CommonInlineUserDefinedTableFunction {
+        function_name: name.to_owned(),
+        deterministic: false,
+        arguments,
+        function: Some(
+            pb::common_inline_user_defined_table_function::Function::PythonUdtf(pb::PythonUdtf {
+                return_type: return_type.map(|t| pb::DataType {
+                    kind: Some(Kind::Unparsed(pb::data_type::Unparsed {
+                        data_type_string: t.to_owned(),
+                    })),
+                }),
+                eval_type,
+                command: command.0,
+                python_ver: command.1,
+            }),
+        ),
+    }
+}
+
+fn register_udtf(f: pb::CommonInlineUserDefinedTableFunction) -> pb::Plan {
+    pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(CommandType::RegisterTableFunction(Box::new(f))),
+        }))),
+    }
+}
+
+fn inline_udtf(f: pb::CommonInlineUserDefinedTableFunction) -> pb::Plan {
+    root(relation(RelType::CommonInlineUserDefinedTableFunction(f)))
+}
+
+fn lit_long(v: i64) -> pb::Expression {
+    expr(ExprType::Literal(pb::expression::Literal {
+        literal_type: Some(pb::expression::literal::LiteralType::Long(v)),
+        data_type: None,
+    }))
+}
+
+fn lit_int(v: i32) -> pb::Expression {
+    expr(ExprType::Literal(pb::expression::Literal {
+        literal_type: Some(pb::expression::literal::LiteralType::Integer(v)),
+        data_type: None,
+    }))
+}
+
+/// The result's schema (`name:type`, as `simpleString`) and its rows of integer columns, sorted.
+fn int_rows(responses: &[pb::ExecutePlanResponse]) -> (String, Vec<Vec<Option<i64>>>) {
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::{Int32Type, Int64Type};
+    let mut schema = String::new();
+    let mut rows = Vec::new();
+    for r in responses {
+        let Some(ResponseType::ArrowBatch(b)) = &r.response_type else {
+            continue;
+        };
+        let reader =
+            arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(b.data.to_vec()), None)
+                .expect("ipc");
+        for batch in reader {
+            let batch: RecordBatch = batch.expect("batch");
+            schema = format!(
+                "struct<{}>",
+                batch
+                    .schema()
+                    .fields()
+                    .iter()
+                    .map(|f| format!(
+                        "{}:{}",
+                        f.name(),
+                        match f.data_type() {
+                            arrow_schema::DataType::Int32 => "int".to_owned(),
+                            arrow_schema::DataType::Int64 => "bigint".to_owned(),
+                            // Not an integer column: shown as such, so the comparison fails.
+                            other => other.to_string(),
+                        }
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            for i in 0..batch.num_rows() {
+                rows.push(
+                    batch
+                        .columns()
+                        .iter()
+                        .map(|c| {
+                            (!c.is_null(i)).then(|| match c.data_type() {
+                                arrow_schema::DataType::Int32 => {
+                                    i64::from(c.as_primitive::<Int32Type>().value(i))
+                                }
+                                _ => c.as_primitive::<Int64Type>().value(i),
+                            })
+                        })
+                        .collect(),
+                );
+            }
+        }
+    }
+    rows.sort();
+    (schema, rows)
+}
+
+/// `eval(n)` yields `0..n` (row kinds 300 and 301).
+const RANGE_ROWS: &str =
+    "class F:\n    def eval(self, n):\n        for i in range(n):\n            yield (i,)";
+/// The same for `@arrow_udtf` (302): `eval` gets arrays and yields tables.
+const RANGE_ARROW: &str = "import pyarrow as pa\nclass F:\n    def eval(self, n):\n        \
+                           k = n.to_pylist()[0]\n        \
+                           yield pa.table({'i': pa.array(list(range(k)), type=pa.int64())})";
+/// A UDTF with `analyze` and no return type: the result is `i bigint`, given per call.
+const RANGE_ANALYZED: &str = "class F:\n    @staticmethod\n    def analyze(n):\n        \
+                              return AnalyzeResult(StructType().add('i', LongType()))\n    \
+                              def eval(self, n):\n        for i in range(n):\n            yield (i,)";
+
+fn range_body(eval_type: i32) -> &'static str {
+    if eval_type == 302 {
+        RANGE_ARROW
+    } else {
+        RANGE_ROWS
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_udtf_is_client_code_and_a_viewer_starts_no_worker() {
+    let py = python();
+    let run = start(py.as_deref()).await;
+    let typed = || {
+        udtf_message(
+            "range_udtf",
+            pickle_udtf(py.as_deref(), RANGE_ROWS),
+            301,
+            Some("i bigint"),
+            vec![lit_long(3)],
+        )
+    };
+    let analyzed = || {
+        udtf_message(
+            "range_udtf",
+            pickle_udtf(py.as_deref(), RANGE_ANALYZED),
+            301,
+            None,
+            vec![lit_long(3)],
+        )
+    };
+    for token in [VIEWER, OPERATOR] {
+        // Command 10: refused by the command's class.
+        let s = execute(&run.channel, register_udtf(typed()), token)
+            .await
+            .expect_err("no client code below admin (ADR 0046 N1)");
+        assert_eq!(s.code(), Code::PermissionDenied);
+        assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        // Relation 38: refused after translation, before anything runs.
+        let s = execute(&run.channel, inline_udtf(typed()), token)
+            .await
+            .expect_err("an inline UDTF is client code");
+        assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        // The refused registration left nothing behind.
+        let s = execute(&run.channel, sql("SELECT * FROM range_udtf(3)"), token)
+            .await
+            .expect_err("never registered");
+        assert_eq!(
+            error_class(&s),
+            "UNRESOLVABLE_TABLE_VALUED_FUNCTION",
+            "{s:?}"
+        );
+        // Typing a UDTF with a return type runs no client code: no privilege needed.
+        let schema = analyze_schema(&run.channel, inline_udtf(typed()), token)
+            .await
+            .expect("a typed UDTF is analyzed without running it");
+        assert_declared_i_bigint(schema);
+        // One with `analyze` runs Python to be typed: `Usage` on `System("udf")` first (ADR 0046 §3b).
+        let s = analyze_schema(&run.channel, inline_udtf(analyzed()), token)
+            .await
+            .expect_err("analyze is client code");
+        assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        assert_eq!(
+            run.pool.live_workers(),
+            0,
+            "no worker started for a refused caller"
+        );
+        release(&run.channel, token).await;
+    }
+    assert_eq!(
+        run.pool.live_workers(),
+        0,
+        "no worker started for a refused caller"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_registers_and_calls_a_udtf_of_each_eval_type() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    for eval_type in [300, 301, 302] {
+        let name = format!("range_{eval_type}");
+        let message = |args| {
+            udtf_message(
+                &name,
+                pickle_udtf(Some(&py), range_body(eval_type)),
+                eval_type,
+                Some("i bigint"),
+                args,
+            )
+        };
+        // A registration answers with no response but the end of the stream.
+        let responses = execute(&run.channel, register_udtf(message(Vec::new())), ADMIN)
+            .await
+            .unwrap_or_else(|e| panic!("{eval_type}: {e:?}"));
+        assert!(
+            responses.iter().all(|r| r.response_type.is_none()
+                || matches!(r.response_type, Some(ResponseType::ResultComplete(_)))),
+            "{responses:?}"
+        );
+        let by_sql = execute(
+            &run.channel,
+            sql(&format!("SELECT * FROM {name}(3)")),
+            ADMIN,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{eval_type}: {e:?}"));
+        let want = (
+            "struct<i:bigint>".to_owned(),
+            vec![vec![Some(0)], vec![Some(1)], vec![Some(2)]],
+        );
+        assert_eq!(int_rows(&by_sql), want, "{eval_type} by SQL");
+        // The same UDTF object called on columns: relation 38 gives the same rows.
+        let inline = execute(&run.channel, inline_udtf(message(vec![lit_long(3)])), ADMIN)
+            .await
+            .unwrap_or_else(|e| panic!("{eval_type}: {e:?}"));
+        assert_eq!(int_rows(&inline), want, "{eval_type} inline");
+        // Sent again (a DataFrame re-run), it keeps its registration and runs again.
+        let again = execute(&run.channel, inline_udtf(message(vec![lit_long(2)])), ADMIN)
+            .await
+            .unwrap_or_else(|e| panic!("{eval_type}: {e:?}"));
+        assert_eq!(
+            int_rows(&again),
+            (
+                "struct<i:bigint>".to_owned(),
+                vec![vec![Some(0)], vec![Some(1)]]
+            ),
+            "{eval_type} again"
+        );
+    }
+    assert!(run.pool.live_workers() > 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_udtf_with_analyze_and_no_return_type() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let message = |args| {
+        udtf_message(
+            "ranged",
+            pickle_udtf(Some(&py), RANGE_ANALYZED),
+            301,
+            None,
+            args,
+        )
+    };
+    execute(&run.channel, register_udtf(message(Vec::new())), ADMIN)
+        .await
+        .expect("registered");
+    let want = (
+        "struct<i:bigint>".to_owned(),
+        vec![vec![Some(0)], vec![Some(1)]],
+    );
+    let by_sql = execute(&run.channel, sql("SELECT * FROM ranged(2)"), ADMIN)
+        .await
+        .expect("analyze types the call");
+    assert_eq!(int_rows(&by_sql), want);
+    let inline = execute(&run.channel, inline_udtf(message(vec![lit_long(2)])), ADMIN)
+        .await
+        .expect("inline, analyze types the call");
+    assert_eq!(int_rows(&inline), want);
+    // The admin's AnalyzePlan runs `analyze` too.
+    let schema = analyze_schema(&run.channel, inline_udtf(message(vec![lit_long(2)])), ADMIN)
+        .await
+        .expect("typed by analyze");
+    let Some(pb::analyze_plan_response::Result::Schema(s)) = schema.result else {
+        panic!("a schema: {schema:?}");
+    };
+    // `analyze` gave `struct<i: bigint>`: one nullable long field `i`.
+    let Some(Kind::Struct(row)) = s.schema.and_then(|t| t.kind) else {
+        panic!("a struct schema");
+    };
+    let [field] = row.fields.as_slice() else {
+        panic!("one field: {row:?}");
+    };
+    assert_eq!(field.name, "i");
+    assert!(field.nullable);
+    assert!(
+        matches!(
+            field.data_type.as_ref().and_then(|t| t.kind.as_ref()),
+            Some(Kind::Long(_))
+        ),
+        "{field:?}"
+    );
+}
+
+/// The DataFrame-path cases of `python/tests/pyspark_udf/udtf/` that relation 38 runs: `rows/udtf<k>/eval_dataframe`
+/// (`make_repeat(api, kind)(lit(7), lit(3))`) for 300, 301 and 302, each the case's own class from `cases.py`
+/// (cloudpickled by value, as `export_cases.py` pickles it) sent as a stock client sends the call, compared with
+/// PySpark 4.2.0's answer in `goldens.json` (rows sorted, as the case orders them by every column; these rows
+/// do not depend on the Spark version, so they stand for 4.3.0 too). The other
+/// DataFrame cases need `t.asTable()` (a `TABLE` argument, refused) or `lateralJoin` (`the_lateral_join_udtf_goldens`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_dataframe_udtf_goldens_that_relation_38_runs() {
+    let Some(py) = python() else { return };
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cases = repo.join("python/tests");
+    let goldens: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(cases.join("pyspark_udf/udtf/goldens.json")).expect("goldens"),
+    )
+    .expect("json");
+    let run = start(Some(&py)).await;
+    for kind in ["300", "301", "302"] {
+        let eval_type: i32 = kind.parse().expect("kind");
+        let message = udtf_message(
+            "Repeat",
+            (repeat_class(&py, &repo, kind), python_ver(&py)),
+            eval_type,
+            Some("a int, i int"),
+            vec![lit_int(7), lit_int(3)],
+        );
+        let responses = execute(&run.channel, inline_udtf(message), ADMIN)
+            .await
+            .unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+        let want = &goldens["cases"][format!("rows/udtf{kind}/eval_dataframe")];
+        let (schema, rows) = int_rows(&responses);
+        assert_eq!(schema, want["schema"].as_str().expect("schema"), "{kind}");
+        let mut want_rows: Vec<Vec<Option<i64>>> = want["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| {
+                r.as_array()
+                    .expect("row")
+                    .iter()
+                    .map(serde_json::Value::as_i64)
+                    .collect()
+            })
+            .collect();
+        want_rows.sort();
+        assert_eq!(rows, want_rows, "{kind}");
+    }
+}
+
+/// A `TABLE` argument (`udtf(df.asTable())`) is refused with `KRISHIV_UNSUPPORTED_FEATURE` before anything is
+/// registered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_table_argument_is_refused() {
+    let run = start(None).await;
+    let table = expr(ExprType::SubqueryExpression(pb::SubqueryExpression {
+        plan_id: 1,
+        subquery_type: pb::subquery_expression::SubqueryType::TableArg as i32,
+        table_arg_options: None,
+        in_subquery_values: Vec::new(),
+    }));
+    let message = udtf_message(
+        "t",
+        pickle_udtf(None, RANGE_ROWS),
+        301,
+        Some("i bigint"),
+        vec![table],
+    );
+    let s = execute(&run.channel, inline_udtf(message), ADMIN)
+        .await
+        .expect_err("TABLE arguments are not supported yet");
+    assert_eq!(error_class(&s), "KRISHIV_UNSUPPORTED_FEATURE", "{s:?}");
+}
+
+/// A `CloneSession` clone runs the source's inline UDTF: the same relation 38 in the clone gives the same
+/// rows, on the clone's own workers (its runtime holds the source's payloads, `SessionPython::copy_for`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clone_runs_the_sources_inline_udtf() {
+    const CLONE: &str = "8c1f0e7a-4b2d-4e9a-a3c5-2d7f6b1e9a40";
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let call = || {
+        inline_udtf(udtf_message(
+            "range_udtf",
+            pickle_udtf(Some(&py), RANGE_ROWS),
+            301,
+            Some("i bigint"),
+            vec![lit_long(3)],
+        ))
+    };
+    let want = (
+        "struct<i:bigint>".to_owned(),
+        vec![vec![Some(0)], vec![Some(1)], vec![Some(2)]],
+    );
+    let source = execute(&run.channel, call(), ADMIN).await.expect("source");
+    assert_eq!(int_rows(&source), want);
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let cloned = grpc
+        .unary(
+            with_token(
+                pb::CloneSessionRequest {
+                    session_id: SESSION.to_owned(),
+                    new_session_id: Some(CLONE.to_owned()),
+                    client_type: Some("python".to_owned()),
+                    ..Default::default()
+                },
+                ADMIN,
+            ),
+            path("CloneSession"),
+            tonic_prost::ProstCodec::<pb::CloneSessionRequest, pb::CloneSessionResponse>::default(),
+        )
+        .await
+        .expect("clone")
+        .into_inner();
+    assert_eq!(cloned.new_session_id, CLONE);
+    let in_clone = execute_in(&run.channel, CLONE, call(), ADMIN)
+        .await
+        .expect("the clone runs the inline UDTF");
+    assert_eq!(int_rows(&in_clone), want);
+    // The source still runs it after the clone.
+    let again = execute(&run.channel, call(), ADMIN)
+        .await
+        .expect("source again");
+    assert_eq!(int_rows(&again), want);
+}
+
+/// M1: a typed `AnalyzePlan` of an inline UDTF writes nothing to the session (S-1: its call name carries
+/// its definition). Whoever analyzes it, viewer or admin, no UDTF of its name resolves afterwards and no
+/// worker starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_typed_analyze_plan_of_an_inline_udtf_leaves_no_udtf_behind() {
+    let py = python();
+    let run = start(py.as_deref()).await;
+    for token in [VIEWER, ADMIN] {
+        let message = udtf_message(
+            "range_udtf",
+            pickle_udtf(py.as_deref(), RANGE_ROWS),
+            301,
+            Some("i bigint"),
+            vec![lit_long(3)],
+        );
+        let schema = analyze_schema(&run.channel, inline_udtf(message), token)
+            .await
+            .expect("typed without running it");
+        assert_declared_i_bigint(schema);
+        let s = execute(&run.channel, sql("SELECT * FROM range_udtf(3)"), token)
+            .await
+            .expect_err("analysis registered nothing");
+        assert_eq!(
+            error_class(&s),
+            "UNRESOLVABLE_TABLE_VALUED_FUNCTION",
+            "{s:?}"
+        );
+        assert_eq!(run.pool.live_workers(), 0, "analysis started no worker");
+        release(&run.channel, token).await;
+    }
+    assert_eq!(run.pool.live_workers(), 0);
+}
+
+/// The handler class of `make_repeat(.., kind)` of `cases.py`, cloudpickled by value as `export_cases.py`
+/// pickles it: what a stock client sends as the call's `command`. The case's decorator is replaced by one that
+/// returns the class: PySpark's own needs `grpc`, which the worker's pinned environment lacks, and exits the
+/// script with status 0 without it.
+fn repeat_class(python: &Path, repo: &Path, kind: &str) -> Vec<u8> {
+    let cases = repo.join("python/tests");
+    let code = format!(
+        "import sys, types\nsys.path.insert(0, {:?})\nfrom pyspark import cloudpickle\n\
+         from pyspark_udf.udtf import cases\ncloudpickle.register_pickle_by_value(cases)\n\
+         plain = types.SimpleNamespace(udtf=lambda kind, return_type: lambda handler: handler)\n\
+         sys.stdout.buffer.write(cloudpickle.dumps(cases.make_repeat(plain, {kind:?})))",
+        cases.display().to_string()
+    );
+    let out = Command::new(python)
+        .args(["-c", &code])
+        .output()
+        .expect("run the interpreter");
+    assert!(
+        out.status.success() && !out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+/// The result's schema (`name:type`, as `simpleString`, for int, bigint and string columns) and its rows as
+/// JSON arrays, sorted as text.
+fn json_rows(responses: &[pb::ExecutePlanResponse]) -> (String, Vec<String>) {
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::{Int32Type, Int64Type};
+    use arrow_schema::DataType as A;
+    let mut schema = String::new();
+    let mut rows = Vec::new();
+    for r in responses {
+        let Some(ResponseType::ArrowBatch(b)) = &r.response_type else {
+            continue;
+        };
+        let reader =
+            arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(b.data.to_vec()), None)
+                .expect("ipc");
+        for batch in reader {
+            let batch: RecordBatch = batch.expect("batch");
+            let fields: Vec<String> = batch
+                .schema()
+                .fields()
+                .iter()
+                .map(|f| {
+                    let t = match f.data_type() {
+                        A::Int32 => "int".to_owned(),
+                        A::Int64 => "bigint".to_owned(),
+                        A::Utf8 | A::LargeUtf8 | A::Utf8View => "string".to_owned(),
+                        other => other.to_string(),
+                    };
+                    format!("{}:{t}", f.name())
+                })
+                .collect();
+            schema = format!("struct<{}>", fields.join(","));
+            for i in 0..batch.num_rows() {
+                let row: Vec<serde_json::Value> = batch
+                    .columns()
+                    .iter()
+                    .map(|c| {
+                        if c.is_null(i) {
+                            return serde_json::Value::Null;
+                        }
+                        match c.data_type() {
+                            A::Int32 => c.as_primitive::<Int32Type>().value(i).into(),
+                            A::Int64 => c.as_primitive::<Int64Type>().value(i).into(),
+                            A::Utf8 => c.as_string::<i32>().value(i).into(),
+                            A::LargeUtf8 => c.as_string::<i64>().value(i).into(),
+                            A::Utf8View => c.as_string_view().value(i).into(),
+                            other => other.to_string().into(),
+                        }
+                    })
+                    .collect();
+                rows.push(serde_json::Value::Array(row).to_string());
+            }
+        }
+    }
+    rows.sort();
+    (schema, rows)
+}
+
+/// The lateral join of `rows/udtf<k>/dataframe_lateral` over the left relation `left` (SQL).
+fn lateral_repeat(python: &Path, repo: &Path, kind: &str, left: &str) -> pb::Plan {
+    lateral_repeat_over(python, repo, kind, sql_relation(left), &|| col("id"))
+}
+
+/// [`lateral_repeat`] over any left relation, the outer references being `id()`.
+fn lateral_repeat_over(
+    python: &Path,
+    repo: &Path,
+    kind: &str,
+    left: pb::Relation,
+    id: &dyn Fn() -> pb::Expression,
+) -> pb::Plan {
+    let minus_three = expr(ExprType::UnresolvedFunction(
+        pb::expression::UnresolvedFunction {
+            function_name: "-".to_owned(),
+            arguments: vec![id(), lit_int(3)],
+            ..Default::default()
+        },
+    ));
+    let call = relation(RelType::CommonInlineUserDefinedTableFunction(udtf_message(
+        "Repeat",
+        (repeat_class(python, repo, kind), python_ver(python)),
+        kind.parse().expect("kind"),
+        Some("a int, i int"),
+        vec![id(), minus_three],
+    )));
+    let right = relation(RelType::SubqueryAlias(Box::new(pb::SubqueryAlias {
+        input: Some(Box::new(call)),
+        alias: "f".to_owned(),
+        qualifier: Vec::new(),
+    })));
+    root(relation(RelType::LateralJoin(Box::new(pb::LateralJoin {
+        left: Some(Box::new(left)),
+        right: Some(Box::new(right)),
+        join_condition: None,
+        join_type: pb::join::JoinType::Inner as i32,
+    }))))
+}
+
+/// `rows/udtf<k>/dataframe_lateral` (relation 44): `t.lateralJoin(make_repeat(api, kind)(col("id").outer(),
+/// col("id").outer() - 3).alias("f"))` as PySpark 4.3.0 sends it (`Column.outer()` is the plain attribute; the
+/// left side is the cases' table `t`), compared with PySpark 4.2.0's answer (these rows and the 302 refusal do
+/// not depend on the Spark version).
+/// - 302: `LATERAL_JOIN_WITH_ARROW_UDTF_UNSUPPORTED`, as the golden.
+/// - 300 and 301: the golden's rows and schema, `t`'s `string_view` column `g` carried (the pool repeats a
+///   carried row by slicing, #876).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_lateral_join_udtf_goldens() {
+    const T: &str = "SELECT * FROM VALUES (2, 'a', 20), (1, 'a', 10), (4, 'b', CAST(NULL AS INT)), \
+                     (3, 'b', 30), (5, 'c', 50) AS t(id, g, v)";
+    let Some(py) = python() else { return };
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let goldens: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(repo.join("python/tests/pyspark_udf/udtf/goldens.json"))
+            .expect("goldens"),
+    )
+    .expect("json");
+    let run = start(Some(&py)).await;
+    for kind in ["300", "301", "302"] {
+        let want = &goldens["cases"][format!("rows/udtf{kind}/dataframe_lateral")];
+        let got = execute(&run.channel, lateral_repeat(&py, &repo, kind, T), ADMIN).await;
+        if let Some(condition) = want["error"]["condition"].as_str() {
+            let s = got.expect_err(kind);
+            assert_eq!(error_class(&s), condition, "{kind}: {s:?}");
+            continue;
+        }
+        let responses = got.unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+        let (schema, rows) = json_rows(&responses);
+        assert_eq!(schema, want["schema"].as_str().expect("schema"), "{kind}");
+        let mut want_rows: Vec<String> = want["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect();
+        want_rows.sort();
+        assert_eq!(rows, want_rows, "{kind}");
+    }
+}
+
+/// A `lateralJoin` whose right side is a plain subquery (a filter over a SQL relation), not a UDTF, reading
+/// the left column `id`: each left row meets the right rows with `x <= id`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lateral_join_over_a_plain_subquery_reads_the_left_column() {
+    let run = start(None).await;
+    let right = relation(RelType::Filter(Box::new(pb::Filter {
+        input: Some(Box::new(sql_relation(
+            "SELECT * FROM VALUES (1), (2), (3) AS r(x)",
+        ))),
+        condition: Some(expr(ExprType::UnresolvedFunction(
+            pb::expression::UnresolvedFunction {
+                function_name: "<=".to_owned(),
+                arguments: vec![col("x"), col("id")],
+                ..Default::default()
+            },
+        ))),
+    })));
+    let plan = root(relation(RelType::LateralJoin(Box::new(pb::LateralJoin {
+        left: Some(Box::new(sql_relation(
+            "SELECT * FROM VALUES (1), (2) AS t(id)",
+        ))),
+        right: Some(Box::new(right)),
+        join_condition: None,
+        join_type: pb::join::JoinType::Inner as i32,
+    }))));
+    let responses = execute(&run.channel, plan, ADMIN).await.expect("runs");
+    let (schema, rows) = json_rows(&responses);
+    assert_eq!(schema, "struct<id:int,x:int>");
+    assert_eq!(rows, ["[1,1]", "[2,1]", "[2,2]"]);
+}
+
+/// `df["id"].outer()` arrives as an attribute whose `plan_id` is the left relation's. Spark 4.2 does not
+/// resolve a DataFrame reference against an enclosing query (analyzer golden `outer`), and neither does
+/// Krishiv: `CANNOT_RESOLVE_DATAFRAME_COLUMN`, not rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_udtf_argument_naming_the_left_relation_by_plan_id_is_not_resolved_as_an_outer_reference()
+{
+    const T: &str = "SELECT * FROM VALUES (2, 'a', 20), (1, 'a', 10), (4, 'b', CAST(NULL AS INT)), \
+                     (3, 'b', 30), (5, 'c', 50) AS t(id, g, v)";
+    const LEFT_ID: i64 = 7;
+    let Some(py) = python() else { return };
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let run = start(Some(&py)).await;
+    let mut left = sql_relation(T);
+    left.common = Some(pb::RelationCommon {
+        plan_id: Some(LEFT_ID),
+        ..Default::default()
+    });
+    let id = || {
+        expr(ExprType::UnresolvedAttribute(
+            pb::expression::UnresolvedAttribute {
+                unparsed_identifier: "id".to_owned(),
+                plan_id: Some(LEFT_ID),
+                ..Default::default()
+            },
+        ))
+    };
+    let plan = lateral_repeat_over(&py, &repo, "300", left, &id);
+    let status = execute(&run.channel, plan, ADMIN)
+        .await
+        .expect_err("a plan_id reference is not an outer one");
+    assert_eq!(
+        error_class(&status),
+        "CANNOT_RESOLVE_DATAFRAME_COLUMN",
+        "{status:?}"
+    );
+}
+
+/// Adds `name` with `data` to the session as `token` (one batch, one chunk).
+async fn add_artifact(channel: &Channel, token: &str, name: &str, data: &[u8]) {
+    use krishiv_connect::proto::v4_3::add_artifacts_request::{
+        ArtifactChunk, Batch, Payload, SingleChunkArtifact,
+    };
+    let request = pb::AddArtifactsRequest {
+        session_id: SESSION.to_owned(),
+        payload: Some(Payload::Batch(Batch {
+            artifacts: vec![SingleChunkArtifact {
+                name: name.to_owned(),
+                data: Some(ArtifactChunk {
+                    data: data.to_vec(),
+                    crc: i64::from(krishiv_connect_server::artifacts::crc32(data)),
+                }),
+            }],
+        })),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
+    grpc.ready().await.expect("ready");
+    grpc.client_streaming(
+        with_token(futures::stream::iter([request]), token),
+        path("AddArtifacts"),
+        tonic_prost::ProstCodec::<pb::AddArtifactsRequest, pb::AddArtifactsResponse>::default(),
+    )
+    .await
+    .expect("add the artifact");
+}
+
+/// `spark.addArtifacts("helper_mod.py", pyfile=True)`: the module is importable in the session's UDFs.
+const IMPORTS_HELPER: &str = "def f(x):\n    import helper_mod\n    return helper_mod.scale(x)";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_udf_imports_a_pyfile_added_to_its_session() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    add_artifact(
+        &run.channel,
+        ADMIN,
+        "pyfiles/helper_mod.py",
+        b"def scale(x):\n    return x * 7\n",
+    )
+    .await;
+    let responses = execute(
+        &run.channel,
+        select(
+            3,
+            alias(
+                call(udf(
+                    Some(&py),
+                    "imports_helper",
+                    IMPORTS_HELPER,
+                    long(),
+                    vec![id()],
+                )),
+                "r",
+            ),
+        ),
+        ADMIN,
+    )
+    .await
+    .expect("the UDF imports the added module");
+    assert_eq!(longs(&responses), [Some(0), Some(7), Some(14)]);
+}
+
+/// A zip holding `pkg/__init__.py` with `def scale(x): return x * 5`, built by `python`.
+fn package_zip(python: &Path) -> Vec<u8> {
+    let code = "import io, sys, zipfile\nb = io.BytesIO()\n\
+                with zipfile.ZipFile(b, 'w') as z:\n    \
+                z.writestr('pkg/__init__.py', 'def scale(x):\\n    return x * 5\\n')\n\
+                sys.stdout.buffer.write(b.getvalue())";
+    let out = Command::new(python)
+        .args(["-c", code])
+        .output()
+        .expect("run the interpreter");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+/// `spark.addArtifacts("dep.zip#dep", archive=True)`: Spark unpacks it as `dep` in the worker's working
+/// directory (not on `sys.path`), so `import dep.pkg` finds it from there.
+const IMPORTS_ARCHIVE: &str = "def f(x):\n    import dep.pkg\n    return dep.pkg.scale(x)";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_udf_imports_from_an_archive_under_its_fragment() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    add_artifact(
+        &run.channel,
+        ADMIN,
+        "archives/dep.zip#dep",
+        &package_zip(&py),
+    )
+    .await;
+    let responses = execute(
+        &run.channel,
+        select(
+            3,
+            alias(
+                call(udf(
+                    Some(&py),
+                    "imports_archive",
+                    IMPORTS_ARCHIVE,
+                    long(),
+                    vec![id()],
+                )),
+                "r",
+            ),
+        ),
+        ADMIN,
+    )
+    .await
+    .expect("the UDF imports from the unpacked archive");
+    assert_eq!(longs(&responses), [Some(0), Some(5), Some(10)]);
+}
+
+/// An archive added without a `#fragment` is unpacked under its file name (`alias: None`), as Spark does:
+/// the worker reaches it by that name from its working directory.
+const READS_ARCHIVE_BY_NAME: &str =
+    "def f(x):\n    import os\n    return x + len(os.listdir('dep.zip/pkg'))";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archive_without_a_fragment_is_unpacked_under_its_file_name() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    add_artifact(&run.channel, ADMIN, "archives/dep.zip", &package_zip(&py)).await;
+    let responses = execute(
+        &run.channel,
+        select(
+            3,
+            alias(
+                call(udf(
+                    Some(&py),
+                    "reads_archive",
+                    READS_ARCHIVE_BY_NAME,
+                    long(),
+                    vec![id()],
+                )),
+                "r",
+            ),
+        ),
+        ADMIN,
+    )
+    .await
+    .expect("the UDF finds the archive under its file name");
+    // `pkg/` holds `__init__.py` only.
+    assert_eq!(longs(&responses), [Some(1), Some(2), Some(3)]);
 }

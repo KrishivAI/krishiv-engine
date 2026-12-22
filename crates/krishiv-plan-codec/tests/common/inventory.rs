@@ -16,11 +16,16 @@ use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
     JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProbeColumn, ProbeFilter,
     ProbeFilterColumn, ProbeRowStage, ProbeSelect, ProjectItemPlan, Residual, ScanFilter, ScanId,
-    ScanNode, ScanRuntimeFilter, SortMergeJoinPlan, SubqueryId, SubqueryPlan, SubqueryValueKind,
-    TableWriteRequest, WritePlan,
+    ScanNode, ScanRuntimeFilter, SortMergeJoinPlan, StreamExchangePlan, SubqueryId, SubqueryPlan,
+    SubqueryValueKind, TableWriteRequest, WritePlan,
+};
+use krishiv_exec::physical::{
+    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan,
 };
 use krishiv_exec::planner::{
-    ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest,
+    ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
+    TableVersion as BaseVersion, WriteMode, WriteRequest,
 };
 use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
@@ -33,6 +38,7 @@ use krishiv_plan::{
     Literal, Origin, PlanId, ReadSource, ResolvedExpr, ResolvedFunction, Scan, SourceId, Span,
     TableVersion, YearMonthField,
 };
+use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid, parse_data_type};
 
 pub(crate) fn env() -> ExprEnv {
@@ -47,6 +53,7 @@ pub(crate) fn env() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        exception_time_parser: false,
         no_second_offsets: false,
         binary_output_style: None,
         spark_version: None,
@@ -156,7 +163,9 @@ pub(crate) fn table_scan() -> ScanNode {
         decided: None,
         id: ScanId(7),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["spark_catalog".into(), "default".into(), "t".into()],
                 options,
             },
@@ -173,6 +182,7 @@ pub(crate) fn table_scan() -> ScanNode {
             id: FilterId(3),
             column: ColumnPath::new("a"),
             key_type: ArrowType::Int32,
+            spark_dpp: false,
         }],
         row_stage: RowStageSettings {
             min_rows: 1000,
@@ -188,6 +198,7 @@ pub(crate) fn file_scan() -> ScanNode {
         decided: None,
         id: ScanId(8),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::files(
                 "parquet".to_owned(),
                 vec![
@@ -212,10 +223,13 @@ pub(crate) fn partial_aggregate() -> PhysNode {
     PhysNode::Aggregate {
         input: boxed(scan()),
         aggregate: AggregatePlan {
+            unsorted_map_keys_from: None,
             group_by: vec![0, 2],
             distinct: vec![false; aggregate_exprs().len()],
             aggregates: aggregate_exprs(),
             output: AggregateOutput::Partial,
+            unique_keys: false,
+            sorted_key: None,
         },
     }
 }
@@ -313,6 +327,41 @@ pub(crate) fn theta_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
             ArrowType::Binary,
         ),
         a(AggregateFunction::ThetaIntersectionAgg, ArrowType::Binary),
+    ]
+}
+
+/// The `approx_top_k` aggregates: `approx_top_k` over BIGINT, the accumulate over STRING, and a combine with and
+/// without a size over BIGINT states.
+pub(crate) fn approx_top_k_aggregate_exprs() -> Vec<AggregateExpr> {
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    let state = ArrowType::Struct(Fields::from(vec![
+        Field::new("sketch", ArrowType::Binary, false),
+        Field::new("maxItemsTracked", ArrowType::Int32, false),
+        Field::new("itemDataType", ArrowType::Int64, true),
+        Field::new("itemDataTypeDDL", ArrowType::Utf8, false),
+    ]));
+    vec![
+        a(
+            AggregateFunction::ApproxTopK { k: 5, max: 10_000 },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::ApproxTopKAccumulate { max: 1_000_000 },
+            ArrowType::Utf8,
+        ),
+        a(
+            AggregateFunction::ApproxTopKCombine { max: None },
+            state.clone(),
+        ),
+        a(AggregateFunction::ApproxTopKCombine { max: Some(1) }, state),
     ]
 }
 
@@ -938,6 +987,56 @@ pub(crate) fn window_range_values() -> WindowPlan {
     }
 }
 
+/// A three-input delta join (two change feeds and a table) on a two-column key, one key null-safe, with a residual.
+pub(crate) fn delta_join() -> StreamDeltaJoinPlan {
+    let feed = |from| {
+        PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
+            scan: table_scan(),
+            from: Some(TableVersion(from)),
+            to: Some(TableVersion(9)),
+        }))
+    };
+    StreamDeltaJoinPlan {
+        operator_id: OperatorId(1),
+        inputs: vec![
+            DeltaJoinInput {
+                input: feed(1),
+                keys: vec![0, 1],
+                projection: vec![0, 2],
+            },
+            DeltaJoinInput {
+                input: feed(4),
+                keys: vec![1, 0],
+                projection: vec![1],
+            },
+            DeltaJoinInput {
+                input: scan(),
+                keys: vec![2, 0],
+                projection: vec![],
+            },
+        ],
+        null_safe: vec![false, true],
+        residual: Some(residual()),
+    }
+}
+
+/// An incremental aggregate over a change feed, keyed on two columns.
+pub(crate) fn stream_aggregate(operator_id: OperatorId) -> StreamAggregatePlan {
+    StreamAggregatePlan {
+        input: boxed(scan()),
+        operator_id,
+        aggregate: AggregatePlan {
+            group_by: vec![0, 2],
+            distinct: vec![false; aggregate_exprs().len()],
+            aggregates: aggregate_exprs(),
+            output: AggregateOutput::Final,
+            unique_keys: false,
+            sorted_key: None,
+            unsorted_map_keys_from: None,
+        },
+    }
+}
+
 pub(crate) fn residual() -> Residual {
     Residual {
         layout: vec![AttrId(1), AttrId(2), AttrId(3)],
@@ -1271,10 +1370,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0, 2],
                     distinct: vec![false; aggregate_exprs().len()],
                     aggregates: aggregate_exprs(),
                     output: AggregateOutput::Partial,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1378,6 +1480,78 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_delete_where",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::RowLevel({
+                    let mut r = RowLevelWrite::new(
+                        RowLevelOperation::Delete,
+                        "`c`.`db`.`t`",
+                        written_schema(),
+                        Vec::new(),
+                        Some(predicate()),
+                    );
+                    r.options.insert(
+                        krishiv_exec::planner::DELETE_WHERE_OPTION.to_owned(),
+                        "true".to_owned(),
+                    );
+                    r
+                }),
+            },
+        ),
+        (
+            "table_write_base_iceberg",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::RowLevel(
+                    RowLevelWrite::new(
+                        RowLevelOperation::Merge,
+                        "`c`.`db`.`t`",
+                        written_schema(),
+                        vec![b"part-0.parquet".to_vec()],
+                        Some(predicate()),
+                    )
+                    .with_base({
+                        let mut base = TableBase::new(BaseVersion::Iceberg {
+                            table_uuid: "6c1f1f0e-3a5b-4f2d-9e1c-0a1b2c3d4e5f".to_owned(),
+                            ref_name: "main".to_owned(),
+                            snapshot_id: Some(-4_242_424_242),
+                        });
+                        base.schema_id = Some(3);
+                        base.spec_id = Some(1);
+                        base.format_version = Some(2);
+                        base.isolation = Some(Isolation::Snapshot);
+                        base
+                    })
+                    .with_read(Some(ReadContext::new(
+                        Some(predicate()),
+                        ReadFiles::Exact(vec![
+                            "s3://b/t/data/part-0.parquet".to_owned(),
+                            "s3://b/t/data/part-1.parquet".to_owned(),
+                        ]),
+                    ))),
+                ),
+            },
+        ),
+        (
+            "table_write_base_delta",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::Write(
+                    WriteRequest::new(WriteMode::Truncate, "`t`", written_schema())
+                        .with_base({
+                            let mut base = TableBase::new(BaseVersion::Delta { version: 17 });
+                            base.metadata_id = Some("a1b2c3".to_owned());
+                            base
+                        })
+                        .with_read(Some(ReadContext::new(None, ReadFiles::Unknown))),
+                ),
+            },
+        ),
+        (
             "sample",
             PhysNode::Sample {
                 input: boxed(scan()),
@@ -1392,6 +1566,40 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 input: boxed(scan()),
                 limit: 5,
             },
+        ),
+        (
+            "ivm_delta_scan",
+            PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
+                scan: table_scan(),
+                from: Some(TableVersion(3)),
+                to: Some(TableVersion(7)),
+            })),
+        ),
+        (
+            "ivm_delta_scan_whole_table",
+            PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
+                scan: file_scan(),
+                from: None,
+                to: None,
+            })),
+        ),
+        ("ivm_delta_join", PhysNode::StreamDeltaJoin(delta_join())),
+        (
+            "ivm_inc_aggregate",
+            PhysNode::StreamIncAggregate(stream_aggregate(OperatorId(2))),
+        ),
+        (
+            "ivm_recompute_groups",
+            PhysNode::StreamRecomputeGroups(stream_aggregate(OperatorId(3))),
+        ),
+        (
+            "ivm_distinct",
+            PhysNode::StreamDistinct(StreamDistinctPlan {
+                input: boxed(scan()),
+                operator_id: OperatorId(4),
+                keys: vec![0, 2],
+                args: vec![1],
+            }),
         ),
         (
             "window_group_limit",
@@ -1416,10 +1624,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: Vec::new(),
                     aggregates: vec![AggregateExpr::count_star("n")],
                     distinct: vec![true],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1428,6 +1639,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     distinct: vec![false, false],
                     aggregates: vec![
@@ -1451,6 +1663,8 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         },
                     ],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1459,10 +1673,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: collect_aggregate_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1471,10 +1688,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: vector_aggregate_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1483,10 +1703,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: mode_regr_bit_listagg_exprs(),
                     distinct: vec![false; 17],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1495,10 +1718,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: moment_aggregate_exprs(),
                     distinct: vec![false; 9],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1507,10 +1733,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: any_value_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1519,10 +1748,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: max_min_by_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1531,10 +1763,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: listagg_aggregate_exprs(),
                     distinct: vec![false; 1],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1543,10 +1778,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: percentile_aggregate_exprs(),
                     distinct: vec![false; 5],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1555,6 +1793,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: vec![AggregateExpr {
                         function: AggregateFunction::HistogramNumeric { nb: 5 },
@@ -1567,6 +1806,8 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     }],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1575,10 +1816,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: bitmap_aggregate_exprs(),
                     distinct: vec![false; 3],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1587,10 +1831,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: hll_sketch_aggregate_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1599,10 +1846,13 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: boxed(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: theta_sketch_aggregate_exprs(),
                     distinct: vec![false; 3],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1614,7 +1864,25 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     group_by: vec![0],
                     aggregates: kll_sketch_aggregate_exprs(),
                     distinct: vec![false; 6],
+                    unsorted_map_keys_from: None,
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
+                },
+            },
+        ),
+        (
+            "aggregate_approx_top_k",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: approx_top_k_aggregate_exprs(),
+                    distinct: vec![false; 4],
+                    unsorted_map_keys_from: None,
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1626,7 +1894,10 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     group_by: vec![0],
                     aggregates: tuple_sketch_aggregate_exprs(),
                     distinct: vec![false; 6],
+                    unsorted_map_keys_from: None,
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1650,7 +1921,10 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         element: None,
                     }],
                     distinct: vec![false],
+                    unsorted_map_keys_from: None,
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -1684,6 +1958,23 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             }),
         ),
         (
+            // A `DISTINCT` aggregate's first phase over a map argument: the argument,
+            // grouped after the key, keeps its map entry order.
+            "distinct_map_order",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    unsorted_map_keys_from: Some(1),
+                    sorted_key: None,
+                    group_by: vec![0, 1],
+                    distinct: vec![],
+                    aggregates: vec![],
+                    output: AggregateOutput::Partial,
+                    unique_keys: false,
+                },
+            },
+        ),
+        (
             "as_of_join",
             PhysNode::SortMergeJoin({
                 let j = join_plan(JoinType::LeftOuter);
@@ -1703,6 +1994,10 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         allow_exact: true,
                         distance: Some(residual()),
                         distance_on_every_pair: false,
+                        sort: None,
+                        left_cast: None,
+                        right_cast: None,
+                        local_zone: None,
                     }),
                 }
             }),
@@ -1729,6 +2024,104 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         allow_exact: false,
                         distance: Some(residual()),
                         distance_on_every_pair: true,
+                        sort: None,
+                        left_cast: None,
+                        right_cast: None,
+                        local_zone: None,
+                    }),
+                }
+            }),
+        ),
+        (
+            // The as-of operands differ from the comparison's coerced columns: the inputs sort by
+            // the operands (feature `as_of_join_sort_operands`).
+            "as_of_join_sort_operands",
+            PhysNode::SortMergeJoin({
+                let j = join_plan(JoinType::LeftOuter);
+                SortMergeJoinPlan {
+                    probe: j.probe,
+                    build: j.build,
+                    join_type: j.join_type,
+                    probe_keys: j.probe_keys,
+                    build_keys: j.build_keys,
+                    null_safe: j.null_safe,
+                    residual: None,
+                    single_match: false,
+                    as_of: Some(krishiv_exec::AsOfMergeSpec {
+                        left_column: 0,
+                        right_column: 0,
+                        direction: krishiv_exec::AsOfMergeDirection::Backward,
+                        allow_exact: true,
+                        distance: None,
+                        distance_on_every_pair: false,
+                        sort: Some(krishiv_exec::AsOfSortColumns {
+                            left: 1,
+                            right: 1,
+                            monotone: false,
+                        }),
+                        left_cast: None,
+                        right_cast: Some(residual()),
+                        local_zone: None,
+                    }),
+                }
+            }),
+        ),
+        (
+            // The Connect form on TIMESTAMP values in a zone whose local time runs backwards: the
+            // merge checks each match's local time (feature `as_of_join_local_check`).
+            "as_of_join_local_check",
+            PhysNode::SortMergeJoin({
+                let j = join_plan(JoinType::Inner);
+                SortMergeJoinPlan {
+                    probe: j.probe,
+                    build: j.build,
+                    join_type: j.join_type,
+                    probe_keys: j.probe_keys,
+                    build_keys: j.build_keys,
+                    null_safe: j.null_safe,
+                    residual: None,
+                    single_match: false,
+                    as_of: Some(krishiv_exec::AsOfMergeSpec {
+                        left_column: 0,
+                        right_column: 0,
+                        direction: krishiv_exec::AsOfMergeDirection::Backward,
+                        allow_exact: true,
+                        distance: None,
+                        distance_on_every_pair: true,
+                        sort: None,
+                        left_cast: None,
+                        right_cast: None,
+                        local_zone: Some("America/New_York".to_owned()),
+                    }),
+                }
+            }),
+        ),
+        (
+            // Forward on TIMESTAMP values in a zone whose local time runs backwards: the merge
+            // descends through local times (feature `as_of_join_local_descent`).
+            "as_of_join_local_descent",
+            PhysNode::SortMergeJoin({
+                let j = join_plan(JoinType::Inner);
+                SortMergeJoinPlan {
+                    probe: j.probe,
+                    build: j.build,
+                    join_type: j.join_type,
+                    probe_keys: j.probe_keys,
+                    build_keys: j.build_keys,
+                    null_safe: j.null_safe,
+                    residual: None,
+                    single_match: false,
+                    as_of: Some(krishiv_exec::AsOfMergeSpec {
+                        left_column: 0,
+                        right_column: 0,
+                        direction: krishiv_exec::AsOfMergeDirection::Forward,
+                        allow_exact: true,
+                        distance: None,
+                        distance_on_every_pair: false,
+                        sort: None,
+                        left_cast: None,
+                        right_cast: None,
+                        local_zone: Some("Europe/Berlin".to_owned()),
                     }),
                 }
             }),
@@ -1821,6 +2214,44 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     ]),
                 }),
                 ..join_plan(JoinType::Inner)
+            }),
+        ),
+        (
+            // A runtime filter marked as Spark's dynamic partition pruning
+            // filter (VS-1 note §4 item 2).
+            "spark_dpp_filter",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.runtime_filters[0].spark_dpp = true;
+                s
+            }),
+        ),
+        (
+            // Variant extractions pushed into the scan (design 0.4-VS1 §3):
+            // a value field and its 4.3 cast-error companion.
+            "variant_scan_request",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.scan.variant_requests = vec![krishiv_io::VariantRequest {
+                    column: ColumnPath::new("v"),
+                    fields: vec![
+                        krishiv_io::VariantField {
+                            kind: krishiv_io::VariantFieldKind::Value,
+                            path: "$.a[1]".to_owned(),
+                            data_type: krishiv_types::DataType::Integer,
+                            fail_on_error: true,
+                            time_zone: "UTC".to_owned(),
+                        },
+                        krishiv_io::VariantField {
+                            kind: krishiv_io::VariantFieldKind::CastErrorFor("0".to_owned()),
+                            path: "$.a[1]".to_owned(),
+                            data_type: krishiv_types::DataType::String,
+                            fail_on_error: false,
+                            time_zone: "UTC".to_owned(),
+                        },
+                    ],
+                }];
+                s
             }),
         ),
         (
@@ -2024,6 +2455,32 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 schema: schema(),
             },
         ),
+        (
+            "stream_exchange",
+            PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(3),
+                input: boxed(scan()),
+                keys: vec![1, 0],
+                schema: schema(),
+            }),
+        ),
+        (
+            "stream_exchange_global",
+            PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(4),
+                input: boxed(scan()),
+                keys: Vec::new(),
+                schema: schema(),
+            }),
+        ),
+        (
+            "stream_exchange_source",
+            PhysNode::StreamExchangeSource {
+                edge: EdgeId(3),
+                keys: vec![1, 0],
+                schema: schema(),
+            },
+        ),
     ]
 }
 
@@ -2207,10 +2664,13 @@ pub(crate) fn collect_metrics() -> PhysNode {
             input: boxed(PhysNode::Aggregate {
                 input: boxed(PhysNode::OneRow),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: Vec::new(),
                     distinct: vec![false],
                     aggregates,
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             }),
             layout: vec![AttrId(9)],
@@ -2500,17 +2960,23 @@ pub(crate) fn udaf_call_typed(arg_types: Vec<DataType>) -> PhysNode {
         input: boxed(PhysNode::Aggregate {
             input: boxed(scan()),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: vec![0],
                 distinct: vec![false],
                 aggregates: vec![raw],
                 output: AggregateOutput::Partial,
+                unique_keys: false,
+                sorted_key: None,
             },
         }),
         aggregate: AggregatePlan {
+            unsorted_map_keys_from: None,
             group_by: vec![0],
             distinct: vec![false],
             aggregates: vec![merged],
             output: AggregateOutput::Final,
+            unique_keys: false,
+            sorted_key: None,
         },
     }
 }
@@ -2535,6 +3001,64 @@ pub(crate) fn captured_eval_mode() -> PhysNode {
             name: "inverse".to_owned(),
             expr: pinned,
         }],
+        nullable: None,
+        subqueries: Vec::new(),
+    }
+}
+
+/// A merged partial aggregate (`unique_keys`) and a projection finalising
+/// its `sum` state per row (`ResolvedExpr::FinalizeState`, design F-C2b).
+pub(crate) fn finalize_state() -> PhysNode {
+    let merged = PhysNode::Aggregate {
+        input: boxed(scan()),
+        aggregate: AggregatePlan {
+            group_by: vec![0],
+            aggregates: vec![AggregateExpr::new(
+                AggregateFunction::Sum,
+                1,
+                ArrowType::Int64,
+                "s",
+            )],
+            distinct: vec![false],
+            output: AggregateOutput::Partial,
+            unique_keys: true,
+            unsorted_map_keys_from: None,
+            sorted_key: None,
+        },
+    };
+    let sum = ResolvedFunction {
+        // The codec passes ids through; this is not the registry's.
+        id: FunctionId::Registry {
+            name: "sum".to_owned(),
+            id: 0,
+        },
+        kind: FunctionKind::Aggregate,
+        args: Vec::new(),
+        distinct: false,
+        filter: None,
+        within_group: Vec::new(),
+        data_type: DataType::Long,
+        nullable: true,
+        deterministic: true,
+    };
+    let finalized = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::FinalizeState {
+        function: Box::new(sum),
+        columns: vec![col(20, "s", DataType::Long)],
+        raw_type: DataType::Long,
+    })));
+    PhysNode::Project {
+        input: boxed(merged),
+        layout: vec![AttrId(1), AttrId(20)],
+        items: vec![
+            ProjectItemPlan::Column {
+                index: 0,
+                name: None,
+            },
+            ProjectItemPlan::Expr {
+                name: "sum".to_owned(),
+                expr: finalized,
+            },
+        ],
         nullable: None,
         subqueries: Vec::new(),
     }
@@ -2674,6 +3198,7 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
             PhysNode::Aggregate {
                 input: Box::new(scan()),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: Vec::new(),
                     aggregates: vec![AggregateExpr::new(
                         AggregateFunction::StddevSamp,
@@ -2683,6 +3208,8 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
                     )],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
             legacy,
@@ -2693,6 +3220,7 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
         "captured_eval_mode".to_owned(),
         plan_of(captured_eval_mode()),
     ));
+    out.push(("finalize_state".to_owned(), plan_of(finalize_state())));
     out.push(("lambda_functions".to_owned(), plan_of(lambda_functions())));
     out.push(("struct_field".to_owned(), plan_of(struct_field())));
     out.push(("map_key_dedup_policy".to_owned(), map_key_dedup_policy()));
@@ -2701,9 +3229,27 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
         legacy_charset_switches(),
     ));
     out.push(("legacy_time_parser".to_owned(), legacy_time_parser()));
+    out.push((
+        "legacy_time_parser_files".to_owned(),
+        legacy_time_parser_files(),
+    ));
     out.push(("binary_output_style".to_owned(), binary_output_style()));
     out.push(("no_second_offsets".to_owned(), no_second_offsets()));
     out.push(("second_offsets".to_owned(), plan_of(second_offsets())));
+    out.push((
+        "exception_time_parser".to_owned(),
+        plan_of_env(
+            exception_time_parser(),
+            ExprEnv {
+                exception_time_parser: true,
+                ..env()
+            },
+        ),
+    ));
+    out.push((
+        "exception_time_parser_unused".to_owned(),
+        exception_time_parser_unused(),
+    ));
     out.push(("spark_version".to_owned(), spark_version()));
     out.push(("session_zone_name".to_owned(), session_zone_name()));
     out.push(("shared_subplan".to_owned(), shared_subplan()));
@@ -2776,6 +3322,7 @@ fn legacy_charset_switches() -> PhysicalPlan {
         legacy_java_charsets: true,
         legacy_coding_error_action: true,
         legacy_time_parser: false,
+        exception_time_parser: false,
         no_second_offsets: false,
         binary_output_style: None,
         spark_version: None,
@@ -2789,12 +3336,28 @@ fn legacy_charset_switches() -> PhysicalPlan {
 fn legacy_time_parser() -> PhysicalPlan {
     let env = ExprEnv {
         legacy_time_parser: true,
+        exception_time_parser: false,
         binary_output_style: None,
         spark_version: None,
         ..env()
     };
     let explain = ExplainNode::new("Root", "details", vec![]);
     PhysicalPlan::new(PhysNode::OneRow, schema(), explain, env)
+}
+
+/// A scan of JSON files under `timeParserPolicy = LEGACY`: the policy travels as a scan option a
+/// reader without `legacy_time_parser_files` ignores.
+fn legacy_time_parser_files() -> PhysicalPlan {
+    let mut scan = file_scan();
+    scan.scan.source =
+        krishiv_plan::ReadSource::files("json".to_owned(), Vec::new(), Default::default());
+    plan_of_env(
+        PhysNode::Scan(scan),
+        ExprEnv {
+            legacy_time_parser: true,
+            ..env()
+        },
+    )
 }
 
 /// A `to_json` call under the Spark 4 default, which keeps an offset's seconds in the default
@@ -2827,6 +3390,49 @@ pub(crate) fn second_offsets() -> PhysNode {
         nullable: None,
         subqueries: Vec::new(),
     }
+}
+
+/// A `from_json` call: under `timeParserPolicy = EXCEPTION` it lists `exception_time_parser`.
+pub(crate) fn exception_time_parser() -> PhysNode {
+    let from_json = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            // The codec passes ids through; this is not the registry's.
+            id: FunctionId::Registry {
+                name: "from_json".to_owned(),
+                id: 0,
+            },
+            kind: FunctionKind::Scalar,
+            args: vec![col(1, "a", DataType::Long)],
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: DataType::Date,
+            nullable: true,
+            deterministic: true,
+        },
+    ))));
+    PhysNode::Project {
+        // A Parquet scan lists no feature: the call alone does.
+        input: boxed(PhysNode::Scan(file_scan())),
+        layout: vec![AttrId(1), AttrId(2)],
+        items: vec![ProjectItemPlan::Expr {
+            name: "d".to_owned(),
+            expr: from_json,
+        }],
+        nullable: None,
+        subqueries: Vec::new(),
+    }
+}
+
+/// A plan under `timeParserPolicy = EXCEPTION` that calls none of the functions it changes, so it
+/// lists no feature (the flag still round-trips).
+fn exception_time_parser_unused() -> PhysicalPlan {
+    let env = ExprEnv {
+        exception_time_parser: true,
+        ..env()
+    };
+    let explain = ExplainNode::new("Root", "details", vec![]);
+    PhysicalPlan::new(PhysNode::OneRow, schema(), explain, env)
 }
 
 /// A plan whose environment drops an offset's seconds from the default write pattern. It calls
@@ -3257,10 +3863,13 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: Box::new(PhysNode::Scan(file_scan())),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: vec![interval_percentiles()],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -3271,6 +3880,7 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: Box::new(PhysNode::Scan(file_scan())),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: vec![AggregateExpr {
                         function: AggregateFunction::Count,
@@ -3283,6 +3893,8 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                     }],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -3294,6 +3906,7 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: Box::new(PhysNode::Scan(file_scan())),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: vec![AggregateExpr {
                         function: AggregateFunction::Count,
@@ -3309,6 +3922,8 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                     }],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),
@@ -3332,10 +3947,13 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
             PhysNode::Aggregate {
                 input: Box::new(PhysNode::Scan(file_scan())),
                 aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
                     group_by: vec![0],
                     aggregates: collated_min_max_exprs(),
                     distinct: vec![false; 2],
                     output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
                 },
             },
         ),

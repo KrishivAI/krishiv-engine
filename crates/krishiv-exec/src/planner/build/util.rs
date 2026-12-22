@@ -170,6 +170,16 @@ pub(crate) fn column_of(e: &Expr) -> Option<AttrId> {
     }
 }
 
+/// Whether the plan declares `e`'s output attribute nullable: an alias's or a
+/// column's own flag (a computed expression declares none of its own).
+pub(crate) fn declared_nullable(e: &Expr) -> bool {
+    match &e.node {
+        ExprNode::Resolved(ResolvedExpr::Column(c)) => c.nullable,
+        ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => output.nullable,
+        _ => false,
+    }
+}
+
 /// Exactly `output`'s columns of `planned`, in order, under their names.
 pub(crate) fn select(planned: Planned, output: &[BoundColumn], name: &str) -> Result<Planned> {
     let ids: Vec<AttrId> = output.iter().map(|c| c.id).collect();
@@ -353,14 +363,15 @@ pub(super) fn loop_limits(
 /// The input columns `exprs` read, or `None` when one of them may read its input any other
 /// way than by a resolved column (a subquery, whose correlated columns hide in its own plan; an
 /// unresolved name or star; a window; an aggregate's state input), so nothing can be dropped.
-pub(super) fn columns_read<'e>(
+pub(in crate::planner) fn columns_read<'e>(
     exprs: impl IntoIterator<Item = &'e Expr>,
 ) -> Option<HashSet<AttrId>> {
     let mut out = HashSet::new();
     let mut stack: Vec<&Expr> = exprs.into_iter().collect();
     while let Some(e) = stack.pop() {
         match &e.node {
-            ExprNode::Resolved(ResolvedExpr::Column(c)) => {
+            // A lambda variable is a column of the batch a body is compiled against.
+            ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::LambdaVar(c)) => {
                 out.insert(c.id);
             }
             ExprNode::Resolved(ResolvedExpr::StateInput { .. })
@@ -407,10 +418,30 @@ pub(super) fn narrow_scan(
         .filter(|c| demand.contains(&c.id))
         .cloned()
         .collect();
+    // A request for a column the instance does not read is dropped with it (VS1a).
+    let variant_requests = scan
+        .variant_requests
+        .iter()
+        .filter(|r| output.iter().any(|c| r.column.root() == c.name))
+        .cloned()
+        .collect();
     (!output.is_empty() && output.len() < scan.output.len()).then(|| krishiv_plan::Scan {
         output,
+        variant_requests,
         ..scan.clone()
     })
+}
+
+/// Keeps only a scan's partition-column sites, each for Spark's dynamic
+/// partition pruning filter alone: the scan reads every row of a partition
+/// it reads, so no runtime filter keeps a row from a conjunct (or a pushed
+/// strict `variant_get`, which Spark's reader evaluates on every row it
+/// reads) that may raise on it.
+pub(in crate::planner) fn no_runtime_filters_under(scan: &mut Planned) {
+    scan.sites.retain(|s| s.partition);
+    for s in &mut scan.sites {
+        s.dpp_only = true;
+    }
 }
 
 impl Planner<'_> {
@@ -419,14 +450,18 @@ impl Planner<'_> {
     /// the filter over the scan, so it never keeps that conjunct from
     /// seeing a row (it raises on a row whose key matches nothing, even
     /// alone in its file). Dropping the scan's sites keeps joins above from
-    /// targeting it.
+    /// targeting it, except its partition columns' sites, kept for Spark's
+    /// dynamic partition pruning filter alone ([`Site::dpp_only`](crate::planner::runtime_filter::Site::dpp_only)): Spark
+    /// prunes partitions before the filter reads a row, and a partition's
+    /// rows share the value, so the filter keeps every row of a partition it
+    /// reads.
     pub(in crate::planner) fn no_runtime_filters_before(
         &self,
         scan: &mut Planned,
         predicate: &Expr,
     ) {
         if krishiv_plan::may_raise(predicate, self.env.ansi) {
-            scan.sites.clear();
+            no_runtime_filters_under(scan);
         }
     }
 

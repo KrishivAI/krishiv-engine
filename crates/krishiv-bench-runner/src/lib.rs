@@ -16,7 +16,8 @@
 //!   It adds `"operators":[{"id","name","rows_in","rows_out","compute_seconds","blocked_io_seconds"}]` from the
 //!   executor's `QueryMetrics` (`DataFrame::collect_with_metrics`), in operator-id order, each also with
 //!   `"peak_reserved_bytes"` (summed over drivers), `"spill_requests"` (arbitrator requests serviced),
-//!   `"spill_files"`, `"spill_bytes"` (written, as stored), `"blocked_memory_seconds"` and `"extra"`, the
+//!   `"spill_files"`, `"spill_bytes"` (written, as stored), `"blocked_memory_seconds"` (without the
+//!   driver's own spill writes, which are `"spill_seconds"`) and `"extra"`, the
 //!   operator's own counters (`OperatorEntry::extra`, e.g. a grace join's depth). The seconds are
 //!   summed over the query's drivers, so with several threads they can exceed the wall time. A
 //!   `"memory"` object gives `"limit_bytes"`, the query's `"peak_reserved_bytes"` (what the memory pool
@@ -95,9 +96,9 @@ pub enum RunnerError {
 }
 
 /// How this runner was built, as
-/// `profile=<cargo profile> target-cpu=<cpu> branch-align=<32B|off> pgo=<use|generate|off>`. `--build-info` prints it
-/// followed by ` kernel-target=<name>`, the kernel target this run uses (`Target::best`: the
-/// CPU's, lowered by `KRISHIV_KERNEL_TARGET`).
+/// `profile=<cargo profile> target-cpu=<cpu> branch-align=<32B|off> pgo=<use|generate|off>`. `--build-info`
+/// prints it followed by ` allocator=<`[`ALLOCATOR`]`> kernel-target=<name>`, the kernel target this run uses
+/// (`Target::best`: the CPU's, lowered by `KRISHIV_KERNEL_TARGET`).
 pub const BUILD_INFO: &str = concat!(
     "profile=",
     env!("KRISHIV_BUILD_PROFILE"),
@@ -108,6 +109,23 @@ pub const BUILD_INFO: &str = concat!(
     " pgo=",
     env!("KRISHIV_BUILD_PGO")
 );
+
+/// The binary's global allocator, as `--build-info` reports it after
+/// [`BUILD_INFO`] (`allocator=<name>`): mimalloc, with blocks of
+/// `krishiv_alloc::remap::THRESHOLD` bytes and more as mappings on Linux (the
+/// threshold is part of the name), or mimalloc counted under `heap-stats`.
+/// Must match the `#[global_allocator]` cfgs in `main.rs`.
+#[cfg(all(not(feature = "heap-stats"), target_os = "linux", target_env = "gnu"))]
+pub const ALLOCATOR: &str = "mimalloc+remap-8MiB";
+/// See the Linux variant.
+#[cfg(all(
+    not(feature = "heap-stats"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+pub const ALLOCATOR: &str = "mimalloc";
+/// See the Linux variant.
+#[cfg(feature = "heap-stats")]
+pub const ALLOCATOR: &str = "mimalloc+heap-stats";
 
 /// Name of the temporary view a `DUMP` writes from.
 const DUMP_VIEW: &str = "__krishiv_bench_dump";
@@ -720,7 +738,7 @@ impl Timing {
                         })
                         .collect();
                     format!(
-                        "{{\"id\":{},\"name\":\"{}\",\"rows_in\":{},\"rows_out\":{},\"compute_seconds\":{:.6},\"blocked_io_seconds\":{:.6},\"peak_reserved_bytes\":{},\"spill_requests\":{},\"spill_files\":{},\"spill_bytes\":{},\"blocked_memory_seconds\":{:.6},\"drivers\":{},\"batches_in\":{},\"batches_out\":{},\"morsels\":{},\"max_driver_compute_seconds\":{:.6},\"blocked_sink_seconds\":{:.6},\"extra\":{{{}}}}}",
+                        "{{\"id\":{},\"name\":\"{}\",\"rows_in\":{},\"rows_out\":{},\"compute_seconds\":{:.6},\"blocked_io_seconds\":{:.6},\"peak_reserved_bytes\":{},\"spill_requests\":{},\"spill_files\":{},\"spill_bytes\":{},\"blocked_memory_seconds\":{:.6},\"spill_seconds\":{:.6},\"drivers\":{},\"batches_in\":{},\"batches_out\":{},\"morsels\":{},\"max_driver_compute_seconds\":{:.6},\"blocked_sink_seconds\":{:.6},\"extra\":{{{}}}}}",
                         id.0,
                         e.name.escape_default(),
                         m.rows_in,
@@ -732,6 +750,7 @@ impl Timing {
                         m.spill_files,
                         m.spill_write_bytes,
                         m.blocked_on_memory.as_secs_f64(),
+                        m.spill_time.as_secs_f64(),
                         m.drivers,
                         m.batches_in,
                         m.batches_out,

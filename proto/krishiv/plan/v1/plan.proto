@@ -139,6 +139,12 @@ message ExprEnv {
   // (the seconds are dropped), true for any other plan (where it changes nothing).
   // feature: second_offsets
   optional bool second_offsets = 13;
+  // `spark.sql.legacy.timeParserPolicy = EXCEPTION`: `from_json`, `from_csv` and `from_xml` fail
+  // with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` on a datetime text
+  // the new parser refuses and the legacy one reads. Written whenever set; the feature is listed
+  // only for a plan that calls one of them (a reader without it would give NULL there).
+  // feature: exception_time_parser
+  optional bool exception_time_parser = 14;
 }
 
 message ExplainNode {
@@ -205,6 +211,20 @@ message Node {
     PythonUdtfNode python_udtf = 34;
     // feature: tail
     TailNode tail = 35;
+    // feature: stream_exchange
+    StreamExchangeNode stream_exchange = 36;
+    // feature: stream_exchange
+    StreamExchangeSourceNode stream_exchange_source = 37;
+    // feature: ivm_v1
+    StreamDeltaScanNode stream_delta_scan = 38;
+    // feature: ivm_v1
+    StreamDeltaJoinNode stream_delta_join = 39;
+    // feature: ivm_v1
+    StreamAggregateNode stream_inc_aggregate = 40;
+    // feature: ivm_v1
+    StreamDistinctNode stream_distinct = 41;
+    // feature: ivm_v1
+    StreamAggregateNode stream_recompute_groups = 42;
   }
 }
 
@@ -243,6 +263,12 @@ message TableWriteRequest {
   // Plain text only: an inline secret or a URL with credentials fails to encode.
   repeated MapLiteralEntry options = 5;
   optional string write_id = 6;
+  // feature: table_write_base
+  // The table as the planner pinned it; absent: no table yet (`TableVersion` absent).
+  TableBase base = 7;
+  // feature: table_write_base
+  // What the statement read from its own target; absent: no scan of the target.
+  ReadContext read = 8;
 }
 
 // feature: table_write
@@ -269,6 +295,60 @@ message RowLevelWriteRequest {
   // Plain text only, as `TableWriteRequest.options`.
   repeated MapLiteralEntry options = 6;
   optional string write_id = 7;
+  // feature: table_write_base
+  // As `TableWriteRequest.base`, with the isolation level read at planning.
+  TableBase base = 8;
+  // feature: table_write_base
+  // As `TableWriteRequest.read`.
+  ReadContext read = 9;
+}
+
+// feature: table_write_base
+// The table state a write was planned against (commit protocol §4).
+message TableBase {
+  oneof version {
+    IcebergVersion iceberg = 1;
+    DeltaVersion delta = 2;
+  }
+  optional int32 schema_id = 3;
+  optional int32 spec_id = 4;
+  optional uint32 format_version = 5;
+  optional string metadata_id = 6;
+  Isolation isolation = 7;
+}
+
+// feature: table_write_base
+message IcebergVersion {
+  string table_uuid = 1;
+  string ref_name = 2;
+  // Absent: an empty table, or a ref the write creates.
+  optional sint64 snapshot_id = 3;
+}
+
+// feature: table_write_base
+message DeltaVersion {
+  uint64 version = 1;
+}
+
+// feature: table_write_base
+// An Iceberg row-level write's isolation level; unspecified: none read.
+enum Isolation {
+  ISOLATION_UNSPECIFIED = 0;
+  ISOLATION_SERIALIZABLE = 1;
+  ISOLATION_SNAPSHOT = 2;
+}
+
+// feature: table_write_base
+// What a statement read from its own target.
+message ReadContext {
+  // The OR over every scan of the target (an expression table index); absent: some scan
+  // read the whole table.
+  optional uint32 filter = 1;
+  // The union of the file paths every scan read, each once; meaningful only when
+  // `files_known`.
+  repeated string files = 2;
+  // False: the files read are not known, so every file counts as read.
+  bool files_known = 3;
 }
 
 // feature: table_write
@@ -296,6 +376,63 @@ message SampleNode {
 message TailNode {
   uint32 input = 1;
   uint64 limit = 2;
+}
+
+// feature: ivm_v1
+// A source's change feed between two table versions, `(from_version,
+// to_version]`, for an incremental refresh. `scan` is the source scan as a
+// batch scan writes it (never a row-id scan). The versions are not compared:
+// an Iceberg snapshot id is not ordered (the change reader knows the order).
+message StreamDeltaScanNode {
+  ScanNode scan = 1;
+  // Absent: the whole table at `to_version`, read as insertions.
+  optional int64 from_version = 2;
+  // Absent: up to the latest version.
+  optional int64 to_version = 3;
+}
+
+// feature: ivm_v1
+// One arranged input of a delta join.
+message DeltaJoinInput {
+  uint32 input = 1;
+  // The join-key columns, in the join's key order.
+  repeated uint64 keys = 2;
+  // The columns the arrangement stores and the join emits.
+  repeated uint64 projection = 3;
+}
+
+// feature: ivm_v1
+// The n-way inner equi-join delta rule on one key tuple: at least two inputs,
+// each with as many keys as `null_safe` has entries.
+message StreamDeltaJoinNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  repeated DeltaJoinInput inputs = 2;
+  repeated bool null_safe = 3;
+  Residual residual = 4;
+}
+
+// feature: ivm_v1
+// An aggregate maintained per touched group (`stream_inc_aggregate`:
+// invertible accumulators; `stream_recompute_groups`: recomputed from the
+// stored input). `aggregate.input` is the input change stream. Its batch-only
+// settings are refused on both sides: `output` is always final, `unique_keys`
+// false (a retraction repeats its key) and `sorted_key` absent.
+message StreamAggregateNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  AggregateNode aggregate = 2;
+}
+
+// feature: ivm_v1
+// Weight counts per distinct row, emitting on zero crossings.
+message StreamDistinctNode {
+  uint32 input = 1;
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 2;
+  repeated uint64 keys = 3;
+  // A distinct aggregate's argument columns; empty for `SELECT DISTINCT`.
+  repeated uint64 args = 4;
 }
 
 // feature: observe
@@ -442,6 +579,28 @@ message ExchangeSourceNode {
   uint64 id = 1;
   // How the exchange placed its rows.
   Partitioning partitioning = 2;
+  // Its columns (Arrow IPC `Schema` flatbuffer).
+  bytes schema = 3;
+}
+
+// feature: stream_exchange
+// A stream exchange (0.4 S1): the rows of `input` sent over the stream edge
+// `edge` to the task owning each row's key group (key-group hash of `keys`;
+// none: the owner of the empty key's group). Stream plans only.
+message StreamExchangeNode {
+  uint32 edge = 1;
+  uint32 input = 2;
+  repeated uint64 keys = 3;
+  // Its input's columns (Arrow IPC `Schema` flatbuffer).
+  bytes schema = 4;
+}
+
+// feature: stream_exchange
+// The rows a stream task receives on `edge`: a leaf of a stream plan
+// fragment. Which senders it reads is task data.
+message StreamExchangeSourceNode {
+  uint32 edge = 1;
+  repeated uint64 keys = 2;
   // Its columns (Arrow IPC `Schema` flatbuffer).
   bytes schema = 3;
 }
@@ -781,6 +940,19 @@ message AggregateNode {
   repeated AggregateExpr aggregates = 3;
   repeated bool distinct = 4;
   AggregateOutput output = 5;
+  // One output row per key over the whole input (a merged partial aggregate,
+  // F-C2b); only a hash aggregate breaker runs such a plan.
+  // feature: finalize_state
+  bool unique_keys = 6;
+  // ignorable: the input column of the one grouping key that may run as
+  // sorted runs (a hint; the scan proves it at run time, and a reader that
+  // skips it runs the hash aggregate with the same result).
+  optional uint64 sorted_key = 7;
+  // The grouping columns from this position of `group_by` on keep their map
+  // entry order: the distinct arguments of a DISTINCT aggregate's phases.
+  // Absent sorts every key's maps.
+  // feature: distinct_map_order
+  optional uint64 unsorted_map_keys_from = 8;
 }
 
 enum AggregateOutput {
@@ -949,6 +1121,15 @@ enum AggregateFunction {
   // `count_min_sketch(x, eps, confidence, seed)`: its folded shape and seed are `count_min_*`.
   // feature: count_min_sketch_aggregate
   AGGREGATE_FUNCTION_COUNT_MIN_SKETCH = 70;
+  // `approx_top_k(x, k, maxItemsTracked)`: its folded sizes are `top_k` and `top_k_max_items`.
+  // feature: approx_top_k_aggregates
+  AGGREGATE_FUNCTION_APPROX_TOP_K = 71;
+  // `approx_top_k_accumulate(x, maxItemsTracked)`: its folded size is `top_k_max_items`.
+  // feature: approx_top_k_aggregates
+  AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE = 72;
+  // `approx_top_k_combine(state, maxItemsTracked)`: its folded size is `top_k_max_items`, -1 when not given.
+  // feature: approx_top_k_aggregates
+  AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE = 73;
 }
 
 enum AggregateInput {
@@ -1012,6 +1193,11 @@ message AggregateExpr {
   uint32 count_min_width = 21;
   // feature: count_min_sketch_aggregate (`count_min_sketch` only: the seed of the row hashes).
   int32 count_min_seed = 22;
+  // feature: approx_top_k_aggregates (`approx_top_k` only: how many items the result keeps, at least 1).
+  int32 top_k = 23;
+  // feature: approx_top_k_aggregates (the approx_top_k family only: `maxItemsTracked`, 1 to 1000000; -1 for a
+  // combine without one).
+  int32 top_k_max_items = 24;
 }
 
 // The call of a session aggregate UDF: its implementation by name and
@@ -1158,6 +1344,38 @@ message AsOfMerge {
   // feature: as_of_join
   // The distance counts on every passing pair, in both directions (Spark's Connect form).
   bool distance_on_every_pair = 6;
+  // feature: as_of_join_sort_operands
+  // The columns the inputs sort by when they are not the as-of columns.
+  optional AsOfSortColumns sort = 7;
+  // feature: as_of_join_sort_operands
+  // Out of sort order: the left value's ANSI cast, raised on a left row whose try-mode value failed
+  // when it meets its first right row.
+  optional Residual left_cast = 8;
+  // feature: as_of_join_sort_operands
+  // Out of sort order: the right value's ANSI cast, raised on a right row whose try-mode value
+  // failed when the scan reaches it with a left row open.
+  optional Residual right_cast = 9;
+  // feature: as_of_join_local_descent
+  // Forward on TIMESTAMP values in a session time zone whose local time runs backwards: the zone's
+  // id. A left row moves on from its first passing right row while the next passing row's local
+  // date-time is strictly smaller (Spark 4.3.0's forward scan by `R - L` over local date-times).
+  // With `distance_on_every_pair` (the Connect form, either direction; feature
+  // as_of_join_local_check) the merge instead raises on a match an instant beyond a DST fallback
+  // could undercut, where Spark's `min_by` ranks by local date-times.
+  optional string local_zone = 10;
+}
+
+// feature: as_of_join_sort_operands
+// The columns an as-of join's inputs sort by: Spark sorts by the operands before the comparison's
+// coercion, and the merge compares the coerced as-of columns.
+message AsOfSortColumns {
+  // feature: as_of_join_sort_operands
+  uint64 left = 1;
+  // feature: as_of_join_sort_operands
+  uint64 right = 2;
+  // feature: as_of_join_sort_operands
+  // The as-of columns are in this sort's order (each an order-keeping cast of its sort column).
+  bool monotone = 3;
 }
 
 // feature: as_of_join
@@ -1332,6 +1550,29 @@ message ScanNode {
   RowStageSettings row_stage = 8;
   // feature: late_fetch
   bool row_id = 9;
+  // The variant extractions pushed into the read (design 0.4-VS1 §3): each
+  // named variant column is returned as the struct of its fields.
+  // feature: variant_scan_request
+  repeated VariantScanRequest variant_requests = 10;
+}
+
+// The extractions of one variant column (`krishiv_io::VariantRequest`).
+// feature: variant_scan_request
+message VariantScanRequest {
+  ColumnPath column = 1;
+  repeated VariantScanField fields = 2;
+}
+
+// One extraction (`krishiv_io::VariantField`): `variant_get(v, path, type)`.
+// feature: variant_scan_request
+message VariantScanField {
+  // Set for Spark 4.3's `deferCastError` companion: the sibling field whose
+  // cast error this `STRING` field holds; unset for the extracted value.
+  optional string cast_error_for = 1;
+  string path = 2;
+  DataType data_type = 3;
+  bool fail_on_error = 4;
+  string time_zone = 5;
 }
 
 message ColumnPath {
@@ -1349,6 +1590,9 @@ message ScanRuntimeFilter {
   ColumnPath column = 2;
   // Arrow IPC `Schema` flatbuffer of one field.
   bytes key_type = 3;
+  // Spark's dynamic partition pruning filter (VS-1 note §4 item 2).
+  // feature: spark_dpp_filter
+  bool spark_dpp = 4;
 }
 
 message RowStageSettings {
@@ -1443,7 +1687,20 @@ message Expr {
     BoundColumn lambda_var = 10;
     // feature: captured_eval_mode
     EvalModeExpr eval_mode = 11;
+    // feature: finalize_state
+    FinalizeStateExpr finalize_state = 12;
   }
+}
+
+// An aggregate call's final step over one row's state columns (F-C2b): the
+// call with no arguments, its state columns (entries of the expression table)
+// and the raw argument type the states were built from. Only a whole `Project`
+// item.
+// feature: finalize_state
+message FinalizeStateExpr {
+  Function function = 1;
+  repeated uint32 columns = 2;
+  DataType raw_type = 3;
 }
 
 // An expression evaluated in ANSI mode `ansi` whatever the query's mode is: the body

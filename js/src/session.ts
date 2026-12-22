@@ -6,6 +6,7 @@ import { KrishivError } from "./errors.js";
 import { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
 
 export class Reader {
+  /** @internal */
   constructor(private readonly backend: Backend) {}
   /** `SELECT * FROM <format>.`path``, which Spark SQL reads straight from files. */
   private from(format: "parquet" | "csv" | "json", path: string): DataFrame {
@@ -17,6 +18,7 @@ export class Reader {
 }
 
 export class Conf {
+  /** @internal */
   constructor(private readonly backend: Backend) {}
   set(key: string, value: string | number | boolean): Promise<void> { return this.backend.setConf(key, String(value)); }
   get(key: string): Promise<string | undefined> { return this.backend.getConf(key); }

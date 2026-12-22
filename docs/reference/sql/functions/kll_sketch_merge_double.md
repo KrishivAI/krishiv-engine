@@ -8,7 +8,7 @@ description: "Merges two sketch buffers together into one."
 
 Merges two sketch buffers together into one.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -39,7 +39,7 @@ true
 ## Version history
 
 - Added in Spark 4.1.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

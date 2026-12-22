@@ -40,6 +40,7 @@ use krishiv_kernels::compare::CompareKind;
 use krishiv_kernels::decimal::DecimalNative;
 use krishiv_types::batch::Weights;
 
+use super::approx_top_k::{ApproxTopKAcc, TopKOp};
 use super::bitmap::{BitmapAcc, BitmapOp};
 use super::collect::{CollectAcc, VectorAcc};
 use super::count_min::CountMinAcc;
@@ -100,6 +101,20 @@ pub(crate) fn struct_min_max_supported(t: &DataType) -> bool {
     ) && krishiv_kernels::r#struct::comparable(t)
 }
 
+/// Whether `first`, `last` and `any_value` take arguments of Arrow type `t` that no
+/// [`Values`] kind holds: nested values and the NULL type, one owned row per group.
+pub(crate) fn nested_pick_supported(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::Struct(_)
+            | DataType::List(_)
+            | DataType::LargeList(_)
+            | DataType::FixedSizeList(..)
+            | DataType::Map(..)
+            | DataType::Null
+    )
+}
+
 /// `min`/`max` values, by physical kind.
 #[derive(Debug)]
 enum Values {
@@ -107,6 +122,9 @@ enum Values {
     Int(Vec<i128>),
     Float(Vec<f64>),
     Bytes(Vec<Box<[u8]>>),
+    /// Structs and arrays: each group's value as an owned one-row array (`None`: no
+    /// value). Only `max_by`/`min_by` hold these.
+    Nested(Vec<Option<ArrayRef>>),
 }
 
 impl Values {
@@ -117,6 +135,9 @@ impl Values {
             DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView => {
                 Self::Bytes(Vec::new())
             }
+            DataType::Struct(_) | DataType::List(_) | DataType::LargeList(_) => {
+                Self::Nested(Vec::new())
+            }
             _ => Self::Int(Vec::new()),
         }
     }
@@ -126,6 +147,7 @@ impl Values {
             Self::Int(v) => v.resize(n, 0),
             Self::Float(v) => v.resize(n, 0.0),
             Self::Bytes(v) => v.resize(n, Box::default()),
+            Self::Nested(v) => v.resize(n, None),
         }
     }
 
@@ -134,6 +156,7 @@ impl Values {
             Self::Int(v) => v.reserve(n),
             Self::Float(v) => v.reserve(n),
             Self::Bytes(v) => v.reserve(n),
+            Self::Nested(v) => v.reserve(n),
         }
     }
 
@@ -145,6 +168,7 @@ impl Values {
             Self::Int(x) => v(x),
             Self::Float(x) => v(x),
             Self::Bytes(x) => v(x),
+            Self::Nested(x) => v(x),
         }
     }
 
@@ -157,6 +181,19 @@ impl Values {
             (Self::Bytes(v), Col::Bytes(c)) => {
                 *heap = heap.saturating_sub(v[g].len()) + c[i].len();
                 v[g] = c[i].into();
+            }
+            (Self::Nested(v), Col::Nested(c)) => {
+                let index = u32::try_from(i)
+                    .map_err(|_| internal("a nested value past row u32::MAX".to_owned()))?;
+                let taken = results::compact_views(
+                    arrow_select::take::take(*c, &UInt32Array::from(vec![index]), None)
+                        .map_err(|e| internal(e.to_string()))?,
+                );
+                let old = v[g]
+                    .as_ref()
+                    .map_or(0, arrow_array::Array::get_buffer_memory_size);
+                *heap = heap.saturating_sub(old) + taken.get_buffer_memory_size();
+                v[g] = Some(taken);
             }
             _ => {
                 return Err(internal(
@@ -176,6 +213,12 @@ impl Values {
                 *heap = heap.saturating_sub(v[g].len());
                 v[g] = Box::default();
             }
+            Self::Nested(v) => {
+                let old = v[g]
+                    .take()
+                    .map_or(0, |a| arrow_array::Array::get_buffer_memory_size(&a));
+                *heap = heap.saturating_sub(old);
+            }
         }
     }
 
@@ -186,7 +229,9 @@ impl Values {
         match self {
             Self::Int(v) => v[to] = v[from],
             Self::Float(v) => v[to] = v[from],
-            Self::Bytes(_) => return Err(internal("a snapshot of byte values".to_owned())),
+            Self::Bytes(_) | Self::Nested(_) => {
+                return Err(internal("a snapshot of byte or nested values".to_owned()));
+            }
         }
         Ok(())
     }
@@ -197,6 +242,7 @@ enum Col<'a> {
     Int(Cow<'a, [i128]>),
     Float(Cow<'a, [f64]>),
     Bytes(Vec<&'a [u8]>),
+    Nested(&'a ArrayRef),
 }
 
 impl<'a> Col<'a> {
@@ -206,6 +252,7 @@ impl<'a> Col<'a> {
             DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView => {
                 Self::Bytes(byte_values(a)?)
             }
+            DataType::Struct(_) | DataType::List(_) | DataType::LargeList(_) => Self::Nested(a),
             _ => Self::Int(int_like(a)?),
         })
     }
@@ -258,6 +305,8 @@ enum Kind {
         set: Vec<bool>,
         /// Heap bytes of the winning rows.
         heap: usize,
+        /// Rows a group let go of that window snapshots still hold (`rows.rs`).
+        retired: rows::Retired,
         kernels: KernelCtx,
     },
     /// `first` / `last`: `set` = a row was taken, `null` = its value is NULL.
@@ -268,6 +317,20 @@ enum Kind {
         set: Vec<bool>,
         null: Vec<bool>,
         heap: usize,
+    },
+    /// `first` / `last` / `any_value` over nested values: the taken row of each group as an
+    /// owned one-row array (`None`: no row, or a NULL one); `set` and `null` as in `Pick`.
+    PickNested {
+        last: bool,
+        ignore_nulls: bool,
+        values: Vec<Option<ArrayRef>>,
+        /// Owned bytes of each group's row (0 for a window snapshot sharing it).
+        bytes: Vec<usize>,
+        set: Vec<bool>,
+        null: Vec<bool>,
+        heap: usize,
+        /// Rows a group let go of that window snapshots still hold (`rows.rs`).
+        retired: rows::Retired,
     },
     /// `max_by` / `min_by`: `set` = a row with a non-NULL key was taken
     /// (`keys` holds its key), `null` = its value is NULL. `heap` counts
@@ -281,6 +344,22 @@ enum Kind {
         set: Vec<bool>,
         null: Vec<bool>,
         heap: usize,
+    },
+    /// `max_by` / `min_by` of nested values over a scalar key: `By`, with the value held as an
+    /// owned one-row array as in `PickNested` (`None`: no row, or a NULL value).
+    ByNested {
+        max: bool,
+        first_wins: bool,
+        values: Vec<Option<ArrayRef>>,
+        /// Owned bytes of each group's value row.
+        bytes: Vec<usize>,
+        keys: Values,
+        set: Vec<bool>,
+        null: Vec<bool>,
+        /// Heap bytes of the value rows and of byte keys.
+        heap: usize,
+        /// Rows a group let go of that window snapshots still hold (`rows.rs`).
+        retired: rows::Retired,
     },
     /// The moment aggregates: Spark's buffers of doubles (see `moments`).
     Moments(Moments),
@@ -336,6 +415,8 @@ enum Kind {
     ThetaSketch(ThetaSketchAcc),
     /// The KLL sketch aggregates (see `kll_sketch`).
     KllSketch(KllSketchAcc),
+    /// The approx_top_k aggregates (see `approx_top_k`).
+    ApproxTopK(ApproxTopKAcc),
     /// The Tuple sketch aggregates (see `tuple_sketch`).
     TupleSketch(TupleSketchAcc),
 }
@@ -450,6 +531,7 @@ impl Accumulator {
                 bytes: Vec::new(),
                 set: Vec::new(),
                 heap: 0,
+                retired: rows::Retired::default(),
                 kernels: KernelCtx::new(),
             },
             (f @ (F::Min | F::Max), t) => Kind::MinMax {
@@ -458,6 +540,26 @@ impl Accumulator {
                 set: Vec::new(),
                 heap: 0,
             },
+            (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _)
+                if expr
+                    .by_types()
+                    .is_some_and(|(v, _)| nested_pick_supported(v)) =>
+            {
+                let (_, k) = expr
+                    .by_types()
+                    .ok_or_else(|| internal("max_by without value and key types".to_owned()))?;
+                Kind::ByNested {
+                    max: matches!(expr.function, F::MaxBy | F::MaxByKeyFirst),
+                    first_wins: matches!(expr.function, F::MaxByKeyFirst | F::MinByKeyFirst),
+                    values: Vec::new(),
+                    bytes: Vec::new(),
+                    keys: Values::empty(k),
+                    set: Vec::new(),
+                    null: Vec::new(),
+                    heap: 0,
+                    retired: rows::Retired::default(),
+                }
+            }
             (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _) => {
                 let (v, k) = expr
                     .by_types()
@@ -472,6 +574,21 @@ impl Accumulator {
                     heap: 0,
                 }
             }
+            (
+                f @ (F::First { ignore_nulls }
+                | F::Last { ignore_nulls }
+                | F::AnyValue { ignore_nulls }),
+                t,
+            ) if nested_pick_supported(t) => Kind::PickNested {
+                last: matches!(f, F::Last { .. }),
+                ignore_nulls: *ignore_nulls,
+                values: Vec::new(),
+                bytes: Vec::new(),
+                set: Vec::new(),
+                null: Vec::new(),
+                heap: 0,
+                retired: rows::Retired::default(),
+            },
             (
                 f @ (F::First { ignore_nulls }
                 | F::Last { ignore_nulls }
@@ -535,6 +652,21 @@ impl Accumulator {
             }
             (F::KllMergeAgg { ty, k }, _) => {
                 Kind::KllSketch(KllSketchAcc::new(KllSketchOp::Merge(*ty, *k))?)
+            }
+            // The item type is the argument's (a combine's: its state's `itemDataType`).
+            (F::ApproxTopK { k, max }, _) => Kind::ApproxTopK(ApproxTopKAcc::new(
+                TopKOp::Agg { k: *k, max: *max },
+                &expr.arg_type,
+            )?),
+            (F::ApproxTopKAccumulate { max }, _) => Kind::ApproxTopK(ApproxTopKAcc::new(
+                TopKOp::Accumulate { max: *max },
+                &expr.arg_type,
+            )?),
+            (F::ApproxTopKCombine { max }, _) => {
+                let item = ApproxTopKAcc::state_item(&expr.arg_type).ok_or_else(|| {
+                    internal("approx_top_k_combine over a value that is not a state".to_owned())
+                })?;
+                Kind::ApproxTopK(ApproxTopKAcc::new(TopKOp::Combine { max: *max }, item)?)
             }
             (
                 F::TupleSketchAgg {
@@ -652,9 +784,20 @@ impl Accumulator {
     /// Spark divides by zero (`spark.sql.legacy.statisticalAggregate`); the
     /// other aggregates ignore it.
     #[must_use]
-    pub(crate) fn legacy_statistical(mut self, on: bool) -> Self {
+    pub(crate) fn moment_rules(mut self, rules: super::MomentRules) -> Self {
         if let Kind::Moments(m) = &mut self.kind {
-            m.legacy(on);
+            m.rules(rules);
+        }
+        self
+    }
+
+    /// The accumulator of an aggregation, not of a window frame: Spark runs
+    /// it in two phases, which decides its pick among the tied values of
+    /// `mode`; the other aggregates ignore it.
+    #[must_use]
+    pub(crate) fn in_phases(mut self) -> Self {
+        if let Kind::Mode(m) = &mut self.kind {
+            m.in_phases();
         }
         self
     }
@@ -666,8 +809,19 @@ impl Accumulator {
             Kind::ThetaSketch(h) => h.state_bound(g),
             Kind::CountMin(c) => c.state_bound(),
             Kind::KllSketch(h) => h.state_bound(g),
+            Kind::ApproxTopK(h) => h.state_bound(g),
             Kind::TupleSketch(h) => h.state_bound(g),
             _ => 0,
+        }
+    }
+
+    /// The bytes the state holds now: [`size`](Self::size), except that
+    /// `approx_count_distinct` counts only the registers its groups
+    /// allocated (a window fold's snapshot groups never take a value).
+    pub(crate) fn held_bytes(&self) -> usize {
+        match &self.kind {
+            Kind::Hll(h) => h.held(),
+            _ => self.size(),
         }
     }
 
@@ -684,6 +838,52 @@ impl Accumulator {
     /// Bytes one group's state takes (heap bytes of string values aside).
     pub(crate) fn group_bytes(&self) -> usize {
         self.vecs().iter().map(|&(_, _, e)| e).sum()
+    }
+
+    /// The entries one `percentile_approx` group that folds `rows` values
+    /// holds at most ([`quantile::summary_rows`] at its accuracy; `rows`
+    /// for the other aggregates). Subadditive in `rows` up to its steps: the
+    /// bound may grow by `accuracy` at one row more, which a batch of fewer
+    /// than about 60,000 rows never reaches.
+    pub(crate) fn summary_rows(&self, rows: usize) -> usize {
+        match &self.expr.function {
+            AggregateFunction::PercentileApprox { accuracy, .. } => {
+                quantile::summary_rows(*accuracy, rows)
+            }
+            _ => rows,
+        }
+    }
+
+    /// The bytes a window evaluation of `approx_count_distinct` or
+    /// `percentile_approx` holds beyond [`group_bytes`](Self::group_bytes),
+    /// which counts none of theirs (0 for the other aggregates): `groups`
+    /// group slots, each with room for a frozen snapshot answer; the
+    /// HyperLogLog registers of the `live` groups that take values (`m`
+    /// bytes each); and the Greenwald-Khanna summaries of `rows` entries
+    /// (a head value and a sampled entry each, each in a vector that may
+    /// double; a caller bounds each group's entries by
+    /// [`summary_rows`](Self::summary_rows) of the values it folds). Linear
+    /// in its arguments.
+    pub(crate) fn window_sketch_bytes(&self, groups: usize, live: usize, rows: usize) -> usize {
+        match &self.kind {
+            Kind::Hll(h) => groups
+                .saturating_mul(size_of::<Vec<u8>>() + size_of::<Option<i64>>())
+                .saturating_add(live.saturating_mul(h.registers())),
+            Kind::Approx(_) => {
+                let percentages = match &self.expr.function {
+                    AggregateFunction::PercentileApprox { percentages, .. } => percentages.len(),
+                    _ => 0,
+                };
+                let slot = 2 * size_of::<Vec<f64>>()
+                    + size_of::<i64>()
+                    + size_of::<Option<Option<Vec<f64>>>>()
+                    + percentages * size_of::<f64>();
+                groups.saturating_mul(slot).saturating_add(
+                    rows.saturating_mul(2 * size_of::<f64>() + 2 * size_of::<quantile::Stat>()),
+                )
+            }
+            _ => 0,
+        }
     }
 
     /// Visits every per-group vector as (length, capacity, element size).
@@ -713,6 +913,13 @@ impl Accumulator {
             Kind::Pick {
                 values, set, null, ..
             } => vec![values.vec(), v(set), v(null)],
+            Kind::PickNested {
+                values,
+                bytes,
+                set,
+                null,
+                ..
+            } => vec![v(values), v(bytes), v(set), v(null)],
             Kind::By {
                 values,
                 keys,
@@ -720,6 +927,14 @@ impl Accumulator {
                 null,
                 ..
             } => vec![values.vec(), keys.vec(), v(set), v(null)],
+            Kind::ByNested {
+                values,
+                bytes,
+                keys,
+                set,
+                null,
+                ..
+            } => vec![v(values), v(bytes), keys.vec(), v(set), v(null)],
             Kind::Moments(m) => m.vecs(),
             Kind::Collect(c) => c.vecs(),
             Kind::Vector(v) => v.vecs(),
@@ -740,6 +955,7 @@ impl Accumulator {
             | Kind::HllSketch(_)
             | Kind::ThetaSketch(_)
             | Kind::KllSketch(_)
+            | Kind::ApproxTopK(_)
             | Kind::TupleSketch(_)
             | Kind::Udf(_) => Vec::new(),
         }
@@ -761,6 +977,7 @@ impl Accumulator {
             Kind::HllSketch(h) => h.size(),
             Kind::ThetaSketch(h) => h.size(),
             Kind::KllSketch(h) => h.size(),
+            Kind::ApproxTopK(h) => h.size(),
             Kind::TupleSketch(h) => h.size(),
             Kind::Udf(u) => u.size(),
             _ => {
@@ -768,11 +985,28 @@ impl Accumulator {
                     Kind::MinMax { heap, .. }
                     | Kind::MinMaxStruct { heap, .. }
                     | Kind::Pick { heap, .. }
-                    | Kind::By { heap, .. } => *heap,
+                    | Kind::PickNested { heap, .. }
+                    | Kind::By { heap, .. }
+                    | Kind::ByNested { heap, .. } => *heap,
                     _ => 0,
                 };
                 heap + self.vecs().iter().map(|(_, c, e)| c * e).sum::<usize>()
+                    + self.retired_bytes()
             }
+        }
+    }
+
+    /// The allocation of a nested kind's retired list (`rows.rs`), which a running window grows by up to one
+    /// entry per row; 0 for the other kinds.
+    fn retired_bytes(&self) -> usize {
+        match &self.kind {
+            Kind::MinMaxStruct { retired, .. }
+            | Kind::PickNested { retired, .. }
+            | Kind::ByNested { retired, .. } => {
+                let (_, capacity, entry) = retired.vec();
+                capacity * entry
+            }
+            _ => 0,
         }
     }
 
@@ -793,8 +1027,18 @@ impl Accumulator {
             Kind::HllSketch(h) => h.projected(rows, rows, states),
             Kind::ThetaSketch(h) => h.projected(rows, rows, states, state_bytes),
             Kind::KllSketch(h) => h.projected(rows, rows, states, state_bytes, largest),
+            Kind::ApproxTopK(h) => h.projected(rows, rows, states, state_bytes, largest),
             Kind::TupleSketch(h) => h.projected(rows, rows, states, state_bytes, largest),
-            _ => self.projected(rows, None, None, false),
+            _ => self.projected(rows, &|_| None, false),
+        }
+    }
+
+    /// What a fold of sketch column `c` holds decoded at once: the largest sketch's bytes, or for
+    /// `approx_top_k` the map its header asks for ([`ApproxTopKAcc::largest_decoded`]).
+    pub(crate) fn largest_held(&self, c: &ArrayRef, states: bool) -> usize {
+        match &self.kind {
+            Kind::ApproxTopK(h) => h.largest_decoded(c, states),
+            _ => super::theta_sketch::largest_sketch_bytes(c.as_ref()),
         }
     }
 
@@ -804,6 +1048,7 @@ impl Accumulator {
         match &self.kind {
             Kind::ThetaSketch(h) => states || h.takes_sketches(),
             Kind::KllSketch(h) => states || h.takes_sketches(),
+            Kind::ApproxTopK(h) => states || h.takes_sketches(),
             Kind::TupleSketch(h) => states || h.takes_sketches(),
             _ => false,
         }
@@ -820,39 +1065,77 @@ impl Accumulator {
         }
     }
 
-    /// Whether [`projected_part`](Self::projected_part) already covers the rows of a batch (the HLL sketches).
+    /// The argument (or first state) columns whose values this accumulator keeps, value by value: none for an
+    /// aggregate that keeps no values. [`projected_kept`](Self::projected_kept) bounds its growth.
+    pub(crate) fn kept_columns(&self) -> usize {
+        match &self.kind {
+            Kind::Collect(_) | Kind::Mode(_) => 1,
+            Kind::ListAgg(l) => l.columns(),
+            _ => 0,
+        }
+    }
+
+    /// Whether it also keeps the encoding of its distinct values.
+    pub(crate) fn keeps_distinct(&self) -> bool {
+        match &self.kind {
+            Kind::Collect(c) => c.is_set(),
+            Kind::Mode(_) => true,
+            _ => false,
+        }
+    }
+
+    /// [`projected`](Self::projected) for one partition that keeps the values `kept` of a batch and grows by at
+    /// most `new` groups. `None` for an aggregate without [`kept_columns`](Self::kept_columns).
+    pub(crate) fn projected_kept(&self, new: usize, kept: super::kept::Kept) -> Option<usize> {
+        match &self.kind {
+            Kind::Collect(c) => Some(c.projected_kept(new, kept)),
+            Kind::Mode(m) => Some(m.projected_kept(new, kept)),
+            Kind::ListAgg(l) => Some(l.projected_kept(new, kept)),
+            _ => None,
+        }
+    }
+
+    /// Whether a partition's own rows bound its growth already (the sketches and the collected values).
     pub(crate) fn projects_by_partition(&self) -> bool {
         matches!(
             self.kind,
-            Kind::HllSketch(_) | Kind::ThetaSketch(_) | Kind::KllSketch(_) | Kind::TupleSketch(_)
+            Kind::HllSketch(_)
+                | Kind::ThetaSketch(_)
+                | Kind::KllSketch(_)
+                | Kind::ApproxTopK(_)
+                | Kind::TupleSketch(_)
+                | Kind::Collect(_)
+                | Kind::Mode(_)
+                | Kind::ListAgg(_)
         )
     }
 
     /// [`size`](Self::size) after [`resize`](Self::resize) to `new` more
     /// groups and an update with `input` (string values it may keep).
-    /// `arg` is the value column the update reads (raw or state); `key` the
-    /// ordering key column of `max_by`/`min_by`; `states` says `arg` holds partial states, not raw values.
-    pub(crate) fn projected(
+    /// `col(n)` is the `n`-th column the update reads (raw or state): the
+    /// values, then the ordering keys of `max_by`/`min_by`/`listagg`;
+    /// `states` says they hold partial states, not raw values.
+    pub(crate) fn projected<'a>(
         &self,
         new: usize,
-        arg: Option<&ArrayRef>,
-        key: Option<&ArrayRef>,
+        col: &dyn Fn(usize) -> Option<&'a ArrayRef>,
         states: bool,
     ) -> usize {
+        let (arg, key) = (col(0), col(1));
         // The collect, vector, mode and listagg accumulators account
         // their variable-width growth themselves (see `collect`, `mode`
         // and `listagg`).
         if let Kind::Collect(c) = &self.kind {
-            return c.projected(new, arg);
+            return c.projected(new, arg, states);
         }
         if let Kind::Vector(v) = &self.kind {
             return v.projected(new, arg);
         }
         if let Kind::Mode(m) = &self.kind {
-            return m.projected(new, arg);
+            return m.projected(new, arg, states);
         }
         if let Kind::ListAgg(l) = &self.kind {
-            return l.projected(new, arg);
+            return l.projected(new, col, states);
         }
         // A UDF's growth is unknown until it folds: its last fold's.
         // (The row tables count the difference an argument makes.)
@@ -888,14 +1171,40 @@ impl Accumulator {
                 ..
             }
             | Kind::MinMaxStruct { heap, .. } => heap + arg.map_or(0, value_bytes),
+            // Each kept nested value is an array of its own: its buffers'
+            // lengths, their allocation floor (`nested_buffer_floor`) and the
+            // array objects (`nested_overhead`) per row at most.
+            Kind::PickNested { heap, .. } => {
+                heap + arg.map_or(0, |a| {
+                    value_bytes(a) + nested_buffer_floor(a) + nested_overhead(a)
+                })
+            }
             Kind::By {
                 values, keys, heap, ..
             } => {
                 let bytes = |v: &Values, a: Option<&ArrayRef>| match v {
                     Values::Bytes(_) => a.map_or(0, value_bytes),
+                    // Each winner is an owned one-row array (`Values::put`): its own buffers, each
+                    // rounded up to Arrow's 64-byte allocation, beside its share of the values. A
+                    // batch replaces at most one value per row (CodeRabbit on #1128).
+                    Values::Nested(_) => a.map_or(0, |a| {
+                        value_bytes(a).saturating_add(
+                            a.len()
+                                .saturating_mul(helpers::one_row_overhead(a.data_type())),
+                        )
+                    }),
                     _ => 0,
                 };
                 heap + bytes(values, arg) + bytes(keys, key)
+            }
+            Kind::ByNested { keys, heap, .. } => {
+                let key_bytes = match keys {
+                    Values::Bytes(_) => key.map_or(0, value_bytes),
+                    _ => 0,
+                };
+                heap + arg.map_or(0, |a| {
+                    value_bytes(a) + nested_buffer_floor(a) + nested_overhead(a)
+                }) + key_bytes
             }
             Kind::MinMax { heap, .. } | Kind::Pick { heap, .. } => *heap,
             Kind::Exact(e) => e.projected(new, arg.map_or(0, arrow_array::Array::len)),
@@ -918,6 +1227,25 @@ impl Accumulator {
                 });
                 let largest = if takes && state_bytes > 0 {
                     arg.map_or(0, |c| super::theta_sketch::largest_sketch_bytes(c.as_ref()))
+                } else {
+                    0
+                };
+                h.projected(
+                    new,
+                    arg.map_or(0, arrow_array::Array::len),
+                    states,
+                    state_bytes,
+                    largest,
+                )
+            }
+            Kind::ApproxTopK(h) => {
+                let state_bytes = if states || h.takes_sketches() {
+                    arg.map_or(0, |c| super::theta_sketch::sketch_bytes(c.as_ref()))
+                } else {
+                    0
+                };
+                let largest = if state_bytes > 0 {
+                    arg.map_or(0, |c| h.largest_decoded(c, states))
                 } else {
                     0
                 };
@@ -966,10 +1294,10 @@ impl Accumulator {
             }
             _ => 0,
         };
-        vecs + heap
+        vecs + heap + self.retired_bytes()
     }
 
-    /// Adds groups up to `n` with empty states.
+    /// Sizes the state to `n` groups: new ones are empty; a window drops its snapshot groups this way.
     pub(crate) fn resize(&mut self, n: usize) {
         match &mut self.kind {
             Kind::Count(c) => c.resize(n, 0),
@@ -1003,10 +1331,14 @@ impl Accumulator {
                 values.resize(n);
             }
             Kind::MinMaxStruct {
-                values, bytes, set, ..
+                values,
+                bytes,
+                set,
+                heap,
+                retired,
+                ..
             } => {
-                values.resize(n, None);
-                bytes.resize(n, 0);
+                rows::resize(values, bytes, heap, retired, n);
                 set.resize(n, false);
             }
             Kind::Pick {
@@ -1015,6 +1347,19 @@ impl Accumulator {
                 set.resize(n, false);
                 null.resize(n, false);
                 values.resize(n);
+            }
+            Kind::PickNested {
+                values,
+                bytes,
+                set,
+                null,
+                heap,
+                retired,
+                ..
+            } => {
+                rows::resize(values, bytes, heap, retired, n);
+                set.resize(n, false);
+                null.resize(n, false);
             }
             Kind::Moments(m) => m.resize(n),
             Kind::Collect(c) => c.resize(n),
@@ -1041,6 +1386,7 @@ impl Accumulator {
             Kind::HllSketch(h) => h.resize(n),
             Kind::ThetaSketch(h) => h.resize(n),
             Kind::KllSketch(h) => h.resize(n),
+            Kind::ApproxTopK(h) => h.resize(n),
             Kind::TupleSketch(h) => h.resize(n),
             Kind::Udf(u) => u.resize(n),
             Kind::By {
@@ -1053,6 +1399,21 @@ impl Accumulator {
                 set.resize(n, false);
                 null.resize(n, false);
                 values.resize(n);
+                keys.resize(n);
+            }
+            Kind::ByNested {
+                values,
+                bytes,
+                keys,
+                set,
+                null,
+                heap,
+                retired,
+                ..
+            } => {
+                rows::resize(values, bytes, heap, retired, n);
+                set.resize(n, false);
+                null.resize(n, false);
                 keys.resize(n);
             }
         }
@@ -1105,6 +1466,18 @@ impl Accumulator {
                 null.reserve(new);
                 values.reserve(new);
             }
+            Kind::PickNested {
+                values,
+                bytes,
+                set,
+                null,
+                ..
+            } => {
+                values.reserve(new);
+                bytes.reserve(new);
+                set.reserve(new);
+                null.reserve(new);
+            }
             Kind::Moments(m) => m.reserve(new),
             Kind::Collect(c) => c.reserve(new),
             Kind::Vector(v) => v.reserve(new),
@@ -1130,6 +1503,7 @@ impl Accumulator {
             Kind::HllSketch(h) => h.reserve(new),
             Kind::ThetaSketch(h) => h.reserve(new),
             Kind::KllSketch(h) => h.reserve(new),
+            Kind::ApproxTopK(h) => h.reserve(new),
             Kind::TupleSketch(h) => h.reserve(new),
             Kind::Udf(_) => {}
             Kind::By {
@@ -1142,6 +1516,20 @@ impl Accumulator {
                 set.reserve(new);
                 null.reserve(new);
                 values.reserve(new);
+                keys.reserve(new);
+            }
+            Kind::ByNested {
+                values,
+                bytes,
+                keys,
+                set,
+                null,
+                ..
+            } => {
+                values.reserve(new);
+                bytes.reserve(new);
+                set.reserve(new);
+                null.reserve(new);
                 keys.reserve(new);
             }
         }
@@ -1319,6 +1707,7 @@ impl Accumulator {
             | Kind::HllSketch(_)
             | Kind::ThetaSketch(_)
             | Kind::KllSketch(_)
+            | Kind::ApproxTopK(_)
             | Kind::TupleSketch(_) => 1,
             Kind::TrySumInt { .. }
             | Kind::SumInterval { .. }
@@ -1326,7 +1715,9 @@ impl Accumulator {
             | Kind::AvgFloat { .. }
             | Kind::AvgDec { .. }
             | Kind::Pick { .. }
+            | Kind::PickNested { .. }
             | Kind::By { .. }
+            | Kind::ByNested { .. }
             | Kind::Vector(_)
             | Kind::Mode(_)
             | Kind::Exact(_) => 2,
@@ -1353,7 +1744,11 @@ pub(crate) fn state_prefix(
     if !accs.iter().any(|a| {
         matches!(
             a.kind,
-            Kind::ThetaSketch(_) | Kind::CountMin(_) | Kind::KllSketch(_) | Kind::TupleSketch(_)
+            Kind::ThetaSketch(_)
+                | Kind::CountMin(_)
+                | Kind::KllSketch(_)
+                | Kind::ApproxTopK(_)
+                | Kind::TupleSketch(_)
         )
     }) {
         return ids.len();
@@ -1406,6 +1801,7 @@ mod tests;
 mod struct_extremum_tests;
 
 mod results;
+mod rows;
 use results::*;
 pub(crate) use results::{decimal_unscaled_in, narrow};
 

@@ -48,6 +48,10 @@ pub(crate) struct Listing {
 pub(super) fn in_running_command<F: Future>(work: F) -> impl Future<Output = F::Output> {
     // The statement a policy provider is told of goes with it too.
     let work = crate::access::StatementContext::carried(work);
+    let work = crate::grants::carry_engine_dir(work);
+    // So do the lazy checkpoints it is taking the rows of: a drain of queued caches in its query
+    // must not wait for those rows.
+    let work = crate::dataframe::checkpoint::carried(work);
     match COMMAND.try_with(Arc::clone) {
         Ok(command) => futures::future::Either::Left(COMMAND.scope(command, work)),
         Err(_) => futures::future::Either::Right(work),
@@ -159,6 +163,16 @@ fn script_statement(text: &str, class: &'static str) -> Arc<Command> {
     })
 }
 
+/// Whether a statement's text still has its `${name}` references to substitute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Substitution {
+    /// Text as it was written: substituted before it is parsed.
+    Due,
+    /// Text the session already substituted and bound arguments into: substitution is not
+    /// idempotent (`${a}{b}` with `a` = `$`), and Spark's parser substitutes once.
+    Done,
+}
+
 /// What [`Session::sql_here_marked`] did with a statement.
 #[expect(
     clippy::large_enum_variant,
@@ -200,9 +214,18 @@ impl Session {
         row: Arc<std::sync::Mutex<Option<String>>>,
         parsed: &std::sync::OnceLock<&'static str>,
         queries_only: bool,
+        substitution: Substitution,
     ) -> Result<Ran, KrishivError> {
+        let inner = self.sql_here_inner(
+            query,
+            row,
+            Vec::new(),
+            Some(parsed),
+            queries_only,
+            substitution,
+        );
         // Boxed: one more nested future level overflows the compiler's query depth in the binaries.
-        Box::pin(self.sql_here_inner(query, row, Vec::new(), Some(parsed), queries_only)).await
+        Box::pin(inner).await
     }
 
     /// With `queries_only`, a statement that is not a query is not authorized or run: its class
@@ -214,13 +237,17 @@ impl Session {
         spans: Vec<krishiv_sql::ast::Span>,
         parsed: Option<&std::sync::OnceLock<&'static str>>,
         queries_only: bool,
+        substitution: Substitution,
     ) -> Result<Ran, KrishivError> {
         let mut env = self.query_env();
         // Planning starts here: substitution, `IDENTIFIER(..)` clauses and the parse count (MODES-2).
         env.planning.parse_started(std::time::Instant::now());
         env.row = row;
         let written = query;
-        let query = self.substituted(query);
+        let query = match substitution {
+            Substitution::Due => self.substituted(query)?,
+            Substitution::Done => std::borrow::Cow::Borrowed(query),
+        };
         let query: &str = &query;
         // `IDENTIFIER(expr)` names are evaluated first: parsing, access checks and the run see them.
         // This runs before the statement's `StatementContext` scope below, so a check it made would
@@ -242,15 +269,6 @@ impl Session {
             && let Some(e) = metric_view_gate_error(v, self.state.profile, query, &redacted)
         {
             return Err(e);
-        }
-        // Spark refuses a database on a temporary function named by an `IDENTIFIER(...)`
-        // clause when it drops it; the parser sees only the evaluated name.
-        if named_by_clause
-            && let Statement::DropFunction(f) = &statement
-            && f.temporary
-        {
-            krishiv_sql::check_temporary_function_name(&f.name, f.span)
-                .map_err(|e| sql_context(e.error, &redacted, e.span.start, e.span.end))?;
         }
         // Before any side effect: what the statement writes, creates or
         // drops (its reads are checked by analysis, first thing).

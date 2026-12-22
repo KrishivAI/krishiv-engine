@@ -496,6 +496,7 @@ fn corpus() -> Vec<(&'static str, ResolutionConf, LogicalPlan)> {
             "SELECT count(a) FILTER (WHERE b = 'x') FROM t",
             default,
             t().project(vec![Expr::new(ExprNode::Function(crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),
@@ -643,7 +644,9 @@ impl AccessPolicy for DenyOne {
 
 fn scan(name: &[&str], columns: &[(&str, DataType)]) -> LogicalPlan {
     LogicalPlan::new(PlanNode::Scan(crate::Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
+            time_travel: None,
             name: name.iter().map(|s| (*s).to_owned()).collect(),
             options: std::collections::BTreeMap::new(),
         },

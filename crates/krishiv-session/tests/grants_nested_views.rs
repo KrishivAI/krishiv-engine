@@ -402,3 +402,27 @@ fn a_nested_views_author_is_asked_the_columns_its_text_reads() {
         &["secret_col", "TOPSECRET"],
     );
 }
+
+/// A reader who drops `range` (before Spark 4.2) and defines their own function of that name
+/// never gets it into a definer view's trusted text: their read fails, and others' reads stay.
+#[test]
+fn a_readers_replacement_of_a_dropped_table_function_stays_out_of_a_definer_view() {
+    let w = World::new();
+    let (_root, ana, _bob, carl) = base(&w);
+    definer_view(&ana, "dr", "SELECT id FROM range(2)");
+    let reader = carl.new_session_with_profile(krishiv_plan::analyzer::SparkProfile::V4_1);
+    assert_eq!(read(&reader, "SELECT * FROM default.dr"), ["0", "1"]);
+    ok(&reader, "DROP TEMPORARY FUNCTION range");
+    ok(
+        &reader,
+        "CREATE TEMPORARY FUNCTION range(n INT) RETURNS TABLE(id INT) RETURN SELECT 42",
+    );
+    assert_eq!(read(&reader, "SELECT * FROM range(2)"), ["42"]);
+    let refused = rows(&reader, "SELECT * FROM default.dr").unwrap_err();
+    assert_eq!(
+        refused.error_class().name(),
+        "UNRESOLVABLE_TABLE_VALUED_FUNCTION",
+        "{refused}"
+    );
+    assert_eq!(read(&carl, "SELECT * FROM default.dr"), ["0", "1"]);
+}

@@ -383,6 +383,8 @@ struct EvalLocal {
     pending: Arc<Mutex<Pending>>,
     /// A finished slice the store could not take yet (it asked for memory).
     ready: Option<Batch>,
+    /// The driver's own partition id: where its rows go in the store.
+    driver: u32,
     partition: u32,
     /// Input rows not submitted yet: fewer than `maxRecordsPerBatch`, kept
     /// until more arrive or the input ends (Spark cuts a partition's rows
@@ -394,10 +396,14 @@ struct EvalLocal {
     held_bytes: Reservation,
 }
 
+/// What a combined driver still holds: its partition id, a finished slice the
+/// store did not take and the slices in flight.
+type Leftover = (u32, Option<Batch>, VecDeque<InFlight>);
+
 /// The global state: the store's, and the slices drivers left in flight.
 struct EvalGlobal {
     store: GlobalState,
-    leftover: Mutex<Vec<(Option<Batch>, VecDeque<InFlight>)>>,
+    leftover: Mutex<Vec<Leftover>>,
 }
 
 impl PythonEvalSink {
@@ -508,6 +514,22 @@ impl Sink for PythonEvalSink {
         "PythonEval"
     }
 
+    /// Spark returns each partition's rows in order, the partitions in order.
+    fn keeps_source_order(&self) -> bool {
+        true
+    }
+
+    /// The store orders the drivers' rows by their partition.
+    fn lane_safe(&self) -> bool {
+        true
+    }
+
+    /// A lane waiting for lower ones would keep its calls' places while they
+    /// wait for one.
+    fn combine_unordered(&self) -> bool {
+        true
+    }
+
     fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
         Ok(Arc::new(EvalGlobal {
             store: self.store.global_state(ctx)?,
@@ -521,6 +543,7 @@ impl Sink for PythonEvalSink {
             store: self.store.local_state(ctx, &g.store)?,
             pending: Arc::new(Mutex::new(Pending::default())),
             ready: None,
+            driver: ctx.partition(),
             // Spark's index of this driver's partition (a `UNION ALL` branch
             // numbers its own).
             partition: ctx.partition().wrapping_sub(ctx.numbering_base()),
@@ -594,11 +617,12 @@ impl Sink for PythonEvalSink {
             store,
             pending,
             ready,
+            driver,
             ..
         } = l;
         let slices = std::mem::take(&mut lock(&pending).slices);
         if ready.is_some() || !slices.is_empty() {
-            lock(&g.leftover).push((ready, slices));
+            lock(&g.leftover).push((driver, ready, slices));
         }
         self.store.combine(store, &g.store)
     }
@@ -624,7 +648,7 @@ impl Sink for PythonEvalSink {
                     return Poll::Ready(Err(ctx.query().cancellation()));
                 }
                 let mut all = true;
-                for slice in leftover.iter_mut().flat_map(|(_, s)| s.iter_mut()) {
+                for slice in leftover.iter_mut().flat_map(|(_, _, s)| s.iter_mut()) {
                     all &= slice.poll_all(cx);
                     if let Some(e) = slice.failed() {
                         return Poll::Ready(Err(e.clone()));
@@ -637,7 +661,7 @@ impl Sink for PythonEvalSink {
                 }
             })
             .await?;
-            for (ready, slices) in leftover {
+            for (partition, ready, slices) in leftover {
                 let mut batches: Vec<Batch> = ready.into_iter().collect();
                 for mut slice in slices {
                     ctx.query().check_cancelled()?;
@@ -661,7 +685,8 @@ impl Sink for PythonEvalSink {
                     .sum();
                 let mut reservation = ctx.consumer().reservation();
                 reservation.grow(bytes).await.map_err(KrishivError::from)?;
-                self.store.add_part(&g.store, batches, reservation)?;
+                self.store
+                    .add_part(&g.store, partition, batches, reservation)?;
             }
             self.store.finalize(&g.store, ctx).await
         })

@@ -119,6 +119,9 @@ struct Extra {
     /// Where in a statement's text a run-time error arose (see [`ErrorSite`]); the session turns
     /// it into a context.
     site: Option<ErrorSite>,
+    /// A Spark internal error Krishiv reproduces on purpose (see
+    /// [`KrishivError::reproducing_spark_internal`]).
+    spark_internal: bool,
 }
 
 /// A span of a statement's SQL text, as byte offsets (`start..end`, `end`
@@ -240,19 +243,49 @@ impl KrishivError {
     }
 
     /// This error with its message worded as `release` words it (the default text is Spark
-    /// 4.2's: `UNSUPPORTED_TIME_PRECISION` says `[0, 6]` there and `[0, 9]` in 4.3). Unchanged
-    /// when the class does not exist in `release`.
+    /// 4.3's: `UNSUPPORTED_TIME_PRECISION` says `[0, 9]` there and `[0, 6]` in 4.2), without the
+    /// parameters that release's message does not have. Unchanged when the class does not exist
+    /// in `release`.
     #[must_use]
     pub fn in_release(mut self, release: SparkRelease) -> Self {
-        if let Some(template) = self.class.message_template_for(release) {
+        if let (Some(template), Some(names)) = (
+            self.class.message_template_for(release),
+            self.class.parameters_for(release),
+        ) {
+            self.parameters.retain(|(name, _)| names.contains(name));
             self.message = template::render(template, &self.parameters);
         }
         self
     }
 
-    /// Who may see this error's details (its class's [`Audience`]).
+    /// Who may see this error's details: its class's [`Audience`], except that a Spark internal
+    /// error Krishiv reproduces ([`Self::is_spark_internal_reproduced`]) is the user's, as in Spark:
+    /// its text is made from the user's own statement, never from engine state.
     pub fn audience(&self) -> Audience {
-        self.class.audience()
+        if self.is_spark_internal_reproduced() {
+            Audience::User
+        } else {
+            self.class.audience()
+        }
+    }
+
+    /// This error marked as a Spark internal error that Krishiv reproduces on purpose (design
+    /// `P3-metric-views.md` §5, `spark_internal_reproduced`): Spark itself fails this statement with
+    /// this class and SQLSTATE, so it is no Krishiv bug. Telemetry and the differential runs are to
+    /// leave it out of their internal-error counts ([`Self::is_spark_internal_reproduced`]),
+    /// servers log it as a user's error, and clients get its
+    /// message as Spark sends it ([`Self::audience`]). Only the class, SQLSTATE and message prefix
+    /// match Spark; the tail of Spark's text (plan dumps, JVM exception text) is not reproduced.
+    #[must_use]
+    pub fn reproducing_spark_internal(mut self) -> Self {
+        self.extra.get_or_insert_with(Box::default).spark_internal = true;
+        self
+    }
+
+    /// Whether this error is a Spark internal error Krishiv reproduces on purpose
+    /// ([`Self::reproducing_spark_internal`]), not a Krishiv bug.
+    pub fn is_spark_internal_reproduced(&self) -> bool {
+        self.extra.as_ref().is_some_and(|e| e.spark_internal)
     }
 
     /// The form of this error that may leave the engine to a user of a

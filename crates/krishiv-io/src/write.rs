@@ -25,7 +25,8 @@ use object_store::path::Path;
 use krishiv_kernels::cast::{FixedOffset, TimeZoneRules};
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 
-use crate::error::{Result, cancelled, internal, unsupported};
+use crate::commit::shown_path;
+use crate::error::{Result, cancelled, internal, unsupported, write_failed};
 use crate::format::{Encoder, FileFormat};
 use crate::io::{IoContext, PinnedStore, StoreId, Upload};
 use crate::options::FormatOptions;
@@ -385,8 +386,12 @@ impl FileWriter {
                 } else {
                     format!("{base}/{rel}/{name}")
                 };
-                Path::parse(full.as_str())
-                    .map_err(|e| internal(format!("invalid partition path {full:?}: {e}")))?
+                // A value no store takes as a name (NUL is the one Spark's escaping leaves)
+                // fails the write, naming the output root as Spark does.
+                Path::parse(full.as_str()).map_err(|e| {
+                    let root = shown_path(&self.options.store, &self.options.dir);
+                    write_failed(&root, &format!("invalid partition path {full:?}: {e}"))
+                })?
             }
         };
         let display = format!("{}/{}", self.options.store, path);
@@ -575,6 +580,14 @@ impl FileWriter {
                 // Under pressure: encode what is buffered and ship it, let
                 // the parts in flight complete (freeing their bytes), then
                 // wait for what is still needed.
+                if f.encoder.sampling() {
+                    let early = &self.io.counters().variant_inference_early;
+                    early.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tracing::debug!(
+                        rows = f.rows,
+                        "variant shredding inferred early: short of memory"
+                    );
+                }
                 f.encoder.flush().map_err(|e| e.into_error(&display))?;
                 drain(f).await?;
                 f.upload.wait_idle().await?;

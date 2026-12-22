@@ -21,13 +21,18 @@ use krishiv_types::batch::{Batch, Weights};
 pub(crate) const MIB: usize = 1 << 20;
 
 pub(crate) fn root(limit: usize) -> Arc<TreePool> {
+    root_with_floor(limit, krishiv_memory::DEFAULT_SPILL_SCRATCH_RESERVE)
+}
+
+/// A root pool whose spill-scratch floor is `floor` bytes.
+pub(crate) fn root_with_floor(limit: usize, floor: usize) -> Arc<TreePool> {
     TreePool::with_clock(
         &MemoryConfig {
             limit: Some(limit),
             quantum: 16 << 10,
             spill_wait_timeout: Duration::from_secs(2),
             abort_release_timeout: Duration::from_secs(30),
-            spill_scratch_reserve: krishiv_memory::DEFAULT_SPILL_SCRATCH_RESERVE,
+            spill_scratch_reserve: floor,
             resident_guard: true,
         },
         Arc::new(TokioClock),
@@ -67,14 +72,19 @@ pub(crate) fn query(root: &TreePool, id: u64, mut config: ExecConfig) -> Arc<Que
 }
 
 pub(crate) fn runner(threads: usize) -> QueryRunner {
-    let executor = TokioExecutor::new(&ExecutorConfig {
+    QueryRunner::new(runner_executor(threads))
+}
+
+/// The real-thread executor of [`runner`].
+pub(crate) fn runner_executor(threads: usize) -> Arc<TokioExecutor> {
+    TokioExecutor::new(&ExecutorConfig {
         compute_threads: threads,
         io_threads: 1,
         blocking_threads: threads,
         io_blocking_threads: 2,
         release_when_idle: true,
-    });
-    QueryRunner::new(executor.unwrap())
+    })
+    .unwrap()
 }
 
 /// Budgets below this do not hold the tests' joins: they spill.

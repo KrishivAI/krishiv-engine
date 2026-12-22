@@ -17,8 +17,8 @@ use arrow_array::{Array, ArrayRef, Int32Array, ListArray, MapArray, StringArray,
 use arrow_schema::{DataType, Field};
 use krishiv_kernels::cast::FixedOffset;
 use krishiv_kernels::json::{
-    JsonOptions, get_json_object, infer_json, json_array_length, json_object_keys, read_json,
-    write_json,
+    JsonOptions, ParseMode, get_json_object, infer_json, json_array_length, json_object_keys,
+    read_json, write_json,
 };
 
 fn strs(v: &[Option<&str>]) -> StringArray {
@@ -80,7 +80,8 @@ fn array_length_counts_top_level_elements() {
         Some("[1,2,3,4,5"),
         Some("[1,2"),
         Some("   [7]   "),
-    ]));
+    ]))
+    .unwrap();
     assert_eq!(
         ints(out.as_primitive::<Int32Type>()),
         [
@@ -177,7 +178,7 @@ fn get_json_object_selects_fields_indexes_and_wildcards() {
         Some("a"),
         Some("$.a"),
     ]);
-    let got = get_json_object(&json, &path);
+    let got = get_json_object(&json, &path).unwrap();
     assert_eq!(
         rows(got.as_string::<i32>()),
         [
@@ -409,6 +410,46 @@ fn read_dates_timestamps_default_and_custom() {
     let st = out.as_any().downcast_ref::<StructArray>().unwrap();
     let d: Vec<Option<i32>> = st.column(0).as_primitive::<Date32Type>().iter().collect();
     assert_eq!(d[0], Some(15689));
+}
+
+/// A user's datetime pattern reads a lone surrogate as Spark's Java string holds it, never as the `?`
+/// a string field shows (Spark 4.2.0 and 4.3.0 runs: `from_json` with `dateFormat '?'yyyy-MM-dd`
+/// gives `{null, null, "?x"}` for the first record and every value for the second).
+#[test]
+fn read_datetime_patterns_do_not_match_a_lone_surrogate() {
+    use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
+    let target = struct_of(vec![
+        Field::new("d", DataType::Date32, true),
+        Field::new(
+            "t",
+            DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, Some("UTC".into())),
+            true,
+        ),
+        Field::new("s", DataType::Utf8View, true),
+    ]);
+    let mut opts = JsonOptions::new();
+    opts.date_format = Some(DateTimePattern::new("'?'yyyy-MM-dd", Purpose::Parse).unwrap());
+    opts.timestamp_format =
+        Some(DateTimePattern::new("'?'yyyy-MM-dd HH:mm:ss", Purpose::Parse).unwrap());
+    let out = read(
+        &[
+            Some(r#"{"d":"\ud8002024-01-02","t":"\ud8002024-01-02 03:04:05","s":"\ud800x"}"#),
+            Some(r#"{"d":"?2024-01-02","t":"?2024-01-02 03:04:05","s":"?x"}"#),
+        ],
+        &target,
+        &opts,
+    );
+    let st = out.as_any().downcast_ref::<StructArray>().unwrap();
+    let d: Vec<Option<i32>> = st.column(0).as_primitive::<Date32Type>().iter().collect();
+    assert_eq!(d, [None, Some(19_724)]);
+    let t: Vec<Option<i64>> = st
+        .column(1)
+        .as_primitive::<TimestampMicrosecondType>()
+        .iter()
+        .collect();
+    assert_eq!(t, [None, Some(1_704_164_645_000_000)]);
+    let s: Vec<Option<&str>> = st.column(2).as_string_view().iter().collect();
+    assert_eq!(s, [Some("?x"), Some("?x")]);
 }
 
 #[test]
@@ -796,9 +837,30 @@ fn read_failfast_valid_unaffected_and_malformed_fails() {
     assert_eq!(a, [None]);
 }
 
+/// A top-level array that is not an array of objects, read as a struct under
+/// FAILFAST, fails with the array-specific sub-class (Spark's
+/// `CANNOT_PARSE_JSON_ARRAYS_AS_STRUCTS`).
+#[test]
+fn read_failfast_top_level_array_as_struct_has_its_own_error_class() {
+    use std::collections::BTreeMap;
+    let target = struct_of(vec![Field::new("a", DataType::Int32, true)]);
+    let opts = JsonOptions::from_map(&BTreeMap::from([(
+        "mode".to_owned(),
+        "FAILFAST".to_owned(),
+    )]))
+    .unwrap();
+    let err = read_json(&strs(&[Some("[1, 2]")]), &target, &opts, &zone(), 0).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        krishiv_common::error::ErrorClass::MalformedRecordInParsingCannotParseJsonArraysAsStructs
+    );
+    assert!(err.message().contains("FAILFAST"), "{err}");
+}
+
 /// A malformed record in PERMISSIVE mode is a struct of NULLs, not a NULL
 /// struct, whether the lexer fails at once (`nope`), mid-document (a
-/// truncated object) or in a string escape; a non-struct target stays NULL.
+/// truncated object), in a string escape or the document is JSON `null`; a
+/// non-struct target stays NULL.
 #[test]
 fn read_malformed_records_are_structs_of_nulls() {
     let target = struct_of(vec![Field::new("a", DataType::Int32, true)]);
@@ -815,7 +877,7 @@ fn read_malformed_records_are_structs_of_nulls() {
     );
     let st = out.as_any().downcast_ref::<StructArray>().unwrap();
     let valid: Vec<bool> = (0..st.len()).map(|i| st.is_valid(i)).collect();
-    assert_eq!(valid, [true, true, true, true, false]);
+    assert_eq!(valid, [true, true, true, true, true]);
     let a: Vec<Option<i32>> = st.column(0).as_primitive::<Int32Type>().iter().collect();
     assert_eq!(a, [None, None, None, Some(2), None]);
     let list = list_of(Arc::new(Field::new("element", DataType::Int32, true)));
@@ -841,4 +903,85 @@ fn read_maps_keep_duplicate_keys_struct_last_wins() {
     let st = out.as_any().downcast_ref::<StructArray>().unwrap();
     let a: Vec<Option<i32>> = st.column(0).as_primitive::<Int32Type>().iter().collect();
     assert_eq!(a, [Some(2)]);
+}
+
+#[test]
+fn a_fail_fast_array_behind_a_comment_names_the_array_error() {
+    // Spark 4.2.0 runs, `allowComments` and `FAILFAST` into a struct.
+    let mut opts = JsonOptions::new();
+    opts.mode = ParseMode::FailFast;
+    opts.allow_comments = true;
+    let target = struct_of(vec![Field::new("a", DataType::Int32, true)]);
+    for text in ["/*c*/[1]", "  [1]", "//x\n [1]"] {
+        let err = read_json(&strs(&[Some(text)]), &target, &opts, &zone(), 0).unwrap_err();
+        assert_eq!(
+            err.error_class().name(),
+            "MALFORMED_RECORD_IN_PARSING.CANNOT_PARSE_JSON_ARRAYS_AS_STRUCTS",
+            "{text}"
+        );
+    }
+    for text in ["/*c*/{bad", "/*c*/1"] {
+        let err = read_json(&strs(&[Some(text)]), &target, &opts, &zone(), 0).unwrap_err();
+        assert_eq!(
+            err.error_class().name(),
+            "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn nested_duplicate_keys_are_read_without_doubling_per_level() {
+    // Each level repeats `a`: converting the selected value again at every level would take 2^64 reads.
+    // Reduced under Miri (the job has a 45-minute budget); the plain run keeps the depth that would take 2^64 reads.
+    const DEPTH: usize = if cfg!(miri) { 6 } else { 64 };
+    let mut text = "7".to_owned();
+    let mut target = DataType::Int32;
+    for _ in 0..DEPTH {
+        text = format!("{{\"a\":null,\"a\":{text}}}");
+        target = struct_of(vec![Field::new("a", target, true)]);
+    }
+    for mode in [ParseMode::Permissive, ParseMode::FailFast] {
+        let mut opts = JsonOptions::new();
+        opts.mode = mode;
+        let mut column = read(&[Some(&text)], &target, &opts);
+        for _ in 0..DEPTH {
+            assert!(column.is_valid(0));
+            column = Arc::clone(column.as_struct().column(0));
+        }
+        assert!(column.is_valid(0));
+        assert_eq!(column.as_primitive::<Int32Type>().value(0), 7);
+    }
+}
+
+#[test]
+fn a_duplicated_key_falls_back_to_the_last_value_that_reads() {
+    // The last value fails: the one before it wins, in a struct, a scalar and a list.
+    let target = struct_of(vec![
+        Field::new(
+            "s",
+            struct_of(vec![Field::new("x", DataType::Int32, true)]),
+            true,
+        ),
+        Field::new("n", DataType::Int32, true),
+        Field::new(
+            "l",
+            list_of(Arc::new(Field::new("item", DataType::Int32, true))),
+            true,
+        ),
+    ]);
+    let text = r#"{"s":{"x":1},"s":{"x":2},"s":3,"n":4,"n":"z","l":[5],"l":[6,"z"]}"#;
+    let column = read(&[Some(text)], &target, &JsonOptions::new());
+    let row = column.as_struct();
+    assert_eq!(
+        row.column(0)
+            .as_struct()
+            .column(0)
+            .as_primitive::<Int32Type>()
+            .value(0),
+        2
+    );
+    assert_eq!(row.column(1).as_primitive::<Int32Type>().value(0), 4);
+    let list = row.column(2).as_list::<i32>().value(0);
+    assert_eq!(list.as_primitive::<Int32Type>().values(), &[5]);
 }

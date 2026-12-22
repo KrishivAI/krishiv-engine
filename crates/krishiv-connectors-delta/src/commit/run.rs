@@ -9,18 +9,20 @@ use std::time::{Duration, Instant};
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, MapArray, RecordBatch, StructArray};
 use arrow_schema::DataType as ArrowType;
-use delta_kernel::committer::FileSystemCommitter;
+use delta_kernel::committer::{Committer, FileSystemCommitter};
 use delta_kernel::expressions::{MapData, Scalar};
 use delta_kernel::schema::{DataType, MapType, StructField, StructType};
-use delta_kernel::transaction::CommitResult;
+use delta_kernel::transaction::{CommitResult, Transaction};
 use delta_kernel::{FilteredEngineData, Snapshot, SnapshotRef};
 use krishiv_common::error::{
     DeltaMaxCommitRetriesExceeded, InternalError, KrishivError, OperationCanceled,
 };
 
+use super::actions::{self, SchemaOp};
+use super::committer::KrishivCommitter;
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
-use super::winner::{self, FileAction};
-use super::{Committed, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
+use super::winner::{self, FileAction, WinningCommit};
+use super::{Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
 use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
@@ -31,9 +33,9 @@ use crate::features::{WriteProtocol, check_write};
 /// a backoff), where Delta checks every winner in one round: a writer far behind with a small
 /// `maxCommitAttempts` can run out of attempts sooner. No winner goes unchecked.
 #[cfg(not(test))]
-const WINNERS_PER_READ: usize = 1000;
+pub(super) const WINNERS_PER_READ: usize = 1000;
 #[cfg(test)]
-const WINNERS_PER_READ: usize = 4;
+pub(super) const WINNERS_PER_READ: usize = 4;
 
 /// What one attempt came to.
 enum Outcome {
@@ -85,6 +87,9 @@ pub async fn commit(
     let started = Instant::now();
     let read_protocol = WriteProtocol::of(&snapshot);
     check_write(&staged.table, &read_protocol)?;
+    // Krishiv's own actions are checked once here, so a refusal leaves no commit, and again on
+    // each attempt's snapshot (see `attempt`).
+    let injected = actions::prepare(&snapshot, &staged)?;
     let partition_columns = partition_columns(&snapshot, &staged.table)?;
     // A file whose deletion vector is replaced is removed (and added again) as delta-spark's
     // `RemoveFile`/`AddFile` pair: the conflict checker sees it as a removed file.
@@ -96,7 +101,11 @@ pub async fn commit(
         .collect::<Result<Vec<_>, _>>()?
         .concat();
     let read_version = snapshot.version();
-    let blind_append = removes.is_empty() && !staged.read_set.reads_table();
+    // A sink's commit is conditional on the table it read (§3.2), never blind.
+    let blind_append = removes.is_empty()
+        && !staged.read_set.reads_table()
+        && staged.sink.is_none()
+        && staged.actions.is_empty();
     let mut read_set = staged.read_set.clone();
     // Files read with no partition predicate and no whole-table read: as a whole-table read
     // (wider is safe; Delta's scans always register a predicate).
@@ -109,15 +118,18 @@ pub async fn commit(
         partition_columns,
         read_set,
         removes,
-        changes_metadata: false,
-        changes_protocol: false,
+        changes_metadata: injected.changes_metadata,
+        changes_protocol: injected.changes_protocol,
         domains: Vec::new(),
         blind_append,
         limits: *engine.limits(),
+        sink_app_id: staged.sink.as_ref().map(|t| t.app_id.clone()),
     }));
     let prepared = Arc::new(Prepared {
         engine_info: format!("krishiv {}", env!("CARGO_PKG_VERSION")),
-        blind_append,
+        // The kernel's blind append needs adds; a commit with no actions (VACUUM START/END) is
+        // blind for the conflict checker but not marked so in the kernel (`isBlindAppend` false).
+        blind_append: blind_append && !staged.adds.is_empty(),
         read_version,
         staged,
     });
@@ -210,11 +222,8 @@ fn check_winners(
     {
         return Ok(Round::Landed(w.version));
     }
-    if let Some(key) = &p.staged.idempotency_key {
-        let app = super::idempotency_app_id(key);
-        if let Some(w) = winners.iter().find(|w| w.app_ids.contains(&app)) {
-            return Ok(Round::Keyed(w.version));
-        }
+    if let Some(w) = winners.iter().find(|w| p.keyed_by(w)) {
+        return Ok(Round::Keyed(w.version));
     }
     if !skip_checks {
         for w in &winners {
@@ -244,36 +253,99 @@ fn deduplicated(version: u64) -> Committed {
     }
 }
 
-/// The version of `snapshot` when it already has this statement's idempotency key.
+/// The version of `snapshot` when it already has this statement's idempotency key, or its
+/// sink's `txn` at the sink's version or above.
 async fn keyed_version(
     engine: &DeltaEngine,
     snapshot: &SnapshotRef,
     p: &Arc<Prepared>,
 ) -> Result<Option<u64>, KrishivError> {
-    let Some(key) = &p.staged.idempotency_key else {
+    let keys = p.dedup_keys();
+    if keys.is_empty() {
         return Ok(None);
-    };
-    let (s, app, table) = (
-        Arc::clone(snapshot),
-        super::idempotency_app_id(key),
-        p.staged.table.clone(),
-    );
+    }
+    let (s, table) = (Arc::clone(snapshot), p.staged.table.clone());
     let found = engine
-        .delta_blocking(move |e| {
-            s.get_app_id_version(&app, e)
-                .map(|v| v.map(|_| s.version()))
-                .map_err(|err| from_kernel(&err, &table))
+        .delta_blocking(move |e| -> Result<Option<u64>, KrishivError> {
+            for (app, min) in &keys {
+                let v = s
+                    .get_app_id_version(app, e)
+                    .map_err(|err| from_kernel(&err, &table))?;
+                if v.is_some_and(|v| v >= *min) {
+                    return Ok(Some(s.version()));
+                }
+            }
+            Ok(None)
         })
         .await??;
     Ok(found)
 }
 
+impl Prepared {
+    /// The `txn`s that make this commit a duplicate: app id and the least version that counts
+    /// (the idempotency key's is recorded at version 1).
+    fn dedup_keys(&self) -> Vec<(String, i64)> {
+        let mut keys = Vec::new();
+        if let Some(key) = &self.staged.idempotency_key {
+            keys.push((super::idempotency_app_id(key), 1));
+        }
+        if let Some(sink) = &self.staged.sink {
+            keys.push((sink.app_id.clone(), sink.version));
+        }
+        keys
+    }
+
+    /// Whether winner `w` already committed this statement's key or sink group.
+    fn keyed_by(&self, w: &WinningCommit) -> bool {
+        self.dedup_keys().iter().any(|(app, min)| {
+            w.txns
+                .iter()
+                .any(|(id, v)| id == app && v.is_none_or(|v| v >= *min))
+        })
+    }
+}
+
 /// One attempt, on the log pool.
+///
+/// Krishiv's own actions ([`actions`]) are prepared again on the attempt's snapshot: a retry
+/// runs only after the conflict checker cleared every winner (a winner's `metaData` or
+/// `protocol` conflicts with ours, §3.4), so this changes nothing but keeps the closure and
+/// feature checks honest against the protocol the commit lands on. When anything is injected,
+/// the commit goes through [`KrishivCommitter`]; the kernel's post-commit snapshot is then stale
+/// for metadata and protocol (design note §2.3), so only `commits_since_checkpoint` is read
+/// from it. Never read a post-commit snapshot after an injected commit.
 fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outcome, KrishivError> {
     let table = p.staged.table.as_str();
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
+    let txn = transaction(e, snapshot, p, None)?;
+    Ok(match txn.commit(e) {
+        Ok(CommitResult::Committed(c)) => Outcome::Committed {
+            version: c.commit_version(),
+            since_checkpoint: c.post_commit_stats().commits_since_checkpoint,
+        },
+        Ok(CommitResult::Conflicted(c)) => Outcome::Conflicted(c.conflict_version()),
+        Ok(CommitResult::Retryable(r)) => Outcome::Failed(kernel(&r.error)),
+        Err(err) => Outcome::Failed(kernel(&err)),
+    })
+}
+
+/// One attempt's kernel transaction on `snapshot`, committed through `committer` (when none,
+/// Krishiv's own actions pick the committer, see [`attempt`]).
+fn transaction(
+    e: &DeltaEngine,
+    snapshot: SnapshotRef,
+    p: &Prepared,
+    committer: Option<Box<dyn Committer>>,
+) -> Result<Transaction, KrishivError> {
+    let table = p.staged.table.as_str();
+    let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
+    let injected = actions::prepare(&snapshot, &p.staged)?;
     let mut builder = snapshot
-        .update_table(p.staged.operation.kernel(), p.engine_info.clone(), true)
+        .update_table(
+            p.staged.operation.kernel(),
+            p.engine_info.clone(),
+            p.staged.operation.data_change(),
+        )
         .with_commit_info(
             Box::new(KrishivEngineData::new(commit_info_row(p)?)),
             commit_info_schema(p.staged.user_metadata.is_some()),
@@ -287,11 +359,26 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
     if p.blind_append {
         builder = builder.with_blind_append();
     }
-    let mut txn = builder
-        .build(e, Box::new(FileSystemCommitter::new()))
-        .map_err(|err| kernel(&err))?;
+    for op in &p.staged.actions.schema_ops {
+        builder = match op {
+            SchemaOp::AddColumn(field) => builder.add_column(field.clone()),
+            SchemaOp::AddColumnAt { parent, field } => {
+                builder.add_column_at(parent.clone(), field.clone())
+            }
+            SchemaOp::SetNullable(column) => builder.set_nullable(column.clone()),
+        };
+    }
+    let committer: Box<dyn delta_kernel::committer::Committer> = match committer {
+        Some(own) => own,
+        None if injected.writes_nothing() => Box::new(FileSystemCommitter::new()),
+        None => Box::new(KrishivCommitter::new(injected)),
+    };
+    let mut txn = builder.build(e, committer).map_err(|err| kernel(&err))?;
     if let Some(key) = &p.staged.idempotency_key {
         txn = txn.with_transaction_id(super::idempotency_app_id(key), 1);
+    }
+    if let Some(sink) = &p.staged.sink {
+        txn = txn.with_transaction_id(sink.app_id.clone(), sink.version);
     }
     for add in &p.staged.adds {
         txn.add_files(Box::new(KrishivEngineData::new(add.clone())));
@@ -319,15 +406,7 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
         txn.update_deletion_vectors(p.staged.dv_descriptors.clone(), batches.into_iter())
             .map_err(|err| kernel(&err))?;
     }
-    Ok(match txn.commit(e) {
-        Ok(CommitResult::Committed(c)) => Outcome::Committed {
-            version: c.commit_version(),
-            since_checkpoint: c.post_commit_stats().commits_since_checkpoint,
-        },
-        Ok(CommitResult::Conflicted(c)) => Outcome::Conflicted(c.conflict_version()),
-        Ok(CommitResult::Retryable(r)) => Outcome::Failed(kernel(&r.error)),
-        Err(err) => Outcome::Failed(kernel(&err)),
-    })
+    Ok(txn)
 }
 
 /// The commit's version if a commit from the read version on carries this write's id.
@@ -354,6 +433,23 @@ async fn landed_check(
     }
 }
 
+/// The table's latest snapshot, on the log pool.
+pub(crate) async fn latest_snapshot(
+    engine: &DeltaEngine,
+    table: &str,
+) -> Result<SnapshotRef, KrishivError> {
+    let root = engine.table_root().as_str().to_owned();
+    let table = table.to_owned();
+    engine
+        .delta_blocking(move |e| {
+            Snapshot::builder_for(&root)
+                .with_cancellation_token(e.kernel_cancellation())
+                .build(e)
+                .map_err(|err| from_kernel(&err, &table))
+        })
+        .await?
+}
+
 /// The table's snapshot at `version`, on the log pool.
 async fn snapshot_at(
     engine: &DeltaEngine,
@@ -376,7 +472,7 @@ async fn snapshot_at(
 /// Waits before the next attempt after the `n`th conflict: `backoff_min` doubled per conflict up
 /// to `backoff_max`, less a jitter of up to half derived from the write id; ends early with
 /// `OPERATION_CANCELED` when the query is cancelled.
-async fn backoff(
+pub(super) async fn backoff(
     engine: &DeltaEngine,
     limits: &RetryLimits,
     write_id: &str,
@@ -427,7 +523,7 @@ fn retries_exceeded(
 
 /// The schema of Krishiv's commitInfo row; with `userMetadata` when the write sets it (the
 /// field is absent otherwise, as delta-spark leaves it out).
-fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
+pub(crate) fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
     let mut fields = vec![
         StructField::nullable("isolationLevel", DataType::STRING),
         StructField::nullable("readVersion", DataType::LONG),
@@ -444,30 +540,114 @@ fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
 
 /// Krishiv's commitInfo row: `isolationLevel`, `readVersion` and the write id's tag.
 fn commit_info_row(p: &Prepared) -> Result<RecordBatch, KrishivError> {
-    let table = p.staged.table.as_str();
+    let extra = p
+        .staged
+        .sink
+        .as_ref()
+        .map_or(&[][..], |t| t.tags.as_slice());
+    commit_info_tagged(
+        &p.staged.table,
+        &p.staged.write_id,
+        extra,
+        p.read_version,
+        p.staged.user_metadata.as_deref(),
+    )
+}
+
+/// The commitInfo row of a commit on the snapshot at `read_version` (`isolationLevel`,
+/// `readVersion`, the write id's tag, `userMetadata` when set) and its schema.
+pub(crate) fn commit_info(
+    table: &str,
+    write_id: &str,
+    read_version: u64,
+    user_metadata: Option<&str>,
+) -> Result<RecordBatch, KrishivError> {
+    commit_info_tagged(table, write_id, &[], read_version, user_metadata)
+}
+
+/// [`commit_info`] with `extra` tags after the write id's.
+fn commit_info_tagged(
+    table: &str,
+    write_id: &str,
+    extra: &[(String, String)],
+    read_version: u64,
+    user_metadata: Option<&str>,
+) -> Result<RecordBatch, KrishivError> {
     let tags = MapData::try_new(
         MapType::new(DataType::STRING, DataType::STRING, true),
-        [(
-            Scalar::String(WRITE_ID_TAG.to_owned()),
-            Scalar::String(p.staged.write_id.clone()),
-        )],
+        std::iter::once((WRITE_ID_TAG.to_owned(), write_id.to_owned()))
+            .chain(extra.iter().cloned())
+            .map(|(k, v)| (Scalar::String(k), Scalar::String(v))),
     )
     .map_err(|e| from_kernel(&e, table))?;
-    let read_version = i64::try_from(p.read_version)
+    let read_version = i64::try_from(read_version)
         .map_err(|_| internal("the read version does not fit a long"))?;
     let mut row = vec![
         Scalar::String("Serializable".to_owned()),
         Scalar::Long(read_version),
         Scalar::Map(tags),
     ];
-    if let Some(m) = &p.staged.user_metadata {
-        row.push(Scalar::String(m.clone()));
+    if let Some(m) = user_metadata {
+        row.push(Scalar::String(m.to_owned()));
     }
-    create_many(
-        &commit_info_schema(p.staged.user_metadata.is_some()),
-        &[row],
-    )
-    .map_err(|e| from_kernel(&e, table))
+    create_many(&commit_info_schema(user_metadata.is_some()), &[row])
+        .map_err(|e| from_kernel(&e, table))
+}
+
+/// A replace (one attempt: its removes and metaData are of `snapshot`) whose commit at
+/// `version` lost the race: `Ok(None)` when a commit from `version` on carries `write_id` (it
+/// landed), else `Ok(Some(..))` with the error delta-spark's checker raises for the first conflicting winner (a
+/// replace reads the whole table and changes its metadata), or `DELTA_CONCURRENT_TRANSACTION`
+/// when none conflicts (a replace is not retried at a later version).
+///
+/// # Errors
+/// Reading the winners (the outcome is unknown).
+pub(crate) fn replace_lost(
+    e: &DeltaEngine,
+    snapshot: &Snapshot,
+    table: &str,
+    write_id: &str,
+    removes: &[StagedRemoves],
+    version: u64,
+) -> Result<Option<KrishivError>, KrishivError> {
+    let winners = winner::read_from(e, version, WINNERS_PER_READ, table)?;
+    if winners
+        .iter()
+        .any(|w| w.tag(WRITE_ID_TAG) == Some(write_id))
+    {
+        return Ok(None);
+    }
+    let Some(first) = winners.first() else {
+        return Err(internal(&format!(
+            "the replace at version {version} conflicted but no commit file is there"
+        )));
+    };
+    let checker = Checker::new(CurrentTxn {
+        table: table.to_owned(),
+        read_protocol: WriteProtocol::of(snapshot),
+        partition_columns: partition_columns(snapshot, table)?,
+        read_set: ReadSet {
+            whole_table: true,
+            ..ReadSet::default()
+        },
+        removes: removes
+            .iter()
+            .map(remove_actions)
+            .collect::<Result<Vec<_>, _>>()?
+            .concat(),
+        changes_metadata: true,
+        changes_protocol: false,
+        domains: Vec::new(),
+        blind_append: false,
+        limits: *e.limits(),
+        sink_app_id: None,
+    });
+    for w in &winners {
+        if let Err(conflict) = checker.check(w) {
+            return Ok(Some(conflict));
+        }
+    }
+    Ok(Some(super::conflict::concurrent_transaction(first)))
 }
 
 /// The schema of the commitInfo row of a create: `isolationLevel`, the write id's tag and,
@@ -509,7 +689,7 @@ pub(crate) fn write_id_row(
 }
 
 /// The partition columns of `snapshot`, in schema order.
-fn partition_columns(
+pub(super) fn partition_columns(
     snapshot: &Snapshot,
     table: &str,
 ) -> Result<Vec<PartitionColumn>, KrishivError> {

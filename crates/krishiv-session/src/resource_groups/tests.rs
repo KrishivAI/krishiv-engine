@@ -886,3 +886,89 @@ fn a_waiting_query_reports_the_group_it_queued_in() {
     assert_eq!(rg.queued_group(&waiting).as_deref(), Some("root.z"));
     assert!(rg.waiting.lock().unwrap().is_empty());
 }
+
+// ---- per-query limits (AGN1/AGN2 rest: limits a session cannot raise) ------------------------
+
+fn admitted_limits(rg: &ResourceGroups, user: &str) -> crate::admission::QueryLimits {
+    let req = request(user);
+    let mut f: Pending<'_> = rg.admit(&req);
+    poll(&mut f)
+        .and_then(Result::ok)
+        .unwrap_or_else(|| panic!("admitted"))
+        .limits()
+}
+
+/// `agents` holds the workspace defaults; `agt_x` sets its own scan and row caps.
+const LIMITS: &str = r#"{
+  "rootGroups": [{"name": "agents", "hardConcurrencyLimit": 4, "maxQueued": 4,
+                  "perQueryExecutionTimeLimit": "5m", "perQueryScanLimit": 1000,
+                  "perQueryResultRowsLimit": 100,
+                  "subGroups": [
+                    {"name": "agt_x", "hardConcurrencyLimit": 1, "maxQueued": 1,
+                     "perQueryScanLimit": 5000, "perQueryResultBytesLimit": 2048},
+                    {"name": "rest", "hardConcurrencyLimit": 1, "maxQueued": 1}]}],
+  "selectors": [{"user": "agt_x", "group": "agents.agt_x"}],
+  "defaultGroup": "agents.rest"
+}"#;
+
+#[test]
+fn a_group_without_its_own_limit_takes_its_parents() {
+    let rg = ResourceGroups::from_json(LIMITS, MEM).unwrap_or_else(|e| panic!("{e}"));
+    let l = admitted_limits(&rg, "someone");
+    assert_eq!(
+        l.max_execution_time,
+        Some(std::time::Duration::from_secs(300))
+    );
+    assert_eq!(l.max_scan_bytes, Some(1000));
+    assert_eq!(l.max_result_rows, Some(100));
+    assert_eq!(l.max_result_bytes, None);
+}
+
+#[test]
+fn a_groups_own_limit_replaces_its_parents() {
+    let rg = ResourceGroups::from_json(LIMITS, MEM).unwrap_or_else(|e| panic!("{e}"));
+    let l = admitted_limits(&rg, "agt_x");
+    assert_eq!(l.max_scan_bytes, Some(5000), "the agent's own number");
+    assert_eq!(l.max_result_bytes, Some(2048));
+    assert_eq!(l.max_result_rows, Some(100), "inherited");
+    assert_eq!(
+        l.max_execution_time,
+        Some(std::time::Duration::from_secs(300))
+    );
+}
+
+#[test]
+fn a_reload_gives_the_next_query_the_new_limits() {
+    let rg = ResourceGroups::from_json(LIMITS, MEM).unwrap_or_else(|e| panic!("{e}"));
+    rg.reload_json(&LIMITS.replace("\"perQueryScanLimit\": 1000", "\"perQueryScanLimit\": 10"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(admitted_limits(&rg, "someone").max_scan_bytes, Some(10));
+    let dropped = LIMITS.replace("\"perQueryResultRowsLimit\": 100,", "");
+    rg.reload_json(&dropped).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(admitted_limits(&rg, "agt_x").max_result_rows, None);
+}
+
+#[test]
+fn a_zero_or_malformed_limit_is_refused() {
+    for (key, value) in [
+        ("perQueryScanLimit", "0"),
+        ("perQueryResultRowsLimit", "0"),
+        ("perQueryResultBytesLimit", "\"1k\""),
+        ("perQueryExecutionTimeLimit", "\"0s\""),
+        ("perQueryExecutionTimeLimit", "30"),
+    ] {
+        let json = format!(
+            r#"{{"rootGroups": [{{"name": "root", "hardConcurrencyLimit": 1, "maxQueued": 1,
+                "{key}": {value}}}], "defaultGroup": "root"}}"#
+        );
+        let e = ResourceGroups::from_json(&json, MEM)
+            .err()
+            .unwrap_or_else(|| panic!("{key} = {value} loaded"));
+        assert_eq!(
+            class_of(&e),
+            ErrorClass::KrishivResourceGroupConfigInvalid,
+            "{key}"
+        );
+        assert!(e.to_string().contains(key), "{e}");
+    }
+}

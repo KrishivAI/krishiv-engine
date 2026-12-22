@@ -34,8 +34,8 @@ import urllib.parse
 from pathlib import Path
 
 from . import session_modes
-from .base import Dataset, Engine, Measure, Query
-from .proc_mem import TreeProc, tree_measure
+from .base import CpuReading, Dataset, Engine, Measure, Query
+from .proc_mem import TreeProc, tree_cpu_seconds, tree_measure
 
 
 def _enc(path: Path) -> str:
@@ -60,6 +60,26 @@ def runner_binary(explicit: Path | str | None = None) -> Path:
         return Path(env)
     target = Path(os.environ.get("CARGO_TARGET_DIR", Path(__file__).resolve().parents[4] / "target"))
     return target / "dist" / "krishiv-bench-runner"
+
+
+def warm_result_reader(tmp: Path) -> None:
+    """Reads one throwaway Parquet file, so that pyarrow's reader is started before anything is timed.
+
+    ``run`` hands the result back through a Parquet file, and with ``--no-timed-run`` the generic suite runner times
+    ``run``. The first ``pq.read_table`` of a process starts pyarrow's Parquet reader, its dataset layer and thread
+    pools: 0.3-0.5 s, which would land in the first query's time (a cold run with no warm-up: q01 of every suite)
+    and in no other engine's.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    f = tmp / "warm.parquet"
+    pq.write_table(pa.table({"a": [1]}), f)
+    try:
+        for column in pq.read_table(f).columns:
+            column.to_pylist()
+    finally:
+        f.unlink(missing_ok=True)
 
 
 class KrishivEngine(Engine):
@@ -97,6 +117,10 @@ class KrishivEngine(Engine):
         self.timeout_s: float | None = None
         self._starts = 0
         self._build: dict[str, str] | None = None
+        # The runner's global allocator from ``--build-info`` (``mimalloc+remap-8MiB``); a runner that answers without
+        # the field is older and ran plain mimalloc, one that cannot answer is ``unknown``. Kept out of ``_build``: an
+        # A/B may compare allocators, not build flags.
+        self._allocator = "unknown"
         self._stderr_log: Path | None = None
         self._tree: TreeProc | None = None
 
@@ -106,7 +130,8 @@ class KrishivEngine(Engine):
     def begin_measure(self) -> None:
         """Opens a resource window (peak RSS, CPU, I/O) over the runner process, starting it first if need be."""
         self.end_measure()
-        if self._proc is None and self._dataset is not None:
+        if (self._proc is None or self._proc.poll() is not None) and self._dataset is not None:
+            self._kill()  # a runner that died since the last command: the window must cover its successor
             self._start()
         if self._proc is not None:
             self._tree = TreeProc(self._proc.pid)
@@ -115,6 +140,12 @@ class KrishivEngine(Engine):
     def end_measure(self) -> Measure:
         tree, self._tree = self._tree, None
         return tree_measure(tree)
+
+    def cpu_seconds_total(self) -> CpuReading | None:
+        if self._proc is None or self._proc.poll() is not None:
+            return None
+        seconds = tree_cpu_seconds(self._proc.pid)
+        return None if seconds is None else CpuReading(seconds, self._starts)
 
     def config(self) -> dict:
         return {
@@ -127,7 +158,7 @@ class KrishivEngine(Engine):
 
     def build_info(self) -> dict[str, str]:
         build = self._runner_build()
-        return {"allocator": "mimalloc", "runner": f"krishiv-bench-runner ({build['build_profile']})", **build}
+        return {"allocator": self._allocator, "runner": f"krishiv-bench-runner ({build['build_profile']})", **build}
 
     def _runner_build(self) -> dict[str, str]:
         """The runner's own ``--build-info`` (``profile=dist target-cpu=x86-64-v3 branch-align=32B pgo=use
@@ -154,6 +185,9 @@ class KrishivEngine(Engine):
                 }
                 if "branch-align" in fields:
                     self._build["branch_align"] = fields["branch-align"]
+                if "profile" in fields:
+                    # A runner that answers without the field predates it and ran plain mimalloc.
+                    self._allocator = fields.get("allocator", "mimalloc")
                 if "pgo" in fields:
                     self._build["pgo"] = fields["pgo"]
                 if "kernel-target" in fields:
@@ -290,6 +324,11 @@ class KrishivEngine(Engine):
                 if sep and k not in given:
                     self.conf.append((k, v))
         self._start()
+
+    def warm_harness(self) -> None:
+        """The first Parquet read of this process, taken before ``setup`` so that it is not in ``setup_s`` either."""
+        self._tmp.mkdir(parents=True, exist_ok=True)
+        warm_result_reader(self._tmp)
 
     def timed_run(self, query: Query) -> tuple[int, float]:
         """Executes to completion; returns the row count and the runner-measured seconds.

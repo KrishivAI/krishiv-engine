@@ -4,9 +4,12 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use krishiv_common::config::{
-    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_PARQUET_INFER_EMPTY_FILES,
-    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
-    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
+    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_JSON_EXACT_STRINGS,
+    IO_JSON_SURROGATES, IO_PARQUET_INFER_EMPTY_FILES, IO_PARQUET_VARIANT_ANNOTATE,
+    IO_PARQUET_VARIANT_FIELD_STATISTICS, IO_PARQUET_VARIANT_SHRED, IO_TEXT_COMPRESSION_SUFFIXES,
+    IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
+    LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS, LEGACY_TIME_PARSER_POLICY,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, VARIANT_PUSH_INTO_SCAN, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -47,7 +50,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 7] = [
+static PROFILE_KEYS: [&ConfigEntry; 17] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -55,6 +58,16 @@ static PROFILE_KEYS: [&ConfigEntry; 7] = [
     &IO_TEXT_SECOND_OFFSETS,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_PARQUET_VARIANT_ANNOTATE,
+    &IO_PARQUET_VARIANT_SHRED,
+    &IO_PARQUET_VARIANT_FIELD_STATISTICS,
+    &IO_TEXT_JAVA_CHARSETS,
+    &IO_JSON_EXACT_STRINGS,
+    &IO_JSON_SURROGATES,
+    &LEGACY_JAVA_CHARSETS,
+    &LEGACY_CODING_ERROR_ACTION,
+    &LEGACY_TIME_PARSER_POLICY,
+    &VARIANT_PUSH_INTO_SCAN,
 ];
 
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
@@ -62,7 +75,8 @@ static PROFILE_KEYS: [&ConfigEntry; 7] = [
 /// v3.5.10, `!= "false"` at v4.0.0; Krishiv does not read that variable), and
 /// `spark.sql.execution.pythonUDTF.arrow.enabled` is `false` before 4.2 (v3.5.6, v4.0.0 and v4.1.0; `true` at
 /// v4.2.0); the text-file `TIME` switches are `false` before 4.3, and `spark.sql.files.supportSecondOffsetFormat`
-/// before 4.0.
+/// before 4.0; `spark.sql.parquet.variant.annotateLogicalType.enabled` came in 4.1 (Spark 4.0.0 writes no `VARIANT`
+/// annotation and its readers fail on one), so it is `false` before 4.1.
 fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigValue> {
     // Spark 4.2 reads a `TIME` of a CSV or JSON file in the default grammar as microseconds; 4.3 keeps
     // nanoseconds (a `timeFormat` pattern keeps every digit in both). Only 4.3's text inference gives `TIME`.
@@ -76,14 +90,43 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
         };
         return Some(ConfigValue::String(rules.into()));
     }
+    // Spark 3.5 takes any Java charset name for a CSV or JSON file; from 4.0 only Spark's own.
+    if entry.key == IO_TEXT_JAVA_CHARSETS.key {
+        return (profile < SparkProfile::V4_0).then_some(ConfigValue::Bool(true));
+    }
+    // Spark up to 4.1 reads an encoded surrogate in a JSON file (3.5.7, 4.0.0 and 4.1.0 runs; 4.2.1 does not).
+    if entry.key == IO_JSON_SURROGATES.key {
+        return (profile < SparkProfile::V4_2).then_some(ConfigValue::Bool(true));
+    }
+    // Spark 3.5 has neither switch: its `encode` and `decode` take any Java charset and replace what
+    // the charset cannot code (3.5.7 run; 4.0 is strict).
+    if entry.key == LEGACY_JAVA_CHARSETS.key || entry.key == LEGACY_CODING_ERROR_ACTION.key {
+        return (profile < SparkProfile::V4_0).then_some(ConfigValue::Bool(true));
+    }
+    // `spark.sql.legacy.timeParserPolicy` is `EXCEPTION` in 3.5 and `CORRECTED` from 4.0 (3.5.7, 4.0.0 and
+    // 4.3.0 runs of `spark.conf.get`).
+    if entry.key == LEGACY_TIME_PARSER_POLICY.key {
+        return (profile < SparkProfile::V4_0).then(|| ConfigValue::String("EXCEPTION".into()));
+    }
     // Up to 4.2, Parquet schema inference opens zero-byte files too.
     if entry.key == IO_PARQUET_INFER_EMPTY_FILES.key {
         return (profile < SparkProfile::V4_3).then_some(ConfigValue::Bool(true));
     }
-    let off = if entry.key == ANSI_ENABLED.key {
+    // Spark 4.3 rewrote the inference of VARIANT shredding schemas.
+    if entry.key == IO_PARQUET_VARIANT_FIELD_STATISTICS.key {
+        return (profile >= SparkProfile::V4_3).then_some(ConfigValue::Bool(true));
+    }
+    let off = if entry.key == ANSI_ENABLED.key || entry.key == IO_JSON_EXACT_STRINGS.key {
+        // `spark.sql.json.enableExactStringParsing` came in Spark 4.0.
         profile < SparkProfile::V4_0
     } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
         profile < SparkProfile::V4_2
+    } else if entry.key == IO_PARQUET_VARIANT_ANNOTATE.key
+        || entry.key == IO_PARQUET_VARIANT_SHRED.key
+        || entry.key == VARIANT_PUSH_INTO_SCAN.key
+    {
+        // `pushVariantIntoScan` is off in Spark 4.0 and on from 4.1.
+        profile < SparkProfile::V4_1
     } else if entry.key == IO_TEXT_SECOND_OFFSETS.key {
         // `spark.sql.files.supportSecondOffsetFormat` (default true) came in Spark 4.0; 3.5 writes `[XXX]`.
         profile < SparkProfile::V4_0
@@ -199,6 +242,11 @@ impl ConfStore {
     pub(crate) fn with_profile(mut self, profile: SparkProfile) -> Self {
         self.profile = profile;
         self
+    }
+
+    /// The session's Spark profile.
+    pub(crate) fn profile(&self) -> SparkProfile {
+        self.profile
     }
 
     /// The zone an unset `spark.sql.session.timeZone` means.
@@ -477,6 +525,57 @@ pub(crate) fn get(config: &Config, key: &str) -> Option<String> {
     }
 }
 
+/// The text `key` was set to in `config`, or `None` when it is not set: a registered entry's
+/// default is not a set value (Spark's `SQLConf.getConfString(key, "")`, which `${key}` reads).
+pub(crate) fn get_set(config: &Config, key: &str) -> Option<String> {
+    match lookup(krishiv_common::config::resolve_alternative(key)) {
+        Some(entry) if config.is_set(entry) => config.text(entry),
+        Some(_) => None,
+        None => config.get_unregistered(key).map(str::to_owned),
+    }
+}
+
+/// What `${key}` reads in a session of `profile`: Spark's `SQLConf.getConfString(key, "")` (v4.3.0
+/// `SQLConf.scala:9842-9857`). A set key gives its text; an unset fallback entry reads its parent (a core parent
+/// unset gives the empty text, since `SQLConf` registers no entry for it); an unset entry of the profile's Spark
+/// release runs its converter on the empty text, so a typed one is Spark's `INVALID_CONF_VALUE` (naming the last
+/// key of the chain) and any other key gives the empty text.
+pub(crate) fn substitution_text(
+    config: &Config,
+    key: &str,
+    profile: SparkProfile,
+) -> Result<String, KrishivError> {
+    use krishiv_common::config::{
+        MAX_FALLBACK_HOPS, SparkDefault, spark_default, spark_empty_text,
+    };
+    let line = profile.line();
+    let mut key = key;
+    for _ in 0..=MAX_FALLBACK_HOPS {
+        if let Some(text) = get_set(config, key) {
+            return Ok(text);
+        }
+        match spark_default(line, key).map(|e| e.default) {
+            Some(SparkDefault::Fallback(parent)) => key = parent,
+            Some(SparkDefault::CoreFallback(core, ..)) => {
+                return Ok(get_set(config, core).unwrap_or_default());
+            }
+            _ => {
+                return spark_empty_text(line, key)
+                    .map_or(Ok(String::new()), |r| Err(r.error(key)));
+            }
+        }
+    }
+    // A cycle no release has: read as the key Spark does not know.
+    Ok(String::new())
+}
+
+/// The default of the registered entry `key` names (by its `krishiv.*` key or Spark alias), as text.
+pub(crate) fn registered_default(key: &str) -> Option<String> {
+    lookup(krishiv_common::config::resolve_alternative(key))
+        .and_then(|entry| entry.default.as_ref())
+        .map(ToString::to_string)
+}
+
 /// Whether `key` can change after the session is built, in a session of `profile`. A key Krishiv does not
 /// register can, unless the profile's Spark release registers it as a static SQL entry (`spark.sql.warehouse.dir`) or as an
 /// entry that is not a SQL one (`spark.executor.memory`): Spark refuses to change both at runtime
@@ -700,11 +799,65 @@ fn split_unit(raw: &str) -> Option<(i128, String)> {
 #[derive(Debug, Clone)]
 pub struct RuntimeConf {
     store: Arc<ConfStore>,
+    /// `Some` for the configuration of a read-only session (ON-E1): `set` and `unset` are refused,
+    /// and the refusal is audited against the session while it lives.
+    read_only: Option<(
+        std::sync::Weak<crate::session::SessionState>,
+        crate::session::SessionMode,
+    )>,
 }
 
 impl RuntimeConf {
     pub(crate) fn new(store: Arc<ConfStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            read_only: None,
+        }
+    }
+
+    /// The configuration of `session`: read-only when the session is (ON-E1).
+    pub(crate) fn of(session: &Arc<crate::session::SessionState>) -> Self {
+        Self {
+            store: Arc::clone(&session.conf),
+            read_only: session
+                .mode
+                .restricted()
+                .then(|| (Arc::downgrade(session), session.mode)),
+        }
+    }
+
+    /// ON-E1: `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` (`SESSION`) for a change of a read-only session's
+    /// configuration, as `SET` gives it; `Ok` for any other session.
+    fn refuse_read_only(&self) -> Result<(), KrishivError> {
+        let Some((state, mode)) = &self.read_only else {
+            return Ok(());
+        };
+        let class = krishiv_sql::StatementClass::Session;
+        // A no-paths session refuses with its own class and names its mode, as every other refusal
+        // of it does; the mode is kept here, so the class holds after the session has ended.
+        let e: KrishivError = match mode {
+            crate::session::SessionMode::NoPaths => crate::access::mode_not_allowed(
+                *mode,
+                format!("a statement of class {}", class.name()),
+            ),
+            _ => krishiv_common::error::KrishivMcpStatementNotAllowed {
+                statement_class: class.name().to_owned(),
+            }
+            .into(),
+        };
+        Err(match state.upgrade() {
+            Some(state) => crate::access::audit_read_only(&state, class, e),
+            None => e,
+        })
+    }
+
+    /// Whether the read-only session this handle came from is still alive (tests: a refusal after it
+    /// ended writes no audit record).
+    #[cfg(test)]
+    pub(crate) fn read_only_session_alive(&self) -> bool {
+        self.read_only
+            .as_ref()
+            .is_some_and(|(w, _)| w.strong_count() > 0)
     }
 
     /// The value of `key`: a set value or a registered entry's default;
@@ -746,7 +899,12 @@ impl RuntimeConf {
             if let Some(v) = self.get(at) {
                 return SparkConfValue::Value(v);
             }
-            let Some(entry) = self.spark_entry(at) else {
+            // A Spark key Krishiv takes as the alias of an entry with no default and no value
+            // (`spark.sql.shuffle.partitions`, a hint) answers Spark's default, as Spark does.
+            let entry = self
+                .spark_entry(at)
+                .or_else(|| krishiv_common::config::spark_default(self.store.profile.line(), at));
+            let Some(entry) = entry else {
                 return if hop == 0 {
                     SparkConfValue::NotFound
                 } else {
@@ -822,6 +980,7 @@ impl RuntimeConf {
     /// Spark key that is not a SQL one (`spark.executor.memory`); `KRISHIV_UNKNOWN_CONFIG` for an
     /// unknown `krishiv.*` key; `KRISHIV_INVALID_CONFIG_VALUE` for a value
     /// of the wrong type. Unknown keys of other prefixes are kept.
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for any key of a read-only session (ON-E1).
     /// `INVALID_CONF_VALUE.TIME_ZONE` for a session time zone (`spark.sql.session.timeZone`
     /// or `krishiv.sql.session.timeZone`) no zone database entry or offset names.
     ///
@@ -832,6 +991,7 @@ impl RuntimeConf {
     /// pair keeps Spark's text. Settings given at startup (`SessionBuilder::config`, the CLI's
     /// `--conf`) are the operator's own input and are not covered: their errors repeat the value.
     pub fn set(&self, key: &str, value: &str) -> Result<(), KrishivError> {
+        self.refuse_read_only()?;
         self.set_unredacted(key, value).map_err(|e| {
             if is_redacted_setting(key, Some(value)) {
                 e.with_value_redacted(value, key)
@@ -890,8 +1050,10 @@ impl RuntimeConf {
     /// ```
     ///
     /// # Errors
-    /// `CANNOT_MODIFY_STATIC_CONFIG` or `CANNOT_MODIFY_CONFIG` as for [`Self::set`].
+    /// `CANNOT_MODIFY_STATIC_CONFIG` or `CANNOT_MODIFY_CONFIG` as for [`Self::set`];
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for any key of a read-only session (ON-E1).
     pub fn unset(&self, key: &str) -> Result<(), KrishivError> {
+        self.refuse_read_only()?;
         if !self.is_modifiable(key) && !self.core_change_allowed(key) {
             return Err(cannot_modify(key));
         }
@@ -952,7 +1114,9 @@ mod tests {
     use krishiv_common::config::Config;
 
     use super::{ConfStore, get, local_zone_from, zone_env};
-    use krishiv_common::config::{ANSI_ENABLED, PYTHON_UDTF_ARROW_ENABLED};
+    use krishiv_common::config::{
+        ANSI_ENABLED, IO_JSON_EXACT_STRINGS, IO_JSON_SURROGATES, PYTHON_UDTF_ARROW_ENABLED,
+    };
     use krishiv_plan::analyzer::SparkProfile;
 
     /// What a query's configuration holds for a key whose Spark default differs by release is the profile's
@@ -1032,6 +1196,33 @@ mod tests {
                     "{profile:?}"
                 );
             }
+        }
+    }
+
+    /// JSON reads take encoded surrogates up to 4.1, and Jackson's text of a value in a string
+    /// column under 3.5 (`spark.sql.json.enableExactStringParsing`, new in Spark 4.0).
+    #[test]
+    fn json_strings_follow_the_profile() {
+        for (profile, exact, surrogates) in [
+            (SparkProfile::V3_5, "false", "true"),
+            (SparkProfile::V4_0, "true", "true"),
+            (SparkProfile::V4_1, "true", "true"),
+            (SparkProfile::V4_2, "true", "false"),
+            (SparkProfile::V4_3, "true", "false"),
+        ] {
+            let store = ConfStore::new(Config::default()).with_profile(profile);
+            let (config, _) = store.query_snapshot();
+            let got = |entry| config.get(entry).map(ToString::to_string);
+            assert_eq!(
+                got(&IO_JSON_EXACT_STRINGS).as_deref(),
+                Some(exact),
+                "{profile:?}"
+            );
+            assert_eq!(
+                got(&IO_JSON_SURROGATES).as_deref(),
+                Some(surrogates),
+                "{profile:?}"
+            );
         }
     }
 

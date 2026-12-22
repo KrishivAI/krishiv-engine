@@ -105,11 +105,40 @@ impl Planner<'_> {
         input: &Arc<LogicalPlan>,
         exprs: &[Arc<Expr>],
     ) -> Result<Planned> {
+        if exprs
+            .iter()
+            .any(|e| krishiv_plan::contains_finalize_state(e))
+        {
+            // Finalisations on a projection of their own (`finalize.rs`); no
+            // expression of this one moves below a join.
+            self.demand = super::build::node_demand(node);
+            let planned = self.plan(input)?;
+            let (planned, exprs) = self.finalize_states(planned, exprs)?;
+            let (planned, exprs) = self.extract_python(planned, &exprs)?;
+            return self.project(planned, &exprs);
+        }
         if !exprs.iter().all(|e| is_column(e)) {
             self.request_moves(node, input, exprs, false, Vec::new());
         }
         self.demand = super::build::node_demand(node);
-        let planned = self.plan(input)?;
+        let mut planned = self.plan(input)?;
+        // A projection that may raise, over a scan (through its filters):
+        // Spark evaluates it on every row the scan reads, its runtime
+        // filter merged into the scan's filter (as `no_runtime_filters_before`),
+        // so a runtime filter here would hide a row that raises (a join
+        // above runs on the rows it publishes for). The scan keeps its
+        // partition sites for Spark's dynamic partition pruning alone. Over
+        // an aggregate, a join or a union Spark's own Bloom filter (past its
+        // size thresholds) also drops rows below the projection, so those
+        // keep theirs (TPC-DS q39, q75).
+        let ansi = self.env.ansi;
+        if over_scan(&planned.node)
+            && exprs.iter().any(|e| {
+                krishiv_plan::may_raise(e, ansi) && !krishiv_plan::runs_on_any_row(e, ansi)
+            })
+        {
+            super::build::no_runtime_filters_under(&mut planned);
+        }
         let exprs = self.moved_exprs(node, exprs);
         let (planned, exprs) = self.extract_python(planned, &exprs)?;
         self.project(planned, &exprs)
@@ -135,13 +164,25 @@ impl Planner<'_> {
             };
             return self.python_aggregate(input, keys, aggregates);
         }
+        if matches!(grouping, Grouping::GroupBy(keys) if keys.is_empty())
+            && let Some(answered) = self.metadata_answer(input, aggregates)?
+        {
+            return Ok(answered);
+        }
         if let Grouping::GroupBy(keys) = grouping {
             self.request_moves(node, input, aggregates, true, keys.clone());
         }
         self.demand = super::build::node_demand(node);
         let planned = self.plan(input)?;
         let aggregates = self.moved_exprs(node, aggregates);
-        self.aggregate(planned, grouping, &aggregates)
+        let unsorted = match &node.node {
+            krishiv_plan::PlanNode::Aggregate {
+                unsorted_map_keys_from,
+                ..
+            } => *unsorted_map_keys_from,
+            _ => None,
+        };
+        self.aggregate(planned, grouping, &aggregates, unsorted)
     }
 
     /// Leaves a request at the inner join under `input`, if there is one
@@ -567,6 +608,17 @@ fn has_python_udaf(e: &Arc<Expr>) -> bool {
         x.for_each_child(&mut |c| stack.push(Arc::clone(c)));
     }
     false
+}
+
+/// Whether `node` is a scan, or filters (or projections of any kind: a projection drops no rows, as
+/// common subexpression elimination leaves between a raising projection and its scan) over one.
+fn over_scan(node: &crate::physical::PhysNode) -> bool {
+    use crate::physical::PhysNode;
+    match node {
+        PhysNode::Scan(_) => true,
+        PhysNode::Filter { input, .. } | PhysNode::Project { input, .. } => over_scan(input),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

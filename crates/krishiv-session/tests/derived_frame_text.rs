@@ -677,3 +677,49 @@ fn a_refused_statement_is_listed_with_its_class_once_it_parsed() {
         assert_eq!(listed(&s, &tag), [format!("{sql} | {class} | failed")]);
     }
 }
+
+/// `spark.sql("..{t}", t=df)` over Spark Connect: the text sits under a `WITH` that defines the
+/// DataFrame, and its errors name the part of the text that raised them, as Spark's do.
+#[cfg(feature = "unstable-ir")]
+#[test]
+fn an_error_in_sql_over_a_data_frame_names_its_text() {
+    use krishiv_plan::{Cte, LogicalPlan, Plan, PlanNode, SqlArgs};
+    use std::sync::Arc;
+
+    let sql = |query: &str| {
+        Arc::new(LogicalPlan::new(PlanNode::Sql {
+            query: query.to_owned(),
+            args: SqlArgs::None,
+        }))
+    };
+    let s = Session::new().unwrap();
+    let over = |query: &str, definition: Arc<LogicalPlan>| {
+        Plan::try_new(Arc::new(LogicalPlan::new(PlanNode::WithCte {
+            input: sql(query),
+            ctes: vec![Cte {
+                name: "t".to_owned(),
+                plan: definition,
+            }],
+        })))
+        .unwrap()
+    };
+    let contexts = |plan: &Plan| {
+        let error = block_on(s.from_plan(plan).collect()).unwrap_err();
+        let fragments: Vec<String> = error
+            .query_contexts()
+            .iter()
+            .map(|c| c.fragment.clone())
+            .collect();
+        fragments
+    };
+    for (query, fragment) in [
+        ("SELECT nope FROM t", "nope"),
+        ("SELECT CAST('x' AS INT) + 1 FROM t", "CAST('x' AS INT)"),
+    ] {
+        let one_row = Arc::new(LogicalPlan::new(PlanNode::OneRowRelation));
+        assert_eq!(contexts(&over(query, one_row)), [fragment], "{query}");
+    }
+    // A definition that is itself SQL text: no span of another text is shown for the statement's.
+    let plan = over("SELECT id FROM t", sql("SELECT nope AS id FROM range(3)"));
+    assert!(contexts(&plan).is_empty());
+}

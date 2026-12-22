@@ -52,6 +52,15 @@ impl FunctionRegistry for BuiltinFunctions {
         } else {
             name.as_str()
         };
+        // Spark 3.5 builds `percentile_cont` / `percentile_disc` only from its grammar
+        // (`percentile_cont(p) WITHIN GROUP (ORDER BY x)`, `SqlBaseParser.g4` rule `percentile`),
+        // so its catalog lists them from 4.0; Bind refuses every other call of them on 3.5
+        // (`bind::check_function`).
+        let profile = if is_grammar_percentile(name, profile) {
+            SparkProfile::V4_0
+        } else {
+            profile
+        };
         match self.0.lookup(name, profile) {
             Lookup::Found(def) => FunctionLookup::Found(FunctionEntry {
                 id: FunctionId::Registry {
@@ -78,6 +87,14 @@ impl FunctionRegistry for BuiltinFunctions {
     fn version(&self) -> u64 {
         self.0.version()
     }
+}
+
+/// Whether `name` is `percentile_cont` or `percentile_disc` (any case) in a profile whose
+/// catalog lacks them: Spark 3.5, where only the `WITHIN GROUP` grammar builds them.
+pub(super) fn is_grammar_percentile(name: &str, profile: SparkProfile) -> bool {
+    profile < SparkProfile::V4_0
+        && (name.eq_ignore_ascii_case("percentile_cont")
+            || name.eq_ignore_ascii_case("percentile_disc"))
 }
 
 /// One named parameter of a function Spark documents with named
