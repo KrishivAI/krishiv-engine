@@ -25,6 +25,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
   `symmetric/tests/goldens.rs` replays the inner runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
   batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
+  `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).

@@ -16,6 +16,7 @@ use super::super::bounds::TimeEnd;
 use super::*;
 
 mod goldens;
+mod recovery;
 
 const S: i64 = 1_000_000;
 const NO_WATERMARK: i64 = i64::MIN;
