@@ -86,6 +86,23 @@ fn full_registry() -> Arc<MetricsRegistry> {
     for name in ["krishiv.events.dropped", "krishiv.events.queue_depth"] {
         registry.add_gauge(name, Vec::new(), || Some(0)).unwrap();
     }
+    // The stream gauges, as the session's stream registry registers them.
+    for state in ["starting", "running", "stopped", "failed"] {
+        registry
+            .add_gauge(
+                "krishiv.stream.queries",
+                vec![("state".to_owned(), state.to_owned())],
+                || Some(0),
+            )
+            .unwrap();
+    }
+    for def in CATALOGUE {
+        if def.name.starts_with("krishiv.stream.") && def.labels.is_empty() {
+            registry
+                .add_gauge(def.name, Vec::new(), || Some(0))
+                .unwrap();
+        }
+    }
     registry
         .add_gauge("krishiv.memory.reserved", Vec::new(), || Some(8))
         .unwrap();
