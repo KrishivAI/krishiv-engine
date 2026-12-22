@@ -509,7 +509,7 @@ async fn the_start_creates_e0s_record_and_hands_each_task_an_open_ended_unit() {
         "each task reads one of the two splits"
     );
     let bytes = store.inner.get(&record_path(EpochId::FIRST));
-    let record = decode_record(&bytes.unwrap_or_default()).map(|d| d.body);
+    let record = decode_record(EpochId::FIRST, &bytes.unwrap_or_default()).map(|d| d.body);
     let record = record.unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(record.end_offsets, None, "a continuous record has no end");
     assert_eq!(
@@ -554,7 +554,7 @@ async fn the_cut_file_holds_each_splits_barrier_position() {
     let _start = started(&mut lp, &io).await;
     run_for(&mut lp, Duration::from_millis(2_500)).await;
     let bytes = store.inner.get(&cut_path(EpochId(1))).unwrap_or_default();
-    let cut = EpochCut::decode(&bytes).map(|d| d.body);
+    let cut = EpochCut::decode(EpochId(1), &bytes).map(|d| d.body);
     let cut = cut.unwrap_or_else(|e| panic!("{e}"));
     let expected: BTreeMap<SourceSplit, SourceOffset> =
         [(split(0), off(2)), (split(1), off(2))].into();
@@ -676,7 +676,7 @@ async fn a_split_found_in_epoch_e_starts_in_record_e_plus_2_and_goes_to_one_task
             .inner
             .get(&record_path(EpochId(e)))
             .unwrap_or_default();
-        let record = decode_record(&bytes).unwrap_or_else(|e| panic!("{e}"));
+        let record = decode_record(EpochId(e), &bytes).unwrap_or_else(|e| panic!("{e}"));
         record
             .body
             .start_offsets
@@ -712,7 +712,12 @@ async fn a_split_the_source_lists_later_starts_once_in_the_next_record_opened() 
     let records = |store: &LogStore| {
         (0..16)
             .filter_map(|e| store.inner.get(&record_path(EpochId(e))).map(|b| (e, b)))
-            .map(|(e, b)| (e, decode_record(&b).unwrap_or_else(|e| panic!("{e}"))))
+            .map(|(e, b)| {
+                (
+                    e,
+                    decode_record(EpochId(e), &b).unwrap_or_else(|e| panic!("{e}")),
+                )
+            })
             .collect::<Vec<_>>()
     };
     if let Ok(mut added) = io.added.lock() {
@@ -781,7 +786,7 @@ async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried(
             .inner
             .get(&record_path(EpochId(e)))
             .unwrap_or_default();
-        let record = decode_record(&bytes).unwrap_or_else(|e| panic!("{e}"));
+        let record = decode_record(EpochId(e), &bytes).unwrap_or_else(|e| panic!("{e}"));
         assert!(record.body.start_offsets.is_empty(), "no new start in e{e}");
     }
     let manifests = io
@@ -816,9 +821,14 @@ async fn read_back(store: &LogStore) -> (Resume, Offsets) {
     for path in store.list("epochs/").await.unwrap_or_default() {
         let bytes = store.inner.get(&path).unwrap_or_default();
         if path.ends_with(".cut.json") {
-            cuts.push(EpochCut::decode(&bytes).map_or_else(|e| panic!("{e}"), |d| d.body));
+            cuts.push(
+                EpochCut::decode(epoch_of(&path), &bytes)
+                    .map_or_else(|e| panic!("{e}"), |d| d.body),
+            );
         } else {
-            records.push(decode_record(&bytes).map_or_else(|e| panic!("{e}"), |d| d.body));
+            records.push(
+                decode_record(epoch_of(&path), &bytes).map_or_else(|e| panic!("{e}"), |d| d.body),
+            );
         }
     }
     let durable = (0..64_u64)
@@ -1036,4 +1046,11 @@ async fn a_resume_refuses_a_gap_in_the_cuts_or_a_missing_replayed_record() {
     missing.records.retain(|r| r.context.epoch.0 != c + 1);
     let err = new_loop(&io, &store, &cadence).resume(missing).err();
     assert!(err.is_some_and(|e| e.to_string().contains("record of the replayed epoch")));
+}
+
+/// The epoch an `epochs/<e>.json` or `epochs/<e>.cut.json` path names.
+fn epoch_of(path: &str) -> EpochId {
+    let name = path.trim_start_matches("epochs/");
+    let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
+    EpochId(digits.parse().unwrap_or_else(|e| panic!("{path}: {e}")))
 }

@@ -389,7 +389,7 @@ async fn epochs_run_from_record_to_commit_and_every_task_gets_start_epoch() {
     assert_eq!(io.initial_calls.load(Ordering::SeqCst), 1);
     let record0 = store
         .get(&record_path(EpochId(0)))
-        .map(|b| decode_record(&b));
+        .map(|b| decode_record(EpochId(0), &b));
     let Some(Ok(record0)) = record0 else {
         panic!("record 0 missing or unreadable");
     };
@@ -403,7 +403,7 @@ async fn epochs_run_from_record_to_commit_and_every_task_gets_start_epoch() {
     );
     let record1 = store
         .get(&record_path(EpochId(1)))
-        .map(|b| decode_record(&b));
+        .map(|b| decode_record(EpochId(1), &b));
     let Some(Ok(record1)) = record1 else {
         panic!("record 1 missing or unreadable");
     };
@@ -1134,7 +1134,7 @@ async fn a_no_data_epoch_starts_every_task_with_no_units_and_runs_to_its_commit(
     assert!(store.get(&marker_path(EpochId(1))).is_some());
     let record = store
         .get(&record_path(EpochId(1)))
-        .and_then(|b| decode_record(&b).ok());
+        .and_then(|b| decode_record(EpochId(1), &b).ok());
     assert!(record.is_some_and(|r| r.body.start_offsets.is_empty()));
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 2);
     // A `Never` operator asks for none.
@@ -1171,8 +1171,8 @@ async fn no_data_epoch_is_off_by_conf_and_after_once() {
 /// The records `store` holds for epochs `0..=newest`, decoded.
 fn stored_records(store: &MemoryCheckpointStore, newest: u64) -> Vec<EpochRecord> {
     (0..=newest)
-        .filter_map(|e| store.get(&record_path(EpochId(e))))
-        .filter_map(|b| decode_record(&b).ok().map(|r| r.body))
+        .filter_map(|e| store.get(&record_path(EpochId(e))).map(|b| (e, b)))
+        .filter_map(|(e, b)| decode_record(EpochId(e), &b).ok().map(|r| r.body))
         .collect()
 }
 
