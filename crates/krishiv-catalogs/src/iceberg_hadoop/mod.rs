@@ -9,15 +9,8 @@
 //!   back to the highest `v<N>.metadata.json` in the directory, and a later `v<N+1>` than the hint names is
 //!   followed (a writer that stopped between its commit and the hint), as `HadoopTableOperations` does. Version 0
 //!   with no file is no table.
-//! * A commit writes `v<N+1>.metadata.json` with an atomic no-replace step: the bytes go to a temporary file in the
-//!   same directory, which is then hard-linked to the final name. A link fails when the name exists, so of two
-//!   writers starting from the same version exactly one wins and the other gets
-//!   `KRISHIV_ICEBERG_COMMIT_CONFLICT`, changing nothing. The hint is moved afterwards by a rename; a hint that
-//!   could not be moved is logged and harmless, since readers follow later files.
-//! * Writes go to local file systems only. The Iceberg spec deprecates this commit scheme and drops it in format
-//!   v4, as unsafe on object stores (no atomic no-replace rename there); a warehouse on an object store refuses
-//!   every commit with `KRISHIV_UNSUPPORTED_FEATURE`, pointing to the `sql` (SQLite) and `iceberg-rest` catalogs. Its
-//!   reads are not in this build either: a catalog listing has no store client of the query to read through.
+//! * Read-only (K6 default): there is no commit. An object-store warehouse is not read in this build: a catalog
+//!   listing has no store client of the query to read through.
 //! * Every directory and file is opened once and checked as what was opened (`crate::opened`): on Linux the
 //!   entries below a directory are reached through its open descriptor, so a link swapped mid-walk cannot lead the
 //!   walk out of the allowed folders.
@@ -25,17 +18,14 @@
 //! The calls block on the local file system.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use krishiv_common::error::{
-    KrishivError, KrishivIcebergCommitConflict, KrishivUnsupportedFeature,
-};
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 
 use crate::location::LocationPolicy;
-use crate::opened::{anchored, check_opened, failure};
+use crate::opened::{anchored, check_opened, failure, open_nonblocking};
 
 #[cfg(test)]
 mod tests;
@@ -46,9 +36,6 @@ const HINT: &str = "version-hint.text";
 const HINT_BYTES: u64 = 64;
 /// The most versions past the hint followed in one load.
 const MAX_FOLLOWED: u64 = 100_000;
-
-/// Makes temporary names unique within the process.
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Where the warehouse is.
 #[derive(Debug, Clone)]
@@ -86,7 +73,8 @@ impl std::fmt::Debug for HadoopWarehouse {
 
 /// An open directory and the path that reaches entries inside it.
 struct Dir {
-    file: File,
+    /// Held open: `at` reaches the entries through this descriptor on Linux.
+    _held: File,
     /// Entries below are reached through this path (the open descriptor on Linux).
     at: PathBuf,
 }
@@ -101,6 +89,7 @@ fn version_of(name: &str) -> Option<u64> {
     let rest = name.strip_prefix('v')?;
     let digits = rest
         .strip_suffix(".gz.metadata.json")
+        .or_else(|| rest.strip_suffix(".metadata.json.gz"))
         .or_else(|| rest.strip_suffix(".metadata.json"))?;
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -210,7 +199,7 @@ impl HadoopWarehouse {
         shown: &Path,
         relation: &str,
     ) -> Result<Option<Dir>, KrishivError> {
-        let file = match File::open(at) {
+        let file = match open_nonblocking(at) {
             Ok(f) => f,
             Err(e)
                 if matches!(
@@ -244,7 +233,7 @@ impl HadoopWarehouse {
             _ => return Ok(None),
         }
         let at = anchored(&file, at);
-        Ok(Some(Dir { file, at }))
+        Ok(Some(Dir { _held: file, at }))
     }
 
     /// The warehouse directory, which must exist.
@@ -260,13 +249,8 @@ impl HadoopWarehouse {
         }
     }
 
-    /// Walks `parts` down from the warehouse, making each missing directory when `make` is set.
-    fn walk(
-        &self,
-        parts: &[&str],
-        make: bool,
-        relation: &str,
-    ) -> Result<Option<(Dir, PathBuf)>, KrishivError> {
+    /// Walks `parts` down from the warehouse.
+    fn walk(&self, parts: &[&str], relation: &str) -> Result<Option<(Dir, PathBuf)>, KrishivError> {
         let (mut dir, mut shown) = self.open_root(relation)?;
         for part in parts {
             if !is_entry_name(part) {
@@ -274,19 +258,6 @@ impl HadoopWarehouse {
             }
             let at = dir.at.join(part);
             shown.push(part);
-            if make {
-                match std::fs::create_dir(&at) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(e) => {
-                        return Err(failure(
-                            &self.catalog,
-                            relation,
-                            format!("a directory of the table cannot be made ({})", e.kind()),
-                        ));
-                    }
-                }
-            }
             match self.open_dir(&at, &shown, relation)? {
                 Some(next) => dir = next,
                 None => return Ok(None),
@@ -338,6 +309,26 @@ impl HadoopWarehouse {
             .any(|(n, is_dir)| !is_dir && n.ends_with(".metadata.json")))
     }
 
+    /// [`Self::is_table`] for a listing: `None` for an entry that leads out of the allowed folders, which is
+    /// logged and left out so one bad link does not hide the others (naming it is still refused).
+    fn listed_as(
+        &self,
+        dir: &Dir,
+        shown: &Path,
+        name: &str,
+        relation: &str,
+    ) -> Result<Option<bool>, KrishivError> {
+        match self.is_table(dir, shown, name, relation) {
+            Ok(table) => Ok(Some(table)),
+            Err(e) if e.error_class().name() == "KRISHIV_CATALOG_LOCATION_REFUSED" => {
+                tracing::warn!(target: "krishiv::catalog", catalog = %self.catalog, entry = %name,
+                    "left out of a listing: it leads out of the allowed folders");
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// The namespaces directly inside `parent` (the warehouse when empty), or `None` when `parent` is no
     /// namespace.
     ///
@@ -354,7 +345,7 @@ impl HadoopWarehouse {
         };
         let mut out = Vec::new();
         for (name, is_dir) in self.entries(&dir, &relation)? {
-            if is_dir && !self.is_table(&dir, &shown, &name, &relation)? {
+            if is_dir && self.listed_as(&dir, &shown, &name, &relation)? == Some(false) {
                 let mut ns = parent.to_vec();
                 ns.push(name);
                 out.push(ns);
@@ -377,7 +368,7 @@ impl HadoopWarehouse {
         };
         let mut out = Vec::new();
         for (name, is_dir) in self.entries(&dir, &relation)? {
-            if is_dir && self.is_table(&dir, &shown, &name, &relation)? {
+            if is_dir && self.listed_as(&dir, &shown, &name, &relation)? == Some(true) {
                 out.push(name);
             }
         }
@@ -394,7 +385,7 @@ impl HadoopWarehouse {
             return Ok(Some(self.open_root(relation)?));
         };
         let outer: Vec<&str> = outer.iter().map(String::as_str).collect();
-        let Some((parent, shown)) = self.walk(&outer, false, relation)? else {
+        let Some((parent, shown)) = self.walk(&outer, relation)? else {
             return Ok(None);
         };
         if !is_entry_name(last) || self.is_table(&parent, &shown, last, relation)? {
@@ -406,12 +397,11 @@ impl HadoopWarehouse {
             .map(|d| (d, shown.join(last.as_str()))))
     }
 
-    /// The `metadata/` directory of table `name` of `namespace`, making it when `make` is set.
+    /// The `metadata/` directory of table `name` of `namespace`.
     fn metadata_dir(
         &self,
         namespace: &[String],
         name: &str,
-        make: bool,
         relation: &str,
     ) -> Result<Option<(Dir, PathBuf)>, KrishivError> {
         if namespace.is_empty() {
@@ -420,7 +410,7 @@ impl HadoopWarehouse {
         let mut parts: Vec<&str> = namespace.iter().map(String::as_str).collect();
         parts.push(name);
         parts.push("metadata");
-        self.walk(&parts, make, relation)
+        self.walk(&parts, relation)
     }
 
     /// Whether the metadata file of `version` is in `dir` (either codec), and its name.
@@ -428,6 +418,7 @@ impl HadoopWarehouse {
         [
             format!("v{version}.metadata.json"),
             format!("v{version}.gz.metadata.json"),
+            format!("v{version}.metadata.json.gz"),
         ]
         .into_iter()
         .find(|n| dir.at.join(n).is_file())
@@ -436,7 +427,7 @@ impl HadoopWarehouse {
     /// The version the hint names, `None` when it is missing or not a number.
     fn hint(&self, dir: &Dir, relation: &str) -> Result<Option<u64>, KrishivError> {
         let at = dir.at.join(HINT);
-        let Ok(file) = File::open(&at) else {
+        let Ok(file) = open_nonblocking(&at) else {
             return Ok(None);
         };
         check_opened(
@@ -447,6 +438,13 @@ impl HadoopWarehouse {
             &*self.policy,
             "version hint",
         )?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err(failure(
+                &self.catalog,
+                relation,
+                "its version hint is not a regular file".to_owned(),
+            ));
+        }
         let mut text = String::new();
         if file.take(HINT_BYTES).read_to_string(&mut text).is_err() {
             return Ok(None);
@@ -468,7 +466,7 @@ impl HadoopWarehouse {
         if !is_entry_name(name) {
             return Ok(None);
         }
-        let Some((dir, shown)) = self.metadata_dir(namespace, name, false, &relation)? else {
+        let Some((dir, shown)) = self.metadata_dir(namespace, name, &relation)? else {
             return Ok(None);
         };
         let Some(version) = self.version(&dir, &relation)? else {
@@ -507,148 +505,17 @@ impl HadoopWarehouse {
             }
         }
         let mut followed = 0;
-        while followed < MAX_FOLLOWED && Self::version_file(dir, version + 1).is_some() {
+        while Self::version_file(dir, version + 1).is_some() {
+            if followed == MAX_FOLLOWED {
+                return Err(failure(
+                    &self.catalog,
+                    relation,
+                    format!("its version hint is more than {MAX_FOLLOWED} versions behind"),
+                ));
+            }
             version += 1;
             followed += 1;
         }
         Ok(Some(version))
-    }
-
-    /// Commits `metadata` as version `base + 1` of table `name` of `namespace`, the table being at `base` (0 for
-    /// a new table, whose directories are made). `snapshot_id` is the snapshot the commit adds, for the error.
-    /// Returns the version written.
-    ///
-    /// # Errors
-    /// `KRISHIV_ICEBERG_COMMIT_CONFLICT` when version `base + 1` exists (another writer committed first) or the
-    /// table is not at `base`; `KRISHIV_UNSUPPORTED_FEATURE` on an object store (module docs);
-    /// `KRISHIV_CATALOG_LOCATION_REFUSED`; `KRISHIV_CATALOG_FAILURE`.
-    pub fn commit(
-        &self,
-        namespace: &[String],
-        name: &str,
-        base: u64,
-        metadata: &[u8],
-        snapshot_id: Option<i64>,
-    ) -> Result<u64, KrishivError> {
-        let relation = self.relation(namespace, Some(name));
-        if let Root::ObjectStore(scheme) = &self.root {
-            return Err(KrishivUnsupportedFeature {
-                feature: format!(
-                    "committing to the file-system catalog `{}` on an object store (`{scheme}`): its rename \
-                     commit is unsafe there (the Iceberg spec deprecates it and drops it in format v4); keep the \
-                     table in a `sql` (SQLite) or `iceberg-rest` catalog to write it",
-                    self.catalog
-                ),
-            }
-            .into());
-        }
-        let conflict = |message: &str| -> KrishivError {
-            KrishivIcebergCommitConflict {
-                table: relation.clone(),
-                snapshot_id: snapshot_id.map_or_else(|| "none".to_owned(), |id| id.to_string()),
-                conflicting_snapshot_id: "unknown".to_owned(),
-                check: "metadata version".to_owned(),
-                message: message.to_owned(),
-                files: "the catalog was not changed".to_owned(),
-            }
-            .into()
-        };
-        if !is_entry_name(name)
-            || namespace.is_empty()
-            || !namespace.iter().all(|p| is_entry_name(p))
-        {
-            return Err(failure(
-                &self.catalog,
-                &relation,
-                "its name cannot be a directory of the warehouse".to_owned(),
-            ));
-        }
-        let Some((dir, _)) = self.metadata_dir(namespace, name, base == 0, &relation)? else {
-            return Err(failure(
-                &self.catalog,
-                &relation,
-                "its metadata directory cannot be opened".to_owned(),
-            ));
-        };
-        let next = base + 1;
-        if Self::version_file(&dir, next).is_some() {
-            return Err(conflict(
-                "another writer committed to the table first, so the version this commit started from is no \
-                 longer its current one.",
-            ));
-        }
-        if base > 0 && Self::version_file(&dir, base).is_none() {
-            return Err(conflict(
-                "the version this commit started from is not one the table has.",
-            ));
-        }
-        let fail = |what: &str, e: &std::io::Error| {
-            failure(&self.catalog, &relation, format!("{what} ({})", e.kind()))
-        };
-        let temp = self
-            .write_temp(&dir, &format!("v{next}.metadata.json"), metadata)
-            .map_err(|e| fail("its next metadata file cannot be written", &e))?;
-        // The no-replace step: a link fails when the name exists, so only one writer makes version `next`.
-        let linked = std::fs::hard_link(&temp, dir.at.join(format!("v{next}.metadata.json")));
-        let _ = std::fs::remove_file(&temp);
-        match linked {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(conflict(
-                    "another writer committed to the table first, so the version this commit started from is \
-                     no longer its current one.",
-                ));
-            }
-            Err(e) => {
-                return Err(fail(
-                    "its next metadata file cannot be put in place without replacing one (the file system \
-                     must support hard links)",
-                    &e,
-                ));
-            }
-        }
-        if let Err(e) = dir.file.sync_all() {
-            tracing::warn!(target: "krishiv::catalog", catalog = %self.catalog, table = %relation,
-                error = %e.kind(), "the metadata directory could not be synced after a commit");
-        }
-        if let Err(e) = self.write_hint(&dir, next) {
-            // Readers follow later files, so a stale hint costs a lookup, never a lost commit.
-            tracing::warn!(target: "krishiv::catalog", catalog = %self.catalog, table = %relation,
-                error = %e.kind(), "the version hint could not be moved after a commit");
-        }
-        Ok(next)
-    }
-
-    /// Writes `bytes` to a new temporary file in `dir` (synced) and returns where it is.
-    fn write_temp(&self, dir: &Dir, purpose: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let name = format!(
-            ".{purpose}.{}-{nanos}-{}.tmp",
-            std::process::id(),
-            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = dir.at.join(name);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        let written = file.write_all(bytes).and_then(|()| file.sync_all());
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&path);
-            return Err(e);
-        }
-        Ok(path)
-    }
-
-    /// Moves the hint to `version` (Java writes the bare number).
-    fn write_hint(&self, dir: &Dir, version: u64) -> std::io::Result<()> {
-        let temp = self.write_temp(dir, HINT, version.to_string().as_bytes())?;
-        let moved = std::fs::rename(&temp, dir.at.join(HINT));
-        if moved.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        moved
     }
 }

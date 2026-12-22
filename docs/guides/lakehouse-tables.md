@@ -180,10 +180,7 @@ link cannot lead a read out of those folders.
   version its `version-hint.text` names, or at a later `v<N>.metadata.json` when one exists (a writer that stopped
   before it moved the hint), or, with no readable hint, at the highest version in the directory, as Spark reads it.
 - **Reads** cover uncompressed metadata files, as for a `sql` catalog; `VERSION AS OF` reads an older snapshot.
-- **Writes through a `hadoop` catalog are not available yet**: write with Spark. When they are, they will work on a
-  local file system only. A version is committed by putting `v<N+1>.metadata.json` in place only if no other writer
-  made it first, which an object store cannot do safely; the Iceberg format deprecates this commit and drops it in
-  format v4.
+- **A `hadoop` catalog is read-only**: write its tables with Spark.
 - **Object stores.** A `hadoop` catalog whose warehouse is on an object store (`s3://`, `gs://`, `abfss://`) is
   refused at startup with `KRISHIV_UNSUPPORTED_FEATURE`: keep such tables in a `sql` or `iceberg-rest` catalog.
 

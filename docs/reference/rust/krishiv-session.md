@@ -1290,10 +1290,11 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | hadoop | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 krishiv.catalog.<name>.warehouse       = analytics
+                                         (hadoop: required, /path, file:///path or an object-store URL; no uri)
 krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
 krishiv.catalog.<name>.clientId        = krishiv                              (client-credentials)
@@ -1473,6 +1474,7 @@ pub enum CatalogType {
     Unity,
     Glue,
     Sqlite,
+    Hadoop,
     Memory,
 }
 ```
@@ -1499,6 +1501,11 @@ AWS Glue.
 
 Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
 (`type = sql`, or `sqlite`).
+
+###### `Hadoop`
+
+Iceberg's file-system ("Hadoop") catalog: tables under a `warehouse` path, found through
+`metadata/version-hint.text` (`type = hadoop`, Spark's `type = hadoop`).
 
 ###### `Memory`
 

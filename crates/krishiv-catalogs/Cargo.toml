@@ -36,6 +36,7 @@ session = [
     "dep:krishiv-exec",
     "dep:krishiv-connectors-iceberg",
     "dep:async-trait",
+    "dep:libc",
     "tokio/rt",
 ]
 # Declared `unity` catalogs on the session's registry (design 0.4-unity §3).
@@ -118,6 +119,9 @@ serde_json = { workspace = true, features = ["std"], optional = true }
 url = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["alloc", "executor"] }

@@ -20,7 +20,7 @@ use krishiv_session::catalog_registry::{DeclaredTable, LoadedDeclared, ScanInput
 use super::table::{OpenTable, open_iceberg};
 use super::{quoted, unsupported};
 use crate::location::{LocationPolicy, check_location};
-use crate::opened::{check_opened, failure};
+use crate::opened::{check_opened, failure, open_nonblocking};
 
 /// A table as the catalog found it: its metadata and where that is.
 pub(super) struct Found {
@@ -72,7 +72,7 @@ impl MetadataReader<'_> {
         let path = Path::new(rest.strip_prefix("//").unwrap_or(rest));
         let fail = |reason: String| failure(self.catalog, relation, reason);
         let mut bytes = Vec::new();
-        let file = std::fs::File::open(path)
+        let file = open_nonblocking(path)
             .map_err(|e| fail(format!("its metadata file cannot be read ({})", e.kind())))?;
         // The check above looked at the path; a link swapped since could make the open land elsewhere. Check
         // the file that is open, and read that one (#1324).
@@ -84,6 +84,9 @@ impl MetadataReader<'_> {
             self.policy,
             "metadata file",
         )?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err(fail("its metadata file is not a regular file".to_owned()));
+        }
         file.take(self.max_bytes.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| fail(format!("its metadata file cannot be read ({})", e.kind())))?;

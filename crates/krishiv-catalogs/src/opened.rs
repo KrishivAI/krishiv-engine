@@ -87,6 +87,22 @@ pub(crate) fn anchored(file: &File, path: &Path) -> PathBuf {
     }
 }
 
+/// Opens `path` to read without blocking: a FIFO put where a file or folder is expected would otherwise hold
+/// the open until a writer came. The caller checks the type of what it opened.
+///
+/// # Errors
+/// The open's.
+pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    options.open(path)
+}
+
 /// `KRISHIV_CATALOG_FAILURE` of `catalog` for `relation`.
 pub(crate) fn failure(catalog: &str, relation: &str, reason: String) -> KrishivError {
     KrishivCatalogFailure {

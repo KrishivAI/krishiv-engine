@@ -6,15 +6,13 @@
 //!   `spark.sql.catalog.<name>.type = hadoop` with its `warehouse`); in server mode it is under
 //!   `krishiv.io.local.allowedRoots`. No `uri`, no option, no `auth`, no vended storage. A warehouse on an object
 //!   store is refused at startup: its reads need a store client the catalog does not have, and its writes are
-//!   refused by the K6 rule (use a `sql` or `iceberg-rest` catalog there).
+//!   refused (use a `sql` or `iceberg-rest` catalog there).
 //! - **Reads.** Each call walks the warehouse afresh (no cache), so another writer's commit is seen by the next
 //!   query. Every directory and file is checked as what was opened against the location policy (embedded: any
 //!   absolute path; server: under the allowed roots). The current metadata file is the one the version hint names
 //!   or a later one, read as the SQL catalog reads it (capped, gzip refused) and opened through the Iceberg
 //!   connector; `VERSION AS OF` reads an older snapshot.
-//! - **Writes** are refused at the capability check for now, as for the SQL catalog: the session routes no write
-//!   to a declared table yet. [`crate::iceberg_hadoop::HadoopWarehouse::commit`] is the commit (an atomic
-//!   no-replace `v<N+1>.metadata.json` on a local file system) they will use.
+//! - **Writes** are refused at the capability check: the catalog is read-only (design §6, the K6 default).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -199,8 +197,10 @@ impl HadoopCatalog {
             Ok(handle) => handle
                 .spawn_blocking(move || call(&inner))
                 .await
-                .map_err(|_| {
-                    unsupported("a file-system catalog call that did not finish".to_owned())
+                .map_err(|e| {
+                    KrishivError::from(krishiv_common::error::InternalError {
+                        message: format!("a file-system catalog call did not finish: {e}"),
+                    })
                 })?,
             Err(_) => call(&inner),
         }

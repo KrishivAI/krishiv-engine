@@ -80,14 +80,12 @@ input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it retur
   mode left as the file has it), `schema.rs` the two tables (made as Java's V0 when missing, checked otherwise, never altered; a V1 file's `iceberg_type`
   skips views and is written `TABLE`; both sources cited), `uri.rs` `sqlite_path` (SQLAlchemy's `sqlite:///path`; memory, drivers, query, fragment and
   `%` refused), `tests.rs` (a PyIceberg-made file, two writers and eight racing threads, odd names, missing and read-only files).
-- `src/iceberg_hadoop/` (feature `session`; IF-2a PR 2, design `0.4-hms-glue.md` §6, K6 default; no new dependency) `HadoopWarehouse`, Iceberg's
+- `src/iceberg_hadoop/` (feature `session`; IF-2a PR 2, design `0.4-hms-glue.md` §6, K6 default) `HadoopWarehouse`, Iceberg's
   file-system ("Hadoop") catalog layout as Spark's `HadoopCatalog` leaves it: a namespace a directory per level, a table a directory whose `metadata` directory
   holds a `*.metadata.json`; the current version from `version-hint.text`, else the highest `v<N>.metadata.json`, then any later `v<N+1>` followed
-  (`HadoopTableOperations`); `commit` writes `v<N+1>.metadata.json` as a synced temporary file hard-linked to its name (the link fails when the name
-  exists: atomic no-replace, `KRISHIV_ICEBERG_COMMIT_CONFLICT`), then renames the hint (a failed hint move is logged; readers follow later files);
-  local warehouses only: an object-store warehouse refuses commits (and reads) with `KRISHIV_UNSUPPORTED_FEATURE` naming the `sql` and
+  (`HadoopTableOperations`). Read-only (K6): no commit. A local warehouse only: an object-store one is refused with `KRISHIV_UNSUPPORTED_FEATURE` naming the `sql` and
   `iceberg-rest` catalogs. Every directory and file is opened once and checked as what was opened (`opened.rs`), entries below an open directory
-  reached through its descriptor on Linux. `tests.rs` (listings, hints, two writers and eight racing threads, a link out of the roots).
+  reached through its descriptor on Linux. `tests.rs` (listings, hints, links out of the roots, a FIFO).
 - `src/opened.rs` (feature `session`; #1324) `check_opened` (the file or directory that is open goes through the location policy: on Linux its
   real path from `/proc/self/fd`, elsewhere the path's device and inode must be the open one's) and `anchored` (`/proc/self/fd/<fd>` on Linux).
 - `src/sqlite/` (feature `sqlite`; PB-07, ADR 0014 item 6, ADR 0037 `per_query`; `rusqlite` with the bundled C amalgamation, default features off) the embedded catalog:

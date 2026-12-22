@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Declared `hadoop` catalogs (IF-2a PR 2): a table the connector's test helper wrote, laid out as Spark's
-//! `HadoopCatalog` leaves it (`v<N>.metadata.json`, `version-hint.text`), read through a session; a commit by the
-//! warehouse seen by the next query; listings; time travel; the declaration's checks; the allowed folders.
+//! `HadoopCatalog` leaves it (`v<N>.metadata.json`, `version-hint.text`), read through a session; another writer's commit seen by the
+//! next query; listings; time travel; the declaration's checks; the allowed folders.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,8 +20,6 @@ use krishiv_store::egress::PrivateAddresses;
 use super::IcebergHadoopFactory;
 use super::read_tests::{pairs, rows};
 use super::tests::{FORM, deps, ident};
-use crate::iceberg_hadoop::HadoopWarehouse;
-use crate::location::LocationPolicy;
 
 fn ns(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
@@ -106,16 +104,6 @@ fn class(e: &KrishivError) -> &'static str {
     e.error_class().name()
 }
 
-/// Every absolute local path passes.
-#[derive(Debug)]
-struct AnyLocal;
-
-impl LocationPolicy for AnyLocal {
-    fn check(&self, _location: &str) -> Result<(), crate::location::LocationRule> {
-        Ok(())
-    }
-}
-
 #[test]
 fn a_session_reads_a_table_of_the_warehouse_and_sees_the_next_commit() {
     let dir = tempfile::tempdir().unwrap();
@@ -138,19 +126,10 @@ fn a_session_reads_a_table_of_the_warehouse_and_sees_the_next_commit() {
         rows(&s, "SELECT id, name FROM lake.db.t"),
         pairs(&[(1, "a"), (2, "b")])
     );
-    // Another writer (Spark's HadoopCatalog, or Krishiv's commit) makes version 2: the next query reads it.
+    // Another writer (Spark's HadoopCatalog) makes version 2: the next query reads it.
     let next = std::fs::read(local_path(&table.metadata_location)).unwrap();
-    let warehouse = HadoopWarehouse::new("lake", &w, Arc::new(AnyLocal)).unwrap();
-    assert_eq!(
-        warehouse
-            .commit(&ns(&["db"]), "t", 1, &next, table.snapshots.last().copied())
-            .unwrap(),
-        2
-    );
-    assert_eq!(
-        std::fs::read_to_string(meta.join("version-hint.text")).unwrap(),
-        "2"
-    );
+    std::fs::write(meta.join("v2.metadata.json"), next).unwrap();
+    std::fs::write(meta.join("version-hint.text"), "2").unwrap();
     assert_eq!(
         rows(&s, "SELECT id, name FROM lake.db.t WHERE id > 1"),
         pairs(&[(2, "b"), (3, "c")])
@@ -160,7 +139,7 @@ fn a_session_reads_a_table_of_the_warehouse_and_sees_the_next_commit() {
         let e = run(&s, q).unwrap_err();
         assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{q}: {e}");
     }
-    // Writes are refused for now (no committer is wired into the session); nothing is written.
+    // The catalog is read-only (K6): nothing is written.
     let e = run(&s, "INSERT INTO lake.db.t VALUES (4, 'd')").unwrap_err();
     assert_eq!(class(&e), "UNSUPPORTED_FEATURE.TABLE_OPERATION", "{e}");
     assert!(!meta.join("v3.metadata.json").exists());
