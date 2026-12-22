@@ -1210,6 +1210,35 @@ impl object_store::ObjectStore for GatedDeletes {
     }
 }
 
+/// A v3 table `id int, v variant` with `props`.
+fn variant_table(env: &Env, props: &[(&str, &str)]) -> TableMetadata {
+    let schema = IcebergSchema::builder()
+        .with_fields(vec![
+            NestedField::optional(1, "id", Type::Primitive(PrimitiveType::Int)).into(),
+            NestedField::optional(2, "v", Type::Variant(iceberg::spec::VariantType)).into(),
+        ])
+        .build()
+        .unwrap();
+    let creation = TableCreation::builder()
+        .name("variants".to_owned())
+        .schema(schema)
+        .format_version(iceberg::spec::FormatVersion::V3)
+        .properties(
+            props
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+        )
+        .build();
+    env.rt.block_on(async {
+        env.catalog
+            .create_table(&NamespaceIdent::new("db".to_owned()), creation)
+            .await
+            .unwrap()
+            .metadata()
+            .clone()
+    })
+}
+
 /// The VARIANT rows Iceberg wrote (the `mixed` fixture), written again by
 /// Krishiv: unshredded `{metadata, value}` under the column's field id, the
 /// same bytes, and Java's counts without bounds.
@@ -1226,26 +1255,7 @@ fn variants_are_written_unshredded_with_counts() {
     let source = arrow_select::concat::concat_batches(&source[0].schema(), &source).unwrap();
 
     let env = env();
-    let schema = IcebergSchema::builder()
-        .with_fields(vec![
-            NestedField::optional(1, "id", Type::Primitive(PrimitiveType::Int)).into(),
-            NestedField::optional(2, "v", Type::Variant(iceberg::spec::VariantType)).into(),
-        ])
-        .build()
-        .unwrap();
-    let creation = TableCreation::builder()
-        .name("variants".to_owned())
-        .schema(schema)
-        .format_version(iceberg::spec::FormatVersion::V3)
-        .build();
-    let m = env.rt.block_on(async {
-        env.catalog
-            .create_table(&NamespaceIdent::new("db".to_owned()), creation)
-            .await
-            .unwrap()
-            .metadata()
-            .clone()
-    });
+    let m = variant_table(&env, &[]);
     let files = write_all(&env, writer(&env, &m, 1), std::slice::from_ref(&source));
     let [file] = &files[..] else {
         panic!("one file, not {}", files.len());
@@ -1275,4 +1285,57 @@ fn variants_are_written_unshredded_with_counts() {
     assert_eq!(file.metrics.null_counts[&2], nulls);
     assert!(!file.metrics.lower_bounds.contains_key(&2));
     assert!(!file.metrics.upper_bounds.contains_key(&2));
+}
+
+/// With `write.parquet.shred-variants` the file's `typed_value` columns are
+/// the ones Iceberg 1.12 wrote for the same rows (the `shredded` fixture).
+#[test]
+fn variants_are_shredded_as_iceberg_shreds_them() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/iceberg-1.12.0/variant");
+    let json = std::fs::read_to_string(fixtures.join("wh/EXPECTED.json")).unwrap();
+    let exp: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let source = super::oracle_tests::open_table_in(&fixtures, "shredded", &exp)
+        .session(&VersionSpec::Current)
+        .run("SELECT id, v FROM t ORDER BY id")
+        .unwrap();
+    let source = arrow_select::concat::concat_batches(&source[0].schema(), &source).unwrap();
+
+    let env = env();
+    let m = variant_table(&env, &[("write.parquet.shred-variants", "true")]);
+    let files = write_all(&env, writer(&env, &m, 1), std::slice::from_ref(&source));
+    let [file] = &files[..] else {
+        panic!("one file, not {}", files.len());
+    };
+
+    let javas = fixtures
+        .join("wh/db/shredded/data")
+        .join(exp["shredded"]["shredded_files"][0].as_str().unwrap());
+    let want = read(javas.to_str().unwrap());
+    let got = read(&file.location);
+    let typed = |b: &RecordBatch| {
+        let v = b.column_by_name("v").unwrap().as_struct();
+        shape(v.column_by_name("typed_value").unwrap().data_type())
+    };
+    assert_eq!(typed(&got), typed(&want));
+    assert_eq!(got.num_rows(), want.num_rows());
+    assert_eq!(
+        file.metrics.null_counts[&2],
+        source.column(1).null_count() as u64
+    );
+}
+
+/// A type's names and primitive types, without field ids and nullability.
+fn shape(t: &A) -> String {
+    match t {
+        A::Struct(fields) => {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|f| format!("{}: {}", f.name(), shape(f.data_type())))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        // Krishiv's Arrow schema in the footer asks for views; Java writes none.
+        other => other.to_string().replace("View", ""),
+    }
 }

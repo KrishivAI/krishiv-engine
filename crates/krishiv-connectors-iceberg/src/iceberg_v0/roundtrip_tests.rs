@@ -251,29 +251,28 @@ fn krishiv_meets_spark_tables() {
     .unwrap();
 }
 
-/// Step 2's `variant` table (v3): Krishiv appends to it the rows it reads
-/// from Spark's file; Spark reads both in step 3.
+/// Step 2's `VARIANT` tables (v3): Krishiv appends to each the rows it reads
+/// from Spark's file, shredded on the table that asks for it; Spark reads both
+/// copies in step 3.
+const VARIANT_TABLES: [&str; 2] = ["variant", "variant_shredded"];
+
 fn append_variants(env: &Env, spark: &Value, record: &mut serde_json::Map<String, Value>) {
-    let location = spark["variant"]["metadata"].as_str().unwrap();
-    let catalog = Catalog::with_metadata(metadata_at(location), location.to_owned());
-    let read = provider(env, location, &catalog);
-    let batches = provider_session(read)
-        .run("SELECT id, v FROM t ORDER BY id")
-        .unwrap();
-    let schema = batches[0].schema();
-    let sink = provider(env, location, &catalog)
-        .writer(&WriteRequest::new(
-            WriteMode::Append,
-            "`db`.`t`",
-            Arc::clone(&schema),
-        ))
-        .unwrap();
-    let input = Batches::new(schema, batches.into_iter().map(Batch::new).collect());
-    run(env, sink, input, None).0.unwrap();
-    record.insert(
-        "variant".to_owned(),
-        json!({ "metadata": publish_to_hadoop_catalog("variant", &catalog.location()) }),
-    );
+    for name in VARIANT_TABLES {
+        let location = spark[name]["metadata"].as_str().unwrap();
+        let catalog = Catalog::with_metadata(metadata_at(location), location.to_owned());
+        let batches = provider_session(provider(env, location, &catalog))
+            .run("SELECT id, v FROM t ORDER BY id")
+            .unwrap();
+        let schema = batches[0].schema();
+        let request = WriteRequest::new(WriteMode::Append, "`db`.`t`", Arc::clone(&schema));
+        let sink = provider(env, location, &catalog).writer(&request).unwrap();
+        let input = Batches::new(schema, batches.into_iter().map(Batch::new).collect());
+        run(env, sink, input, None).0.unwrap();
+        record.insert(
+            name.to_owned(),
+            json!({ "metadata": publish_to_hadoop_catalog(name, &catalog.location()) }),
+        );
+    }
 }
 
 /// The concurrent-writer tables (PR-53b, added 2026-11-20): v2, copy-on-write, partitioned by `x`.
@@ -510,13 +509,15 @@ fn krishiv_reads_spark_on_top() {
     let env = local_env();
     check_races(&env, &created, &krishiv, &spark);
     // Spark reads its VARIANT rows and Krishiv's copy of each.
-    let want: Vec<Value> = created["variant"]["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|row| [row.clone(), row.clone()])
-        .collect();
-    assert_eq!(spark["variant"]["rows"], Value::Array(want));
+    for name in VARIANT_TABLES {
+        let want: Vec<Value> = created[name]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| [row.clone(), row.clone()])
+            .collect();
+        assert_eq!(spark[name]["rows"], Value::Array(want), "{name}");
+    }
     for name in TABLES {
         let k = &krishiv[name];
         let s = &spark[name];

@@ -155,9 +155,11 @@ pub enum Rules {
     Fold,
     /// Spark 4.3.
     Tree,
+    /// Iceberg 1.12's writer: each column on its own, no width budget.
+    Iceberg,
 }
 
-/// Spark's inference of shredding schemas, with its two limits.
+/// Inference of shredding schemas, with Spark's two limits.
 #[derive(Debug, Clone, Copy)]
 pub struct Inference {
     /// The algorithm.
@@ -191,6 +193,7 @@ impl Inference {
                 let (sampled, min_count) = match self.rules {
                     Rules::Fold => self.fold(values)?,
                     Rules::Tree => self.tree(values)?,
+                    Rules::Iceberg => return super::shred_iceberg::infer(values),
                 };
                 Ok(finalize(sampled, min_count, &mut budget))
             })

@@ -135,11 +135,12 @@ def create(spark, wh):
             spark.sql(f"DELETE FROM {t} WHERE x = 0")
         entry["spark"] = state(spark, wh, name, version == 3)
         result[name] = entry
-    spark.sql("CREATE TABLE o.db.variant (id INT, v VARIANT) USING iceberg TBLPROPERTIES ('format-version'='3')")
-    spark.sql(f"SELECT col1 AS id, parse_json(col2) AS v FROM VALUES {VARIANTS}").coalesce(1).writeTo(
-        "o.db.variant"
-    ).append()
-    result["variant"] = {"metadata": "file:" + latest_metadata(wh, "variant"), "rows": variant_rows(spark)}
+    for name, props in VARIANT_TABLES.items():
+        spark.sql(f"CREATE TABLE o.db.{name} (id INT, v VARIANT) USING iceberg TBLPROPERTIES ({props})")
+        spark.sql(f"SELECT col1 AS id, parse_json(col2) AS v FROM VALUES {VARIANTS}").coalesce(1).writeTo(
+            f"o.db.{name}"
+        ).append()
+        result[name] = {"metadata": "file:" + latest_metadata(wh, name), "rows": variant_rows(spark, name)}
     return result
 
 
@@ -150,8 +151,19 @@ VARIANTS = (
 )
 
 
-def variant_rows(spark):
-    return rows_of(spark.sql("SELECT id, to_json(v) AS v FROM o.db.variant ORDER BY id, v"))
+# The second table asks its writers to shred.
+VARIANT_TABLES = {
+    "variant": "'format-version'='3'",
+    "variant_shredded": "'format-version'='3', 'write.parquet.shred-variants'='true'",
+}
+
+
+def variant_rows(spark, name):
+    # Iceberg 1.12's vectorized reader refuses a shredded `typed_value`.
+    spark.conf.set("spark.sql.iceberg.vectorization.enabled", "false")
+    rows = rows_of(spark.sql(f"SELECT id, to_json(v) AS v FROM o.db.{name} ORDER BY id, v"))
+    spark.conf.unset("spark.sql.iceberg.vectorization.enabled")
+    return rows
 
 
 def readback(spark, wh, out_dir):
@@ -179,7 +191,8 @@ def readback(spark, wh, out_dir):
         spark.sql(f"INSERT INTO {t} VALUES {values([400])}")
         entry["after"] = state(spark, wh, name, v3)
         result[name] = entry
-    result["variant"] = {"rows": variant_rows(spark)}
+    for name in VARIANT_TABLES:
+        result[name] = {"rows": variant_rows(spark, name)}
     return result
 
 

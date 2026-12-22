@@ -43,6 +43,10 @@ pub(crate) const FORCED: &str = "spark.sql.variant.forceShreddingSchemaForTest";
 /// Which of Spark's two inference algorithms runs (on: 4.3's).
 pub(crate) const FIELD_STATISTICS: &str = "krishiv.io.parquet.variant.shredding.fieldStatistics";
 
+/// Set by the Iceberg writer: infer as Iceberg does, from this many first rows,
+/// top-level columns only (`variant-inference-buffer-size`).
+pub(crate) const ICEBERG_ROWS: &str = "krishiv.io.parquet.variant.shredding.icebergBufferRows";
+
 /// Spark's `maxBufferRows`.
 const SAMPLE_ROWS: usize = 4096;
 /// Spark's `maxBufferSize`.
@@ -60,6 +64,8 @@ pub(super) struct Shredding {
     state: State,
     /// Spark's `maxBufferSize`; a field so a test can shrink it.
     sample_bytes: usize,
+    /// The rows the schema is inferred from.
+    sample_rows: usize,
 }
 
 enum State {
@@ -204,12 +210,21 @@ impl Shredding {
         if forced.is_none() && !o.bool(INFER).unwrap_or(true) {
             return Ok(None);
         }
+        let iceberg = o
+            .int(ICEBERG_ROWS)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0);
         let mut paths = Vec::new();
         find(schema.fields(), &mut Vec::new(), &mut paths);
+        if iceberg.is_some() {
+            paths.retain(|p| p.len() == 1);
+        }
         Ok((!paths.is_empty()).then(|| Self {
             forced,
             inference: Inference {
-                rules: if o.bool(FIELD_STATISTICS).unwrap_or(false) {
+                rules: if iceberg.is_some() {
+                    Rules::Iceberg
+                } else if o.bool(FIELD_STATISTICS).unwrap_or(false) {
                     Rules::Tree
                 } else {
                     Rules::Fold
@@ -223,7 +238,13 @@ impl Shredding {
                 rows: 0,
                 bytes: 0,
             },
-            sample_bytes: SAMPLE_BYTES,
+            // Iceberg counts rows only.
+            sample_bytes: if iceberg.is_some() {
+                usize::MAX
+            } else {
+                SAMPLE_BYTES
+            },
+            sample_rows: iceberg.unwrap_or(SAMPLE_ROWS),
         }))
     }
 
@@ -251,7 +272,7 @@ impl Shredding {
                 while take < batch.num_rows() {
                     *bytes = bytes.saturating_add(row_bytes(batch, take));
                     take += 1;
-                    if *rows + take >= SAMPLE_ROWS || *bytes > self.sample_bytes {
+                    if *rows + take >= self.sample_rows || *bytes > self.sample_bytes {
                         closed = true;
                         break;
                     }
@@ -328,7 +349,7 @@ impl Shredding {
         let mut columns = Vec::with_capacity(self.paths.len());
         for path in &self.paths {
             let mut sample = Vec::new();
-            let mut left = SAMPLE_ROWS;
+            let mut left = self.sample_rows;
             for batch in batches {
                 let take = left.min(batch.num_rows());
                 left -= take;

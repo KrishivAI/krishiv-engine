@@ -126,6 +126,9 @@ const ROW_GROUP_SIZE_DEFAULT: i32 = 128 * 1024 * 1024;
 /// `write.parquet.page-size-bytes` and its default (1 MiB).
 pub(crate) const PAGE_SIZE: &str = "write.parquet.page-size-bytes";
 const PAGE_SIZE_DEFAULT: i32 = 1024 * 1024;
+const PARQUET_SHRED_VARIANTS: &str = "write.parquet.shred-variants";
+const PARQUET_VARIANT_BUFFER: &str = "write.parquet.variant-inference-buffer-size";
+const PARQUET_VARIANT_BUFFER_DEFAULT: i32 = 100;
 /// `write.format.default`.
 const FILE_FORMAT: &str = "write.format.default";
 
@@ -758,22 +761,37 @@ pub(crate) fn parquet_options(
     }
     let row_group = int_property(props, ROW_GROUP_SIZE, ROW_GROUP_SIZE_DEFAULT)?;
     let page = int_property(props, PAGE_SIZE, PAGE_SIZE_DEFAULT)?;
-    let user = [
+    let mut user = vec![
         ("compression", name),
         ("parquet.block.size", row_group.to_string()),
         ("parquet.page.size", page.to_string()),
         ("outputTimestampType", "TIMESTAMP_MICROS".to_owned()),
         ("datetimeRebaseModeInWrite", "CORRECTED".to_owned()),
-        // Iceberg's writer shreds no variant unless asked
-        // (`write.parquet.shred-variants`), where Spark's Parquet writer does.
-        (
-            "spark.sql.variant.writeShredding.enabled",
-            "false".to_owned(),
-        ),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), OptionValue::Plain(v)))
-    .collect();
+    ];
+    // Iceberg's writer shreds no variant unless asked (Java's
+    // `Boolean.parseBoolean`), where Spark's Parquet writer does.
+    let shred = props
+        .get(PARQUET_SHRED_VARIANTS)
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    user.push((
+        "spark.sql.variant.writeShredding.enabled",
+        shred.to_string(),
+    ));
+    if shred {
+        let rows = int_property(
+            props,
+            PARQUET_VARIANT_BUFFER,
+            PARQUET_VARIANT_BUFFER_DEFAULT,
+        )?;
+        user.push((
+            "krishiv.io.parquet.variant.shredding.icebergBufferRows",
+            rows.to_string(),
+        ));
+    }
+    let user = user
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), OptionValue::Plain(v)))
+        .collect();
     let (options, _) = ParquetFormat.options().parse(&user, &Config::new())?;
     Ok(options)
 }
