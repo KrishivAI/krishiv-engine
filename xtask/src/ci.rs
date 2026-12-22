@@ -1,23 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CI policy logic (P2-T145, P2-T111): PR size cap, path filters, DCO.
+//! CI policy logic (P2-T145, P2-T111): the generated-file allowlist, path filters, DCO.
 //!
 //! Everything here is pure (strings in, verdicts out) so that it can be
 //! tested without a git checkout; `main` does the I/O.
 
-/// A PR may change at most this many counted lines (additions + deletions).
-pub const MAX_CHANGED_LINES: u64 = 10000;
-
-/// A PR above this many counted lines (70% of the cap) gets a warning
-/// annotation, so that an author splits it before the cap fails the gate.
-pub const WARN_CHANGED_LINES: u64 = MAX_CHANGED_LINES / 10 * 7;
-
-/// Test code counts at half weight: it is cheaper to review than library
-/// code, and full weight rewards trimming tests to fit under the cap.
-pub const TEST_LINE_DIVISOR: u64 = 2;
-
-/// Files that do not count towards the PR size cap: goldens, fixtures,
+/// Files that are generated, vendored or data (not hand-written code): goldens, fixtures,
 /// vendored and generated files (P2-T145). The allowlist is deliberately
-/// short and lives here so that widening it is itself a reviewed change.
+/// short and lives here so that widening it is itself a reviewed change. The
+/// coverage gate uses it; there is no PR size cap.
 const EXCLUDED_NAMES: &[&str] = &[
     "Cargo.lock",
     "budgets.json",
@@ -67,11 +57,7 @@ const EXCLUDED_SUFFIXES: &[&str] = &[".lock", ".snap", ".pb.rs", ".min.js", ".js
 /// inside `src/` still counts.
 const CRATE_DATA_DIRS: &[&str] = &["vendored/", "tests/fixtures/", "tests/goldens/"];
 
-/// Binary files have no line count in `git diff --numstat`; each started
-/// block of this many bytes counts as one changed line.
-pub const BINARY_BYTES_PER_LINE: u64 = 64;
-
-/// Whether `path` is on the size-cap allowlist.
+/// Whether `path` is on the generated-file allowlist.
 #[must_use]
 pub fn is_size_excluded(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -82,112 +68,6 @@ pub fn is_size_excluded(path: &str) -> bool {
             .strip_prefix("crates/")
             .and_then(|rest| rest.split_once('/'))
             .is_some_and(|(_, inner)| CRATE_DATA_DIRS.iter().any(|d| inner.starts_with(d)))
-}
-
-/// Whether `path` is test code, counted at [`TEST_LINE_DIVISOR`] weight:
-/// files under a `tests/` directory, `tests.rs` / `*_tests.rs` modules, and
-/// Python `test_*.py` files. Inline `#[cfg(test)]` modules inside library
-/// files count at full weight.
-#[must_use]
-pub fn is_test_path(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    path.starts_with("tests/")
-        || path.contains("/tests/")
-        || name == "tests.rs"
-        || name.ends_with("_tests.rs")
-        || (name.starts_with("test_") && name.ends_with(".py"))
-}
-
-/// Result of measuring a diff against the cap.
-#[derive(Debug, PartialEq, Eq)]
-pub struct SizeReport {
-    /// Changed lines that count towards the cap: library lines in full,
-    /// test lines divided by [`TEST_LINE_DIVISOR`] (rounded up).
-    pub counted: u64,
-    /// Changed test lines before weighting (see [`is_test_path`]).
-    pub test_lines: u64,
-    /// Changed lines in allowlisted files.
-    pub excluded: u64,
-    /// Binary files outside the allowlist; their size is added to `counted`
-    /// with [`SizeReport::add_binary`].
-    pub binaries: Vec<String>,
-}
-
-impl SizeReport {
-    /// Whether the diff is within [`MAX_CHANGED_LINES`].
-    #[must_use]
-    pub fn within_cap(&self) -> bool {
-        self.counted <= MAX_CHANGED_LINES
-    }
-
-    /// Whether the diff is over [`WARN_CHANGED_LINES`] but still within the cap.
-    #[must_use]
-    pub fn near_cap(&self) -> bool {
-        self.counted > WARN_CHANGED_LINES && self.within_cap()
-    }
-
-    /// Counts a binary file of `bytes` bytes as
-    /// `ceil(bytes / BINARY_BYTES_PER_LINE)` changed lines.
-    pub fn add_binary(&mut self, bytes: u64) {
-        self.counted += bytes.div_ceil(BINARY_BYTES_PER_LINE);
-    }
-}
-
-/// Measures `git diff --numstat -z` output. The NUL-separated form keeps
-/// paths verbatim (no quoting, no `old => new` notation to parse); a rename
-/// is `added\tdeleted\t` followed by the old and new paths. Binary files
-/// (`-`) outside the allowlist are listed in [`SizeReport::binaries`] for the
-/// caller to size.
-///
-/// # Errors
-/// Returns an error for a malformed record.
-pub fn measure_numstat(raw: &str) -> Result<SizeReport, String> {
-    let mut report = SizeReport {
-        counted: 0,
-        test_lines: 0,
-        excluded: 0,
-        binaries: Vec::new(),
-    };
-    let mut fields = raw.split('\0');
-    while let Some(record) = fields.next() {
-        if record.trim().is_empty() {
-            continue;
-        }
-        let mut parts = record.splitn(3, '\t');
-        let (Some(added), Some(deleted), Some(path)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return Err(format!("malformed numstat record: {record:?}"));
-        };
-        let path = if path.is_empty() {
-            // Rename or copy: the old path, then the new one.
-            let _old = fields.next();
-            fields
-                .next()
-                .filter(|p| !p.is_empty())
-                .ok_or_else(|| format!("rename record without paths: {record:?}"))?
-        } else {
-            path
-        };
-        let count = |s: &str| -> Result<u64, String> {
-            if s == "-" {
-                Ok(0)
-            } else {
-                s.parse().map_err(|_| format!("bad count in {record:?}"))
-            }
-        };
-        let lines = count(added)? + count(deleted)?;
-        if is_size_excluded(path) {
-            report.excluded += lines;
-        } else if added == "-" && deleted == "-" {
-            report.binaries.push(path.to_owned());
-        } else if is_test_path(path) {
-            report.test_lines += lines;
-        } else {
-            report.counted += lines;
-        }
-    }
-    report.counted += report.test_lines.div_ceil(TEST_LINE_DIVISOR);
-    Ok(report)
 }
 
 /// Whether a PR touching `paths` needs the Rust jobs. Docs-, bench- and
