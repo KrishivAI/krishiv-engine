@@ -68,12 +68,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
 use iceberg::spec::{
-    DataContentType, DataFile, DataFileFormat, FormatVersion, Manifest, ManifestContentType,
-    ManifestFile, ManifestStatus, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
+    DataContentType, DataFile, DataFileFormat, FormatVersion, ManifestContentType, ManifestFile,
+    ManifestStatus, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::PushdownExpr;
 
+use super::manifest_avro;
 use super::merge::{manifest_writer, rebuild, with_first_row_id};
 use super::scan::{content_file, partition_specs, read_capped, schema_fields};
 use super::storage::from_iceberg;
@@ -726,7 +727,7 @@ async fn rewrite(
         cx.max_metadata_bytes,
     )
     .await?;
-    let (entries, _) = Manifest::parse_avro(&bytes)
+    let (entries, _) = manifest_avro::parse_avro(&bytes)
         .map_err(from_iceberg)?
         .into_parts();
     let lineage =
