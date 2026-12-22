@@ -2,8 +2,9 @@
 import asyncio
 
 import pytest
+from prefect.cache_policies import NO_CACHE
 
-from prefect_krishiv import KrishivConnector, KrishivCredentials
+from prefect_krishiv import KrishivConnector, KrishivCredentials, krishiv_spark_task
 
 
 def test_defaults_point_at_this_machine() -> None:
@@ -19,9 +20,12 @@ def test_the_token_is_not_shown() -> None:
 
 
 def test_a_token_is_refused_in_the_clear() -> None:
-    credentials = KrishivCredentials(host="krishiv.example", token="s3cret")
     with pytest.raises(ValueError, match="in the clear"):
-        credentials.get_client()
+        KrishivCredentials(host="krishiv.example", token="s3cret")
+
+
+def test_the_spark_task_is_not_cached() -> None:
+    assert krishiv_spark_task.cache_policy is NO_CACHE
 
 
 def test_named_parameters_are_refused_before_connecting() -> None:

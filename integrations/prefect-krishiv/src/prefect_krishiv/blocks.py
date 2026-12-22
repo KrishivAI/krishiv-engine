@@ -5,12 +5,12 @@ import asyncio
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pyarrow as pa
 from adbc_driver_flightsql import DatabaseOptions, dbapi
 from prefect.blocks.abstract import CredentialsBlock, DatabaseBlock
-from pydantic import Field, HttpUrl, SecretStr
+from pydantic import Field, HttpUrl, SecretStr, model_validator
 
 from prefect_krishiv.target import DEFAULT_PORT, Target
 
@@ -40,6 +40,11 @@ class KrishivCredentials(CredentialsBlock):
     token: SecretStr | None = None
     tls: bool = False
     ca_certificate: str | None = Field(default=None, description="Path of a PEM file for a private CA.")
+
+    @model_validator(mode="after")
+    def _refuse_unsafe_settings(self) -> Self:
+        _ = self.target  # raises for a token or a CA file without TLS, so such a block cannot be saved
+        return self
 
     @property
     def target(self) -> Target:
