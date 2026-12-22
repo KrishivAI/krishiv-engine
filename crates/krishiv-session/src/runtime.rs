@@ -63,6 +63,8 @@ pub struct EngineRuntime {
     /// The spill directory, opened by the first query that spills.
     pub(crate) spill: Arc<Mutex<Option<SpillManager>>>,
     pub(crate) formats: Arc<FormatRegistry>,
+    /// The canonical folders of `krishiv.io.local.allowedRoots`; empty when the local store is not confined.
+    pub(crate) local_roots: Arc<[std::path::PathBuf]>,
     /// The worker-local index of the next query: unique across the
     /// runtime's sessions, so they share one runner.
     query_index: AtomicU64,
@@ -393,9 +395,10 @@ impl EngineRuntime {
             ),
         });
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
-        // With `krishiv.io.local.allowedRoots` set (server mode), listings never follow a link
-        // out of the roots (ADR 0046 §3a): the policy checks the paths as written, the store
-        // what a glob or directory read finds below them.
+        let local_roots: Arc<[std::path::PathBuf]> = crate::access::allowed_roots(&config)?.into();
+        // With `krishiv.io.local.allowedRoots` set (server mode), neither reads nor listings follow
+        // a link out of the roots (ADR 0046 §3a): the policy checks the paths as written, the store
+        // the file or directory it opens, and what a glob or directory read finds below it.
         #[cfg(unix)]
         {
             let roots = crate::access::allowed_roots(&config)?;
@@ -485,6 +488,7 @@ impl EngineRuntime {
             metrics,
             spill: Arc::new(Mutex::new(None)),
             formats: Arc::new(FormatRegistry::with_defaults()),
+            local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
             draining: AtomicBool::new(false),

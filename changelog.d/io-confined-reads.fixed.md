@@ -1,0 +1,1 @@
+With `krishiv.io.local.allowedRoots` set (Linux, macOS), a query that reads or writes local data files or directories, or names a protobuf descriptor file, opens exactly the file or directory that was checked against the roots. Links that stay inside the roots still work; anything else is refused with SQLSTATE 42501 and recorded in the audit log.

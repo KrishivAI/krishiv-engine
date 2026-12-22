@@ -769,7 +769,8 @@ impl Session {
     /// on Unix a [`krishiv_io::BeneathStore`] anchored at the deepest
     /// existing directory above the target, registered for this write only
     /// (messages and `EXPLAIN` still name `file`); otherwise the plain
-    /// store of `at`.
+    /// store of `at`. A target outside `krishiv.io.local.allowedRoots` is
+    /// refused.
     pub(super) fn anchor_local_write(
         &self,
         checked: &crate::access::Checked,
@@ -778,6 +779,22 @@ impl Session {
         let at = &checked.at;
         #[cfg(unix)]
         if let Some(local) = at.display.strip_prefix("file:") {
+            // The policy may have answered before a component of the path became a link, so the
+            // resolved path is held against the roots here too. `anchor` follows no link, so the
+            // folder it opens is the one compared.
+            let roots = &self.state.runtime.local_roots;
+            if !roots.is_empty()
+                && !roots
+                    .iter()
+                    .any(|r| std::path::Path::new(local).starts_with(r))
+            {
+                return Err(crate::access::unresolved(
+                    self,
+                    StatementClass::Write,
+                    &checked.shown,
+                    Privilege::Modify,
+                ));
+            }
             match krishiv_io::BeneathStore::anchor(std::path::Path::new(local)) {
                 Ok(anchored) => {
                     let id = at.store.private_to(job);
