@@ -6,6 +6,14 @@ use super::*;
 /// How many times `DROP TABLE` runs again when the name changes under it.
 const DROP_ATTEMPTS: usize = 8;
 
+/// Whether `t` declares a `CHECK`, `PRIMARY KEY`, `UNIQUE` or `FOREIGN KEY`, on a column or the table.
+pub(super) fn has_constraint(t: &CreateTable) -> bool {
+    t.elements.iter().any(|e| match e {
+        TableElement::Column(def) => !def.constraints.is_empty(),
+        _ => true,
+    })
+}
+
 impl Session {
     /// `CREATE [OR REPLACE] [EXTERNAL] TABLE ...`, with or without columns
     /// and a query.
@@ -256,6 +264,15 @@ impl Session {
                 t.replace_only,
                 operation,
             )?;
+        }
+        // Spark refuses a constraint before it asks whether the table exists. A Delta table's is
+        // refused with the rest of its declaration (`check_delta_create`).
+        #[cfg(feature = "delta")]
+        let delta = provider.eq_ignore_ascii_case(crate::delta::DELTA);
+        #[cfg(not(feature = "delta"))]
+        let delta = false;
+        if !delta && has_constraint(t) {
+            return Err(table_operation(&name, "CONSTRAINT"));
         }
         let mode = if t.if_not_exists {
             CreateMode::IfNotExists

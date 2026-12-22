@@ -146,6 +146,10 @@ pub struct ParserOptions {
     /// (`SELECT 'a' COLLATE` names the column `COLLATE`; `CAST('a' AS STRING COLLATE x)` is
     /// `PARSE_SYNTAX_ERROR` at `COLLATE`).
     pub spark_3_5_grammar: bool,
+    /// Whether the grammar has table constraints (`CHECK`, `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`,
+    /// `ALTER TABLE .. ADD | DROP CONSTRAINT`), as Spark 4.1 and later. Off, their words are names. Not a Spark
+    /// config: the session sets it from its profile.
+    pub table_constraints: bool,
     /// `spark.sql.timestampNanosTypes.enabled` (internal in Spark 4.3, off): Spark builds the
     /// nanosecond timestamp types when on; Krishiv has none yet, so under [`Self::spark_4_3`]
     /// a nanosecond type is `KRISHIV_UNSUPPORTED_FEATURE` instead of `FEATURE_NOT_ENABLED`.
@@ -234,6 +238,7 @@ impl ParserOptions {
             schema_level_collations: on("spark.sql.collation.schemaLevel.enabled", false),
             spark_4_3: true,
             spark_3_5_grammar: false,
+            table_constraints: true,
             timestamp_nanos_types: on("spark.sql.timestampNanosTypes.enabled", false),
             asof_join: on("spark.sql.join.asofJoin.enabled", false),
             time_travel_at_syntax: on("spark.sql.timeTravel.atSyntax.enabled", true),

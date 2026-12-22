@@ -40,6 +40,7 @@
 //! which needs expression evaluation.
 
 mod analyze;
+mod constraints;
 mod helpers;
 pub(crate) mod interval;
 mod keys;
@@ -377,13 +378,10 @@ impl Checker<'_> {
         for element in &t.elements {
             match element {
                 TableElement::Column(c) => self.column_def(c, t.span)?,
-                TableElement::Constraint(c) => {
-                    if let TableConstraintKind::Check(e) = &c.kind {
-                        self.expr(e)?;
-                    }
-                }
+                TableElement::Constraint(c) => self.table_constraint(c)?,
             }
         }
+        Self::one_primary_key(t)?;
         if let Some(clause) = t.duplicate_clause {
             return Err(at(
                 DuplicateClauses {
@@ -449,9 +447,7 @@ impl Checker<'_> {
             ))
         };
         if !t.elements.is_empty() {
-            return ctas(
-                "Schema may not be specified in a Create Table As Select (CTAS) statement",
-            );
+            return ctas(constraints::ctas_elements(&t.elements));
         }
         if t.partitioned_by
             .iter()
@@ -830,7 +826,9 @@ impl Checker<'_> {
             | AlterTableAction::SetComment(_)
             | AlterTableAction::RecoverPartitions
             | AlterTableAction::CreateRef(_)
-            | AlterTableAction::DropRef { .. } => Ok(()),
+            | AlterTableAction::DropRef { .. }
+            | AlterTableAction::DropConstraint { .. } => Ok(()),
+            AlterTableAction::AddConstraint(c) => self.table_constraint(c),
         }
     }
 
@@ -1255,10 +1253,9 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        c.constraints.iter().try_for_each(|k| match &k.kind {
-            ColumnConstraintKind::Check(e) => self.expr(e),
-            _ => Ok(()),
-        })
+        c.constraints
+            .iter()
+            .try_for_each(|k| self.column_constraint(k))
     }
 
     /// The expression of an `IDENTIFIER(...)` name.

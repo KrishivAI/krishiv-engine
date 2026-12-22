@@ -664,6 +664,8 @@ mod system_streams;
 mod system_tables;
 #[path = "table_commands.rs"]
 mod table_commands;
+#[path = "table_constraint_goldens.rs"]
+mod table_constraint_goldens;
 #[path = "table_ref_options.rs"]
 mod table_ref_options;
 #[path = "tablesample.rs"]

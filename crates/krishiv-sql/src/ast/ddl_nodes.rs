@@ -930,6 +930,17 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
+    /// `ADD [CONSTRAINT name] CHECK | PRIMARY KEY | UNIQUE | FOREIGN KEY ...` (Spark 4.1).
+    AddConstraint(TableConstraint),
+    /// `DROP CONSTRAINT [IF EXISTS] name [RESTRICT | CASCADE]` (Spark 4.1).
+    DropConstraint {
+        /// The constraint.
+        name: Ident,
+        /// `IF EXISTS` was written.
+        if_exists: bool,
+        /// Source range.
+        span: Span,
+    },
 }
 
 /// How a `CREATE`/`REPLACE BRANCH|TAG` treats a ref that exists or does not.

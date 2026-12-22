@@ -741,13 +741,23 @@ impl Parser<'_> {
         }
     }
 
+    /// Whether a constraint starts here. The grammar before Spark 4.1 has none: its words are names there,
+    /// and Spark 3.5.9 and 4.0.0 fail at the token that no column definition can hold.
+    pub(super) fn at_constraint(&self) -> bool {
+        self.opts.table_constraints
+            && self.any_kw_at(0, &["CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK"])
+    }
+
+    /// Whether a column's `REFERENCES` constraint starts here.
+    fn at_references(&self) -> bool {
+        self.opts.table_constraints && self.kw_at(0, "REFERENCES")
+    }
+
     /// A `CREATE TABLE` element: a table constraint, or a column
     /// definition. The constraint keywords are never column names, so a
     /// constraint-starting element is committed to.
     pub(super) fn table_element(&mut self) -> PR<TableElement> {
-        if self.kw_at(0, "CONSTRAINT")
-            || self.any_kw_at(0, &["PRIMARY", "FOREIGN", "CHECK", "UNIQUE"])
-        {
+        if self.at_constraint() {
             return self.table_constraint().map(TableElement::Constraint);
         }
         self.table_column()
@@ -800,9 +810,7 @@ impl Parser<'_> {
                 Some("GENERATED ALWAYS AS")
             } else if self.kw_at(0, "COMMENT") {
                 Some("COMMENT")
-            } else if self.kw_at(0, "CONSTRAINT")
-                || self.any_kw_at(0, &["PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "REFERENCES"])
-            {
+            } else if self.at_constraint() || self.at_references() {
                 Some("CONSTRAINT")
             } else {
                 None
@@ -849,9 +857,7 @@ impl Parser<'_> {
                     Some(comment) => comment,
                     None => return self.fail(),
                 });
-            } else if self.kw_at(0, "CONSTRAINT")
-                || self.any_kw_at(0, &["PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "REFERENCES"])
-            {
+            } else if self.at_constraint() || self.at_references() {
                 constraints.push(self.column_constraint()?);
             } else {
                 break;
