@@ -112,7 +112,7 @@ fn pixel_count(w: u32, h: u32) -> u64 {
 }
 
 /// Whether the JPEG decoder converts row by row. Said only of a file this walk understands whole, as the
-/// decoder and the walk may part ways at anything else: between SOI and the scan `APPn`, `COM`, `DQT`, `DHT`,
+/// decoder and the walk may part ways at anything else: between SOI and the scan the application segments, `COM`, `DQT`, `DHT`,
 /// `DRI` and one sequential Huffman frame (SOF0 or SOF1), each with its length and no fill bytes; then one scan
 /// of every component; then entropy data up to EOI. Any other file is reserved for as if the decoder buffered
 /// the whole image's coefficients.
