@@ -8,7 +8,9 @@ use std::sync::Arc;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_optimizer::ivm::{IvmOptions, Rewrite, incrementalize, refresh_reasons};
 use krishiv_optimizer::{NoStatistics, Options, optimize_with_udfs_options};
-use krishiv_plan::ivm::reason::{IncrementalMode, RefreshReason, RefreshReasons};
+use krishiv_plan::ivm::reason::{
+    IncrementalMode, OperatorAnnotation, RefreshReason, RefreshReasons,
+};
 use krishiv_plan::ivm::{IvmOp, IvmPlan};
 use krishiv_plan::{Expr, ExprNode, Plan};
 use krishiv_sql::ast::{
@@ -62,7 +64,14 @@ impl Session {
                 explain.annotations = incremental
                     .annotations()
                     .iter()
-                    .map(|a| a.annotation.to_string())
+                    .map(|a| {
+                        let OperatorAnnotation::RecomputeTouchedGroups(cause) = a.annotation;
+                        format!(
+                            "{}: recomputes only the groups a change touches, because {}",
+                            a.annotation,
+                            cause.plain_text()
+                        )
+                    })
                     .collect();
                 if let Some(key) = incremental.output_key() {
                     let key: Vec<String> = key
@@ -97,7 +106,7 @@ impl Session {
             reasons
                 .as_slice()
                 .iter()
-                .map(|r| r.as_str().into_owned())
+                .map(|r| format!("{r}: {}", r.plain_text()))
                 .collect()
         };
         Ok(explain.render())

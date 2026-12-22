@@ -283,6 +283,7 @@ pub(crate) fn exception_classes(
         ),
         ("UNSUPPORTED_TIME_TYPE", ANALYSIS_EXCEPTION),
         ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", ANALYSIS_EXCEPTION),
+        ("WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE", ANALYSIS_EXCEPTION),
         // `StatFunctions.summary` throws a `SparkIllegalArgumentException`.
         ("UNRECOGNIZED_STATISTIC", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
         // Its `require` on the percentiles' range (the class is Krishiv's).
@@ -384,9 +385,11 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
         ErrorClass::KrishivSessionLimit
         | ErrorClass::KrishivOperationLimit
         | ErrorClass::KrishivArtifactLimit => Code::ResourceExhausted,
-        ErrorClass::KrishivInsufficientPermissions | ErrorClass::KrishivAuthImpersonationDenied => {
-            Code::PermissionDenied
-        }
+        ErrorClass::KrishivInsufficientPermissions
+        | ErrorClass::KrishivAuthImpersonationDenied
+        | ErrorClass::KrishivComputeRunRequired => Code::PermissionDenied,
+        // MCP-E3: the platform's session-open check did not answer; the client may retry.
+        ErrorClass::KrishivComputeAccessCheckUnavailable => Code::Unavailable,
         _ => Code::Internal,
     };
     let message = abbreviate(&error.to_string(), MAX_MESSAGE);

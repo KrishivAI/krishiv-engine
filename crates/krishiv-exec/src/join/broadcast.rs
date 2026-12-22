@@ -977,6 +977,20 @@ mod tests {
         (root, query, other)
     }
 
+    /// The no-abort wrapper keeps its pool's spill write wait
+    /// (`krishiv.memory.spillWaitTimeout`), not the trait's default.
+    #[test]
+    fn the_no_abort_pool_keeps_its_pools_spill_wait() {
+        let wait = std::time::Duration::from_millis(250);
+        let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+            limit: Some(1 << 20),
+            spill_wait_timeout: wait,
+            ..MemoryConfig::default()
+        });
+        let pool = NoAbortPool(root.child("broadcast-0", None));
+        assert_eq!(pool.spill_wait_timeout(), wait);
+    }
+
     /// A decision of a task over the slot `key` of `tables`, whose build
     /// already ended with `outcome` (no job to hand over).
     fn decided(

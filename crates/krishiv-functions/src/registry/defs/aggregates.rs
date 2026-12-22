@@ -691,6 +691,29 @@ pub(super) fn aggregates() -> Vec<Spec> {
             bitmap_agg,
             Aggregate::ThetaIntersectionAgg,
         ),
+        // The `approx_top_k` aggregates (Spark 4.1): the analyzer writes the omitted sizes, so the calls arrive whole.
+        aggregate(
+            "approx_top_k",
+            Inputs::Expects(vec![
+                InputType::Any,
+                InputType::Exact(DataType::Integer),
+                InputType::Exact(DataType::Integer),
+            ]),
+            super::super::approx_top_k::top_k,
+            Aggregate::ApproxTopK,
+        ),
+        aggregate(
+            "approx_top_k_accumulate",
+            Inputs::Expects(vec![InputType::Any, InputType::Exact(DataType::Integer)]),
+            super::super::approx_top_k::accumulate,
+            Aggregate::ApproxTopKAccumulate,
+        ),
+        aggregate(
+            "approx_top_k_combine",
+            Inputs::Built(InputBuilder(super::super::approx_top_k::combine_inputs)),
+            super::super::approx_top_k::combine,
+            Aggregate::ApproxTopKCombine,
+        ),
         // The KLL quantile sketch aggregates (Spark 4.1): `k` (8 to 65535, default 200) is a constant.
         aggregate(
             "kll_sketch_agg_bigint",

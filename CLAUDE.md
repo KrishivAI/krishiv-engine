@@ -37,6 +37,7 @@ cargo xtask connect-coverage [--check]          # docs/reference/connect/coverag
 cargo xtask docs-config | docs-errors [--check]   # regenerate the config page / docs/reference/errors/ (committed)
 cargo xtask package-pages [--check]               # "What's new in X.Y" in PYPI.md and the krishiv / krishiv-cli READMEs, from the newest docs/releases/*.md Highlights (RELEASING.md step 3a)
 cargo xtask docs-sql | docs-python | docs-rust [--check]   # docs/reference/{sql/functions,python,rust}/ (docs-rust needs nightly rustdoc + `cargo install rustdoc-md --version 0.2.0 --locked`; the docs-reference nightly job diffs them); docs-config docs/reference/config/index.md
+cargo xtask docs-mv-reasons [--check]              # the reason and operator tables of docs/guides/incremental-views.md, from krishiv-plan's ivm::reason
 cargo xtask docs-io [--check]                       # docs/io/<format>.md option tables from each registered format's OptionSchema; fails when a format has no page or an option table is stale
 cargo xtask packaging [--check]                     # docs/reference/packaging.md + tests/packaging/matrix.json: which features each artifact (wheel, CLI, image, crate, npm) links, from their real feature lists via cargo tree; source-guard runs --check
 cargo xtask budgets [--build-time] [--write-baseline]   # crate-count (the CLI and every packaging-matrix artifact) / build-time / size budgets; PRs are gated against CI's measurement of main, `budgets.json` is only a reference record / fallback
@@ -53,7 +54,7 @@ cargo xtask spdx | source-guard | workflow-lint  # SPDX headers; no ParquetObjec
 cargo xtask file-size [--write-baseline]         # (updates only the lines of files your branch changed; never other files) no src/ file grows past 2,000 lines; xtask/file-size-baseline/<crate>.txt lists the files already over (they may shrink, never grow)
 cargo xtask map <crate> | maps-check [--report]   # per-file module doc, line count and public items; missing //! lines, stale CLAUDE.md layout names, files over 2,000 lines (report-only in precheck)
 cargo xtask qerror [--data DIR] [--scale N] [--suite tpch|tpcds]... [--ndv exact|theta]  # q-error (estimated vs actual rows per join/aggregate) over TPC-H/TPC-DS: median, p95; generated data by default
-cargo xtask pr-size|dco|changes --base <ref>     # PR size cap (10,000 counted lines), DCO sign-off, Rust-job path filter
+cargo xtask dco|changes --base <ref>             # DCO sign-off, Rust-job path filter (no PR size cap)
 taplo fmt --check; typos                         # TOML format, spelling (markdownlint-cli2 for *.md)
 ```
 **Every commit needs a DCO sign-off: `git commit -s`** (ADR 0033; CI fails otherwise). Source files start with

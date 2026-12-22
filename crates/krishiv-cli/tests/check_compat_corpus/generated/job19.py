@@ -2,7 +2,6 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = spark.sql("SELECT collations(a) FROM t19")
-df = spark.sql("SELECT date_format(a) FROM t19")
-df = df.select(F.legacy_fn_24("a"), F.col("b"))
-df = df.select(F.ifnull("a"), F.col("b"))
+df = spark.sql("SELECT legacy_fn_35(a) FROM t19")
+df = df.select(F.legacy_fn_12("a"), F.col("b"))
+df = spark.sql("SELECT inline_outer(a) FROM t19")
