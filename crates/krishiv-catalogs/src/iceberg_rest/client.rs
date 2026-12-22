@@ -799,6 +799,17 @@ impl RestClient {
         {
             return Err(unsupported("Iceberg REST server-side scan planning"));
         }
+        // A Lance table listed as an Iceberg table: its Iceberg metadata is a placeholder, not the table's schema or data.
+        if loaded
+            .metadata
+            .pointer("/properties/table_type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("lance"))
+        {
+            return Err(unsupported(
+                "the table property `table_type=lance` (a Lance table)",
+            ));
+        }
         self.check_locations(&what, &loaded)?;
         Ok(Some(loaded))
     }
