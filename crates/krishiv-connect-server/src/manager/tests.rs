@@ -1151,6 +1151,38 @@ mod open_gate {
         assert_eq!(check.calls.load(Ordering::SeqCst), 1);
     }
 
+    /// The factory builds the session, so it must see the platform's answer and not only the entry's caller.
+    #[tokio::test]
+    async fn a_programs_session_is_built_from_the_answered_identity() {
+        let check = Arc::new(Platform {
+            calls: AtomicUsize::new(0),
+            groups: Mutex::new(vec!["a".to_owned(), "b".to_owned()]),
+        });
+        let gate = SessionOpenGate::new(check as Arc<dyn SessionOpenCheck>, "cmp-1");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let base = super::Session::new().expect("session");
+        let m = super::SessionManager::new(
+            Box::new(move |caller: &Authenticated, _, _| {
+                log.lock().unwrap().push(caller.clone());
+                Ok(base.new_session())
+            }),
+            SessionLimits::default(),
+        )
+        .with_open_gate(Arc::new(gate));
+        m.open_declared(&program("agent", "jti-1"), ID, None, "u", None)
+            .await
+            .expect("open");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let built_for = &seen[0];
+        assert_eq!(built_for.role, Some(Role::Viewer));
+        assert_eq!(built_for.principal.name, "alice");
+        assert_eq!(built_for.principal.tenant.as_deref(), Some("acme"));
+        assert_eq!(built_for.principal.groups, ["a", "b"]);
+        assert_eq!(built_for.principal.actor.as_deref(), Some("agent"));
+    }
+
     #[tokio::test]
     async fn another_token_or_actor_never_gets_the_session_and_has_its_own_check() {
         let (check, m) = platform();

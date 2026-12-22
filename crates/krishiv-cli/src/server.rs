@@ -470,7 +470,10 @@ fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionMan
 /// Confirmed roles are set and `krishiv.platform.accessCheck.url` is not.
 fn check_confirmed_programs(auth: &AuthConfig, config: &Config) -> Result<(), String> {
     let url = &krishiv_common::config::PLATFORM_ACCESS_CHECK_URL;
-    let checked = config.get(url).as_str().is_some_and(|u| !u.is_empty());
+    let checked = config
+        .get(url)
+        .and_then(ConfigValue::as_str)
+        .is_some_and(|u| !u.is_empty());
     if checked || auth.mtls.program.confirmed.is_empty() {
         return Ok(());
     }
