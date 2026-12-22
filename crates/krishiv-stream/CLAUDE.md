@@ -40,8 +40,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `tests/spark-golden/streaming/limit/spark-4.2.0.json`; the shapes that need more than a limit are skipped by name.
   `limit/lower.rs`: `limit_spec`, the plan node to a `StreamLimitSpec`.
 - `topn.rs` (P4-T034): `StreamTopN`, the rows of each partition whose `row_number`, `rank` or `dense_rank` is at most `n`
-  (`TopNOutput`: changes, the whole result, or once when a partition closes). Insert-only input keeps only the top rows,
-  retracting input keeps all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
+  (`TopNOutput`: changes, the whole result, or once when a partition closes). Insert-only input keeps only the top rows
+  (`n` a partition for `row_number`; `rank` and `dense_rank` keep every tie, without a bound), retracting input keeps
+  all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
   the ranking walk over one partition. `topn/tests.rs`: against a reference model, restores, more tasks, a full pool.
   `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).

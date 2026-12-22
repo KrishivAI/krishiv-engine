@@ -10,8 +10,10 @@
 //! the partition columns), then a row's key goes on with its order key and the row itself, so a scan of the prefix
 //! reads the partition in order. The value holds how many copies of the row arrived and how many were emitted.
 //! - An insert-only input never needs a row past the limit again: the next barrier removes it, so a checkpoint holds
-//!   at most the rows in the top `n`. An input that retracts keeps every row, because a retraction lets a later row
-//!   back in.
+//!   only the rows in the top `n`. For `row_number` that is at most `n` rows a partition. `rank` and `dense_rank` keep
+//!   every tie, so an order value that keeps arriving in rows that differ grows the state without limit unless the
+//!   partition closes. Equal rows share one entry.
+//! - An input that retracts keeps every row, because a retraction lets a later row back in.
 //! - A partition with an event time closes when the watermark reaches that time: its state goes, and rows that come
 //!   later are dropped and counted.
 //!

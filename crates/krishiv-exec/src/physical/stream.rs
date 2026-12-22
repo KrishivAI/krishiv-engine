@@ -324,6 +324,9 @@ pub enum StreamTopNOutput {
 
 /// The rows of each partition of a stream whose rank is at most `limit` (P4-T034): `ORDER BY … LIMIT n`, and a filter
 /// on `row_number`, `rank` or `dense_rank`. The output is the input's columns.
+///
+/// `limit` bounds the rows of a partition for `row_number` only. `rank` and `dense_rank` keep every tie, in the output
+/// and in the state, so a partition that never closes can grow without limit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamTopNPlan {
     /// The operator's stable id.
@@ -336,7 +339,7 @@ pub struct StreamTopNPlan {
     pub order_by: Vec<SortKey>,
     /// How a row is ranked.
     pub function: RankLike,
-    /// The highest rank that is kept, at least 1.
+    /// The highest rank that is kept, at least 1: a number of rows for `row_number`, not for the other two.
     pub limit: u64,
     /// Whether the input takes rows back.
     pub retracts: bool,
