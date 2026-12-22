@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `krishiv._native.Session`: a handle on a `krishiv-session` `Session`.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use arrow_array::RecordBatch;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::SourceFilter;
-use krishiv_session::{PlannedRead, Session, SourcePlanner};
+use krishiv_session::{
+    PartitionBatches, PartitionedSource, PlannedPartitions, PlannedRead, Session, SourcePlanner,
+    SourceRead,
+};
 use pyo3::prelude::*;
 
 use crate::column::PyColumn;
@@ -431,10 +436,12 @@ impl PySession {
 
     /// A DataFrame over a Python data source (design P3-T040): `schema` is any Arrow
     /// object carrying the source's schema (read now, from an empty table), `read` a
-    /// callable returning an Arrow object of that schema. The engine calls it once for
-    /// every scan of the table in a query, so a source that lists its
-    /// partitions in `read` sees new ones on the next action. A failure of `read` is `PYTHON_EXCEPTION`; a planning failure the
-    /// Python side classed as `PYTHON_DATA_SOURCE_ERROR` keeps its action and type.
+    /// callable returning the planned partitions: an object with `count` and
+    /// `open(index)`, an iterator of Arrow record batches of that schema. The engine
+    /// calls `read` once for every scan of the table in a query, so a source that lists
+    /// its partitions there sees new ones on the next action, and reads the partitions in
+    /// parallel, batch by batch. A failure of `read` is `PYTHON_EXCEPTION`; a planning
+    /// failure the Python side classed as `PYTHON_DATA_SOURCE_ERROR` keeps its action and type.
     ///
     /// `plan`, when given, is called once per physical plan whose scan has filters the source can be
     /// offered, with `[(kind, attribute path, value)]`; it returns `(pushed flags, read)` where `read`
@@ -460,7 +467,7 @@ impl PySession {
             user_schema: None,
         }
         .table_name(load);
-        let source = python_batch_source(read);
+        let source = python_partitioned_source(read);
         let planner = plan.map(|plan| {
             std::sync::Arc::new(PythonPlanner {
                 plan: std::sync::Arc::new(plan),
@@ -811,10 +818,7 @@ fn source_failure(py: Python<'_>, err: &PyErr) -> krishiv_common::error::Krishiv
         .call_method0("getCondition")
         .and_then(|c| c.extract::<String>())
         .ok();
-    if matches!(
-        class.as_deref(),
-        Some("PYTHON_DATA_SOURCE_ERROR" | "KRISHIV_PYTHON_DATA_SOURCE_LIMIT")
-    ) {
+    if matches!(class.as_deref(), Some("PYTHON_DATA_SOURCE_ERROR")) {
         let parameter = |key: &str| {
             value
                 .call_method0("getMessageParameters")
@@ -822,15 +826,6 @@ fn source_failure(py: Python<'_>, err: &PyErr) -> krishiv_common::error::Krishiv
                 .and_then(|v| v.extract::<String>())
                 .unwrap_or_default()
         };
-        if class.as_deref() == Some("KRISHIV_PYTHON_DATA_SOURCE_LIMIT") {
-            return krishiv_common::error::KrishivError::from(
-                krishiv_common::error::KrishivPythonDataSourceLimit {
-                    source: parameter("source"),
-                    bytes: parameter("bytes"),
-                    limit: parameter("limit"),
-                },
-            );
-        }
         return krishiv_common::error::KrishivError::from(
             krishiv_common::error::PythonDataSourceError {
                 action: parameter("action"),
@@ -849,17 +844,97 @@ fn source_failure(py: Python<'_>, err: &PyErr) -> krishiv_common::error::Krishiv
     })
 }
 
-/// The batches a Python callable returns (an Arrow object), read on the calling thread.
-fn python_batch_source(read: Py<PyAny>) -> krishiv_session::BatchSource {
-    std::sync::Arc::new(move || {
+/// A Python data source whose planned read is `read()`: an object with the number of partitions
+/// in `count` and an iterator of Arrow record batches per partition from `open(index)`.
+fn python_partitioned_source(read: Py<PyAny>) -> SourceRead {
+    SourceRead::Partitions(Arc::new(PythonPartitions { read }))
+}
+
+struct PythonPartitions {
+    read: Py<PyAny>,
+}
+
+impl PartitionedSource for PythonPartitions {
+    fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
         Python::attach(|py| {
-            let table = read.call0(py).map_err(|e| source_failure(py, &e))?;
-            let (_, batches) = ArrowStream::from_arrow(table.bind(py))
-                .and_then(|s| s.read_all())
+            let planned = self.read.call0(py).map_err(|e| source_failure(py, &e))?;
+            let count = planned
+                .getattr(py, "count")
+                .and_then(|count| count.extract::<usize>(py))
                 .map_err(|e| source_failure(py, &e))?;
-            Ok(batches)
+            Ok(Arc::new(PythonPlanned { count, planned }) as Arc<dyn PlannedPartitions>)
         })
-    })
+    }
+}
+
+struct PythonPlanned {
+    count: usize,
+    planned: Py<PyAny>,
+}
+
+impl PlannedPartitions for PythonPlanned {
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
+        Python::attach(|py| {
+            let batches = self
+                .planned
+                .call_method1(py, "open", (partition,))
+                .map_err(|e| source_failure(py, &e))?;
+            Ok(Box::new(PythonBatches { batches }) as PartitionBatches)
+        })
+    }
+}
+
+/// The batches of one partition; each `next` holds the GIL only while Python makes one batch.
+struct PythonBatches {
+    batches: Py<PyAny>,
+}
+
+impl Iterator for PythonBatches {
+    type Item = Result<RecordBatch, KrishivError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        Python::attach(|py| {
+            let next = self.batches.bind(py).try_iter().and_then(|mut batches| {
+                batches
+                    .next()
+                    .transpose()?
+                    .map(|batch| record_batch(&batch))
+                    .transpose()
+            });
+            next.map_err(|e| source_failure(py, &e)).transpose()
+        })
+    }
+}
+
+impl Drop for PythonBatches {
+    /// Closes the generator now, so the reader's `finally` runs when a limit, a cancel or a failure ends the read
+    /// early: a `Py` dropped without the GIL waits for the next thread that takes it.
+    fn drop(&mut self) {
+        // `None` while the interpreter shuts down.
+        Python::try_attach(|py| {
+            if let Err(e) = self.batches.call_method0(py, "close") {
+                // As Python treats a failure in a generator it collects.
+                e.write_unraisable(py, Some(self.batches.bind(py)));
+            }
+        });
+    }
+}
+
+/// One `pyarrow.RecordBatch` as an Arrow batch, over the C data interface.
+fn record_batch(batch: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
+    let (schema, mut batches) = ArrowStream::from_arrow(batch)?.read_all()?;
+    if batches.len() > 1 {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "a data source partition yields one Arrow record batch at a time",
+        ));
+    }
+    Ok(batches
+        .pop()
+        .unwrap_or_else(|| RecordBatch::new_empty(schema)))
 }
 
 /// A source's planning in Python: `reader()`, `pushFilters` and `partitions()`.
@@ -891,7 +966,7 @@ impl SourcePlanner for PythonPlanner {
                     answer.extract(py).map_err(|e| source_failure(py, &e))?;
                 Ok(PlannedRead {
                     pushed,
-                    read: python_batch_source(read),
+                    read: python_partitioned_source(read),
                 })
             })
         })

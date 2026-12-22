@@ -16,29 +16,24 @@ How it runs here:
 
 * The schema is fixed when `load` is called (Spark's `create_data_source` step).
 * The reader's `partitions()` and `read()` run when the query's scan runs (planning and `EXPLAIN` read nothing),
-  once per scan, so
-  a source that lists files sees new ones on the next action (Spark plans the read per execution).
-  Partitions run one after the other in this process (the process pool's parallel partitions are T014).
+  once per scan, so a source that lists files sees new ones on the next action (Spark plans the read per execution).
+  Partitions are read in parallel, one task each, on threads of this process; a pure-Python `read` still
+  shares the interpreter lock. Rows come in partition order and `spark_partition_id()` is the position in the list.
+* The reader is pickled before `partitions()` runs and each partition is read by its own copy, as in Spark: state
+  set in `partitions()` or by another partition's `read` is not seen. A reader or partition that does not
+  pickle fails the query.
+* Batches are handed over one at a time, so a source may be larger than memory.
 * `read` may yield tuples, `Row` objects, lists or `pyarrow.RecordBatch` objects; they are cast to
   the declared schema.
 * A write runs as one task over every row of the DataFrame, then `commit` (or `abort` when the task
   failed, with `None` for the failed task's message). A `commit` that raises is followed by `abort`.
 * Filter pushdown: `spark.sql.python.filterPushdown.enabled` is off by default, as in Spark 4.3.0; a
-  reader that overrides `pushFilters` then fails with `DATA_SOURCE_PUSHDOWN_DISABLED`. With the
-  switch on, `pushFilters` is **not called** yet (the engine applies every filter itself); the pushdown
-  acceptance of this API stays open.
-* Interim embedded path: the read is materialised in memory when a scan runs (capped by
-  `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`), not streamed per partition as the design's read operator will.
+  reader that overrides `pushFilters` then fails with `DATA_SOURCE_PUSHDOWN_DISABLED`. With the switch on,
+  `pushFilters` gets the filters Spark would offer, and the engine applies those it hands back.
 * The `DataSource` instance is created once by `load` and reused by every plan of the DataFrame.
-  Spark pickles the instance once `load` has its schema (after `schema()` when the schema is
-  inferred; with a user schema neither Spark nor Krishiv calls `schema()`) and unpickles that copy for
-  each planning, so state set in `__init__` (or in `schema()` when it ran) reaches the reader, as does
-  state set in the reader's own constructor, but state set in `partitions()` does not reach `read()`
-  (Spark pickles the reader before it calls `partitions()`), nor does state set during one planning or
-  action reach the next. Krishiv today runs in one process without copies: each planning calls
-  `reader()` on the same instance, and `partitions()` and `read()` run on one reader object, so
-  such state does reach `read()` and later actions. Write readers for Spark's rules (pass state from
-  `partitions()` in the partition value); Krishiv follows them once readers run on workers.
+  Spark pickles the instance once `load` has its schema and unpickles that copy for each planning, so state
+  that `reader()` sets on the instance does not reach the next action. Krishiv calls `reader()` on the same
+  instance for each planning, so there it does. Do not rely on it.
 * The streaming classes (`DataSourceStreamReader`, `SimpleDataSourceStreamReader`,
   `DataSourceStreamWriter`, `DataSourceStreamArrowWriter`) are P4: `streamReader` and
   `streamWriter` raise `NOT_IMPLEMENTED`.

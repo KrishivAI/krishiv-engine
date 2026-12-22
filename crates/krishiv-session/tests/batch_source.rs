@@ -215,7 +215,7 @@ mod planned {
     use std::sync::Mutex;
 
     use krishiv_exec::SourceFilter;
-    use krishiv_session::{PlannedRead, SourcePlanner};
+    use krishiv_session::{PlannedRead, SourcePlanner, SourceRead};
 
     use super::*;
 
@@ -235,7 +235,7 @@ mod planned {
             let schema = Arc::clone(&self.schema);
             Ok(PlannedRead {
                 pushed: vec![true; filters.len()],
-                read: Arc::new(move || {
+                read: SourceRead::Whole(Arc::new(move || {
                     Ok(vec![
                         RecordBatch::try_new(
                             Arc::clone(&schema),
@@ -243,7 +243,7 @@ mod planned {
                         )
                         .unwrap(),
                     ])
-                }),
+                })),
             })
         }
     }
@@ -377,7 +377,7 @@ mod planned {
             let schema = Arc::clone(&self.schema);
             Ok(PlannedRead {
                 pushed: vec![false; filters.len()],
-                read: Arc::new(move || {
+                read: SourceRead::Whole(Arc::new(move || {
                     Ok(vec![
                         RecordBatch::try_new(
                             Arc::clone(&schema),
@@ -385,7 +385,7 @@ mod planned {
                         )
                         .unwrap(),
                     ])
-                }),
+                })),
             })
         }
     }
@@ -440,5 +440,228 @@ mod planned {
         assert_eq!(count(&session, "SELECT count(*) FROM range(3)"), 3);
         drop(held);
         assert_eq!(blocked.join().unwrap(), 2);
+    }
+}
+
+/// A source read partition by partition (`SourceRead::Partitions`).
+mod partitioned {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Int32Type;
+    use krishiv_common::error::InternalError;
+    use krishiv_session::{PartitionBatches, PartitionedSource, PlannedPartitions, SourceRead};
+
+    use super::*;
+
+    /// `partitions` partitions of two one-row batches each: `10 * partition` and the next number.
+    struct Numbers {
+        schema: Arc<Schema>,
+        partitions: usize,
+        /// The partition whose second batch fails.
+        fails: Option<usize>,
+        plans: Arc<AtomicUsize>,
+    }
+
+    impl PartitionedSource for Numbers {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            self.plans.fetch_add(1, Ordering::SeqCst);
+            Ok(Arc::new(Planned {
+                schema: Arc::clone(&self.schema),
+                partitions: self.partitions,
+                fails: self.fails,
+            }))
+        }
+    }
+
+    struct Planned {
+        schema: Arc<Schema>,
+        partitions: usize,
+        fails: Option<usize>,
+    }
+
+    impl PlannedPartitions for Planned {
+        fn count(&self) -> usize {
+            self.partitions
+        }
+
+        fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
+            let schema = Arc::clone(&self.schema);
+            let fails = self.fails == Some(partition);
+            Ok(Box::new((0..2).map(move |i| {
+                if fails && i == 1 {
+                    return Err(InternalError {
+                        message: format!("partition {partition} broke"),
+                    }
+                    .into());
+                }
+                let value = i32::try_from(partition).unwrap() * 10 + i;
+                Ok(RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![Arc::new(Int32Array::from(vec![value]))],
+                )
+                .unwrap())
+            })))
+        }
+    }
+
+    fn session(partitions: usize, fails: Option<usize>) -> (Session, Arc<AtomicUsize>) {
+        let session = Session::new().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+        let plans = Arc::new(AtomicUsize::new(0));
+        let source = Numbers {
+            schema: Arc::clone(&schema),
+            partitions,
+            fails,
+            plans: Arc::clone(&plans),
+        };
+        session
+            .register_planned_source(
+                "numbers",
+                "numbers",
+                schema,
+                SourceRead::Partitions(Arc::new(source)),
+                None,
+            )
+            .unwrap();
+        (session, plans)
+    }
+
+    fn values(session: &Session, sql: &str) -> Result<Vec<i32>, KrishivError> {
+        let batches = block_on(async { session.sql(sql).await?.collect().await })?;
+        Ok(batches
+            .iter()
+            .flat_map(|b| b.column(0).as_primitive::<Int32Type>().values().to_vec())
+            .collect())
+    }
+
+    #[test]
+    fn rows_come_in_partition_order_and_a_filter_applies() {
+        let (session, plans) = session(3, None);
+        assert_eq!(
+            values(&session, "SELECT k FROM numbers").unwrap(),
+            [0, 1, 10, 11, 20, 21]
+        );
+        assert_eq!(plans.load(Ordering::SeqCst), 1, "one scan plans once");
+        assert_eq!(
+            values(&session, "SELECT k FROM numbers WHERE k > 10").unwrap(),
+            [11, 20, 21]
+        );
+        assert_eq!(count(&session, "SELECT count(*) FROM numbers"), 6);
+    }
+
+    #[test]
+    fn no_partitions_are_no_rows() {
+        let (session, _) = session(0, None);
+        assert_eq!(count(&session, "SELECT count(*) FROM numbers"), 0);
+    }
+
+    #[test]
+    fn a_partition_that_fails_midway_fails_the_query() {
+        let (session, _) = session(3, Some(1));
+        let err = values(&session, "SELECT k FROM numbers").unwrap_err();
+        assert!(err.to_string().contains("partition 1 broke"), "{err}");
+    }
+
+    type Steps = Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>;
+
+    fn note_thread(steps: &Steps) {
+        steps.lock().unwrap().push(std::thread::current().id());
+    }
+
+    /// Endless rows; notes the thread of every step, and its own drop.
+    struct Endless {
+        steps: Steps,
+        dropped: Arc<AtomicUsize>,
+    }
+
+    impl Iterator for Endless {
+        type Item = Result<RecordBatch, KrishivError>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            note_thread(&self.steps);
+            let schema = Schema::new(vec![Field::new("k", DataType::Int32, true)]);
+            let column = Arc::new(Int32Array::from(vec![7]));
+            Some(Ok(
+                RecordBatch::try_new(Arc::new(schema), vec![column]).unwrap()
+            ))
+        }
+    }
+
+    impl Drop for Endless {
+        fn drop(&mut self) {
+            note_thread(&self.steps);
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Clone)]
+    struct EndlessSource {
+        steps: Steps,
+        dropped: Arc<AtomicUsize>,
+    }
+
+    impl PartitionedSource for EndlessSource {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            Ok(Arc::new(self.clone()))
+        }
+    }
+
+    impl PlannedPartitions for EndlessSource {
+        fn count(&self) -> usize {
+            1
+        }
+
+        fn open(&self, _partition: usize) -> Result<PartitionBatches, KrishivError> {
+            note_thread(&self.steps);
+            Ok(Box::new(Endless {
+                steps: Arc::clone(&self.steps),
+                dropped: Arc::clone(&self.dropped),
+            }))
+        }
+    }
+
+    /// A reader may hold things tied to its thread (a `sqlite3` connection): it is opened, read
+    /// and dropped on one, also when a limit ends the read early.
+    #[test]
+    fn a_partition_is_opened_read_and_dropped_on_one_thread() {
+        let steps = Steps::default();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let source = EndlessSource {
+            steps: Arc::clone(&steps),
+            dropped: Arc::clone(&dropped),
+        };
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+        let session = Session::new().unwrap();
+        session
+            .register_planned_source(
+                "numbers",
+                "numbers",
+                schema,
+                SourceRead::Partitions(Arc::new(source)),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            values(&session, "SELECT k FROM numbers LIMIT 2").unwrap(),
+            [7, 7]
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while dropped.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the reader was not dropped"
+        );
+        let steps = steps.lock().unwrap();
+        assert!(
+            steps.len() >= 4,
+            "opened, read twice, dropped: {}",
+            steps.len()
+        );
+        assert!(steps.iter().all(|t| *t == steps[0]), "{steps:?}");
     }
 }

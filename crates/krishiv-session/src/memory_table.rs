@@ -19,6 +19,7 @@ use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 
 use crate::catalog::TempTable;
+use crate::partitioned_source::{self, PartitionedSource, PlannedPartitions, SourceRead};
 use crate::session::{Session, internal};
 
 impl Session {
@@ -70,7 +71,7 @@ pub struct PlannedRead {
     /// Per offered filter: the source honours it, so the engine does not evaluate it again.
     pub pushed: Vec<bool>,
     /// The read of the planned source: the batches of one execution.
-    pub read: BatchSource,
+    pub read: SourceRead,
 }
 
 impl std::fmt::Debug for PlannedRead {
@@ -95,10 +96,10 @@ pub trait SourcePlanner: Send + Sync {
 /// once per registration): the Python Data Source API's reader lists its partitions and reads
 /// them when the scan runs (planning and `EXPLAIN` read nothing), as Spark's `PythonScanBuilder` does (design P3-T040 §3.3).
 #[derive(Clone)]
-struct SourceTable {
+pub(crate) struct SourceTable {
     label: String,
     schema: SchemaRef,
-    source: BatchSource,
+    source: SourceRead,
     /// The most bytes one scan's batches may hold ([`MAX_SOURCE_BYTES`]; a field so a test can lower it).
     max_bytes: usize,
     /// The session's pool; every scan counts its bytes in a child group of its own, so an abort of
@@ -132,9 +133,31 @@ impl std::fmt::Debug for SourceTable {
 }
 
 impl SourceTable {
+    /// The schema of the table's columns, as the engine carries them.
+    pub(crate) fn schema(&self) -> &SchemaRef {
+        &self.schema
+    }
+
+    /// One batch of the source as the engine carries it; it must have the declared schema.
+    pub(crate) fn carried(&self, batch: &RecordBatch) -> Result<Batch, KrishivError> {
+        if batch.schema() != self.declared {
+            return Err(internal(format!(
+                "a batch of schema {} for a table of schema {}",
+                batch.schema(),
+                self.declared
+            )));
+        }
+        crate::carrier::recarried(batch, &self.schema).map(Batch::new)
+    }
+
     /// Reads the source and holds its bytes: one read of the callback.
     fn materialize(&self) -> krishiv_exec::Result<MemoryScan> {
-        let batches = (self.source)()?;
+        let SourceRead::Whole(source) = &self.source else {
+            return Err(internal(
+                "a partitioned source is not read whole".to_owned(),
+            ));
+        };
+        let batches = source()?;
         let bytes: usize = batches.iter().map(RecordBatch::get_array_memory_size).sum();
         if bytes > self.max_bytes {
             return Err(krishiv_common::error::KrishivPythonDataSourceLimit {
@@ -146,16 +169,7 @@ impl SourceTable {
         }
         let batches = batches
             .into_iter()
-            .map(|b| {
-                if b.schema() != self.declared {
-                    return Err(internal(format!(
-                        "a batch of schema {} for a table of schema {}",
-                        b.schema(),
-                        self.declared
-                    )));
-                }
-                crate::carrier::recarried(&b, &self.schema).map(Batch::new)
-            })
+            .map(|b| self.carried(&b))
             .collect::<Result<Vec<Batch>, KrishivError>>()?;
         let pool = self.memory.child("python_source", None);
         let consumer = pool.register("python_source", None);
@@ -177,6 +191,7 @@ impl TableProvider for SourceTable {
         Ok(Arc::new(LazySourceScan {
             table: self.clone(),
             read: std::sync::Mutex::new(None),
+            planned: std::sync::Mutex::new(None),
         }))
     }
 }
@@ -187,9 +202,28 @@ impl TableProvider for SourceTable {
 struct LazySourceScan {
     table: SourceTable,
     read: std::sync::Mutex<Option<Arc<MemoryScan>>>,
+    planned: std::sync::Mutex<Option<Arc<dyn PlannedPartitions>>>,
 }
 
 impl LazySourceScan {
+    /// The partitions of `source`, planned once: a second build of this scan must read the partitions of
+    /// the first, and a reader's `partitions()` may answer differently each time.
+    fn plan(
+        &self,
+        source: &dyn PartitionedSource,
+    ) -> krishiv_exec::Result<Arc<dyn PlannedPartitions>> {
+        let mut slot = self
+            .planned
+            .lock()
+            .map_err(|_| internal("a poisoned Python source plan".to_owned()))?;
+        if let Some(planned) = slot.as_ref() {
+            return Ok(Arc::clone(planned));
+        }
+        let planned = source.plan()?;
+        *slot = Some(Arc::clone(&planned));
+        Ok(planned)
+    }
+
     fn read(&self) -> krishiv_exec::Result<Arc<MemoryScan>> {
         let mut slot = self
             .read
@@ -228,6 +262,13 @@ impl BoundScan for BoundSource {
     ) -> futures::future::BoxFuture<'static, krishiv_exec::Result<Arc<dyn ScanPushdown>>> {
         let table = self.table.clone();
         Box::pin(async move {
+            if let SourceRead::Partitions(source) = &table.source {
+                let source = Arc::clone(source);
+                let planned = crate::python_source_call(move || source.plan()).await?;
+                return Ok(
+                    Arc::new(partitioned_source::scan(table, planned)) as Arc<dyn ScanPushdown>
+                );
+            }
             // The source runs user code (Python) and blocks: on a bounded `krishiv-pysrc` thread, not
             // an engine pool thread; the caller races this future against the query's cancel.
             // The source's own error keeps its class (a Python exception is `PYTHON_DATA_SOURCE_ERROR`).
@@ -243,7 +284,7 @@ impl ScanPushdown for LazySourceScan {
     }
 
     fn decides_once(&self) -> bool {
-        self.table.planner.is_some()
+        self.table.planner.is_some() || matches!(self.table.source, SourceRead::Partitions(_))
     }
 
     fn decide(
@@ -252,6 +293,14 @@ impl ScanPushdown for LazySourceScan {
         _projection: &[krishiv_io::ColumnPath],
     ) -> krishiv_exec::Result<ScanDecision> {
         let Some(planner) = &self.table.planner else {
+            if matches!(self.table.source, SourceRead::Partitions(_)) {
+                return Ok(ScanDecision {
+                    pushed: vec![false; conjuncts.len()],
+                    bound: Arc::new(BoundSource {
+                        table: self.table.clone(),
+                    }),
+                });
+            }
             return Err(internal("this scan does not decide once".to_owned()));
         };
         let offered: Vec<(usize, &SourceFilter)> = conjuncts
@@ -291,6 +340,10 @@ impl ScanPushdown for LazySourceScan {
     }
 
     fn build(&self, pushdowns: ScanPushdowns) -> krishiv_exec::Result<Arc<dyn Source>> {
+        if let SourceRead::Partitions(source) = &self.table.source {
+            let planned = self.plan(source.as_ref())?;
+            return partitioned_source::scan(self.table.clone(), planned).build(pushdowns);
+        }
         self.read()?.build(pushdowns)
     }
 
@@ -299,6 +352,10 @@ impl ScanPushdown for LazySourceScan {
             || pushdowns.metadata != krishiv_io::MetadataCols::default()
         {
             // The in-memory scan refuses these; ask it (reads the source).
+            if matches!(self.table.source, SourceRead::Partitions(_)) {
+                return MemoryScan::try_new(Arc::clone(&self.table.schema), Vec::new())?
+                    .output_schema(pushdowns);
+            }
             return self.read()?.output_schema(pushdowns);
         }
         match &pushdowns.projection {
@@ -351,7 +408,7 @@ impl Session {
         name: &str,
         label: &str,
         schema: SchemaRef,
-        source: BatchSource,
+        source: impl Into<SourceRead>,
         planner: Option<Arc<dyn SourcePlanner>>,
     ) -> Result<(), KrishivError> {
         if self.state.mode.restricted() {
@@ -360,7 +417,7 @@ impl Session {
         if crate::catalog::is_unwritable_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
-        let table = self.source_table(label, schema, source, planner)?;
+        let table = self.source_table(label, schema, source.into(), planner)?;
         let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         self.state.catalog.put(name, table, case_sensitive);
         self.state.cache.forget_view(name, case_sensitive);
@@ -372,7 +429,7 @@ impl Session {
         &self,
         label: &str,
         schema: SchemaRef,
-        source: BatchSource,
+        source: SourceRead,
         planner: Option<Arc<dyn SourcePlanner>>,
     ) -> Result<TempTable, KrishivError> {
         let columns = schema
@@ -406,6 +463,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::partitioned_source::PartitionBatches;
     use arrow_array::Int32Array;
     use arrow_schema::{DataType as ArrowType, Field, Schema};
 
@@ -418,7 +476,7 @@ mod tests {
         let table = SourceTable {
             label: "demo".to_owned(),
             schema: Arc::clone(&schema),
-            source: Arc::new(move || {
+            source: SourceRead::Whole(Arc::new(move || {
                 r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(vec![
                     RecordBatch::try_new(
@@ -427,7 +485,7 @@ mod tests {
                     )
                     .unwrap(),
                 ])
-            }),
+            })),
             max_bytes: MAX_SOURCE_BYTES,
             memory: Arc::clone(&session.state.memory),
             declared: Arc::clone(&schema),
@@ -443,6 +501,49 @@ mod tests {
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    /// A source of no partitions that counts how often it is planned.
+    struct CountedPlans(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl PartitionedSource for CountedPlans {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Arc::new(NoPartitions))
+        }
+    }
+
+    struct NoPartitions;
+
+    impl PlannedPartitions for NoPartitions {
+        fn count(&self) -> usize {
+            0
+        }
+
+        fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
+            Err(internal(format!("partition {partition} of none")))
+        }
+    }
+
+    #[test]
+    fn a_scan_plans_a_partitioned_source_once_however_often_it_is_built() {
+        let session = Session::builder().build().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("k", ArrowType::Int32, true)]));
+        let plans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let table = SourceTable {
+            label: "demo".to_owned(),
+            schema: Arc::clone(&schema),
+            source: SourceRead::Partitions(Arc::new(CountedPlans(Arc::clone(&plans)))),
+            max_bytes: MAX_SOURCE_BYTES,
+            memory: Arc::clone(&session.state.memory),
+            declared: schema,
+            planner: None,
+        };
+        let scan = table.scan().unwrap();
+        assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 0);
+        scan.build(ScanPushdowns::default()).unwrap();
+        scan.build(ScanPushdowns::default()).unwrap();
+        assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn a_plan_over_the_byte_cap_is_refused_and_the_table_debugs_by_schema() {
         let session = Session::builder().build().unwrap();
@@ -451,7 +552,7 @@ mod tests {
         let table = SourceTable {
             label: "demo".to_owned(),
             schema: Arc::clone(&schema),
-            source: Arc::new(move || {
+            source: SourceRead::Whole(Arc::new(move || {
                 Ok(vec![
                     RecordBatch::try_new(
                         Arc::clone(&s),
@@ -459,7 +560,7 @@ mod tests {
                     )
                     .unwrap(),
                 ])
-            }),
+            })),
             max_bytes: 1,
             memory: Arc::clone(&session.state.memory),
             declared: Arc::clone(&schema),

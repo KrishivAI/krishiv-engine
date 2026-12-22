@@ -523,7 +523,7 @@
   },
   "KRISHIV_PYTHON_DATA_SOURCE_LIMIT" : {
     "message" : [
-      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources)."
+      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit for rows held in memory or waiting on disk. Read less of it per query (narrow the source's options or split it into smaller sources)."
     ],
     "sqlState" : "53400"
   },

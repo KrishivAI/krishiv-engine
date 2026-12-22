@@ -938,37 +938,6 @@ def test_engine_error_in_a_write_reaches_the_caller_unchanged(spark: SparkSessio
     assert ("abort", [None]) in Log.events
 
 
-def test_a_source_over_the_byte_limit_fails_before_it_is_read_whole(
-    spark: SparkSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from krishiv.sql import datasource
-
-    monkeypatch.setattr(datasource, "MAX_SOURCE_BYTES", 1000)
-    pulled: list[int] = []
-
-    class Big(DataSource):
-        def schema(self) -> str:
-            return "a BIGINT"
-
-        def reader(self, schema: Any) -> DataSourceReader:
-            class R(DataSourceReader):
-                def read(self, partition: InputPartition) -> Any:
-                    for i in range(1000):
-                        pulled.append(i)
-                        yield pa.RecordBatch.from_pydict({"a": pa.array([i] * 100, type=pa.int64())})
-
-            return R()
-
-    spark.dataSource.register(Big)
-    with pytest.raises(PySparkException) as e:
-        spark.read.format("Big").load().collect()
-    assert e.value.getCondition() == "KRISHIV_PYTHON_DATA_SOURCE_LIMIT"
-    params = e.value.getMessageParameters()
-    assert params is not None
-    assert params["source"] == "Big"
-    assert len(pulled) < 10  # stopped at the first batches over the limit
-
-
 def test_no_active_session_message_is_sparks() -> None:
     error = PySparkRuntimeError(errorClass="NO_ACTIVE_SESSION", messageParameters={})
     assert error.getCondition() == "NO_ACTIVE_SESSION"

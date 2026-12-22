@@ -11,7 +11,8 @@ use krishiv_common::error::KrishivError;
 use sha2::{Digest as _, Sha256};
 
 use crate::catalog::SessionCatalog;
-use crate::memory_table::{BatchSource, SourcePlanner};
+use crate::memory_table::SourcePlanner;
+use crate::partitioned_source::SourceRead;
 use crate::session::Session;
 
 /// The prefix of the derived names. No user creates, replaces, renames or drops such a name, and no
@@ -145,7 +146,7 @@ impl Session {
         name: &str,
         label: &str,
         schema: SchemaRef,
-        source: BatchSource,
+        source: impl Into<SourceRead>,
         planner: Option<Arc<dyn SourcePlanner>>,
     ) -> Result<SourceGuard, KrishivError> {
         // Every restricted session: the source is the caller's code, which a no-paths session
@@ -158,7 +159,7 @@ impl Session {
                 "`{name}` is not a Python data source's derived name"
             )));
         }
-        let table = self.source_table(label, schema, source, planner)?;
+        let table = self.source_table(label, schema, source.into(), planner)?;
         self.state.catalog.hold_source(name, table);
         Ok(SourceGuard {
             catalog: Arc::clone(&self.state.catalog),
