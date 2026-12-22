@@ -674,7 +674,12 @@ impl fmt::Debug for IcebergScan {
 
 /// A file's key in [`IcebergScan::ordinals`].
 fn file_key(f: &FileRef) -> (String, String) {
-    (f.store.key().to_owned(), f.path.as_ref().to_owned())
+    // The store's location, not its registry key: a key with a `#` suffix (a credential scope's
+    // nonce) differs between two opens of one table, and a rewrite plans on one and reads on the
+    // next.
+    let key = f.store.key();
+    let location = key.split_once('#').map_or(key, |(location, _)| location);
+    (location.to_owned(), f.path.as_ref().to_owned())
 }
 
 impl IcebergScan {
