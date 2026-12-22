@@ -12,6 +12,7 @@ use krishiv_exec::{LiveCounters, QueryContext};
 use krishiv_io::LocationBytes;
 
 use crate::history::QueryHistory;
+use crate::system::QueryRow;
 
 /// The counters of one running query, as its `system.queries` row holds them.
 pub(crate) struct LiveProbe {
@@ -124,4 +125,27 @@ pub(crate) fn by_location(
         moved.retain(|e| e.bytes_written > 0);
     }
     LocationBytes::fold(moved)
+}
+
+/// Raises the end figures of `row` to those of `sample`, its last `progress` event: consumers
+/// keep the latest record of a query, which never goes down. A figure the end leaves out stays
+/// out.
+pub(crate) fn not_below(row: &mut QueryRow, sample: &LiveUsage) {
+    let signed = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let nanos = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
+    let raise = |end: &mut Option<i64>, sampled: i64| *end = end.map(|v| v.max(sampled));
+    let counters = sample.counters;
+    if let Some(elapsed) = counters.elapsed {
+        raise(&mut row.wall_ns, nanos(elapsed));
+    }
+    raise(&mut row.cpu_ns, nanos(counters.busy));
+    raise(&mut row.peak_memory_bytes, signed(counters.peak_memory));
+    if let Some(read) = sample.bytes_read {
+        raise(&mut row.bytes_read, signed(read));
+    }
+    raise(&mut row.bytes_written, signed(sample.bytes_written));
+    raise(&mut row.files_written, signed(sample.files_written));
+    raise(&mut row.spill_bytes, signed(counters.spill_bytes));
+    raise(&mut row.spill_files, signed(counters.spill_files));
+    LocationBytes::raise_to(&mut row.bytes_by_location, &sample.bytes_by_location);
 }

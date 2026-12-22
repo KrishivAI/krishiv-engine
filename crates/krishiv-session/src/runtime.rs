@@ -1160,6 +1160,26 @@ mod tests {
 
     use super::*;
 
+    /// An interval of `0` starts no sampling thread, though the events have a reader.
+    #[test]
+    fn a_progress_interval_of_zero_starts_no_sampler() {
+        struct Sink;
+        impl crate::events::EventSink for Sink {
+            fn name(&self) -> &str {
+                "sink"
+            }
+            fn deliver(&self, _: &[Arc<crate::events::EngineEvent>]) {}
+        }
+        for (interval, sampling) in [("0", false), ("1s", true)] {
+            let rt = EngineRuntime::builder()
+                .event_sink(Arc::new(Sink))
+                .config("krishiv.events.progressInterval", interval)
+                .build()
+                .unwrap();
+            assert_eq!(rt._sampler.is_some(), sampling, "{interval}");
+        }
+    }
+
     /// A query attached after its session closed is refused, and a
     /// cancellation that arrives between a query's row and its context is
     /// kept and applied when the context attaches.

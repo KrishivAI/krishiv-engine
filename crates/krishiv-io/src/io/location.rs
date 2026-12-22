@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_store::StorePlace;
 
-use super::StoreId;
+use super::{IoContext, Lane, StoreId};
 
 /// The most named entries [`LocationBytes::fold`] keeps; further stores share one entry.
 pub const MAX_LOCATIONS: usize = 32;
@@ -31,6 +31,16 @@ pub struct LocationBytes {
 impl LocationBytes {
     fn same_place(&self, other: &Self) -> bool {
         self.location == other.location && self.cloud == other.cloud && self.region == other.region
+    }
+
+    /// Raises each entry of `end` to the counts `seen` holds for the same place.
+    pub fn raise_to(end: &mut [Self], seen: &[Self]) {
+        for entry in end {
+            if let Some(s) = seen.iter().find(|s| s.same_place(entry)) {
+                entry.bytes_read = entry.bytes_read.max(s.bytes_read);
+                entry.bytes_written = entry.bytes_written.max(s.bytes_written);
+            }
+        }
     }
 
     /// What `now` holds beyond `base` (an earlier snapshot of the same counters), without the
@@ -123,6 +133,20 @@ impl LocationCounters {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+}
+
+impl IoContext {
+    /// The bytes this context moved per storage location, unfolded, in first-use order.
+    #[must_use]
+    pub fn bytes_by_location(&self) -> Vec<LocationBytes> {
+        self.locations.snapshot()
+    }
+
+    /// Counts `n` bytes written to the store behind `lane`.
+    pub(crate) fn count_written(&self, lane: &Lane, n: u64) {
+        self.count(|c| &c.bytes_written, n);
+        self.locations.add(&lane.place, 0, n);
     }
 }
 

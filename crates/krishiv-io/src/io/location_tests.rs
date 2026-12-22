@@ -118,3 +118,10 @@ async fn two_stores_in_one_query_add_up_to_its_totals() {
     // Another query's context counts on its own.
     assert!(sched.context().bytes_by_location().is_empty());
 }
+
+#[test]
+fn raise_to_lifts_each_place_to_the_counts_seen_for_it() {
+    let mut end = vec![named("s3://a", 1, 8), named("s3://b", 4, 4)];
+    LocationBytes::raise_to(&mut end, &[named("s3://a", 3, 2), named("s3://gone", 9, 9)]);
+    assert_eq!(end, [named("s3://a", 3, 8), named("s3://b", 4, 4)]);
+}

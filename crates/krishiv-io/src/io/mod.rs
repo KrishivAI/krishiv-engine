@@ -1197,18 +1197,6 @@ impl IoContext {
         &self.sched
     }
 
-    /// The bytes this context moved per storage location, unfolded, in first-use order.
-    #[must_use]
-    pub fn bytes_by_location(&self) -> Vec<LocationBytes> {
-        self.locations.snapshot()
-    }
-
-    /// Counts `n` bytes written to the store behind `lane`.
-    pub(crate) fn count_written(&self, lane: &Lane, n: u64) {
-        self.count(|c| &c.bytes_written, n);
-        self.locations.add(&lane.place, 0, n);
-    }
-
     pub(crate) fn count(&self, f: impl Fn(&IoCounters) -> &AtomicU64, n: u64) {
         f(&self.counters).fetch_add(n, Ordering::Relaxed);
         f(&self.sched.totals).fetch_add(n, Ordering::Relaxed);

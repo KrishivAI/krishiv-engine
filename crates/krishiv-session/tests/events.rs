@@ -257,6 +257,65 @@ fn the_compute_id_of_a_usage_record_is_trimmed_like_the_oidc_audience() {
     assert_eq!(rt.compute_id(), "wh-1");
 }
 
+fn progress(all: &[QueryEvent]) -> Vec<(u64, UsageRecord)> {
+    all.iter()
+        .filter_map(|e| match &e.kind {
+            QueryEventKind::Progress(u) => Some((e.seq, u.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Waits for two samples; the test runner's own timeout bounds a sampler that never sends them.
+fn wait_for_two_samples(sink: &Collect) {
+    while progress(&sink.0.lock().unwrap()).len() < 2 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn assert_end_not_below_samples(events: &[QueryEvent], end: &UsageRecord) {
+    for (_, u) in progress(events) {
+        assert!(end.wall_ns >= u.wall_ns, "{events:?}");
+        assert!(end.cpu_ns >= u.cpu_ns, "{events:?}");
+        assert!(end.peak_memory_bytes >= u.peak_memory_bytes, "{events:?}");
+    }
+}
+
+#[test]
+fn a_result_read_late_ends_with_a_wall_time_no_sample_is_above() {
+    let (rt, sink) = runtime(&[("krishiv.events.progressInterval", "1s")]);
+    let s = session(&rt);
+    let df = block_on(s.sql("SELECT id FROM range(0, 10)")).unwrap();
+    // The query ends at once; its row stays running until the result is read.
+    let mut stream = block_on(df.execute_stream()).unwrap();
+    wait_for_two_samples(&sink);
+    while let Some(batch) = block_on(stream.next()) {
+        batch.unwrap();
+    }
+    drop(stream);
+    let events = sink.wait_for_end();
+    let QueryEventKind::Finished(f) = &events.last().unwrap().kind else {
+        panic!("{events:?}");
+    };
+    assert_end_not_below_samples(&events, &f.usage);
+}
+
+#[test]
+fn a_cancelled_query_ends_with_figures_no_sample_is_above() {
+    let (rt, sink) = runtime(&[("krishiv.events.progressInterval", "1s")]);
+    let s = session(&rt);
+    let df = block_on(s.sql("SELECT id FROM range(0, 10000000)")).unwrap();
+    let mut stream = block_on(df.execute_stream()).unwrap();
+    block_on(stream.next()).unwrap().unwrap();
+    wait_for_two_samples(&sink);
+    drop(stream);
+    let events = sink.wait_for_end();
+    let QueryEventKind::Cancelled { usage, .. } = &events.last().unwrap().kind else {
+        panic!("{events:?}");
+    };
+    assert_end_not_below_samples(&events, usage);
+}
+
 #[test]
 fn a_running_query_sends_progress_samples_that_its_final_record_is_not_below() {
     let (rt, sink) = runtime(&[("krishiv.events.progressInterval", "1s")]);
@@ -265,18 +324,7 @@ fn a_running_query_sends_progress_samples_that_its_final_record_is_not_below() {
     let mut stream = block_on(df.execute_stream()).unwrap();
     // One batch read, the rest held back: the query stays running.
     block_on(stream.next()).unwrap().unwrap();
-    let progress = |all: &[QueryEvent]| -> Vec<(u64, UsageRecord)> {
-        all.iter()
-            .filter_map(|e| match &e.kind {
-                QueryEventKind::Progress(u) => Some((e.seq, u.clone())),
-                _ => None,
-            })
-            .collect()
-    };
-    let until = Instant::now() + Duration::from_secs(20);
-    while progress(&sink.0.lock().unwrap()).len() < 2 && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_two_samples(&sink);
     while let Some(batch) = block_on(stream.next()) {
         batch.unwrap();
     }

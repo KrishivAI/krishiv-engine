@@ -466,7 +466,9 @@ impl QueryHistory {
                 continue;
             };
             // Under the rows lock, so no sample follows the query's end event.
-            let event = self.events.progress(row, &probe.read(&query));
+            let usage = probe.read(&query);
+            let event = self.events.progress(row, &usage);
+            row.sampled = Some(Arc::new(usage));
             self.events.emit(event);
             queries.push(query);
         }
@@ -570,6 +572,10 @@ impl QueryHistory {
                 row.spill_files = t.spill_files;
                 row.pipelines = t.pipelines;
                 row.workers = Some(t.workers);
+            }
+            // A query cancelled while running is folded from counters read before this lock.
+            if let Some(sample) = row.sampled.take() {
+                crate::progress::not_below(row, &sample);
             }
         });
     }
@@ -799,6 +805,47 @@ mod tests {
         let held = history.rows.lock().unwrap().held.clone();
         assert_eq!((held["a"].total, held["a"].finished), (1, 0));
         assert_eq!((held["b"].total, held["b"].finished), (2, 1));
+    }
+
+    /// The end figures of a query cancelled while running come from counters read before the last
+    /// sample: they are raised to the sample's, and what the end leaves out stays out.
+    #[test]
+    fn end_figures_are_raised_to_the_last_sample() {
+        let log = crate::system::QueryLog::default();
+        let mut row = log.snapshot_row_for_tests("q");
+        row.wall_ns = Some(5);
+        row.cpu_ns = Some(100);
+        row.peak_memory_bytes = Some(1);
+        row.bytes_written = Some(9);
+        let sample = crate::progress::LiveUsage {
+            counters: krishiv_exec::LiveCounters {
+                elapsed: Some(std::time::Duration::from_nanos(7)),
+                busy: std::time::Duration::from_nanos(50),
+                spill_files: 3,
+                spill_bytes: 4,
+                peak_memory: 6,
+            },
+            workload_class: None,
+            bytes_read: Some(2),
+            bytes_written: 11,
+            files_written: 1,
+            bytes_by_location: Vec::new(),
+            withheld: false,
+        };
+        crate::progress::not_below(&mut row, &sample);
+        assert_eq!(
+            (
+                row.wall_ns,
+                row.cpu_ns,
+                row.peak_memory_bytes,
+                row.bytes_written
+            ),
+            (Some(7), Some(100), Some(6), Some(11))
+        );
+        assert_eq!(
+            (row.spill_bytes, row.spill_files, row.bytes_read),
+            (None, None, None)
+        );
     }
 
     #[test]

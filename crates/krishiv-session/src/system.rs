@@ -723,6 +723,8 @@ pub(crate) struct QueryRow {
     pub(crate) event_seq: u64,
     /// The counters a `progress` sample reads while the query runs.
     pub(crate) live: Option<Arc<crate::progress::LiveProbe>>,
+    /// The last `progress` sample sent: the final figures are never below it.
+    pub(crate) sampled: Option<Arc<crate::progress::LiveUsage>>,
 }
 
 /// One operator of a finished query, as `system.operators` lists it.
@@ -1024,6 +1026,7 @@ impl QueryLog {
             hints: None,
             event_seq: 0,
             live: None,
+            sampled: None,
         }
     }
 

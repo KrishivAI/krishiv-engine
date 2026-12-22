@@ -842,7 +842,9 @@ impl QueryContext {
         Arc::clone(lock(&self.spills).entry(op).or_default())
     }
 
-    /// The counters that are current while the query runs.
+    /// The counters that are current while the query runs. Once it has finished, `elapsed` is its
+    /// recorded wall time, so a reading is never above the final figure while the client is still
+    /// reading the result.
     #[must_use]
     pub fn live_counters(&self) -> LiveCounters {
         let (spill_files, spill_bytes) = lock(&self.spills)
@@ -850,8 +852,12 @@ impl QueryContext {
             .fold((0_u64, 0_u64), |(f, b), s| {
                 (f.saturating_add(s.files()), b.saturating_add(s.bytes()))
             });
+        let ended = lock(&self.metrics).wall_time;
         LiveCounters {
-            elapsed: self.epoch.get().map(Instant::elapsed),
+            elapsed: self
+                .epoch
+                .get()
+                .map(|e| if ended.is_zero() { e.elapsed() } else { ended }),
             busy: Duration::from_nanos(self.busy_ns.load(Ordering::Relaxed)),
             spill_files,
             spill_bytes,
