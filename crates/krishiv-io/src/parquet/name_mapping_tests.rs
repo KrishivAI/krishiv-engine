@@ -131,7 +131,10 @@ fn nested_columns_without_ids_are_read_by_the_name_mapping() {
         );
         assert_eq!(read.data_type(), column.data_type(), "{}", column.name());
         match column.name().as_str() {
-            "l" => assert_eq!(ints(&read.as_list::<i32>().value(0)), [Some(1), Some(2)]),
+            "l" => {
+                assert_eq!(ints(&read.as_list::<i32>().value(0)), [Some(1), Some(2)]);
+                assert!(read.is_null(1));
+            }
             "s" => {
                 let s = read.as_struct();
                 assert_eq!(ints(s.column(0)), [Some(70), Some(80)], "b");
@@ -142,12 +145,13 @@ fn nested_columns_without_ids_are_read_by_the_name_mapping() {
                 );
                 assert_eq!(ints(s.column(2)), [None, None], "c, not in the file");
             }
-            _ => {
+            "m" => {
                 let m = read.as_map();
                 assert_eq!(m.value_offsets(), [0, 1, 1]);
                 assert_eq!(m.keys().as_string::<i32>().value(0), "k");
                 assert_eq!(ints(m.values()), [Some(3)]);
             }
+            other => panic!("unexpected column {other}"),
         }
     }
 }
