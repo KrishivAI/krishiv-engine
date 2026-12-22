@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
+import io
 import json
 import re
 from pathlib import Path
@@ -11,6 +13,7 @@ import duckdb
 import pyarrow.parquet as pq
 import pytest
 
+from krishiv_bench import datasets as ds
 from krishiv_bench import gharchive_data as g
 from krishiv_bench.runner import load_queries
 
@@ -128,3 +131,157 @@ def test_q04_bounds_name_pushes_of_the_data(tiny):
     ]
     assert lo <= min(pushes)
     assert any(lo <= p <= hi for p in pushes)
+
+
+# ---------------------------------------------------------------- edges of the generator and the fetch
+def _real_hour(tmp_path: Path, n: int = 5) -> Path:
+    """A small .json.gz that stands in for the pinned hour."""
+    f = tmp_path / "hour.json.gz"
+    lines = [json.dumps({"id": str(i), "type": "WatchEvent", "created_at": "2024-01-15T12:00:00Z"}) for i in range(n)]
+    f.write_bytes(gzip.compress(("\n".join(lines) + "\n").encode()))
+    return f
+
+
+def test_dataset_dir_is_versioned(tmp_path, monkeypatch):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    assert g.dataset_dir("x") == tmp_path / "gharchive" / f"x-{g.GENERATOR_VERSION}"
+
+
+def test_batches_flush_at_each_chunk(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "CHUNK", 1000)
+    d = g.generate_synthetic(2500, tmp_path / "chunked")
+    assert pq.ParquetFile(d / "events.parquet").metadata.num_rows == 2500
+    assert g.verify(d) == []
+
+
+def test_fetch_downloads_then_renames(tmp_path, monkeypatch):
+    monkeypatch.setattr(g.urllib.request, "urlopen", lambda req, timeout: contextlib.nullcontext(io.BytesIO(b"hello")))
+    dest = tmp_path / "sub" / "h.json.gz"
+    assert g.fetch(dest, {"url": "https://data.gharchive.org/h.json.gz"}) == dest
+    assert dest.read_bytes() == b"hello"
+    assert not dest.with_name(dest.name + ".part").exists()
+
+
+def test_failed_fetch_leaves_no_partial_file(tmp_path, monkeypatch):
+    def no_network(req, timeout):
+        raise OSError("no network")
+
+    monkeypatch.setattr(g.urllib.request, "urlopen", no_network)
+    dest = tmp_path / "h.json.gz"
+    with pytest.raises(OSError, match="no network"):
+        g.fetch(dest, {"url": "https://data.gharchive.org/h.json.gz"})
+    assert not dest.exists()
+    assert not dest.with_name(dest.name + ".part").exists()
+
+
+def test_failed_generate_leaves_no_directory(tmp_path, monkeypatch):
+    def disk_full(lines, origin, tmp):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(g, "_write", disk_full)
+    with pytest.raises(RuntimeError):
+        g.generate_synthetic(10, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+    assert not list(tmp_path.glob("out.*.tmp"))
+
+
+def test_generate_refuses_a_directory_created_meanwhile(tmp_path, monkeypatch):
+    out = tmp_path / "race"
+
+    def other_generator_wins(lines, origin, tmp):
+        out.mkdir()
+
+    monkeypatch.setattr(g, "_write", other_generator_wins)
+    with pytest.raises(FileExistsError, match="another generator"):
+        g.generate_synthetic(10, out)
+    assert out.is_dir()
+    assert not list(tmp_path.glob("race.*.tmp"))
+
+
+def test_synthetic_needs_a_positive_row_count():
+    with pytest.raises(ValueError, match="positive"):
+        g.generate_synthetic(0)
+
+
+def test_verify_reports_a_row_count_mismatch(tiny, tmp_path):
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    man = json.loads((tiny / g.MANIFEST).read_text())
+    man["tables"]["events"]["rows"] += 1
+    (bad / g.MANIFEST).write_text(json.dumps(man))
+    (bad / "events.parquet").write_bytes((tiny / "events.parquet").read_bytes())
+    assert g.verify(bad) == [f"events: {ROWS} rows, manifest says {ROWS + 1}"]
+
+
+# ---------------------------------------------------------------- the krishiv-datasets gharchive commands
+def test_cli_synthetic_writes_and_verifies(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    ds.main(["gharchive", "--synthetic", "400"])
+    d = tmp_path / "gharchive" / f"synthetic-400-{g.GENERATOR_VERSION}"
+    assert str(d) in capsys.readouterr().out
+    ds.main(["gharchive-verify", str(d)])
+    assert "verified" in capsys.readouterr().out
+
+
+def test_cli_record_pin_needs_fetch(tmp_path):
+    with pytest.raises(SystemExit):
+        ds.main(["gharchive", "--file", str(tmp_path / "h.json.gz"), "--record-pin"])
+
+
+def test_cli_fetch_refuses_an_unpinned_hour(tmp_path, monkeypatch):
+    pin = tmp_path / "pin.json"
+    pin.write_text(json.dumps({"hour": "h-test", "url": "https://data.gharchive.org/h.json.gz", "sha256": None}))
+    monkeypatch.setattr(g, "PIN_FILE", pin)
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path / "data"))
+    with pytest.raises(SystemExit):
+        ds.main(["gharchive", "--fetch"])
+
+
+def test_cli_fetch_records_the_pin_and_builds(tmp_path, monkeypatch, capsys):
+    gz = _real_hour(tmp_path)
+    pin = tmp_path / "pin.json"
+    pin.write_text(json.dumps({"hour": "h-test", "url": "https://data.gharchive.org/h.json.gz", "sha256": None}))
+    monkeypatch.setattr(g, "PIN_FILE", pin)
+    monkeypatch.setattr(g, "fetch", lambda dest, p: gz)
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path / "data"))
+    ds.main(["gharchive", "--fetch", "--record-pin"])
+    assert json.loads(pin.read_text())["sha256"] == g.sha256_path(gz)
+    out = capsys.readouterr().out
+    assert "pinned sha256" in out
+    assert (tmp_path / "data" / "gharchive" / f"h-test-{g.GENERATOR_VERSION}" / g.MANIFEST).exists()
+
+
+def test_cli_record_pin_refuses_a_different_digest(tmp_path, monkeypatch):
+    gz = _real_hour(tmp_path)
+    pin = tmp_path / "pin.json"
+    pin.write_text(json.dumps({"hour": "h-test", "url": "https://data.gharchive.org/h.json.gz", "sha256": "0" * 64}))
+    monkeypatch.setattr(g, "PIN_FILE", pin)
+    monkeypatch.setattr(g, "fetch", lambda dest, p: gz)
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path / "data"))
+    with pytest.raises(SystemExit):
+        ds.main(["gharchive", "--fetch", "--record-pin"])
+    assert json.loads(pin.read_text())["sha256"] == "0" * 64
+
+
+def test_cli_builds_from_a_downloaded_file(tmp_path, monkeypatch, capsys):
+    gz = _real_hour(tmp_path)
+    pin = tmp_path / "pin.json"
+    pin.write_text(
+        json.dumps({"hour": "h-test", "url": "https://data.gharchive.org/h.json.gz", "sha256": g.sha256_path(gz)})
+    )
+    monkeypatch.setattr(g, "PIN_FILE", pin)
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path / "data"))
+    ds.main(["gharchive", "--file", str(gz)])
+    assert "h-test" in capsys.readouterr().out
+    assert g.verify(tmp_path / "data" / "gharchive" / f"h-test-{g.GENERATOR_VERSION}") == []
+
+
+def test_cli_verify_exits_on_a_bad_dataset(tiny, tmp_path):
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    man = json.loads((tiny / g.MANIFEST).read_text())
+    man["tables"]["events"]["rows"] += 1
+    (bad / g.MANIFEST).write_text(json.dumps(man))
+    (bad / "events.parquet").write_bytes((tiny / "events.parquet").read_bytes())
+    with pytest.raises(SystemExit):
+        ds.main(["gharchive-verify", str(bad)])
