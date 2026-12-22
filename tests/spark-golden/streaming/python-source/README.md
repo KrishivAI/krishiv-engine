@@ -67,7 +67,8 @@ name, type and nullability per field. Rules are for 4.2.0; the last section list
 ## Other versions
 
 - **4.0 and 4.1 behave alike** in every case, except that 4.0 has no `DataSourceStreamArrowWriter` and that 4.1 writes offsets in
-  query progress as Python text (`{'n': 3}`) where 4.0 and 4.2 write JSON.
+  query progress as Python text (`{'n': 3}`) where 4.0 and 4.2 write JSON. A missing start offset is `None` in 4.0 and 4.1,
+  `null` in 4.2.
 - **Before 4.2:** no read limits; `[None]` from `partitions` is accepted and reaches `read(None)`; a simple reader's offset that
   does not advance is accepted; `initialOffset` of a simple reader is called once, not again after `read`; a `write` error is
   reported as "Job aborted due to stage failure", not as `PYTHON_EXCEPTION`.
