@@ -1153,7 +1153,8 @@ pub fn on_path_in(bin: &str, dirs: &[PathBuf]) -> bool {
         .any(|d| d.join(bin).is_file() || (cfg!(windows) && d.join(format!("{bin}.exe")).is_file()))
 }
 
-fn git_lines(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
+/// The paths a `git ... -z` command prints. NUL-separated, so git does not quote non-ASCII paths.
+fn git_paths(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(root)
@@ -1167,7 +1168,8 @@ fn git_lines(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
+        .split('\0')
+        .filter(|p| !p.is_empty())
         .map(str::to_owned)
         .collect())
 }
@@ -1176,22 +1178,23 @@ fn git_lines(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
 /// both its paths, so the crate a file left is in scope too.
 pub(crate) fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>, String> {
     let mut all: BTreeSet<String> = BTreeSet::new();
-    all.extend(git_lines(
+    all.extend(git_paths(
         root,
         &[
             "diff",
             "--name-only",
+            "-z",
             "--no-renames",
             &format!("{base}...HEAD"),
         ],
     )?);
-    all.extend(git_lines(
+    all.extend(git_paths(
         root,
-        &["diff", "--name-only", "--no-renames", "HEAD"],
+        &["diff", "--name-only", "-z", "--no-renames", "HEAD"],
     )?);
-    all.extend(git_lines(
+    all.extend(git_paths(
         root,
-        &["ls-files", "--others", "--exclude-standard"],
+        &["ls-files", "-z", "--others", "--exclude-standard"],
     )?);
     Ok(all.into_iter().collect())
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `cargo xtask test-changed`: runs the tests a pull request's CI would select, on this checkout.
 //! The packages are the changed crates and every crate that depends on them
-//! ([`crate::coverage::test_scope`], the same rule as `ci.yml`); the changes are the commits since
+//! ([`crate::coverage::test_scope`]), or the workspace past [`MAX_PACKAGES`], as in `ci.yml`; the changes are the commits since
 //! the merge base with `--base`, plus uncommitted and untracked files. CI does not call this.
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
@@ -9,6 +9,9 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::coverage::CoverageScope;
+
+/// Past this many packages the whole workspace runs: the same limit as the `scope` step of `ci.yml`.
+const MAX_PACKAGES: usize = 20;
 
 /// Parsed `xtask test-changed` flags.
 #[derive(Debug, PartialEq, Eq)]
@@ -60,6 +63,9 @@ fn cargo_args(scope: &CoverageScope, nextest: &[&str]) -> Option<Vec<String>> {
     match scope {
         CoverageScope::None => return None,
         CoverageScope::Workspace => args.push("--workspace".to_owned()),
+        CoverageScope::Packages(names) if names.len() > MAX_PACKAGES => {
+            args.push("--workspace".to_owned());
+        }
         CoverageScope::Packages(names) => {
             for name in names {
                 args.extend(["-p".to_owned(), name.clone()]);
@@ -152,5 +158,63 @@ mod tests {
             cargo_args(&packages, &["--no-run"]).map(|a| a.join(" ")),
             Some("nextest run --locked --no-tests=pass -p low -p mid --no-run".to_owned())
         );
+    }
+
+    #[test]
+    fn more_packages_than_the_ci_limit_run_the_workspace() {
+        let command = |n: usize| {
+            let names = (0..n).map(|i| format!("c{i}")).collect();
+            cargo_args(&CoverageScope::Packages(names), &[]).unwrap()
+        };
+        assert!(!command(MAX_PACKAGES).contains(&"--workspace".to_owned()));
+        let over = command(MAX_PACKAGES + 1);
+        assert!(over.contains(&"--workspace".to_owned()));
+        assert!(!over.contains(&"-p".to_owned()));
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn changes_are_commits_since_the_base_and_the_working_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let write = |name: &str, text: &str| std::fs::write(d.join(name), text).unwrap();
+        git(d, &["init", "-q", "-b", "main"]);
+        for name in ["same", "old", "deleted", "edited", "staged"] {
+            write(name, &format!("{name}\n"));
+        }
+        write(".gitignore", "ignored\n");
+        git(d, &["add", "."]);
+        git(d, &["commit", "-q", "-m", "base"]);
+        git(d, &["checkout", "-q", "-b", "work"]);
+        // A rename lists both paths, and a non-ASCII path is not quoted.
+        git(d, &["mv", "old", "néw"]);
+        git(d, &["commit", "-q", "-m", "rename"]);
+        std::fs::remove_file(d.join("deleted")).unwrap();
+        write("edited", "changed\n");
+        write("staged", "changed\n");
+        git(d, &["add", "staged"]);
+        write("untracked ü", "");
+        write("ignored", "");
+        assert_eq!(
+            crate::precheck::changed_paths(d, "main").unwrap(),
+            ["deleted", "edited", "néw", "old", "staged", "untracked ü"]
+        );
+        assert!(crate::precheck::changed_paths(d, "nope").is_err());
     }
 }

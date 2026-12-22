@@ -104,6 +104,10 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
     use super::exception_classes;
     let first = |c: ErrorClass| exception_classes(c, &[])[0];
     assert_eq!(
+        first(ErrorClass::WindowFunctionNotAllowedInClause),
+        "org.apache.spark.sql.AnalysisException"
+    );
+    assert_eq!(
         first(ErrorClass::InvalidCursorDisconnected),
         "org.apache.spark.SparkSQLException"
     );
