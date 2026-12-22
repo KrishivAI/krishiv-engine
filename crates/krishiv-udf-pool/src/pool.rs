@@ -74,6 +74,9 @@ pub struct PoolConfig {
     pub tenant_memory_limit: Option<u64>,
     /// Each worker's `RLIMIT_AS`.
     pub memory_limit: Option<u64>,
+    /// The `RLIMIT_AS` of a free-threaded interpreter's workers in place of [`Self::memory_limit`]: set when
+    /// `krishiv.python.worker.memoryLimit` is not.
+    pub free_threaded_memory_limit: Option<u64>,
     /// Allow `fork` in sandboxed workers.
     pub allow_fork: bool,
     /// How workers are started.
@@ -89,6 +92,19 @@ pub struct PoolConfig {
     /// the executor's zone, whatever `spark.sql.session.timeZone` says); `None` leaves it to the host's
     /// `/etc/localtime`.
     pub time_zone: Option<OsString>,
+}
+
+/// [`PoolConfig::free_threaded_memory_limit`]'s value: 2 GiB. A free-threaded CPython 3.14 worker that imports
+/// pyarrow and pandas does not start in 1.25 GiB.
+pub(crate) const DEFAULT_FREE_THREADED_MEMORY_LIMIT: u64 = 2 << 30;
+
+impl PoolConfig {
+    /// The `RLIMIT_AS` of a worker of an interpreter, before any tenant limit.
+    fn memory_limit_for(&self, free_threaded: bool) -> Option<u64> {
+        self.free_threaded_memory_limit
+            .filter(|_| free_threaded)
+            .or(self.memory_limit)
+    }
 }
 
 /// [`PoolConfig::artifact_limit`]'s default: 1 GiB.
@@ -139,6 +155,8 @@ impl PoolConfig {
             memory_limit: config
                 .get(&PYTHON_WORKER_MEMORY_LIMIT)
                 .and_then(ConfigValue::as_size),
+            free_threaded_memory_limit: (!config.is_set(&PYTHON_WORKER_MEMORY_LIMIT))
+                .then_some(DEFAULT_FREE_THREADED_MEMORY_LIMIT),
             allow_fork: config
                 .get(&PYTHON_WORKER_ALLOW_FORK)
                 .and_then(ConfigValue::as_bool)
@@ -797,11 +815,18 @@ impl Pool {
             ("TMPDIR".into(), dir.as_os_str().to_owned()),
             ("LC_ALL".into(), "C.UTF-8".into()),
         ];
+        // One thread per numeric library: each starts one per core on import, and their stacks and buffers
+        // do not fit `memory_limit` on a many-core host. The pool already runs workers in parallel.
+        env.extend(
+            ["OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"]
+                .map(|name| (name.into(), "1".into())),
+        );
         if let Some(zone) = &config.time_zone {
             env.push(("TZ".into(), zone.clone()));
         }
         let mut limits = Limits::default();
-        limits.address_space = match (config.memory_limit, tenant_memory) {
+        let memory = config.memory_limit_for(interpreter.free_threaded);
+        limits.address_space = match (memory, tenant_memory) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
@@ -1415,6 +1440,19 @@ mod tests {
                 ],
             }
         );
+    }
+
+    #[test]
+    fn a_free_threaded_interpreter_gets_more_memory_only_when_the_limit_is_unset() {
+        let unset = PoolConfig::default();
+        assert_eq!(unset.memory_limit_for(false), Some(1 << 30));
+        assert_eq!(unset.memory_limit_for(true), Some(2 << 30));
+        let mut conf = Config::new();
+        conf.set("krishiv.python.worker.memoryLimit", "1g")
+            .expect("a size");
+        let set = PoolConfig::from_config(&conf);
+        assert_eq!(set.memory_limit_for(false), Some(1 << 30));
+        assert_eq!(set.memory_limit_for(true), Some(1 << 30));
     }
 
     #[test]
