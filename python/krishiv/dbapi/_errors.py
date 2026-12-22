@@ -70,7 +70,7 @@ _BY_CLASS_CODE: dict[str, type[DatabaseError]] = {
 #: ``OperationalError``, which callers retry.
 _RAN_WITHOUT_RESULT = "the statement ran"
 
-_RENDERED = re.compile(r"\[(?P<class>[A-Z0-9_.]+)\].*?(?:SQLSTATE: (?P<state>[0-9A-Z]{5}))?\s*(?:\n|$)", re.DOTALL)
+_RENDERED = re.compile(r"\[(?P<class>[A-Z][A-Z0-9_.]+)\](?:.*?SQLSTATE: (?P<state>[0-9A-Z]{5}))?", re.DOTALL)
 
 
 def build(message: str, error_class: str | None, sqlstate: str | None) -> DatabaseError:

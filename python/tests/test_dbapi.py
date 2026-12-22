@@ -158,3 +158,23 @@ def test_connect_refuses_what_it_does_not_accept() -> None:
     closed.close()
     with pytest.raises(dbapi.InterfaceError):
         closed.cursor()
+
+
+@pytest.mark.parametrize(
+    ("message", "kind", "sqlstate"),
+    [
+        (
+            "UNAUTHORIZED: [FlightSQL] [KRISHIV_INSUFFICIENT_PERMISSIONS] no. SQLSTATE: 42501 (PermissionDenied; x)",
+            dbapi.ProgrammingError,
+            "42501",
+        ),
+        ("INTERNAL: [FlightSQL] [DIVIDE_BY_ZERO] Division by zero. SQLSTATE: 22012", dbapi.DataError, "22012"),
+        ("INTERNAL: [FlightSQL] something else", dbapi.DatabaseError, None),
+    ],
+)
+def test_server_error_text_gives_the_class_and_sqlstate(message: str, kind: type, sqlstate: str | None) -> None:
+    from krishiv.dbapi._errors import from_adbc
+
+    error = from_adbc(Exception(message))
+    assert type(error) is kind
+    assert error.sqlstate == sqlstate

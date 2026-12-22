@@ -37,6 +37,8 @@ class _Server:
         conf = [
             f"krishiv.spill.dir={directory / 'spill'}",
             f"spark.sql.warehouse.dir={directory / 'warehouse'}",
+            # The confinement of server mode: managed tables are written under an allowed root.
+            f"krishiv.io.local.allowedRoots={directory.resolve()}",
             f"krishiv.auth.tokens.adbc.secret=file:{secret}",
             "krishiv.auth.tokens.adbc.principal=adbc",
             "krishiv.auth.tokens.adbc.role=admin",
@@ -156,8 +158,12 @@ def test_close_frees_the_server_session(server: _Server) -> None:
 
 def test_a_reset_session_is_noticed(server: _Server) -> None:
     with _connect(server) as c:
-        # RESET drops the temporary views, so the marker is gone and the connection must say so.
+        # RESET restores configuration only: the session and its marker view stay.
         c.cursor().execute("RESET")
+        c._backend._check_due = True
+        assert _all(c, "SELECT 1") == [(1,)]
+        # A lost session has no marker view; dropping it stands in for a server restart.
+        c.cursor().execute(f"DROP VIEW {c._backend._marker}")
         c._backend._check_due = True
         with pytest.raises(dbapi.OperationalError):
             _all(c, "SELECT 1")
