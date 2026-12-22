@@ -38,6 +38,12 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
   owns the empty key's group, written at a checkpoint when it changed. `limit/tests/goldens.rs` replays the limit runs of
   `tests/spark-golden/streaming/limit/spark-4.2.0.json`; the shapes that need more than a limit are skipped by name.
+  `limit/lower.rs`: `limit_spec`, the plan node to a `StreamLimitSpec`.
+- `topn.rs` (P4-T034): `StreamTopN`, the rows of each partition whose `row_number`, `rank` or `dense_rank` is at most `n`
+  (`TopNOutput`: changes, the whole result, or once when a partition closes). Insert-only input keeps only the top rows,
+  retracting input keeps all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
+  the ranking walk over one partition. `topn/tests.rs`: against a reference model, restores, more tasks, a full pool.
+  `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).

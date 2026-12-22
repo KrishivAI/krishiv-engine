@@ -28,6 +28,7 @@ use krishiv_types::stream::EpochId;
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
+pub mod lower;
 #[cfg(test)]
 mod tests;
 
