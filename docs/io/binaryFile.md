@@ -8,6 +8,7 @@ description: "Read whole files as rows: path, modification time, length and cont
 
 `binaryFile` gives one row per file with the columns `path`, `modificationTime`, `length` and `content`, as in Spark. A query that does not select `content` does not open the files. Zero-length files give no row.
 
+<!-- no-run: needs the reader's own data directory -->
 ```python
 images = (
     spark.read.format("binaryFile")
