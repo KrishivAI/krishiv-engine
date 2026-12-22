@@ -957,3 +957,120 @@ fn a_write_is_resolved_against_the_table_schema() {
     let e = block_on(df.write().format("sink").save("")).unwrap_err();
     assert_eq!(e.error_class().name(), "NOT_NULL_ASSERT_VIOLATION", "{e}");
 }
+
+/// A connector whose table serves `id = 7` when read and records the ids written to it, and whose
+/// write target (opened with a path) would serve `id = 99`, if a write ever read its own target.
+struct Both(Arc<Mutex<Vec<i64>>>);
+#[derive(Debug)]
+struct BothTable(Arc<Mutex<Vec<i64>>>, i64);
+
+impl Connector for Both {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("both")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn open<'a>(
+        &'a self,
+        req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let id = if req.paths.is_empty() { 7 } else { 99 };
+        let t = BothTable(Arc::clone(&self.0), id);
+        Box::pin(async move { Ok(Arc::new(t) as Arc<dyn Table>) })
+    }
+}
+
+impl Table for BothTable {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _: &'a ScanRequest,
+        _: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        Box::pin(async { Ok(ScanPlan::new(vec![Partition::new(Vec::new())], true)) })
+    }
+    fn read<'a>(
+        &'a self,
+        _: ReadTask<'a>,
+        _: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+    > {
+        let id = self.1;
+        Box::pin(async move {
+            let batch = RecordBatch::try_new(
+                schema(),
+                vec![
+                    Arc::new(Int64Array::from(vec![id])),
+                    Arc::new(Int64Array::from(vec![id * 2])),
+                ],
+            )
+            .map_err(|e| ConnectorError::io(e.to_string()))?;
+            let s: BoxStream<'static, _> = Box::pin(futures::stream::iter(vec![Ok(batch)]));
+            Ok(s)
+        })
+    }
+    fn capabilities(&self) -> WriteCapabilities {
+        let mut c = WriteCapabilities::NONE;
+        c.append = true;
+        c
+    }
+    fn begin_write<'a>(
+        &'a self,
+        _: &'a WriteRequest,
+        _: WriteContext,
+    ) -> BoxFuture<'a, Result<(Box<dyn Write>, WriteHandle), ConnectorError>> {
+        let j = Arc::new(Journal::default());
+        Box::pin(async move { Ok((Box::new(Job(j)) as Box<dyn Write>, WriteHandle::default())) })
+    }
+    fn task_writer<'a>(
+        &'a self,
+        _: &'a WriteHandle,
+        _: u32,
+        _: u32,
+        _: WriteContext,
+    ) -> BoxFuture<'a, Result<Box<dyn TaskWriter>, ConnectorError>> {
+        let seen = Arc::clone(&self.0);
+        Box::pin(async move { Ok(Box::new(Recorder(seen)) as Box<dyn TaskWriter>) })
+    }
+}
+
+struct Recorder(Arc<Mutex<Vec<i64>>>);
+
+impl TaskWriter for Recorder {
+    fn write<'a>(&'a mut self, b: RecordBatch) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        let c = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+        self.0
+            .lock()
+            .unwrap()
+            .extend((0..c.len()).map(|i| c.value(i)));
+        Box::pin(async { Ok(()) })
+    }
+    fn finish(self: Box<Self>) -> BoxFuture<'static, Result<CommitMessage, ConnectorError>> {
+        Box::pin(async { Ok(CommitMessage::default()) })
+    }
+    fn abort(self: Box<Self>) -> BoxFuture<'static, Result<(), ConnectorError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A write of a read of the same format and options writes what the read returned, not what its
+/// own target serves.
+#[test]
+fn a_write_never_reads_its_own_target() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = Session::new().unwrap();
+    s.with_connector(Both(Arc::clone(&seen))).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    let df = s
+        .read()
+        .format("both")
+        .option("x", "1")
+        .load(Vec::<String>::new());
+    block_on(df.write().format("both").option("x", "1").save("b")).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [7]);
+}

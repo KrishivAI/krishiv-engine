@@ -162,9 +162,41 @@ pub(super) fn scrub(text: &str, options: &Options) -> String {
             if !s.is_empty() {
                 out = out.replace(s, "***");
             }
+            // A secret that is a URL also hides its own secret parts when one is quoted alone.
+            for part in url_secret_parts(s) {
+                out = out.replace(part, "***");
+            }
         }
     }
     out
+}
+
+/// The password of a URL's userinfo and the values of its query, which a message may quote
+/// without the rest of the URL.
+fn url_secret_parts(url: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let Some((_, rest)) = url.split_once("://") else {
+        return parts;
+    };
+    let (authority_and_path, query) = match rest.split_once('?') {
+        Some((a, q)) => (a, q.split('#').next().unwrap_or("")),
+        None => (rest, ""),
+    };
+    let authority = authority_and_path.split('/').next().unwrap_or("");
+    if let Some((userinfo, _)) = authority.rsplit_once('@')
+        && let Some((_, password)) = userinfo.split_once(':')
+        && !password.is_empty()
+    {
+        parts.push(password);
+    }
+    for pair in query.split('&') {
+        if let Some((_, value)) = pair.split_once('=')
+            && !value.is_empty()
+        {
+            parts.push(value);
+        }
+    }
+    parts
 }
 
 /// The analyzer's view of the registry: the key is checked first, then the connector is opened

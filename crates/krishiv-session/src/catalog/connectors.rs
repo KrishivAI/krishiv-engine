@@ -23,6 +23,7 @@ impl QueryCatalog {
         &self,
         plan: &LogicalPlan,
         registry: &ConnectorRegistry,
+        enabled: bool,
     ) -> Result<(), KrishivError> {
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
@@ -32,6 +33,15 @@ impl QueryCatalog {
             };
             if self.connector_table(source).is_some() {
                 continue;
+            }
+            // A stored view's plan carries its connector scans as resolved, so the analyzer's
+            // check of a fresh read does not see them: the flag is asked here too.
+            if !enabled {
+                return Err(krishiv_common::error::KrishivExperimentalFeatureDisabled {
+                    feature: "the connector SDK".to_owned(),
+                    key: krishiv_exec::connector::SDK_KEY.to_owned(),
+                }
+                .into());
             }
             let connector = registry.get(name)?;
             let opts = sdk_options(name, options)?;

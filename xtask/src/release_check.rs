@@ -177,16 +177,28 @@ fn unpinned_experimental(manifests: &BTreeMap<String, String>, root: Option<&str
             continue;
         };
         let want = format!("={version}");
+        // The short form is `name = "=0.0.2"`; the long ones carry `version = "=0.0.2"`.
         let pinned = |dep: &toml::Value| {
-            dep.as_table()
-                .and_then(|t| t.get("version"))
-                .and_then(toml::Value::as_str)
-                == Some(want.as_str())
+            dep.as_str().or_else(|| {
+                dep.as_table()
+                    .and_then(|t| t.get("version"))
+                    .and_then(toml::Value::as_str)
+            }) == Some(want.as_str())
+        };
+        // A dependency is the crate by its key or, renamed, by its `package` value.
+        let names_it = |key: &str, dep: &toml::Value| {
+            key == *name
+                || dep
+                    .as_table()
+                    .and_then(|t| t.get("package"))
+                    .and_then(toml::Value::as_str)
+                    == Some(*name)
         };
         let root_table = root.and_then(parse);
         let root_dep = root_table
             .as_ref()
-            .and_then(|r| r.get("workspace")?.get("dependencies")?.get(*name));
+            .and_then(|r| r.get("workspace")?.get("dependencies")?.as_table())
+            .and_then(|deps| deps.iter().find(|(k, d)| names_it(k, d)).map(|(_, d)| d));
         if root_dep.is_some_and(|d| !pinned(d)) {
             bad.push(format!("(workspace) -> {name}"));
         }
@@ -210,7 +222,7 @@ fn unpinned_experimental(manifests: &BTreeMap<String, String>, root: Option<&str
                 }
             }
             let uses_loosely = tables.iter().any(|t| {
-                t.get(*name).is_some_and(|dep| {
+                t.iter().filter(|(k, d)| names_it(k, d)).any(|(_, dep)| {
                     let inherits = dep
                         .as_table()
                         .and_then(|d| d.get("workspace"))
@@ -835,6 +847,21 @@ mod tests {
         m.insert(
             "krishiv-exec".to_owned(),
             "[dependencies.krishiv-connector-sdk]\npath = \"x\"\nversion = \"0.0.2\"\n".to_owned(),
+        );
+        assert_eq!(
+            unpinned_experimental(&m, None),
+            ["krishiv-exec -> krishiv-connector-sdk"]
+        );
+        // The short form with the pin is pinned; a renamed dependency is checked by its package.
+        m.insert(
+            "krishiv-exec".to_owned(),
+            "[dependencies]\nkrishiv-connector-sdk = \"=0.0.2\"\n".to_owned(),
+        );
+        assert!(unpinned_experimental(&m, None).is_empty());
+        m.insert(
+            "krishiv-exec".to_owned(),
+            "[dependencies]\nsdk = { package = \"krishiv-connector-sdk\", path = \"x\", version = \"0.0.2\" }\n"
+                .to_owned(),
         );
         assert_eq!(
             unpinned_experimental(&m, None),

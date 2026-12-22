@@ -220,6 +220,8 @@ impl DataFrameWriter {
                 .is_connector_format(&self.format.to_lowercase())
         {
             self.assert_not_bucketed("save")?;
+            // The save mode is checked first, as `save`'s docs order the refusals.
+            krishiv_io::SaveMode::parse(&self.mode)?;
             // The SDK's write carries no partitioning (IE-11d): refuse it rather than drop it.
             if !self.partition_by.is_empty() {
                 return Err(krishiv_common::error::KrishivUnsupportedFeature {

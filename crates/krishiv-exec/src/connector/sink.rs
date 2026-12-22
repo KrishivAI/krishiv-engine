@@ -504,8 +504,21 @@ impl Sink for ConnectorSink {
         if local.memory.try_grow(bytes).is_err() {
             return Ok(SinkStatus::NeedMemory { bytes });
         }
-        let charged = local.memory.split(bytes);
-        let data = self.conform(input.data())?;
+        let data = match self.conform(input.data()) {
+            Ok(d) => d,
+            Err(e) => {
+                local.memory.shrink(bytes);
+                return Err(e);
+            }
+        };
+        // The converted batch can be larger than the input (`Utf8View` to `Utf8`, `Decimal64` to
+        // `Decimal128`): the charge is what is queued.
+        let queued = data.get_array_memory_size().max(bytes);
+        if queued > bytes && local.memory.try_grow(queued - bytes).is_err() {
+            local.memory.shrink(bytes);
+            return Ok(SinkStatus::NeedMemory { bytes: queued });
+        }
+        let charged = local.memory.split(queued);
         match local.batches.try_send((data, charged)) {
             Ok(()) if local.batches.capacity() == 0 => {
                 let tx = local.batches.clone();
@@ -602,7 +615,22 @@ impl Sink for ConnectorSink {
             if let Some(e) = first_error {
                 // Aborted here with every message: no task undoes its own part. Aborted already by a
                 // task that had none of them: each finished task undoes its own.
-                let covered = g.job.abort_once(&self.shared, id, by_partition).await;
+                // On a task of its own: a cancel that drops this future must not drop the abort,
+                // which `abort_once` marks done before it awaits.
+                let (abort_tx, abort_rx) = oneshot::channel::<bool>();
+                let (job, shared, abort_id) =
+                    (Arc::clone(&g.job), Arc::clone(&self.shared), id.clone());
+                drop(crate::console::spawn_named(
+                    ctx.executor(),
+                    ctx.query(),
+                    ctx.query().class(),
+                    &crate::console::io_task_name("connector-abort"),
+                    Box::pin(async move {
+                        let covered = job.abort_once(&shared, &abort_id, by_partition).await;
+                        let _ = abort_tx.send(covered);
+                    }),
+                ));
+                let covered = abort_rx.await.unwrap_or(false);
                 for s in settled {
                     let _ = s.send(covered);
                 }

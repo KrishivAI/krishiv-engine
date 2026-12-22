@@ -333,6 +333,9 @@ impl ContextHost for ReadHost {
 #[expect(dead_code, reason = "held for its drop, which returns the bytes")]
 struct Reserved(krishiv_memory::Reservation);
 
+/// The split ids reserved for one connector scan (the runner caps a source's span at 2^24).
+const SPLIT_SPAN: usize = 1 << 20;
+
 struct ConnectorGlobal {
     plan: tokio::sync::OnceCell<ScanPlan>,
     next: AtomicUsize,
@@ -389,6 +392,12 @@ impl Source for ConnectorSource {
         1024
     }
 
+    fn partitions(&self, _global: &GlobalState) -> usize {
+        // The split ids this scan may tag (`base + index`): a `UNION ALL` member after it starts
+        // past them, so no two members share an id. A plan with more partitions is refused.
+        SPLIT_SPAN
+    }
+
     fn local_state(&self, ctx: &TaskContext, _global: &GlobalState) -> Result<LocalState> {
         let host = Arc::new(ReadHost {
             query: Arc::clone(ctx.query()),
@@ -433,6 +442,11 @@ impl Source for ConnectorSource {
                     let Some(partition) = plan.partitions.get(i) else {
                         return Ok(None);
                     };
+                    if i >= SPLIT_SPAN {
+                        return Err(self.shared.error(&ConnectorError::io(format!(
+                            "the scan has more than {SPLIT_SPAN} partitions, the most a plan's split ids number"
+                        ))));
+                    }
                     l.split = u32::try_from(i)
                         .ok()
                         .and_then(|i| l.base.checked_add(i))

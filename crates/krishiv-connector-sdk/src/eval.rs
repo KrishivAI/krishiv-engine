@@ -33,6 +33,7 @@ impl Filter {
         Ok(match self {
             Self::Compare { column, op, value } => {
                 let c = Column::find(batch, column)?;
+                check_kind(&c.array, value)?;
                 (0..rows)
                     .map(|i| {
                         if c.is_null(i) {
@@ -52,6 +53,10 @@ impl Filter {
             }
             Self::In { column, values } => {
                 let c = Column::find(batch, column)?;
+                // Every literal is of a kind the column takes, whether or not a row reaches it.
+                for v in values {
+                    check_kind(&c.array, v)?;
+                }
                 (0..rows)
                     .map(|i| {
                         if c.is_null(i) {
@@ -196,6 +201,46 @@ fn compare(
     Ok(Some(ord))
 }
 
+/// `unsupported` when `literal` is of a kind `array`'s type is never compared with, whatever its
+/// rows (none, or all NULL, included). A NULL literal compares with anything.
+fn check_kind(array: &ArrayRef, literal: &Literal) -> Result<(), ConnectorError> {
+    let fits = matches!(
+        (array.data_type(), literal),
+        (_, Literal::Null)
+            | (
+                DataType::Int8
+                    | DataType::Int16
+                    | DataType::Int32
+                    | DataType::Int64
+                    | DataType::UInt8
+                    | DataType::UInt16
+                    | DataType::UInt32
+                    | DataType::UInt64
+                    | DataType::Float32
+                    | DataType::Float64,
+                Literal::Int(_) | Literal::Float(_),
+            )
+            | (DataType::Boolean, Literal::Bool(_))
+            | (
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
+                Literal::Str(_)
+            )
+            | (
+                DataType::Binary | DataType::LargeBinary | DataType::BinaryView,
+                Literal::Bytes(_)
+            )
+    );
+    if fits {
+        Ok(())
+    } else {
+        Err(ConnectorError::unsupported(format!(
+            "a {} column cannot be compared with a {} literal",
+            array.data_type(),
+            kind(literal)
+        )))
+    }
+}
+
 fn number(array: &ArrayRef, i: usize) -> Option<Num> {
     Some(match array.data_type() {
         DataType::Int8 => Num::Int(array.as_primitive::<Int8Type>().value(i).into()),
@@ -281,6 +326,19 @@ mod tests {
 
     fn eval(f: &Filter) -> Vec<Option<bool>> {
         f.evaluate(&batch()).unwrap().iter().collect()
+    }
+
+    #[test]
+    fn a_literal_of_the_wrong_kind_is_unsupported_whatever_the_rows() {
+        let empty = batch().slice(0, 0);
+        let wrong = cmp("a", CompareOp::Eq, Literal::Str("x".to_owned()));
+        assert!(wrong.evaluate(&empty).is_err());
+        // An early match does not hide a later literal of the wrong kind.
+        let early = Filter::In {
+            column: col("a"),
+            values: vec![Literal::Int(1), Literal::Str("x".to_owned())],
+        };
+        assert!(early.evaluate(&batch()).is_err());
     }
 
     #[test]

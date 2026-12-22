@@ -25,6 +25,9 @@ use krishiv_plan::{AttrId, BoundColumn, ReadSource, Scan};
 use crate::dataframe::DataFrame;
 use crate::session::Session;
 
+/// The option that tells a write's target from every read of the same format and options.
+const WRITE_TARGET_KEY: &str = "krishiv.internal.write-target";
+
 fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
@@ -75,7 +78,14 @@ impl Session {
         let quoted = format!("`{format}`");
         provider.check(&mode, &quoted)?;
 
-        let source = ReadSource::connector(format.to_owned(), options.clone());
+        // The target is keyed by a write id no read can carry, so a read of the same format and
+        // options (a different path) never finds this table.
+        let mut target_options = options.clone();
+        target_options.insert(
+            WRITE_TARGET_KEY.to_owned(),
+            OptionValue::Plain(crate::session::job_uuid()),
+        );
+        let source = ReadSource::connector(format.to_owned(), target_options);
         analysis
             .env
             .catalog
