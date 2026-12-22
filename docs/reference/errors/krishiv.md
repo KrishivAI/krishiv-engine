@@ -1059,6 +1059,14 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
 ~~~
 
+## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.

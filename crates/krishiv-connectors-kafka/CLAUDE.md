@@ -5,6 +5,7 @@
 
 ## Purpose
 Kafka source (P4-T020) on krafka, a pure-Rust Kafka client (no librdkafka, no OpenSSL; rustls with aws-lc-rs).
+krafka is `=`-pinned (ADR 0016 update 2026-12-17: rdkafka needs OpenSSL for TLS, which is banned).
 Implements `krishiv_stream::StreamSource`: one split per topic partition (`<topic>-<partition>`), offsets as
 little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns. The sink is a later task.
 Not yet reachable from `readStream`/sessions (that wiring waits on the S9 secrets and system-connector designs).
