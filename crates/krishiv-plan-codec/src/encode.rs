@@ -205,7 +205,7 @@ pub(crate) struct Encoder {
     expr_ids: HashMap<*const Expr, u32>,
     /// Whether a nested type was written: checked against the header,
     /// which [`plan_features`] derives from the plan on its own.
-    nested: Cell<bool>,
+    pub(crate) nested: Cell<bool>,
 }
 
 fn layout(layout: &[AttrId]) -> Vec<u64> {
@@ -520,6 +520,9 @@ impl Encoder {
             PhysNode::HashJoin(join) => Kind::HashJoin(self.hash_join(join)?),
             PhysNode::StreamDeltaScan(s) => Kind::StreamDeltaScan(self.stream_delta_scan(s)?),
             PhysNode::StreamDeltaJoin(j) => Kind::StreamDeltaJoin(self.stream_delta_join(j)?),
+            PhysNode::StreamSymmetricJoin(j) => {
+                Kind::StreamSymmetricJoin(self.stream_symmetric_join(j)?)
+            }
             PhysNode::StreamIncAggregate(a) => Kind::StreamIncAggregate(self.stream_aggregate(a)?),
             PhysNode::StreamRecomputeGroups(a) => {
                 Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)

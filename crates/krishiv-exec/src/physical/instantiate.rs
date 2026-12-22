@@ -1022,10 +1022,11 @@ impl Instantiation<'_> {
         match n {
             PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Err(internal(
-                "an incremental (stream) plan node reached batch instantiation".to_owned(),
+                "a stream plan node reached batch instantiation".to_owned(),
             )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
             PhysNode::PythonMap { .. }

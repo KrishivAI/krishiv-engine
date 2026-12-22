@@ -401,7 +401,8 @@ fn unique_keys_only_run_as_one_hash_aggregate() {
 fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
     use crate::physical::{
         DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
-        StreamDeltaScanPlan, StreamDistinctPlan,
+        StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinKey,
+        StreamJoinRange, StreamJoinSide, StreamJoinType, StreamSymmetricJoinPlan,
     };
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
@@ -437,6 +438,36 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         operator_id: OperatorId(1),
         aggregate: single(),
     };
+    let side = |i| StreamJoinSide {
+        input: Box::new(feed(i)),
+        time: None,
+        predicate: None,
+    };
+    let column = StreamJoinColumn {
+        column: 0,
+        field: None,
+    };
+    let unbounded = StreamJoinRange {
+        lower: None,
+        upper: None,
+    };
+    let join = StreamSymmetricJoinPlan {
+        operator_id: OperatorId(1),
+        join_type: StreamJoinType::Inner,
+        left: side(0),
+        right: side(1),
+        keys: vec![StreamJoinKey {
+            left: column,
+            right: column,
+            data_type: krishiv_types::DataType::Long,
+            null_safe: false,
+        }],
+        bound: StreamJoinBound::Time {
+            left: unbounded,
+            right: unbounded,
+        },
+        residual: None,
+    };
     let cases = [
         (feed(0), vec![]),
         (
@@ -454,6 +485,7 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
             }),
             vec![0, 1, 2],
         ),
+        (PhysNode::StreamSymmetricJoin(Box::new(join)), vec![0, 1]),
         (PhysNode::StreamIncAggregate(aggregate()), vec![0]),
         (PhysNode::StreamRecomputeGroups(aggregate()), vec![0]),
         (

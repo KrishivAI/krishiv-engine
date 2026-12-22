@@ -453,6 +453,7 @@ macro_rules! enum_map {
         }
     };
 }
+pub(crate) use enum_map;
 
 pub(crate) struct Decoder {
     /// Decoded expressions.
@@ -741,6 +742,7 @@ impl Decoder {
             Kind::HashJoin(j) => PhysNode::HashJoin(self.hash_join(j)?),
             Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
+            Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
             Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)

@@ -169,6 +169,7 @@ fn the_header_lists_exactly_the_features_in_use() {
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
+    assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
     assert_eq!(
         message("stream_exchange_global").features,
         ["stream_exchange"]
@@ -869,14 +870,19 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         }
     );
     // A reader without `stream_exchange` refuses a stream plan's exchange
-    // and its source (batch instantiation would refuse them anyway).
-    for name in ["stream_exchange", "stream_exchange_source"] {
+    // and its source (batch instantiation would refuse them anyway), and one
+    // without `stream_join_v1` a stream join.
+    for (name, feature) in [
+        ("stream_exchange", "stream_exchange"),
+        ("stream_exchange_source", "stream_exchange"),
+        ("stream_join_window", "stream_join_v1"),
+    ] {
         let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
         let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
         assert_eq!(
             err,
             CodecError::UnsupportedFeatures {
-                missing: vec!["stream_exchange".to_owned()]
+                missing: vec![feature.to_owned()]
             },
             "{name}"
         );
@@ -3079,6 +3085,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                 k,
                 pb::node::Kind::StreamDeltaScan(_)
                     | pb::node::Kind::StreamDeltaJoin(_)
+                    | pb::node::Kind::StreamSymmetricJoin(_)
                     | pb::node::Kind::StreamIncAggregate(_)
                     | pb::node::Kind::StreamDistinct(_)
                     | pb::node::Kind::StreamRecomputeGroups(_)
@@ -3286,6 +3293,112 @@ fn malformed_stream_nodes_are_refused_at_encode() {
     zero.operator_id = krishiv_exec::physical::OperatorId(0);
     refused(zero, "a stream operator with id 0 (the serving-index slot)");
     encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
+}
+
+/// Every join type a stream join has survives the codec.
+#[test]
+fn stream_join_types_round_trip() {
+    use krishiv_exec::physical::StreamJoinType;
+    for join_type in [
+        StreamJoinType::Inner,
+        StreamJoinType::LeftOuter,
+        StreamJoinType::RightOuter,
+        StreamJoinType::FullOuter,
+        StreamJoinType::LeftSemi,
+    ] {
+        let plan = plan_of(PhysNode::StreamSymmetricJoin(Box::new(
+            inventory::stream_join_unbounded(join_type),
+        )));
+        assert_eq!(decode(&encode(&plan).unwrap()).unwrap(), plan);
+    }
+}
+
+/// A stream join no operator can run is refused both ways, by the same rule: no key, a bound that names a key it does
+/// not have, a bound by an event time a side lacks. The wire can also leave parts out, which the plan cannot.
+#[test]
+fn malformed_stream_joins_are_refused() {
+    use krishiv_exec::physical::{StreamJoinBound, StreamSymmetricJoinPlan};
+    use pb::stream_symmetric_join_node::Bound;
+    type Wire = pb::StreamSymmetricJoinNode;
+    let wire = |name: &str, change: fn(&mut Wire), expected: &str| {
+        let e = corrupted(name, |k| match k {
+            pb::node::Kind::StreamSymmetricJoin(j) => change(j),
+            other => panic!("not a stream join: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |mut j: StreamSymmetricJoinPlan,
+                change: fn(&mut StreamSymmetricJoinPlan),
+                expected: &str| {
+        change(&mut j);
+        let e = encode(&plan_of(PhysNode::StreamSymmetricJoin(Box::new(j)))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    let no_key = "a stream join without a key";
+    wire("stream_join_time", |j| j.keys.clear(), no_key);
+    wire("stream_join_window", |j| j.keys.clear(), no_key);
+    plan(inventory::stream_join(), |j| j.keys.clear(), no_key);
+
+    let missing_key = "a stream join bounded by a key it does not have";
+    wire(
+        "stream_join_window",
+        |j| j.bound = Some(Bound::Key(2)),
+        missing_key,
+    );
+    plan(
+        inventory::stream_join_window(),
+        |j| j.bound = StreamJoinBound::Key(2),
+        missing_key,
+    );
+
+    let no_time = "a stream join bounded by an event time a side does not have";
+    wire(
+        "stream_join_time",
+        |j| j.left.as_mut().unwrap().time = None,
+        no_time,
+    );
+    wire(
+        "stream_join_window",
+        |j| j.right.as_mut().unwrap().time = None,
+        no_time,
+    );
+    plan(inventory::stream_join(), |j| j.right.time = None, no_time);
+    plan(
+        inventory::stream_join_window(),
+        |j| j.left.time = None,
+        no_time,
+    );
+
+    wire(
+        "stream_join_time",
+        |j| j.operator_id = 0,
+        "a stream operator with id 0",
+    );
+    wire(
+        "stream_join_time",
+        |j| j.join_type = 0,
+        "an unknown stream join type",
+    );
+    wire(
+        "stream_join_time",
+        |j| j.join_type = 99,
+        "an unknown stream join type",
+    );
+    wire(
+        "stream_join_time",
+        |j| j.keys[0].left = None,
+        "a stream join key without a column",
+    );
+    wire(
+        "stream_join_time",
+        |j| {
+            if let Some(Bound::Time(t)) = &mut j.bound {
+                t.right = None;
+            }
+        },
+        "a stream join's time bound without a side",
+    );
 }
 
 /// A row-id scan never reaches a change feed: encoding refuses it, and so does decoding one written by hand.

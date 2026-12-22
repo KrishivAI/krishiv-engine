@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8), checked on
+//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8) and of a stream join
+//! (`stream_join_v1`), checked on
 //! decode (kept out of `decode.rs`, which is near the file-size cap).
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
     AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
-    StreamDeltaScanPlan, StreamDistinctPlan,
+    StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
+    StreamJoinKey, StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType,
+    StreamSymmetricJoinPlan,
 };
 use krishiv_plan::TableVersion;
 
-use crate::decode::{Decoder, aggregate, required, usizes};
+use crate::decode::{Decoder, aggregate, enum_map, required, spark_type, usizes};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
 
@@ -34,6 +37,30 @@ fn operator_id(id: u32) -> Result<OperatorId> {
         return Err(corrupt("a stream operator with id 0"));
     }
     Ok(OperatorId(id))
+}
+
+fn position(value: u64) -> Result<usize> {
+    usize::try_from(value).map_err(|_| corrupt("a stream join column past the address space"))
+}
+
+fn join_column(c: Option<&pb::StreamJoinColumn>) -> Result<StreamJoinColumn> {
+    let c = c.ok_or_else(|| corrupt("a stream join key without a column"))?;
+    Ok(StreamJoinColumn {
+        column: position(c.column)?,
+        field: c.field.map(position).transpose()?,
+    })
+}
+
+fn join_range(r: Option<&pb::StreamJoinRange>) -> Result<StreamJoinRange> {
+    let r = r.ok_or_else(|| corrupt("a stream join's time bound without a side"))?;
+    let end = |e: &pb::StreamJoinEnd| StreamJoinEnd {
+        offset_us: e.offset_us,
+        strict: e.strict,
+    };
+    Ok(StreamJoinRange {
+        lower: r.lower.as_ref().map(end),
+        upper: r.upper.as_ref().map(end),
+    })
 }
 
 impl Decoder {
@@ -107,5 +134,72 @@ impl Decoder {
             keys: usizes(&d.keys)?,
             args: usizes(&d.args)?,
         }))
+    }
+
+    /// A stream join ([`StreamSymmetricJoinPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_symmetric_join(
+        &mut self,
+        j: &pb::StreamSymmetricJoinNode,
+    ) -> Result<PhysNode> {
+        let keys = j
+            .keys
+            .iter()
+            .map(|k| {
+                Ok(StreamJoinKey {
+                    left: join_column(k.left.as_ref())?,
+                    right: join_column(k.right.as_ref())?,
+                    data_type: spark_type(required(&k.data_type, "a stream join key's type")?)?,
+                    null_safe: k.null_safe,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let bound = match required(&j.bound, "a stream join's bound")? {
+            pb::stream_symmetric_join_node::Bound::Key(key) => {
+                StreamJoinBound::Key(position(*key)?)
+            }
+            pb::stream_symmetric_join_node::Bound::Time(t) => StreamJoinBound::Time {
+                left: join_range(t.left.as_ref())?,
+                right: join_range(t.right.as_ref())?,
+            },
+        };
+        let plan = StreamSymmetricJoinPlan {
+            operator_id: operator_id(j.operator_id)?,
+            join_type: enum_map!(pb::StreamJoinType, j.join_type, "stream join type", {
+                Inner => StreamJoinType::Inner,
+                LeftOuter => StreamJoinType::LeftOuter,
+                RightOuter => StreamJoinType::RightOuter,
+                FullOuter => StreamJoinType::FullOuter,
+                LeftSemi => StreamJoinType::LeftSemi,
+            })?,
+            left: self.stream_join_side(required(&j.left, "a stream join's left side")?)?,
+            right: self.stream_join_side(required(&j.right, "a stream join's right side")?)?,
+            keys,
+            bound,
+            residual: self.residual(j.residual.as_ref())?,
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamSymmetricJoin(Box::new(plan)))
+    }
+
+    fn stream_join_side(&mut self, side: &pb::StreamJoinSide) -> Result<StreamJoinSide> {
+        let time = side
+            .time
+            .as_ref()
+            .map(|t| {
+                Ok(StreamJoinTime {
+                    column: position(t.column)?,
+                    window: t.window,
+                    late: t.late,
+                    keep_null: t.keep_null,
+                })
+            })
+            .transpose()?;
+        Ok(StreamJoinSide {
+            input: self.boxed(side.input)?,
+            time,
+            predicate: self.residual(side.predicate.as_ref())?,
+        })
     }
 }
