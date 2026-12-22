@@ -3,11 +3,12 @@
 //!
 //! A local store stages an upload as `.<name>#<digits>` (`<name>#<digits>` where `LocalFileSystem`
 //! or an older version stages it) until it completes, and hides the file from its listings. A file
-//! of any other name that ends in `#<digits>` is data, as it is to Spark ([`is_staging`]). A write killed mid-file leaves the partial file behind, where no listing finds
-//! it and a reader of the directory (pyarrow) still takes it. The store that staged a file is the
-//! one that deletes it: [`StagingSweep`] is implemented by the local stores, registered next to
-//! them ([`IoScheduler::register_staging_sweeper`]), and called through [`IoContext::sweep_staging`].
-//! A store without a sweeper has nothing to sweep.
+//! of any other name that ends in `#<digits>` is data, as it is to Spark ([`is_staging`]). A write
+//! killed mid-file leaves the partial file behind, where no listing finds it and a reader of the
+//! directory (pyarrow) still takes it. The store that staged a file is the one that deletes it:
+//! [`StagingSweep`] is implemented by the local stores, registered next to them
+//! ([`IoScheduler::register_staging_sweeper`]), and called through [`IoContext::sweep_staging`]. A
+//! store without a sweeper has nothing to sweep.
 //!
 //! Embedded mode (`SettledLocalFileSystem`) keeps `LocalFileSystem`'s staging names, `<name>#<n>`
 //! with no dot, so only the staging file of a part file ([`is_part_name`]) is hidden and swept.
