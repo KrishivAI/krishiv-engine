@@ -91,6 +91,38 @@ pub(super) struct NewTable {
     pub(super) name: String,
     /// The table's comment, the log's `description`.
     pub(super) description: Option<String>,
+    /// `TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported')`: version 0 supports
+    /// column defaults (the property is taken out of `properties`; the kernel's create does not
+    /// know it, and delta-spark keeps no `delta.feature.*` key in the configuration).
+    pub(super) column_defaults: bool,
+}
+
+/// The table property that asks a new table to support column defaults.
+const ALLOW_COLUMN_DEFAULTS: &str = "delta.feature.allowColumnDefaults";
+
+/// The field metadata of a column default (its SQL text).
+const CURRENT_DEFAULT: &str = "CURRENT_DEFAULT";
+
+/// Whether a field of `schema`, at any depth, has a `CURRENT_DEFAULT`.
+pub(crate) fn declares_defaults(schema: &StructType) -> bool {
+    crate::commit::column_mapping::walk(schema)
+        .iter()
+        .any(|f| f.field.metadata.contains_key(CURRENT_DEFAULT))
+}
+
+/// `WRONG_COLUMN_DEFAULTS_FOR_DELTA_FEATURE_NOT_ENABLED` when `new` declares a column default
+/// and the table will not support the feature (`supported`: the property, or a replaced table's
+/// protocol).
+pub(super) fn check_defaults(new: &NewTable, supported: bool) -> Result<(), KrishivError> {
+    if !supported && declares_defaults(&new.schema) {
+        return Err(
+            krishiv_common::error::WrongColumnDefaultsForDeltaFeatureNotEnabled {
+                command_type: "CREATE TABLE".to_owned(),
+            }
+            .into(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -128,6 +160,26 @@ impl NewDeltaTable {
         let name = name.unwrap_or_else(|| hadoop_path(engine.table_root()));
         let kernel =
             crate::engine::schema::to_kernel_schema(schema).map_err(|e| from_kernel(&e, &name))?;
+        let mut properties = properties;
+        let feature = properties
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(ALLOW_COLUMN_DEFAULTS))
+            .cloned();
+        let column_defaults = match feature {
+            Some(key)
+                if properties
+                    .get(&key)
+                    // `'enabled'` as well: delta-spark makes the same table (`DEFAULTS.json`
+                    // `create_feature_enabled`).
+                    .is_some_and(|v| {
+                        v.eq_ignore_ascii_case("supported") || v.eq_ignore_ascii_case("enabled")
+                    }) =>
+            {
+                properties.remove(&key);
+                true
+            }
+            _ => false,
+        };
         Ok(Self {
             table: Arc::new(NewTable {
                 engine,
@@ -136,6 +188,7 @@ impl NewDeltaTable {
                 properties,
                 name,
                 description: None,
+                column_defaults,
             }),
             arrow: Arc::clone(schema),
             replace: None,
@@ -1179,7 +1232,7 @@ pub(crate) fn snapshot_plan(
     check: Option<(PredicateRef, String, Arc<StructType>)>,
 ) -> Result<Plan, KrishivError> {
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
-    let txn = Arc::clone(snapshot)
+    let mut txn = Arc::clone(snapshot)
         .update_table(
             UpdateTableOperation::Write,
             format!("krishiv {}", env!("CARGO_PKG_VERSION")),
@@ -1187,6 +1240,9 @@ pub(crate) fn snapshot_plan(
         )
         .build(e, Box::new(FileSystemCommitter::new()))
         .map_err(|err| kernel(&err))?;
+    // The session fills every column a statement omits with its default before the rows reach
+    // the writer (`CURRENT_DEFAULT`, D5), so the files hold every column.
+    txn.ack_column_defaults();
     let state = txn.write_state().map_err(|err| kernel(&err))?;
     let stats_schema = txn.stats_schema().map_err(|err| kernel(&err))?;
     let schema = snapshot.schema();
@@ -1224,11 +1280,13 @@ pub(super) fn plan_create(
 ) -> Result<Planned, KrishivError> {
     let name = new.name.as_str();
     check_create(name, &new.properties, &new.schema)?;
+    check_defaults(new, new.column_defaults)?;
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
     let built = create_builder(new, write_id, user_metadata)?.build(
         e,
         Box::new(crate::commit::replace::DescribedCommitter::new(
             new.description.clone(),
+            new.column_defaults,
         )),
     );
     let txn = match built {
