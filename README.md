@@ -279,8 +279,8 @@ flowchart LR
 |---|---|---|
 | 0.2 | Embedded core: in-process SQL and DataFrames on Arrow, Python and Rust APIs | ✅ Released |
 | 0.3 | Spark Connect server, lakehouse tables (Iceberg, Delta), Python UDFs over Connect, authentication | ✅ Released |
-| Next | Stateful streaming with the same SQL and semantics as batch | ⏳ Planned |
-| Next | Always-fresh incremental views and queryable state | ⏳ Planned |
+| 0.4 | Stateful streaming with the same SQL and semantics as batch | ⏳ Planned |
+| 0.4 | Always-fresh incremental views and queryable state | ⏳ Planned |
 | Next | Distributed execution with the same code | ⏳ Planned |
 | 1.0 | Stable APIs and formats | ⏳ Planned |
 
