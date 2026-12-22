@@ -4,6 +4,13 @@
       "rows": 300,
       "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3"
     },
+    "int96": {
+      "rows": 300,
+      "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3"
+    },
+    "int96_v2": {
+      "unsupported": "no DELTA_BYTE_ARRAY for fixed-length decimals, as for v2"
+    },
     "lz4": {
       "unsupported": "no reader for the Hadoop-framed LZ4 codec (Spark's lz4 writes it too)"
     },
@@ -16,6 +23,10 @@
       "sha256": "735b86b6b8958cf8c55958d1ead270e8306f7f0f02161df12a69c1b7c01c6fd3"
     },
     "nested": {
+      "rows": 300,
+      "sha256": "ebd3b8a928dbbcb3bc35d44496f1ae4d6a48f96f9994086ec575528075327982"
+    },
+    "nested_int96": {
       "rows": 300,
       "sha256": "ebd3b8a928dbbcb3bc35d44496f1ae4d6a48f96f9994086ec575528075327982"
     },
@@ -62,6 +73,20 @@
       "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3",
       "statistics_compared": 17
     },
+    "int96": {
+      "bad_statistics": [],
+      "page_index": true,
+      "rows": 300,
+      "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3",
+      "statistics_compared": 15
+    },
+    "int96_v2": {
+      "bad_statistics": [],
+      "page_index": true,
+      "rows": 300,
+      "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3",
+      "statistics_compared": 15
+    },
     "lz4": {
       "bad_statistics": [],
       "page_index": true,
@@ -89,6 +114,13 @@
       "rows": 300,
       "sha256": "ebd3b8a928dbbcb3bc35d44496f1ae4d6a48f96f9994086ec575528075327982",
       "statistics_compared": 21
+    },
+    "nested_int96": {
+      "bad_statistics": [],
+      "page_index": true,
+      "rows": 300,
+      "sha256": "ebd3b8a928dbbcb3bc35d44496f1ae4d6a48f96f9994086ec575528075327982",
+      "statistics_compared": 20
     },
     "nested_millis": {
       "bad_statistics": [],
@@ -160,6 +192,16 @@
       "schema": "struct<id:int,bool:boolean,byte:tinyint,short:smallint,long:bigint,float:float,double:double,dec9:decimal(9,2),dec18:decimal(18,4),dec38:decimal(38,10),s:string,bin:binary,d:date,ts:timestamp,ntz:timestamp_ntz,st:struct<x:int,y:string,t:timestamp>,arr:array<bigint>,m:map<string,int>>",
       "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3"
     },
+    "int96": {
+      "rows": 300,
+      "schema": "struct<id:int,bool:boolean,byte:tinyint,short:smallint,long:bigint,float:float,double:double,dec9:decimal(9,2),dec18:decimal(18,4),dec38:decimal(38,10),s:string,bin:binary,d:date,ts:timestamp,ntz:timestamp_ntz,st:struct<x:int,y:string,t:timestamp>,arr:array<bigint>,m:map<string,int>>",
+      "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3"
+    },
+    "int96_v2": {
+      "rows": 300,
+      "schema": "struct<id:int,bool:boolean,byte:tinyint,short:smallint,long:bigint,float:float,double:double,dec9:decimal(9,2),dec18:decimal(18,4),dec38:decimal(38,10),s:string,bin:binary,d:date,ts:timestamp,ntz:timestamp_ntz,st:struct<x:int,y:string,t:timestamp>,arr:array<bigint>,m:map<string,int>>",
+      "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3"
+    },
     "lz4": {
       "rows": 300,
       "schema": "struct<id:int,bool:boolean,byte:tinyint,short:smallint,long:bigint,float:float,double:double,dec9:decimal(9,2),dec18:decimal(18,4),dec38:decimal(38,10),s:string,bin:binary,d:date,ts:timestamp,ntz:timestamp_ntz,st:struct<x:int,y:string,t:timestamp>,arr:array<bigint>,m:map<string,int>>",
@@ -176,6 +218,11 @@
       "sha256": "735b86b6b8958cf8c55958d1ead270e8306f7f0f02161df12a69c1b7c01c6fd3"
     },
     "nested": {
+      "rows": 300,
+      "schema": "struct<id:int,li:array<int>,ls:array<struct<a:int,b:string>>,ll:array<array<bigint>>,sn:struct<s:struct<v:int>,l:array<int>,m:map<string,int>>,ms:map<string,struct<p:int,q:string>>,ma:map<string,array<int>>,mm:map<int,map<string,bigint>>,ts_l:array<timestamp>,ntz_l:array<timestamp_ntz>,dec_l:array<decimal(38,10)>,d_m:map<date,decimal(18,4)>>",
+      "sha256": "ebd3b8a928dbbcb3bc35d44496f1ae4d6a48f96f9994086ec575528075327982"
+    },
+    "nested_int96": {
       "rows": 300,
       "schema": "struct<id:int,li:array<int>,ls:array<struct<a:int,b:string>>,ll:array<array<bigint>>,sn:struct<s:struct<v:int>,l:array<int>,m:map<string,int>>,ms:map<string,struct<p:int,q:string>>,ma:map<string,array<int>>,mm:map<int,map<string,bigint>>,ts_l:array<timestamp>,ntz_l:array<timestamp_ntz>,dec_l:array<decimal(38,10)>,d_m:map<date,decimal(18,4)>>",
       "sha256": "ebd3b8a928dbbcb3bc35d44496f1ae4d6a48f96f9994086ec575528075327982"

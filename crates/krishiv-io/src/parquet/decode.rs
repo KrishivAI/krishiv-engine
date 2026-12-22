@@ -1327,7 +1327,10 @@ impl Decoder for ParquetDecoder {
 
 /// The byte range of leaf `l`'s column chunk in `rg` (as the planned
 /// units' chunks).
-fn chunk(rg: &parquet::file::metadata::RowGroupMetaData, l: usize) -> Option<Range<u64>> {
+pub(super) fn chunk(
+    rg: &parquet::file::metadata::RowGroupMetaData,
+    l: usize,
+) -> Option<Range<u64>> {
     let c = rg.columns().get(l)?;
     let start = u64::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset())).ok()?;
     let len = u64::try_from(c.compressed_size()).ok()?;

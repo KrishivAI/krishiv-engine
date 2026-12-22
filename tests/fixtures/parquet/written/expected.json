@@ -3,6 +3,14 @@
     "rows": 300,
     "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3"
   },
+  "int96": {
+    "rows": 300,
+    "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3"
+  },
+  "int96_v2": {
+    "rows": 300,
+    "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3"
+  },
   "lz4": {
     "rows": 300,
     "sha256": "bf1809884d22550f8d784dce81de8b0778fdbcd93b900f97e96ac27f7c5971c3"
@@ -16,6 +24,10 @@
     "sha256": "735b86b6b8958cf8c55958d1ead270e8306f7f0f02161df12a69c1b7c01c6fd3"
   },
   "nested": {
+    "rows": 300,
+    "sha256": "ebd3b8a928dbbcb3bc35d44496f1ae4d6a48f96f9994086ec575528075327982"
+  },
+  "nested_int96": {
     "rows": 300,
     "sha256": "ebd3b8a928dbbcb3bc35d44496f1ae4d6a48f96f9994086ec575528075327982"
   },
