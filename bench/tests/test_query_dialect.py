@@ -30,9 +30,11 @@ def test_spark_dialect_engines_get_backticks_and_duckdb_the_original():
     for engine in ("krishiv", "spark-connect", "sail"):
         spark = {q.id: q.sql for q in load_queries("tpcds", engine)}
         changed = sorted(q for q in spark if spark[q] != duck[q])
-        # q49 is DuckDB's own text (test_q49_reference.py); the Spark-dialect engines keep the shared one.
-        assert changed == sorted([*eight, "q49"])
-        assert spark["q49"] == (paths.queries_dir("tpcds") / "q49.sql").read_text()
+        # q21 and q49 are DuckDB's own text (test_q21_reference.py, test_q49_reference.py).
+        # The Spark-dialect engines keep the shared one.
+        assert changed == sorted([*eight, "q21", "q49"])
+        for name in ("q21", "q49"):
+            assert spark[name] == (paths.queries_dir("tpcds") / f"{name}.sql").read_text()
         assert all('"' not in spark[q] for q in eight)
     assert '"order count"' in duck["q16"]
     assert "`order count`" in {q.id: q.sql for q in load_queries("tpcds", "krishiv", ["q16"])}["q16"]
