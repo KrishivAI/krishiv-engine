@@ -349,6 +349,10 @@ async fn a_program_answer_that_does_not_fit_the_request_is_a_denial() {
             "a group with a control character",
             named(Some("acme"), "a\nb"),
         ),
+        (
+            "a group over 256 bytes",
+            named(Some("acme"), &"g".repeat(257)),
+        ),
         ("an empty tenant", named(Some(""), "analysts")),
         (
             "a tenant with an invisible character",
@@ -364,6 +368,18 @@ async fn a_program_answer_that_does_not_fit_the_request_is_a_denial() {
             "{what}"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_program_answer_may_use_spaces_non_ascii_and_256_byte_group_names() {
+    let groups = vec![
+        "Data Team".to_owned(),
+        "équipe données".to_owned(),
+        "g".repeat(256),
+    ];
+    let stub = Stub::new([answer("alice", "user", groups.clone(), Some("agent-7"))]);
+    let admitted = gate(&stub).admit(&program_caller(), S1).await.unwrap();
+    assert_eq!(admitted.principal.groups, groups);
 }
 
 #[tokio::test(start_paused = true)]
