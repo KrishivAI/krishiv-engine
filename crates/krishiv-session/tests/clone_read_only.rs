@@ -431,3 +431,23 @@ fn a_copy_of_a_copy_only_reads_and_a_closed_session_has_none() {
         "INVALID_HANDLE.SESSION_CLOSED"
     );
 }
+
+#[test]
+fn a_scan_limit_only_goes_down_also_on_a_copy_that_changes_nothing() {
+    const KEY: &str = "krishiv.query.maxScanBytes";
+    let (_dir, s) = user();
+    let before = s.conf().get(KEY);
+    let copy = s.clone_read_only().unwrap();
+    // Raising it, or taking it away with 0, does nothing.
+    for (bytes, now) in [(2000, 2000), (3000, 2000), (0, 1)] {
+        assert_eq!(copy.lower_scan_limit(bytes).unwrap(), now);
+    }
+    copy.conf().set(KEY, "0").unwrap_err();
+    assert_eq!(s.conf().get(KEY), before);
+    // The user's own lower limit goes to the copy and holds there.
+    s.conf().set(KEY, "10b").unwrap();
+    let copy = s.clone_read_only().unwrap();
+    assert_eq!(copy.lower_scan_limit(2000).unwrap(), 10);
+    copy.close();
+    copy.lower_scan_limit(5).unwrap_err();
+}

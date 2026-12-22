@@ -3286,6 +3286,16 @@ dependencies = [
 [[package]]
 name = "krishiv-assistant"
 version = "0.3.0"
+dependencies = [
+ "futures",
+ "krishiv-common",
+ "krishiv-functions",
+ "krishiv-session",
+ "krishiv-sql",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "krishiv-bench-runner"

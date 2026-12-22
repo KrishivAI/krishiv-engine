@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
 
-use krishiv_common::config::{Config, ConfigValue, SESSION_MEMORY_LIMIT};
+use krishiv_common::config::{Config, ConfigValue, QUERY_MAX_SCAN_BYTES, SESSION_MEMORY_LIMIT};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::planner::DefaultPlanner;
 use krishiv_memory::{MemoryPool, RelationStore};
@@ -563,6 +563,35 @@ impl Session {
     /// `INVALID_HANDLE.SESSION_CLOSED` when this session is closed.
     pub fn clone_read_only(&self) -> Result<Self, KrishivError> {
         self.copied(true)
+    }
+
+    /// Lowers this session's `krishiv.query.maxScanBytes` to `bytes`, and returns the limit that now
+    /// holds: the session's own where that is lower. It never raises a limit or removes one, so a
+    /// session that refuses to change settings, such as [`Self::clone_read_only`]'s, takes it too.
+    /// `0` counts as 1 byte: here it does not mean "no limit". Queries that already run keep theirs.
+    ///
+    /// ```
+    /// let s = krishiv_session::Session::new()?.clone_read_only()?;
+    /// assert_eq!(s.lower_scan_limit(2000)?, 2000);
+    /// assert_eq!(s.lower_scan_limit(3000)?, 2000);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` when this session is closed.
+    pub fn lower_scan_limit(&self, bytes: u64) -> Result<u64, KrishivError> {
+        self.check_open()?;
+        let mut limit = bytes.max(1);
+        self.state.conf.update(|c| {
+            if let Some(ConfigValue::Size(own)) = c.get(&QUERY_MAX_SCAN_BYTES)
+                && *own > 0
+            {
+                limit = limit.min(*own);
+            }
+            c.set(QUERY_MAX_SCAN_BYTES.key, &format!("{limit}b"))
+                .map(drop)
+        })?;
+        Ok(limit)
     }
 
     /// The copy of [`Self::clone_session`], or with `read_only` of [`Self::clone_read_only`].

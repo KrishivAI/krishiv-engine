@@ -11,3 +11,16 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+futures.workspace = true
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
+krishiv-session = { path = "../krishiv-session", version = "=0.3.0" }
+krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
+serde_json = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
