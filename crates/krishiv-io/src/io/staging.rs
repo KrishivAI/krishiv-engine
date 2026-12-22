@@ -3,7 +3,7 @@
 //!
 //! A local store stages an upload as `.<name>#<digits>` (`<name>#<digits>` where `LocalFileSystem`
 //! or an older version stages it) until it completes, and hides the file from its listings. A file
-//! of any other name that ends in `#<digits>` is data, as it is to Spark ([`is_staging`]). A write
+//! of any other name that ends in `#<digits>` is data, as it is to Spark (`is_staging`). A write
 //! killed mid-file leaves the partial file behind, where no listing finds it and a reader of the
 //! directory (pyarrow) still takes it. The store that staged a file is the one that deletes it:
 //! [`StagingSweep`] is implemented by the local stores, registered next to them
@@ -11,7 +11,7 @@
 //! store without a sweeper has nothing to sweep.
 //!
 //! Embedded mode (`SettledLocalFileSystem`) keeps `LocalFileSystem`'s staging names, `<name>#<n>`
-//! with no dot, so only the staging file of a part file ([`is_part_name`]) is hidden and swept.
+//! with no dot, so only the staging file of a part file (`is_part_name`) is hidden and swept.
 //! That of any other put (`_SUCCESS`, a commit-log entry, a writer record, a Delta or Iceberg
 //! file) is listed while the upload runs, and one a killed write leaves stays. No reader takes
 //! one today: these files sit under `_` names or in hidden directories, or in directories no
