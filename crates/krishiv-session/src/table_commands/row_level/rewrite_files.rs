@@ -141,6 +141,16 @@ impl Session {
             .analyze_variable_query(&format!("SELECT * FROM {quoted} WHERE (\n{text}\n)"))
             .await
             .map_err(|_| unparsed())?;
+        let subquery = || -> KrishivError {
+            KrishivUnsupportedFeature {
+                feature: "rewrite_data_files with a subquery in where".to_owned(),
+            }
+            .into()
+        };
+        // Before planning: planning opens every table the text reads, and a vended one with a write key.
+        if crate::catalog::scans_more_than_once(analysis.analyzed.plan.root()) {
+            return Err(subquery());
+        }
         let (optimized, _) = plain
             .physical_probe(&analysis.analyzed, &analysis.env)
             .await?;
@@ -150,9 +160,7 @@ impl Session {
             return Ok(PushdownExpr::Constant(false));
         }
         let mut filters = Vec::new();
-        filters_of(root, &mut filters).ok_or_else(|| KrishivUnsupportedFeature {
-            feature: "rewrite_data_files with a subquery in where".to_owned(),
-        })?;
+        filters_of(root, &mut filters).ok_or_else(subquery)?;
         let parts = filters
             .into_iter()
             .map(|f| {

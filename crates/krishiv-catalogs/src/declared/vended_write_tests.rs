@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::executor::block_on;
 use krishiv_common::error::ErrorClass;
 use krishiv_connectors_iceberg::testing::{WrittenTable, apply_commit};
 use krishiv_session::catalog_decl::DeclMode;
@@ -35,6 +36,10 @@ enum Grants {
     ReadOnly,
     /// No `loadCredentials` route; `loadTable` vends a key that writes, from the second load on.
     NoRoute,
+    /// As `NoRoute`, and every load after the first asks for remote signing.
+    NoRouteThenSigning,
+    /// As `Write`, and `loadCredentials` answers 401 to the table's own token.
+    RefuseTableToken,
 }
 
 /// The table as the catalog holds it.
@@ -68,7 +73,8 @@ fn catalog(s3: &S3Server, table: &WrittenTable, grants: Grants, config: &'static
     });
     let (s3, root) = (s3.clone(), table.location.clone());
     let dir = tempfile::tempdir().unwrap();
-    let route = if grants == Grants::NoRoute {
+    let no_route = matches!(grants, Grants::NoRoute | Grants::NoRouteThenSigning);
+    let route = if no_route {
         ""
     } else {
         r#", "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials""#
@@ -81,9 +87,19 @@ fn catalog(s3: &S3Server, table: &WrittenTable, grants: Grants, config: &'static
         let mut st = state.lock().unwrap();
         match (r.method.as_str(), path(r)) {
             (_, "/v1/config") => Reply::Json(200, endpoints.clone()),
+            // `remove_orphan_files` lists the namespace for tables nested under this one.
+            ("GET", "/v1/namespaces/db/tables") => {
+                let body = r#"{"identifiers": [{"namespace": ["db"], "name": "t"}]}"#;
+                Reply::Json(200, body.into())
+            }
             ("GET", TABLE) => {
                 st.loads += 1;
-                let key = if grants == Grants::NoRoute && st.loads > 1 {
+                let config = if grants == Grants::NoRouteThenSigning && st.loads > 1 {
+                    r#"{"s3.remote-signing-enabled": "true"}"#
+                } else {
+                    config
+                };
+                let key = if no_route && st.loads > 1 {
                     "AKIARELOADKEY"
                 } else {
                     READ_KEY
@@ -91,6 +107,12 @@ fn catalog(s3: &S3Server, table: &WrittenTable, grants: Grants, config: &'static
                 Reply::Json(200, st.body(key, config))
             }
             ("GET", CREDENTIALS) => {
+                if grants == Grants::RefuseTableToken
+                    && r.header("authorization") == Some("Bearer table-token")
+                {
+                    let body = r#"{"error": {"message": "expired", "type": "NotAuthorizedException", "code": 401}}"#;
+                    return Reply::Json(401, body.into());
+                }
                 if r.header("x-krishiv-access") != Some("write") {
                     let c = vended("s3://bucket/wh", READ_KEY, HOUR);
                     return Reply::Json(200, format!(r#"{{"storage-credentials": [{c}]}}"#));
@@ -127,13 +149,21 @@ fn catalog(s3: &S3Server, table: &WrittenTable, grants: Grants, config: &'static
 
 /// A session with the writable vended catalog `lake` on `server` and no S3 key of its own.
 fn session(server: &Server, s3: &S3Server) -> Session {
+    session_with(&[("lake", server)], s3)
+}
+
+/// As [`session`], with each of `catalogs` declared under its name.
+fn session_with(catalogs: &[(&str, &Server)], s3: &S3Server) -> Session {
     let cache = Arc::new(VendedCache::with_clock(Arc::new(VendedClock::default())));
-    let setup = CatalogSetup::new(DeclMode::Embedded)
-        .factory(Arc::new(ClockedFactory(cache)))
-        .setting("krishiv.catalog.lake.type", "iceberg-rest")
-        .setting("krishiv.catalog.lake.uri", server.base.as_str())
-        .setting("krishiv.catalog.lake.storage", "vended")
-        .setting("krishiv.catalog.lake.option.write", "true");
+    let setup = CatalogSetup::new(DeclMode::Embedded).factory(Arc::new(ClockedFactory(cache)));
+    let setup = catalogs.iter().fold(setup, |setup, (name, server)| {
+        let key = |k: &str| format!("krishiv.catalog.{name}.{k}");
+        setup
+            .setting(key("type"), "iceberg-rest")
+            .setting(key("uri"), server.base.as_str())
+            .setting(key("storage"), "vended")
+            .setting(key("option.write"), "true")
+    });
     let runtime = EngineRuntime::builder()
         .catalogs(setup)
         .config("fs.s3a.endpoint", s3.endpoint.as_str())
@@ -286,4 +316,103 @@ fn a_procedure_on_a_remotely_signed_table_is_refused() {
     );
     assert!(e.to_string().contains("remote signing"), "{e}");
     assert!(asked(&server).is_empty());
+}
+
+/// A `where` with a subquery is refused before the table it reads is opened, so no write key is asked for a table
+/// the call does not name.
+#[test]
+fn a_subquery_in_where_asks_no_write_key_for_the_table_it_reads() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let lake = catalog(&s3, &table, Grants::Write, "{}");
+    let other = catalog(&s3, &table, Grants::Write, "{}");
+    let s = session_with(&[("lake", &lake), ("other", &other)], &s3);
+    for condition in [
+        "id IN (SELECT id FROM other.db.t)",
+        "id > (SELECT max(id) FROM other.db.t)",
+        "EXISTS (SELECT 1 FROM other.db.t)",
+    ] {
+        let sql = format!(
+            "CALL lake.system.rewrite_data_files(table => 'lake.db.t', where => '{condition}')"
+        );
+        let e = call(&s, &sql);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{e}"
+        );
+        assert!(asked(&other).is_empty(), "{condition}: {:?}", asked(&other));
+    }
+    assert_eq!(posts(&lake) + posts(&other), 0);
+}
+
+/// A plain `where`, `rewrite_manifests` and `remove_orphan_files` run with the write key alone.
+#[test]
+fn the_other_rewrites_run_without_the_read_key() {
+    for sql in [
+        "CALL lake.system.rewrite_data_files(table => 'lake.db.t', where => 'id >= 1', \
+         options => map('min-input-files', '2'))",
+        "CALL lake.system.rewrite_manifests(table => 'db.t')",
+        "CALL lake.system.remove_orphan_files(table => 'db.t', \
+         older_than => TIMESTAMP '2000-01-01 00:00:00')",
+    ] {
+        let s3 = serve_s3();
+        let table = s3_table(&s3);
+        let server = catalog(&s3, &table, Grants::Write, "{}");
+        let s = session(&server, &s3);
+        s3.deny(READ_KEY);
+        s3.clear_seen();
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(!s3.seen().is_empty(), "{sql}");
+        assert!(
+            !s3.key_ids().contains(&Some(READ_KEY.to_owned())),
+            "{sql}: {:?}",
+            s3.key_ids()
+        );
+        let asked = asked(&server);
+        assert!(!asked.is_empty(), "{sql}");
+        assert!(
+            asked.iter().all(|(a, _)| a.as_deref() == Some("write")),
+            "{sql}: {asked:?}"
+        );
+    }
+}
+
+/// A table reloaded for a new credential that now asks for remote signing is refused, as the first load is.
+#[test]
+fn a_reload_that_asks_for_remote_signing_is_refused() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let server = catalog(&s3, &table, Grants::NoRouteThenSigning, "{}");
+    let e = call(&session(&server, &s3), REWRITE);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(
+        e.to_string().contains("remote signing for the table"),
+        "{e}"
+    );
+    assert_eq!(posts(&server), 0);
+}
+
+/// The request sent again with the caller's token, after the table's own is refused, still asks to write.
+#[test]
+fn the_retry_after_a_refused_table_token_still_asks_to_write() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let config = r#"{"token": "table-token"}"#;
+    let server = catalog(&s3, &table, Grants::RefuseTableToken, config);
+    let row = result_row(&session(&server, &s3), REWRITE);
+    assert_eq!((row[0].1, row[1].1), (2, 1), "{row:?}");
+    let asked = asked(&server);
+    let table_token = Some("Bearer table-token".to_owned());
+    assert_eq!(asked[0].1, table_token, "{asked:?}");
+    assert_ne!(asked[1].1, table_token, "{asked:?}");
+    assert!(
+        asked.iter().all(|(a, _)| a.as_deref() == Some("write")),
+        "{asked:?}"
+    );
 }

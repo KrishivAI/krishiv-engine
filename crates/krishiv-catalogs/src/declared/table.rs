@@ -384,7 +384,7 @@ impl RestCatalog {
 
 /// Whether a `loadTable` answer asks for remote signing (§4.5): the S3 signing flag, or signer
 /// keys with no credential to read with.
-fn asks_for_signing(t: &LoadedTable) -> bool {
+pub(super) fn asks_for_signing(t: &LoadedTable) -> bool {
     let flag = t
         .config
         .get(SIGNING)

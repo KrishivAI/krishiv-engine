@@ -545,6 +545,13 @@ impl VendedFetch for Refetch {
             ns,
             t,
         )? {
+            // A table that asks for signing now is refused, as at its first load (§4.5).
+            Some(table) if super::table::asks_for_signing(&table) => {
+                Err(super::unsupported(format!(
+                    "Iceberg REST remote signing for the table {}",
+                    self.relation
+                )))
+            }
             // A refresh's answer: `publish` checks the drops it read.
             Some(table) => Ok(VendedAnswer::of_table(&table, 0, clock.now())),
             None => Err(refused_for(self, LocationRule::NoVendedCredential)),
