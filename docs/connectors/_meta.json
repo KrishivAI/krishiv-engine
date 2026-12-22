@@ -9,5 +9,6 @@
   "object-stores": "Object stores: S3, GCS, Azure, HTTP",
   "python-data-sources": "Python data sources",
   "kafka": "Kafka",
+  "kinesis": "Amazon Kinesis",
   "cdc": "Change data capture"
 }

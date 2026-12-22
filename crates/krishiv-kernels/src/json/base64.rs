@@ -11,7 +11,8 @@ fn idx(v: u32) -> usize {
 }
 
 /// base64-encodes `bytes` (standard alphabet, `=` padding).
-pub(crate) fn encode(bytes: &[u8]) -> String {
+#[must_use]
+pub fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
     for chunk in bytes.chunks(3) {
         let a = u32::from(chunk[0]);
@@ -39,7 +40,8 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
 
 /// base64-decodes `text` (standard alphabet, padding required); `None` for
 /// anything else.
-pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
+#[must_use]
+pub fn decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if bytes.is_empty() {
         return Some(Vec::new());
