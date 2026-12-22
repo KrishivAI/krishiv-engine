@@ -49,41 +49,48 @@ fn failed(e: &impl ToString) -> FormatError {
 }
 
 /// One timestamp in microseconds as Spark's `INT96`.
-fn encode(micros: i64) -> [u8; 12] {
+fn encode(micros: i64) -> FormatResult<[u8; 12]> {
     let nanos = micros.rem_euclid(MICROS_PER_DAY) * 1_000;
     // At most 106,751,991 days from the epoch, so the day always fits.
-    let day = i32::try_from(micros.div_euclid(MICROS_PER_DAY) + EPOCH_JULIAN_DAY).unwrap_or(0);
+    let day = i32::try_from(micros.div_euclid(MICROS_PER_DAY) + EPOCH_JULIAN_DAY)
+        .map_err(|e| failed(&e))?;
     let mut out = [0; 12];
     out[..8].copy_from_slice(&nanos.to_le_bytes());
     out[8..].copy_from_slice(&day.to_le_bytes());
-    out
+    Ok(out)
 }
 
 /// Timestamps in microseconds as `INT96` values, nulls kept.
 pub(super) fn to_int96(a: &PrimitiveArray<TimestampMicrosecondType>) -> FormatResult<ArrayRef> {
     let mut bytes = Vec::with_capacity(a.len() * 12);
     for v in a.values() {
-        bytes.extend_from_slice(&encode(*v));
+        bytes.extend_from_slice(&encode(*v)?);
     }
     FixedSizeBinaryArray::try_new(WIDTH, bytes.into(), a.nulls().cloned())
         .map(|a| Arc::new(a) as ArrayRef)
         .map_err(|e| failed(&e))
 }
 
-/// `f` with the stored type `t`, marked when that made it an `INT96`.
+/// `f` with the stored type `t`, marked when that made it an `INT96`. A mark
+/// `f` came with is dropped: only this writer's own marks count.
 pub(super) fn stored_field(f: &Field, t: &DataType) -> Field {
     let stored = f.clone().with_data_type(t.clone());
-    match (f.data_type(), t) {
-        (
-            DataType::Timestamp(TimeUnit::Microsecond, Some(tz)),
-            DataType::FixedSizeBinary(WIDTH),
-        ) => {
-            let mut metadata = f.metadata().clone();
-            metadata.insert(MARK.to_owned(), tz.to_string());
-            stored.with_metadata(metadata)
-        }
-        _ => stored,
+    let mut metadata = f.metadata().clone();
+    metadata.remove(MARK);
+    if let (
+        DataType::Timestamp(TimeUnit::Microsecond, Some(tz)),
+        DataType::FixedSizeBinary(WIDTH),
+    ) = (f.data_type(), t)
+    {
+        metadata.insert(MARK.to_owned(), tz.to_string());
     }
+    stored.with_metadata(metadata)
+}
+
+/// Whether `f` holds `INT96` values. Not asked of what is inside a fixed-size
+/// list, which keeps its fields as they came: a mark there is not ours.
+fn is_marked(f: &Field) -> bool {
+    f.data_type() == &DataType::FixedSizeBinary(WIDTH) && f.metadata().contains_key(MARK)
 }
 
 /// The Parquet leaves of `fields`, depth first: adds the marked ones to
@@ -95,12 +102,11 @@ fn leaves<'a>(
 ) -> usize {
     fields.into_iter().fold(first, |n, f| match f.data_type() {
         DataType::Struct(children) => leaves(children, n, marked),
-        DataType::List(c)
-        | DataType::LargeList(c)
-        | DataType::FixedSizeList(c, _)
-        | DataType::Map(c, _) => leaves([c], n, marked),
+        DataType::List(c) | DataType::LargeList(c) | DataType::Map(c, _) => leaves([c], n, marked),
+        // Counted only: `to_stored` converts nothing in here.
+        DataType::FixedSizeList(c, _) => leaves([c], n, &mut BTreeSet::new()),
         _ => {
-            if f.metadata().contains_key(MARK) {
+            if is_marked(f) {
                 marked.insert(n);
             }
             n + 1
@@ -136,12 +142,12 @@ fn restored(f: &FieldRef) -> FieldRef {
         DataType::Struct(c) => DataType::Struct(restored_fields(c)),
         DataType::List(c) => DataType::List(restored(c)),
         DataType::LargeList(c) => DataType::LargeList(restored(c)),
-        DataType::FixedSizeList(c, n) => DataType::FixedSizeList(restored(c), *n),
         DataType::Map(c, sorted) => DataType::Map(restored(c), *sorted),
         t => t.clone(),
     };
     let mut metadata = f.metadata().clone();
-    let t = match metadata.remove(MARK) {
+    let zone = metadata.remove(MARK).filter(|_| is_marked(f));
+    let t = match zone {
         Some(tz) => DataType::Timestamp(TimeUnit::Microsecond, Some(tz.into())),
         None => t,
     };

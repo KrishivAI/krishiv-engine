@@ -611,7 +611,9 @@ impl FileFormat for ParquetFormat {
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
         Box::pin(async move {
             let meta = downcast(m)?;
-            if let Some((meta, chunks)) = lzo::remap(&meta, &units)? {
+            if let Some((meta, chunks)) =
+                lzo::remap(&meta, &units, &decode::read_leaves(&meta, req))?
+            {
                 let inner = decode::ParquetDecoder::new(&Arc::new(meta), &units, req, o)?;
                 return Ok(Box::new(lzo::LzoDecoder::new(inner, chunks)) as Box<dyn Decoder>);
             }

@@ -6,15 +6,24 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::DataType;
 use bytes::Bytes;
+use parquet::basic::Compression;
 
 use super::super::ParquetFormat;
+use super::super::decode;
 use super::super::meta::ParquetMetadata;
 use super::super::tests::{Env, rows};
-use super::{GAP, PAD_OVERHEAD, decompress, length, pad, remap, rewrite, unframe, varint};
+use super::{
+    GAP, LzoChunk, PAD_OVERHEAD, decompress, length, pad, remap, rewrite, unframe, varint,
+};
 use crate::error::{FormatError, FormatResult};
-use crate::{ByteRange, FileFormat, FileRef, MetadataNeeds, ScanRequest, Step, UnitPlan};
+use crate::request::{CmpOp, ColumnPath, PushdownExpr, RowFilterPolicy, ScalarValue};
+use crate::{
+    ByteRange, FileFormat, FileRef, FilterId, FilterSnapshot, KeyFilterBuilder, KeyFilterOptions,
+    MetadataNeeds, RuntimeFilter, ScanFilter, ScanRequest, Step, UnitPlan,
+};
 
 const VARIANTS: [&str; 5] = ["v1", "v1_plain", "v2", "v2_plain", "groups"];
 
@@ -52,12 +61,25 @@ fn planned(
     Ok((super::super::downcast(meta)?, units, req))
 }
 
+/// [`remap`] for a scan of every column.
+fn remap_all(
+    meta: &ParquetMetadata,
+    units: &UnitPlan,
+) -> FormatResult<Option<(ParquetMetadata, Vec<LzoChunk>)>> {
+    let leaves: Vec<usize> = (0..meta.reader.parquet_schema().num_columns()).collect();
+    remap(meta, units, &leaves)
+}
+
 fn read(env: &Env, file: &FileRef) -> FormatResult<Read> {
+    read_as(env, file, &planned(env, file)?.2)
+}
+
+fn read_as(env: &Env, file: &FileRef, req: &ScanRequest) -> FormatResult<Read> {
     let o = env.options(&[]);
-    let (meta, units, req) = planned(env, file)?;
+    let (meta, units, _) = planned(env, file)?;
     let mut d = env
         .rt
-        .block_on(ParquetFormat.open(&env.io, meta, units, &req, &o))?;
+        .block_on(ParquetFormat.open(&env.io, meta, units, req, &o))?;
     let mut read = Read {
         batches: Vec::new(),
         asked: Vec::new(),
@@ -117,7 +139,7 @@ fn memory_is_asked_for_before_chunks_are_decompressed() {
     let env = Env::new();
     let file = env.put("a.parquet", fixture("groups.lzo.parquet"));
     let (meta, units, _) = planned(&env, &file).unwrap();
-    let (_, chunks) = remap(&meta, &units).unwrap().unwrap();
+    let (_, chunks) = remap_all(&meta, &units).unwrap().unwrap();
     assert!(units.units.len() > 1);
     let grown: u64 = chunks.iter().map(|c| length(&c.remapped)).sum();
     let got = read(&env, &file).unwrap();
@@ -130,7 +152,7 @@ fn files_without_lzo_are_left_alone() {
     let env = Env::new();
     let file = env.put("a.parquet", fixture("v1.uncompressed.parquet"));
     let (meta, units, _) = planned(&env, &file).unwrap();
-    assert!(remap(&meta, &units).unwrap().is_none());
+    assert!(remap_all(&meta, &units).unwrap().is_none());
 }
 
 /// Every other column from the uncompressed twin: only the LZO chunks move.
@@ -180,7 +202,7 @@ fn a_file_may_mix_lzo_with_other_codecs() {
         .unwrap();
     let file = env.put("mixed.parquet", mixed);
     let (meta, units, _) = planned(&env, &file).unwrap();
-    let (_, chunks) = remap(&meta, &units).unwrap().unwrap();
+    let (_, chunks) = remap_all(&meta, &units).unwrap().unwrap();
     assert_eq!(chunks.len(), lzo_columns);
     assert_eq!(
         joined(&read(&env, &file).unwrap().batches),
@@ -196,7 +218,7 @@ fn planned_chunks_move_past_the_end_of_the_file() {
     let file = env.put("a.parquet", fixture("groups.lzo.parquet"));
     let (meta, mut units, _) = planned(&env, &file).unwrap();
     units.units.truncate(1);
-    let (moved, chunks) = remap(&meta, &units).unwrap().unwrap();
+    let (moved, chunks) = remap_all(&meta, &units).unwrap().unwrap();
     let footer = moved.reader.metadata();
     assert_eq!(chunks.len(), footer.row_group(0).num_columns());
     let mut last = file.size;
@@ -206,6 +228,76 @@ fn planned_chunks_move_past_the_end_of_the_file() {
         last = c.remapped.end;
     }
     assert_eq!(footer.row_group(1), meta.reader.metadata().row_group(1));
+}
+
+/// The columns a scan projects or filters on are remapped, and no other.
+#[test]
+fn only_the_columns_a_scan_reads_are_remapped() {
+    let env = Env::new();
+    let file = env.put("a.parquet", fixture("v1.lzo.parquet"));
+    let (meta, units, all) = planned(&env, &file).unwrap();
+    let mut req = ScanRequest::all(Arc::clone(&meta.schema));
+    req.projection.truncate(1);
+    let leaves = decode::read_leaves(&meta, &req);
+    assert!(leaves.len() < decode::read_leaves(&meta, &all).len());
+    let (moved, chunks) = remap(&meta, &units, &leaves).unwrap().unwrap();
+    assert_eq!(chunks.len(), leaves.len());
+    for (i, c) in moved
+        .reader
+        .metadata()
+        .row_group(0)
+        .columns()
+        .iter()
+        .enumerate()
+    {
+        let lzo = matches!(c.compression(), Compression::LZO);
+        assert_eq!(lzo, !leaves.contains(&i), "column {i}");
+    }
+    let whole = joined(&read(&env, &file).unwrap().batches);
+    let one = joined(&read_as(&env, &file, &req).unwrap().batches);
+    assert_eq!(one.columns(), &whole.columns()[..1]);
+}
+
+/// A column read only to filter rows, by a predicate or a runtime filter, is
+/// remapped with the projected ones.
+#[test]
+fn a_column_only_a_filter_reads_is_remapped() {
+    let env = Env::new();
+    let lzo = env.put("lzo.parquet", fixture("v1.lzo.parquet"));
+    let plain = env.put("plain.parquet", fixture("v1.uncompressed.parquet"));
+    let (meta, _, _) = planned(&env, &lzo).unwrap();
+    let column = ColumnPath::new("n");
+    let mut id = ScanRequest::all(Arc::clone(&meta.schema));
+    id.projection.truncate(1);
+    id.row_filter = RowFilterPolicy::On;
+
+    // Few enough rows (13) that no batch is dense and passed whole.
+    let mut by_predicate = id.clone();
+    by_predicate.predicate = Some(PushdownExpr::cmp(
+        column.clone(),
+        CmpOp::GtEq,
+        ScalarValue::Int32(7_980),
+    ));
+
+    let filter = Arc::new(RuntimeFilter::new(FilterId(1), column, DataType::Int64));
+    let mut keys = KeyFilterBuilder::new(DataType::Int64, KeyFilterOptions::default()).unwrap();
+    keys.add(&Int64Array::from(vec![4_000, 4_001]), None)
+        .unwrap();
+    filter.publish(FilterSnapshot::Final(Arc::new(keys.finish())));
+    let mut by_keys = id;
+    by_keys
+        .dynamic
+        .push(ScanFilter::new(filter, &meta.schema).unwrap());
+
+    for (name, req) in [("predicate", by_predicate), ("keys", by_keys)] {
+        assert_eq!(decode::read_leaves(&meta, &req).len(), 2, "{name}");
+        let read = joined(&read_as(&env, &lzo, &req).unwrap().batches);
+        assert_eq!(read.num_columns(), 1, "{name}");
+        let kept = read.num_rows();
+        assert!((1..100).contains(&kept), "{name}: {kept} rows");
+        let twin = joined(&read_as(&env, &plain, &req).unwrap().batches);
+        assert_eq!(read, twin, "{name}");
+    }
 }
 
 fn refused<T>(r: FormatResult<T>, reason: &str) {
@@ -245,11 +337,18 @@ fn impossible_chunks_are_refused() {
             .set_dictionary_page_offset(first.dictionary_page_offset())
             .set_total_compressed_size(first.compressed_size())
     });
-    refused(remap(&twice, &units), "the same byte range");
+    refused(remap_all(&twice, &units), "the same byte range");
     let bomb = with_second(&|b, _| b.set_total_uncompressed_size(i64::MAX));
-    refused(remap(&bomb, &units), "cannot make the uncompressed size");
+    refused(
+        remap_all(&bomb, &units),
+        "cannot make the uncompressed size",
+    );
+    // A scan that does not read the column does not check it.
+    let (_, chunks) = remap(&bomb, &units, &[0]).unwrap().unwrap();
+    assert_eq!(chunks.len(), 1);
+    assert!(remap(&bomb, &units, &[]).unwrap().is_none());
     let negative = with_second(&|b, _| b.set_total_uncompressed_size(-1));
-    refused(remap(&negative, &units), "negative");
+    refused(remap_all(&negative, &units), "negative");
 }
 
 /// A chunk the footer calls smaller than its pages are.
@@ -259,7 +358,7 @@ fn pages_larger_than_the_footer_says_are_refused() {
     let env = Env::new();
     let file = env.put("a.parquet", data.clone());
     let (meta, units, _) = planned(&env, &file).unwrap();
-    let (_, chunks) = remap(&meta, &units).unwrap().unwrap();
+    let (_, chunks) = remap_all(&meta, &units).unwrap().unwrap();
     for c in &chunks {
         let at = |n: u64| usize::try_from(n).unwrap();
         let raw = &data[at(c.file.start)..at(c.file.end)];
@@ -354,6 +453,11 @@ fn blocks_and_chunks_of_a_page_are_joined() {
     assert_eq!(one, data);
     assert_eq!(run(&src, 150).unwrap(), data);
     assert_eq!(run(&[], 0).unwrap(), Vec::<u8>::new());
+    // Blocks of no bytes at the end hold nothing.
+    assert_eq!(run(&[0; 4], 0).unwrap(), Vec::<u8>::new());
+    assert_eq!(run(&[&src[..], &[0; 8]].concat(), 150).unwrap(), data);
+    assert_eq!(run(&[0; 3], 0), Err("bytes after the last block of a page"));
+    assert_eq!(run(&src, 100), Err("bytes after the last block of a page"));
     assert_eq!(run(&src, 120), Err("a block larger than its page"));
     assert_eq!(run(&src, 151), Err("a page that ends inside a block"));
     assert_eq!(

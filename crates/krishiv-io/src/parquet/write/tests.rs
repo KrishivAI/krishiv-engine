@@ -10,8 +10,8 @@ use arrow_array::builder::{ListBuilder, TimestampMicrosecondBuilder};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{TimestampMicrosecondType, TimestampMillisecondType};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Int32Array, Int64Array, MapArray, RecordBatch, StringArray,
-    StructArray, TimestampMicrosecondArray,
+    Array, ArrayRef, Date32Array, FixedSizeBinaryArray, FixedSizeListArray, Int32Array, Int64Array,
+    ListArray, MapArray, RecordBatch, StringArray, StructArray, TimestampMicrosecondArray,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
@@ -450,6 +450,64 @@ fn int96_columns_at_any_depth_read_back() {
         let back = arrow_select::concat::concat_batches(&back[0].schema(), &back).unwrap();
         for (i, c) in batch.columns().iter().enumerate() {
             assert_eq!(&back.column(i).slice(0, batch.num_rows()), c, "{kv:?} {i}");
+        }
+    }
+}
+
+/// Only this writer's own marks make a column `INT96`: field metadata that came
+/// with the data under the same key does not, at any depth, whether or not
+/// the values are as wide as an `INT96`.
+#[test]
+fn a_mark_that_came_with_the_data_is_ignored() {
+    use parquet::basic::Type::{FIXED_LEN_BYTE_ARRAY, INT32, INT96};
+    let ints: ArrayRef = Arc::new(Int32Array::from(vec![Some(7), None]));
+    let value = [7_u8; 12];
+    let bytes = [Some(value.as_slice()), None].into_iter();
+    let bytes = FixedSizeBinaryArray::try_from_sparse_iter_with_size(bytes, 12);
+    let bytes: ArrayRef = Arc::new(bytes.unwrap());
+    let marked = |name: &str, t: &DataType| {
+        let mark = [("krishiv.int96".to_owned(), UTC.to_owned())];
+        Field::new(name, t.clone(), true).with_metadata(mark)
+    };
+    for (values, physical) in [(ints, INT32), (bytes, FIXED_LEN_BYTE_ARRAY)] {
+        let child = Arc::new(marked("item", values.data_type()));
+        let st = StructArray::new(
+            Fields::from(vec![marked("i", values.data_type())]),
+            vec![Arc::clone(&values)],
+            None,
+        );
+        let offsets = OffsetBuffer::from_lengths([1, 1]);
+        let list = ListArray::new(Arc::clone(&child), offsets, Arc::clone(&values), None);
+        let fixed = FixedSizeListArray::new(child, 1, Arc::clone(&values), None);
+        let ts = Arc::clone(instants(&[Some(1), None]).column(0));
+        let columns: Vec<ArrayRef> = vec![
+            Arc::clone(&values),
+            Arc::new(st),
+            Arc::new(list),
+            Arc::new(fixed),
+            ts,
+        ];
+        let fields: Vec<Field> = ["i", "st", "list", "fixed", "ts"]
+            .iter()
+            .zip(&columns)
+            .map(|(n, c)| marked(n, c.data_type()))
+            .collect();
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let file = write(&[batch], &options(&[("outputTimestampType", "INT96")])).unwrap();
+
+        let reader = SerializedFileReader::new(file.clone()).unwrap();
+        let descr = reader.metadata().file_metadata().schema_descr_ptr();
+        let stored: Vec<_> = descr.columns().iter().map(|c| c.physical_type()).collect();
+        assert_eq!(stored, [physical, physical, physical, physical, INT96]);
+        let back = read(&file).remove(0);
+        let leaves = [
+            back.column(0),
+            back.column(1).as_struct().column(0),
+            back.column(2).as_list::<i32>().values(),
+            back.column(3).as_fixed_size_list().values(),
+        ];
+        for leaf in leaves {
+            assert_eq!(leaf, &values);
         }
     }
 }

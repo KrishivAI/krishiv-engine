@@ -56,23 +56,25 @@ const fn length(r: &Range<u64>) -> u64 {
 }
 
 /// `meta` with the LZO chunks of the planned units as uncompressed chunks at
-/// virtual ranges, and those chunks; `None` when there are none.
+/// virtual ranges, and those chunks; `None` when there are none. Only the
+/// columns `leaves` (sorted) are looked at: the scan reads no other.
 ///
 /// # Errors
 /// A chunk's sizes are impossible, or two chunks are the same bytes.
 pub(super) fn remap(
     meta: &ParquetMetadata,
     units: &UnitPlan,
+    leaves: &[usize],
 ) -> FormatResult<Option<(ParquetMetadata, Vec<LzoChunk>)>> {
     let footer = meta.reader.metadata();
     let planned: HashSet<usize> = units.units.iter().map(|u| u.index).collect();
-    let is_lzo = |c: &parquet::file::metadata::ColumnChunkMetaData| {
-        matches!(c.compression(), Compression::LZO)
+    let is_read_lzo = |(leaf, c): (usize, &parquet::file::metadata::ColumnChunkMetaData)| {
+        matches!(c.compression(), Compression::LZO) && leaves.binary_search(&leaf).is_ok()
     };
     if !planned
         .iter()
         .filter_map(|&i| footer.row_groups().get(i))
-        .any(|rg| rg.columns().iter().any(is_lzo))
+        .any(|rg| rg.columns().iter().enumerate().any(is_read_lzo))
     {
         return Ok(None);
     }
@@ -88,7 +90,7 @@ pub(super) fn remap(
         }
         let mut columns = Vec::with_capacity(rg.columns().len());
         for (leaf, c) in rg.columns().iter().enumerate() {
-            if !is_lzo(c) {
+            if !is_read_lzo((leaf, c)) {
                 columns.push(c.clone());
                 continue;
             }
@@ -368,7 +370,8 @@ fn page(
 
 /// Appends the `want` bytes `src` holds in Hadoop's block framing: blocks of
 /// a big-endian `u32` uncompressed size, then chunks (a big-endian `u32`
-/// size and that many bytes of LZO1X) until the block has its size.
+/// size and that many bytes of LZO1X) until the block has its size. Blocks of
+/// no bytes may follow: Hadoop's stream ends an empty page with one.
 fn unframe(
     mut src: &[u8],
     want: usize,
@@ -398,6 +401,12 @@ fn unframe(
             }
             out.extend_from_slice(scratch);
         }
+    }
+    while let Some(tail) = src.strip_prefix(&[0; 4]) {
+        src = tail;
+    }
+    if !src.is_empty() {
+        return Err("bytes after the last block of a page");
     }
     Ok(())
 }
