@@ -142,6 +142,7 @@ fn every_uri_of_the_list_is_checked() {
         ("thrift://a:9083,thrift://b:9083", true),
         // Spark ignores a trailing comma, and refuses a space or an empty entry.
         ("thrift://a:9083,", true),
+        ("thrift://a:9083,,", true),
         ("thrift://a:9083, thrift://b:9083", false),
         ("thrift://a:9083 ,thrift://b:9083", false),
         ("thrift://a:9083,,thrift://b:9083", false),

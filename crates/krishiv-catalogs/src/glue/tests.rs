@@ -12,9 +12,10 @@ use krishiv_plan::analyzer::{Catalog, NameForm, TableIdent};
 use krishiv_store::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 use krishiv_store::{AwsCredentialChain, AwsKeys, PolicyConnector, Redirects, SharedHttpClients};
 use krishiv_types::DataType;
+use serde_json::json;
 use url::Url;
 
-use super::{GlueCatalog, GlueConfig, GlueCredentials, GlueFormat};
+use super::{GlueCatalog, GlueClient, GlueConfig, GlueCredentials, GlueError, GlueFormat};
 use crate::http_test_server::{Reply, Seen, Server, serve};
 use crate::location::RemoteLocationPolicy;
 
@@ -727,6 +728,24 @@ fn chain(vars: &[(&str, &str)], clients: Option<&SharedHttpClients>) -> GlueCred
     )
 }
 
+/// The chain of a container whose role is served at `uri`, with the token in `token`.
+fn container_role(
+    uri: &str,
+    token: &std::path::Path,
+    clients: Option<&SharedHttpClients>,
+) -> GlueCredentials {
+    chain(
+        &[
+            ("AWS_CONTAINER_CREDENTIALS_FULL_URI", uri),
+            (
+                "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+                token.to_str().unwrap(),
+            ),
+        ],
+        clients,
+    )
+}
+
 #[test]
 fn a_request_is_signed_with_the_keys_the_process_has() {
     let server = serve(|_| not_found());
@@ -761,16 +780,7 @@ fn keys_fetched_from_a_container_role_sign_the_request() {
     std::fs::write(token.path(), "pod-token").unwrap();
     let server = serve(|_| not_found());
     let mut config = config_for(&server);
-    config.credentials = chain(
-        &[
-            ("AWS_CONTAINER_CREDENTIALS_FULL_URI", role.base.as_str()),
-            (
-                "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
-                token.path().to_str().unwrap(),
-            ),
-        ],
-        None,
-    );
+    config.credentials = container_role(&role.base, token.path(), None);
     let catalog = catalog_with(config);
     assert!(load(&catalog).unwrap().is_none());
     assert!(load(&catalog).unwrap().is_none());
@@ -822,17 +832,93 @@ fn the_egress_policy_holds_for_the_credential_service() {
     ));
     let server = serve(|_| not_found());
     let mut config = config_for(&server);
-    config.credentials = chain(
-        &[
-            ("AWS_CONTAINER_CREDENTIALS_FULL_URI", role.base.as_str()),
-            (
-                "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
-                token.path().to_str().unwrap(),
-            ),
-        ],
-        Some(&clients),
-    );
+    config.credentials = container_role(&role.base, token.path(), Some(&clients));
     let e = load(&catalog_with(config)).unwrap_err();
     assert!(e.to_string().contains("egress policy"), "{e}");
     assert!(role.seen().is_empty() && server.seen().is_empty());
+}
+
+/// Keys that ran out are fetched again before the next request, which is signed with the new ones.
+#[test]
+fn expired_role_keys_are_fetched_again() {
+    let mut fetched = 0;
+    let role = serve(move |_| {
+        fetched += 1;
+        let (id, until) = if fetched == 1 {
+            ("ASIAFIRST", "2000-01-01T00:00:00Z")
+        } else {
+            ("ASIANEXT", "2099-01-01T00:00:00Z")
+        };
+        let keys =
+            json!({"AccessKeyId": id, "SecretAccessKey": "s", "Token": "t", "Expiration": until});
+        Reply::Json(200, keys.to_string())
+    });
+    let token = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(token.path(), "pod-token").unwrap();
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.credentials = container_role(&role.base, token.path(), None);
+    let catalog = catalog_with(config);
+    for _ in 0..3 {
+        assert!(load(&catalog).unwrap().is_none());
+    }
+    assert_eq!(role.seen().len(), 2);
+    let signed_with = ["ASIAFIRST", "ASIANEXT", "ASIANEXT"];
+    let seen = server.seen();
+    assert_eq!(seen.len(), signed_with.len());
+    for (r, id) in seen.iter().zip(signed_with) {
+        let auth = r.header("authorization").unwrap();
+        assert!(auth.contains(&format!("Credential={id}/")), "{auth}");
+    }
+}
+
+/// A silent credential service is a credentials error, not a Glue request that may have landed.
+#[test]
+fn a_silent_credential_service_is_not_a_sent_request() {
+    let role = serve(|_| Reply::Stall(Duration::from_secs(2)));
+    let token = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(token.path(), "pod-token").unwrap();
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.limits.request_timeout = Duration::from_millis(300);
+    config.credentials = container_role(&role.base, token.path(), None);
+    let e = GlueClient::new("glue", config)
+        .unwrap()
+        .update_table("db", &json!({"Name": "t"}), None, true)
+        .unwrap_err();
+    assert!(matches!(e, GlueError::Credentials(_)), "{e:?}");
+    assert!(!e.was_sent());
+    assert!(server.seen().is_empty());
+}
+
+/// The address the process environment gives for the credential service is allowed, private or not.
+#[test]
+fn the_egress_policy_allows_the_declared_credential_service() {
+    let role = serve(|_| {
+        let keys = json!({"AccessKeyId": "ASIAROLE", "SecretAccessKey": "s", "Token": "t",
+            "Expiration": "2099-01-01T00:00:00Z"});
+        Reply::Json(200, keys.to_string())
+    });
+    let token = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(token.path(), "pod-token").unwrap();
+    let policy = EgressPolicy::new(
+        PrivateAddresses::Deny,
+        Vec::new(),
+        ProviderEndpoints::from_env(|k| {
+            (k == "AWS_CONTAINER_CREDENTIALS_FULL_URI").then(|| role.base.clone())
+        }),
+    );
+    let clients = SharedHttpClients::with_egress(PolicyConnector::new(
+        policy.scope(Vec::<String>::new()),
+        Redirects::None,
+        None,
+    ));
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.credentials = container_role(&role.base, token.path(), Some(&clients));
+    assert!(load(&catalog_with(config)).unwrap().is_none());
+    assert_eq!(role.seen().len(), 1);
+    let seen = server.seen();
+    let auth = seen[0].header("authorization").unwrap();
+    assert!(auth.contains("Credential=ASIAROLE/"), "{auth}");
 }

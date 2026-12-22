@@ -538,9 +538,10 @@ fn shuffled(addresses: &[String]) -> Vec<&str> {
 
 /// Connects to the first metastore of `order` that answers. Each one is resolved, checked by the egress rule under
 /// its own name and dialled within an equal share of the time left, so a silent one leaves time for the next. The
-/// error is the last one's; the log names each metastore passed over.
+/// error is the egress refusal if a metastore got one, else the last one's; the log names each metastore passed over.
 fn connect_metastore(config: &HmsConfig, order: &[&str], deadline: Instant) -> Result<TcpStream> {
     let mut last = HmsError::Failed("no metastore address is configured".to_owned());
+    let mut refused = None;
     for (i, address) in order.iter().enumerate() {
         let now = Instant::now();
         let untried = u32::try_from(order.len() - i).unwrap_or(u32::MAX);
@@ -548,7 +549,9 @@ fn connect_metastore(config: &HmsConfig, order: &[&str], deadline: Instant) -> R
         let connected = resolve_within((*address).to_owned(), until, resolver_gate(), |a| {
             a.to_socket_addrs().map(Iterator::collect)
         })
-        .and_then(|resolved| checked_addresses(config, address, resolved))
+        .and_then(|resolved| {
+            checked_addresses(config, address, resolved).inspect_err(|e| refused = Some(e.clone()))
+        })
         .and_then(|checked| connect_any(&checked, until));
         match connected {
             Ok(stream) => return Ok(stream),
@@ -565,7 +568,7 @@ fn connect_metastore(config: &HmsConfig, order: &[&str], deadline: Instant) -> R
             }
         }
     }
-    Err(last)
+    Err(refused.unwrap_or(last))
 }
 
 /// The resolved `addresses` the egress rule allows for the `declared` metastore (all of them without a
@@ -713,6 +716,9 @@ mod tests {
         // `localhost` is not declared: refused, though the metastore after it is.
         let undeclared = format!("localhost:{port}");
         let err = connect_metastore(&config, &[&undeclared], deadline).unwrap_err();
+        assert!(format!("{err:?}").contains("egress policy"), "{err:?}");
+        // Nor does a dead one after it hide the refusal.
+        let err = connect_metastore(&config, &[&undeclared, DEAD], deadline).unwrap_err();
         assert!(format!("{err:?}").contains("egress policy"), "{err:?}");
         connect_metastore(&config, &[&undeclared, &address], deadline).unwrap();
         drop(server);

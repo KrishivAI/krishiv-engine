@@ -424,8 +424,8 @@ impl CatalogDecl {
     }
 
     /// The addresses `uri` names: a Hive catalog's is a comma-separated list, as
-    /// `hive.metastore.uris` is (a trailing comma adds nothing, an empty entry between two commas
-    /// is kept and refused later); any other type's is one address.
+    /// `hive.metastore.uris` is (trailing commas are dropped, as Java's `split` does; an empty entry
+    /// between two commas is kept and refused later); any other type's is one address.
     #[must_use]
     pub fn uris(&self) -> Vec<&str> {
         match &self.uri {

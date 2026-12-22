@@ -118,7 +118,8 @@ impl GlueError {
             Self::Credentials(_) => {
                 "no AWS credentials could be obtained: set option.accessKeyId and option.secretAccessKey, or give \
                  the process AWS credentials (environment variables, a web identity token, a container or \
-                 instance role); the server log has the detail (target `krishiv::catalog`)"
+                 instance role) and check that the service that gives them answers; the server \
+                 log has the detail (target `krishiv::catalog`)"
                     .to_owned()
             }
             Self::Egress(_) => "the egress policy refused the host".to_owned(),

@@ -579,6 +579,13 @@ fn each_hive_uri_is_declared_and_checked() {
     // The link-local address is never allowed, wherever it stands in the list.
     let e = parse("thrift://a:9083,thrift://169.254.169.254:9083").unwrap_err();
     assert!(e.to_string().contains("krishiv.catalog.h.uri"), "{e}");
+    // An empty or padded entry is no egress matter: the catalog's factory refuses it with its own text.
+    for (uri, second) in [
+        ("thrift://a:9083,,thrift://b:9083", ""),
+        ("thrift://a:9083, thrift://b:9083", " thrift://b:9083"),
+    ] {
+        assert_eq!(parse(uri).unwrap().catalogs[0].uris()[1], second);
+    }
 }
 
 #[test]

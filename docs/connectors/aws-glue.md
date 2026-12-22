@@ -28,7 +28,7 @@ configured, renewed before they expire:
 4. the EC2 instance role.
 
 Profiles (`AWS_PROFILE`, `~/.aws`) and SSO are not read. Only some of the three options, or only half of a pair of environment variables, refuses
-startup. A server's process credentials sign for every user of the catalog, so give them only what those users may see.
+startup. A process with no credentials at all starts, and its first query of the catalog fails with an error that says what to set. A server's process credentials sign for every user of the catalog, so give them only what those users may see.
 
 `auth` must be `none`. `option.write = true` makes Iceberg tables writable: an append, an overwrite or a delete commits by moving the table's `metadata_location` in the Glue table (a conditional update, so a concurrent commit is a conflict, never overwritten). Delta and Parquet tables stay read-only, and DDL (create, drop, alter) is refused. An `http://` endpoint sends the signed requests and the session token in clear:
 `krishiv server` refuses it at startup unless the catalog sets `allowInsecure = true`.

@@ -91,11 +91,14 @@ impl GlueTableValue {
 }
 
 impl GlueError {
-    /// Whether the request may have reached the server: everything but a refusal of the egress policy or a client
-    /// that could not be built (both stop before a byte is sent).
+    /// Whether the request may have reached the server: everything but a refusal of the egress policy, a client
+    /// that could not be built or missing AWS credentials (all stop before a byte is sent).
     #[must_use]
     pub fn was_sent(&self) -> bool {
-        !matches!(self, Self::Egress(_) | Self::Client { .. })
+        !matches!(
+            self,
+            Self::Egress(_) | Self::Client { .. } | Self::Credentials(_)
+        )
     }
 
     /// The error type of an answer with an error status (`ConcurrentModificationException`, ...).

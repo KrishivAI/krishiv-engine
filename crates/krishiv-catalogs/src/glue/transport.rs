@@ -135,13 +135,21 @@ impl Transport {
         self.wait(deadline, |reply| Work::Send(request, reply))
     }
 
-    /// The keys `chain` gives now, waiting until `deadline`.
+    /// The keys `chain` gives now, waiting until `deadline`. No failure here is one of the Glue request, which was
+    /// not sent yet: a timeout is a credentials error too.
     pub(crate) fn keys(
         &self,
         chain: &AwsCredentialChain,
         deadline: Instant,
     ) -> Result<AwsKeys, GlueError> {
         self.wait(deadline, |reply| Work::Keys(chain.clone(), reply))
+            .map_err(|e| match e {
+                GlueError::Timeout => {
+                    GlueError::Credentials("timed out getting the AWS credentials".to_owned())
+                }
+                GlueError::Transport(detail) => GlueError::Credentials(detail),
+                e => e,
+            })
     }
 
     fn wait<T>(

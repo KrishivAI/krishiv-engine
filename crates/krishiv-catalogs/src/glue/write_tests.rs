@@ -127,6 +127,7 @@ fn other_errors_stay_errors_and_say_whether_they_were_sent() {
         no_tls_roots: false,
     };
     assert!(!e.was_sent() && e.code().is_none() && !e.is_refusal());
+    assert!(!GlueError::Credentials(String::new()).was_sent());
 }
 
 /// An empty 200 answers a mutation that Glue applied (AWS documents it for `UpdateTable`): it is a
