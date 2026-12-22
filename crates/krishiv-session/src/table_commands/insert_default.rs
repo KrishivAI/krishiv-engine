@@ -63,8 +63,40 @@ impl Session {
         Ok(table)
     }
 
-    /// The columns of the row-level target `(name, quoted)` of an `UPDATE` or `MERGE`: a Delta
-    /// table's (by name or by path) as its log has them now, any other table's from its catalog
+    /// The table a declared catalog's write fills: `declared`'s columns, each with the
+    /// `CURRENT_DEFAULT` of the table opened now (its catalog's answer carries none).
+    ///
+    /// # Errors
+    /// The table's load, open and scan errors.
+    pub(super) async fn with_declared_defaults(
+        &self,
+        declared: &super::declared_writes::DeclaredTarget,
+        env: &crate::session::QueryEnv,
+    ) -> Result<Arc<crate::store::CatalogTable>, KrishivError> {
+        // Loaded in this analysis, so the open below finds the table.
+        let loaded = self.load_declared_target(&declared.parts, env).await?;
+        let mut table = (*declared.entry().1).clone();
+        let name = loaded.meta.ident.parts();
+        let version = loaded.meta.version;
+        env.catalog
+            .open_declared_table(&name, version, &BTreeMap::new())
+            .await?;
+        if let Some(provider) = env.catalog.declared_provider(&name, version) {
+            let schema = provider.scan()?.table_schema();
+            for column in &mut table.columns {
+                column.default = schema
+                    .fields()
+                    .iter()
+                    .find(|f| *f.name() == column.name)
+                    .and_then(|f| f.metadata().get("CURRENT_DEFAULT").cloned());
+            }
+        }
+        Ok(Arc::new(table))
+    }
+
+    /// The columns of the row-level target `(name, quoted)` of an `UPDATE` or `MERGE`: a
+    /// declared catalog's table (`declared`, its name parts) as it is now (never the session
+    /// catalog's table of the same name), a Delta table's (by name or by path) as its log has them now, any other table's from its catalog
     /// entry; `None` when there is no entry.
     ///
     /// # Errors
@@ -73,9 +105,15 @@ impl Session {
         &self,
         name: &super::TableName,
         quoted: &str,
+        declared: Option<Vec<String>>,
         env: &crate::session::QueryEnv,
     ) -> Result<Option<Vec<StoreColumn>>, KrishivError> {
         use crate::store::CatalogStore as _;
+        if let Some(parts) = declared {
+            let target = self.load_declared_target(&parts, env).await?;
+            let table = self.with_declared_defaults(&target, env).await?;
+            return Ok(Some(table.columns.clone()));
+        }
         #[cfg(feature = "delta")]
         if let Some(path) = quoted
             .strip_prefix("delta.`")

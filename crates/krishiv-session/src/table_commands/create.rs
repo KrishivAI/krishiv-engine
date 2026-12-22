@@ -1158,7 +1158,7 @@ impl Session {
         let target = self
             .row_level_target_checked(table, operation, &env, changes, original)
             .await?;
-        self.exec_row_level_change_on(target, alias, operation, changes, original)
+        self.exec_row_level_change_on(table, target, alias, operation, changes, original)
             .await
     }
 
@@ -1166,6 +1166,7 @@ impl Session {
     /// and checked (`MERGE INTO` falls back here after its own check).
     pub(crate) async fn exec_row_level_change_on(
         &self,
+        table: &DdlName,
         (name, quoted): (TableName, String),
         alias: Option<&krishiv_sql::ast::Ident>,
         operation: &str,
@@ -1231,8 +1232,14 @@ impl Session {
             _ => None,
         };
         if let Some(op) = op {
+            let env = self.query_env();
             let target_columns = self
-                .target_columns(&name, &quoted, &self.query_env())
+                .target_columns(
+                    &name,
+                    &quoted,
+                    self.declared_write_parts(table, &env)?,
+                    &env,
+                )
                 .await?;
             let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
             let assignments: Vec<super::row_level::Assignment> = changes

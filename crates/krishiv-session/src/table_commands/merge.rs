@@ -974,7 +974,14 @@ impl Session {
             .into());
         }
         // The target's columns and defaults as its log has them now (a path target has no entry).
-        let target_columns = self.target_columns(&name, &quoted, &env).await?;
+        let target_columns = self
+            .target_columns(
+                &name,
+                &quoted,
+                self.declared_write_parts(&m.target, &env)?,
+                &env,
+            )
+            .await?;
         let slice = |span: krishiv_sql::ast::Span| {
             original
                 .get(span.start..span.end)
@@ -1136,7 +1143,14 @@ impl Session {
             return Ok(done);
         }
         // No MERGE-capable row-level table: the refusal path, on the target already checked.
-        self.exec_row_level_change_on(target, None, "MERGE INTO TABLE", &changes, original)
-            .await
+        self.exec_row_level_change_on(
+            &m.target,
+            target,
+            None,
+            "MERGE INTO TABLE",
+            &changes,
+            original,
+        )
+        .await
     }
 }

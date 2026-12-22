@@ -228,7 +228,7 @@ impl Session {
             self.refuse_replace_into_view(&name, &env)?;
         }
         let (table, delta_name) = match (target, &declared) {
-            (_, Some(d)) => (d.entry().1, None),
+            (_, Some(d)) => (self.with_declared_defaults(d, &env).await?, None),
             (Some(target), None) => target,
             (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
@@ -368,6 +368,12 @@ impl Session {
             ..
         } = *target;
         let env = self.query_env();
+        // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
+        // included), not the entry's copy.
+        let table = &match target.declared {
+            Some(declared) => self.with_declared_defaults(declared, &env).await?,
+            None => self.with_logged_defaults(Arc::clone(table), &env).await?,
+        };
         let analysis = source.analyzed_in(self.query_env()).await?;
         #[cfg(feature = "delta")]
         let delta = is_delta_table(table);
