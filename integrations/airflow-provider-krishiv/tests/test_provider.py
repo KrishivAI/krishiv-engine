@@ -53,7 +53,7 @@ def test_refusals(kwargs: dict[str, str], message: str) -> None:
 
 def test_pyspark_takes_no_ca_file() -> None:
     target = Target.from_connection(connection(extra='{"tls": true, "ca_certificate": "/ca.pem"}'))
-    with pytest.raises(ValueError, match="system's store"):
+    with pytest.raises(ValueError, match="GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"):
         _ = target.spark_connect_url
 
 
