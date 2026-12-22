@@ -440,9 +440,9 @@ workload of variant shredding: Spark 4.3 (default shredding) and Krishiv each co
   download records the digest (`uv run krishiv-datasets gharchive --fetch --record-pin`, then commit the pin); every
   later run, `--fetch` or `--file PATH`, refuses a file with another digest. Without network access,
   `uv run krishiv-datasets gharchive --synthetic 1000000` writes seeded events of the same shape (directory
-  `synthetic-<rows>-v1`, never mistaken for the real hour).
-- Data: `$KRISHIV_DATA/gharchive/<hour>-v1/events.parquet` (`id`, `type`, `created_at`, `raw` = the JSON text), a
-  `MANIFEST.json` with the content digest (`krishiv-datasets gharchive-verify DIR`), and the two conversions
+  `synthetic-<rows>-v2`, never mistaken for the real hour).
+- Data: `$KRISHIV_DATA/gharchive/<hour>-v2/events.parquet` (`id`, `type`, `created_at`, `raw` = the JSON text), a
+  `MANIFEST.json` with the content digest (`krishiv-datasets gharchive-verify DIR`), 10,000-event row groups, and the two conversions
   `convert-spark.scala` (Spark 4.3, defaults) and `convert-krishiv.sql` (Krishiv, field statistics on). The queries
   read the table as `events` (`id`, `v VARIANT`). A directory is never regenerated.
 - Not wired into `run`/`abba` yet: the runs (K1 and K2 of `design/0.4-VS1-variant-shredding.md` §12) use the two

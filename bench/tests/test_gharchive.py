@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 from pathlib import Path
 
 import duckdb
@@ -105,3 +106,23 @@ def test_queries_run_on_json_in_duckdb(tiny):
     want = dict(con.execute(f"SELECT type, count(*) FROM read_parquet('{tiny}/events.parquet') GROUP BY 1").fetchall())
     assert got == want
     assert sum(got.values()) == ROWS
+
+
+def test_source_has_enough_row_groups_for_k2(tmp_path, monkeypatch):
+    """K2 needs row groups to skip: at the documented row count the source has at least ten of them."""
+    monkeypatch.setattr(g, "ROW_GROUP_ROWS", 250)
+    d = g.generate_synthetic(2500, tmp_path / "rg")
+    assert pq.ParquetFile(d / "events.parquet").metadata.num_row_groups == 10
+
+
+def test_q04_bounds_name_pushes_of_the_data(tiny):
+    """q04's push_id range starts at or before the data's first push, so it selects rows rather than nothing."""
+    sql = next(q.sql for q in load_queries("gharchive", "krishiv") if q.id == "q04")
+    lo, hi = (int(x) for x in re.search(r"BETWEEN (\d+) AND (\d+)", sql).groups())
+    pushes = [
+        json.loads(r["raw"])["payload"]["push_id"]
+        for r in pq.read_table(tiny / "events.parquet").to_pylist()
+        if r["type"] == "PushEvent"
+    ]
+    assert lo <= min(pushes)
+    assert any(lo <= p <= hi for p in pushes)

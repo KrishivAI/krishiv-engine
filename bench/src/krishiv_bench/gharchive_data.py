@@ -11,10 +11,12 @@ into the pin, which is committed. A synthetic mode (``--synthetic ROWS``) writes
 seeded generator for tests, CI and runs without network access; its directory is named ``synthetic-<rows>`` so it
 is never mistaken for the real hour.
 
-Output ``$KRISHIV_DATA/gharchive/<name>-v1/``:
+Output ``$KRISHIV_DATA/gharchive/<name>-v2/``:
 
 * ``events.parquet``: ``id`` (string), ``type`` (string), ``created_at`` (string) and ``raw`` (the event's JSON text,
-  one row per event, in file order). Plain Parquet, no VARIANT: the two converters below parse ``raw`` themselves.
+  one row per event, in file order; a row group every ``ROW_GROUP_ROWS`` events, so a file of N events has at least
+  N / ``ROW_GROUP_ROWS`` row groups, which the row-group pruning measure (K2) needs). Plain Parquet, no VARIANT: the two
+  converters below parse ``raw`` themselves.
 * ``MANIFEST.json``: row count and a content digest (SHA-256 over each ``raw`` line's length and UTF-8 bytes,
   independent of the Parquet encoder), the pin and the library versions.
 * ``convert-spark.scala`` and ``convert-krishiv.sql``: the two conversions to a VARIANT table, ``events_spark/`` (Spark
@@ -42,9 +44,10 @@ import pyarrow.parquet as pq
 
 from .paths import data_root
 
-GENERATOR_VERSION = "v1"
+GENERATOR_VERSION = "v2"
 SEED = 20261218
-CHUNK = 100_000  # rows per row group and per synthetic RNG stream
+CHUNK = 100_000  # rows per synthetic RNG stream and per batch written
+ROW_GROUP_ROWS = 10_000  # rows per row group of events.parquet (the converters keep this layout)
 MANIFEST = "MANIFEST.json"
 PIN_FILE = Path(__file__).resolve().parents[2] / "datasets" / "gharchive-pin.json"
 
@@ -272,7 +275,7 @@ def _write(lines: Iterator[bytes], origin: dict[str, Any], tmp: Path) -> None:
     rows = 0
     with pq.ParquetWriter(tmp / "events.parquet", SCHEMA, compression="zstd") as w:
         for batch in _batches(lines, h):
-            w.write_batch(batch, row_group_size=CHUNK)
+            w.write_batch(batch, row_group_size=ROW_GROUP_ROWS)
             rows += batch.num_rows
     manifest = {
         "generator": "krishiv_bench.gharchive_data",
@@ -319,10 +322,16 @@ def verify(root: Path) -> list[str]:
 # ---------------------------------------------------------------- the two conversions
 SPARK_CONVERT = """\
 // SPDX-License-Identifier: Apache-2.0
-// Spark 4.3 with its default VARIANT shredding writes events_spark/ from events.parquet. Run in this directory:
-//   docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/d" apache/spark:4.3.0 /opt/spark/bin/spark-shell \\
+// Spark 4.3 with its default VARIANT shredding writes events_spark/ from events.parquet. Run in this directory.
+// The container runs as root, so Spark finds its user (a host uid missing from the image fails the login with
+// "Invalid UID"); the second command hands the output back to the host user:
+//   docker run --rm -u 0 -v "$PWD:/d" apache/spark:4.3.0 /opt/spark/bin/spark-shell \\
 //     --conf spark.ui.enabled=false -i /d/convert-spark.scala
-// Defaults on purpose: spark.sql.variant.writeShredding.enabled and inferShreddingSchema are true from 4.1.
+//   docker run --rm -u 0 -v "$PWD:/d" apache/spark:4.3.0 sh -c "chown -R $(id -u):$(id -g) /d/events_spark"
+// Defaults on purpose: spark.sql.variant.writeShredding.enabled and inferShreddingSchema are true from 4.1. The
+// row groups are 1 MiB (Spark's default is 128 MiB, which would write one row group for the whole file), so a
+// selective path read can skip most of them, as K2 measures.
+spark.sparkContext.hadoopConfiguration.setInt("parquet.block.size", 1 << 20)
 spark.read.parquet("/d/events.parquet").selectExpr("id", "parse_json(raw) AS v")
   .coalesce(1).write.mode("errorifexists").parquet("/d/events_spark")
 """

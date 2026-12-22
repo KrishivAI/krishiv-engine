@@ -5,7 +5,7 @@ description: "How Krishiv writes and reads shredded VARIANT columns in Parquet, 
 # VARIANT and shredding
 
 A `VARIANT` column holds semi-structured values (JSON-like objects, arrays and scalars) in one binary encoding.
-Spark 4.1 and later write each `VARIANT` column in Parquet **shredded**: the fields that most rows share are stored
+Spark 4.1 and later shred `VARIANT` columns in Parquet by default (`spark.sql.variant.writeShredding.enabled`): the fields that most rows share are stored
 as typed Parquet columns (`typed_value`), and whatever does not fit stays in a binary `value` column. A path read such as
 `variant_get(v, '$.repo.id', 'bigint')` then reads one typed column instead of rebuilding every value.
 
@@ -29,6 +29,6 @@ see [known differences](known-differences.md#parquet-variant-annotation-settings
 
 `bench/` holds the `gharchive` suite: one hour of [GH Archive](https://www.gharchive.org) public GitHub events, whose
 `payload` differs by event type, converted to a VARIANT table by Spark 4.3 (default shredding) and by Krishiv, and six
-queries (`bench/queries/gharchive/`): grouped path reads, filters on typed leaves, and `schema_of_variant_agg`. The
+queries (`bench/queries/gharchive/`): grouped path reads, filters on typed leaves, and a whole-value `CAST(v AS STRING)`. The
 source hour is pinned by URL and SHA-256; a seeded synthetic hour of the same shape runs without network access. See
 `bench/README.md`, "VARIANT shredding (gharchive)".
