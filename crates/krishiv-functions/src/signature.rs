@@ -24,6 +24,17 @@ pub enum FunctionKind {
 }
 
 impl FunctionKind {
+    /// The kind's name as data (`"Scalar"`, `"Aggregate"`, `"Window"`, `"Generator"`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Scalar => "Scalar",
+            Self::Aggregate => "Aggregate",
+            Self::Window => "Window",
+            Self::Generator => "Generator",
+        }
+    }
+
     /// A stable code per kind, for canonical encodings.
     #[must_use]
     pub const fn code(self) -> u8 {

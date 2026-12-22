@@ -225,8 +225,15 @@ const ROWS: &[Row] = &[
         key: "unity",
         name: "Unity Catalog",
         source: Source::Feature("krishiv-catalogs", "unity"),
-        everywhere: Some("no artifact enables `krishiv-catalogs/unity` yet"),
-        reasons: &[],
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI's default features have no `catalog-unity`; `cargo install krishiv-cli --features catalog-unity`",
+            ),
+            ("crate", "opt-in feature `unity`"),
+            ("npm", "the addon has no catalog support yet"),
+        ],
     },
     Row {
         key: "hive",
@@ -295,7 +302,6 @@ const ROWS: &[Row] = &[
         source: Source::Crate("krishiv-mcp"),
         everywhere: None,
         reasons: &[
-            ("wheel-cp314t", "the MCP server is a CLI command"),
             (
                 "cli-release",
                 "`mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`",

@@ -1381,6 +1381,13 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         HllSketchAgg => crate::decode_sketch::hll_sketch_function(a, true)?,
         HllUnionAgg => crate::decode_sketch::hll_sketch_function(a, false)?,
         CountMinSketch => crate::decode_sketch::count_min_function(a)?,
+        ApproxTopK => crate::decode_sketch::top_k_function(a, crate::decode_sketch::TopKKind::Agg)?,
+        ApproxTopKAccumulate => {
+            crate::decode_sketch::top_k_function(a, crate::decode_sketch::TopKKind::Accumulate)?
+        },
+        ApproxTopKCombine => {
+            crate::decode_sketch::top_k_function(a, crate::decode_sketch::TopKKind::Combine)?
+        },
         ThetaSketchAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Sketch)?,
         ThetaUnionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Union)?,
         ThetaIntersectionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Intersection)?,

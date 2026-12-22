@@ -283,6 +283,17 @@ fn a_plain_http_token_endpoint_needs_allow_http() {
         class(&c.validate().unwrap_err()),
         ErrorClass::KrishivInvalidConfigValue
     );
+    c.auth = RestAuth::ClientCredentials {
+        client_id: None,
+        client_secret: SecretString::new("s"),
+        token_endpoint: Some(Url::parse("https://idp.example/token#frag").unwrap()),
+        scope: None,
+        extra: Vec::new(),
+    };
+    assert_eq!(
+        class(&c.validate().unwrap_err()),
+        ErrorClass::KrishivInvalidConfigValue
+    );
 }
 
 fn delegated(token_endpoint: Option<Url>) -> RestAuth {

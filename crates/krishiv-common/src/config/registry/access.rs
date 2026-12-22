@@ -135,3 +135,50 @@ pub static IO_EGRESS_PROXY: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
 };
+
+/// `krishiv.platform.accessCheck.url` (MCP-E3, SES-E1a): the platform's session-open check.
+pub static PLATFORM_ACCESS_CHECK_URL: ConfigEntry = ConfigEntry {
+    key: "krishiv.platform.accessCheck.url",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Server mode, a compute the platform runs: the URL of the platform's session-open \
+          check (`POST .../internal/compute/v1/access:check`). Set, every new Spark Connect, \
+          Flight SQL and statement-API session is opened only after the platform answers that \
+          its caller holds `RUN` on this compute, whatever the credential; an allowed answer is \
+          kept 30 s per caller, a denial never. `https://` (roots of \
+          `krishiv.platform.accessCheck.caFile`), or `http://` to a loopback address only. \
+          Needs `krishiv.compute.id` set and `krishiv.platform.accessCheck.tokenFile`. Unset: \
+          no check (a compute registered by its owner).",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.platform.accessCheck.tokenFile` (MCP-E3).
+pub static PLATFORM_ACCESS_CHECK_TOKEN_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.platform.accessCheck.tokenFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Server mode, with `krishiv.platform.accessCheck.url`: the file holding this \
+          compute's member token, sent as `Authorization: Bearer` on every session-open \
+          check. Read for each check, so a rotated token is picked up without a restart.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.platform.accessCheck.caFile` (MCP-E3).
+pub static PLATFORM_ACCESS_CHECK_CA_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.platform.accessCheck.caFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Server mode, with an `https://` `krishiv.platform.accessCheck.url`: a PEM file of \
+          the certificate authorities the platform's certificate must chain to; only these \
+          are trusted. Unset: the system's roots.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
