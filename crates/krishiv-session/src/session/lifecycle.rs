@@ -535,12 +535,18 @@ impl Session {
     ///
     /// `${name}` in a statement stays as written (`spark.sql.variable.substitute` is false in the copy
     /// alone): whoever writes the statements could otherwise read this process's environment with
-    /// `${env:NAME}`.
+    /// `${env:NAME}`. This is a setting of the copy, not of the read-only mode: a session made from the
+    /// copy with [`Self::new_session`] starts from the default settings and substitutes again.
     ///
     /// User code does not come along: the copy has no Rust UDF, no Python UDF or table function and no
-    /// Python runtime, so a query, or a copied view, that calls one fails. Functions the embedder put in
-    /// the function registry are the engine's and stay. A copied view of an observed frame does not
-    /// complete this session's [`Observation`](crate::Observation).
+    /// Python runtime, so a query, or a copied view, that calls one fails. Code the embedder gave the
+    /// engine stays and runs in the copy: functions in the function registry, and temporary tables made
+    /// with [`Self::register_batch_source`]. A copied view of an observed frame does not complete this
+    /// session's [`Observation`](crate::Observation).
+    ///
+    /// Two things a reader of the copy can learn beside the data: `system.queries` holds the statement
+    /// texts its principal may see, this session's included, and `input_file_name()` over a registered
+    /// view gives the full path of the file.
     ///
     /// Nor does the user token of the session's latest request ([`Self::set_inbound_credential`]): a
     /// `delegated` catalog refuses the copy until its caller sets one, as for [`Self::clone_session`].
