@@ -99,12 +99,15 @@ pub fn encode_record(
     )
 }
 
-/// Reads a record file.
+/// Reads the record file of `epoch` (its path's epoch).
 ///
 /// # Errors
 /// [`CheckpointFileError`] for an unreadable version, a torn or corrupt file, or a body that is not
-/// a valid record (a repeated split, source or conf key, bad hex).
-pub fn decode_record(bytes: &[u8]) -> Result<Decoded<EpochRecord>, CheckpointFileError> {
+/// a valid record (a repeated split, source or conf key, bad hex) or names another epoch.
+pub fn decode_record(
+    epoch: EpochId,
+    bytes: &[u8],
+) -> Result<Decoded<EpochRecord>, CheckpointFileError> {
     let (format_version, file_body): (u16, wire::RecordJson) = checkpoint_file::decode(
         RECORD_KIND,
         RECORD_MIN_FORMAT_VERSION..=RECORD_FORMAT_VERSION,
@@ -117,6 +120,16 @@ pub fn decode_record(bytes: &[u8]) -> Result<Decoded<EpochRecord>, CheckpointFil
             message,
             written_by: None,
         })?;
+    if body.context.epoch != epoch {
+        return Err(CheckpointFileError::Body {
+            kind: RECORD_KIND,
+            message: format!(
+                "the record of epoch {} names epoch {}",
+                epoch.0, body.context.epoch.0
+            ),
+            written_by: None,
+        });
+    }
     Ok(Decoded {
         format_version,
         body,
@@ -149,11 +162,12 @@ impl EpochCut {
         checkpoint_file::encode(CUT_KIND, CUT_FORMAT_VERSION, writer, &body)
     }
 
-    /// Reads a cut file.
+    /// Reads the cut file of `epoch` (its path's epoch).
     ///
     /// # Errors
-    /// [`CheckpointFileError`] for an unreadable version, a torn or corrupt file, or a bad body.
-    pub fn decode(bytes: &[u8]) -> Result<Decoded<Self>, CheckpointFileError> {
+    /// [`CheckpointFileError`] for an unreadable version, a torn or corrupt file, or a bad body
+    /// (one naming another epoch too).
+    pub fn decode(epoch: EpochId, bytes: &[u8]) -> Result<Decoded<Self>, CheckpointFileError> {
         let (format_version, file_body): (u16, wire::CutJson) =
             checkpoint_file::decode(CUT_KIND, CUT_FORMAT_VERSION..=CUT_FORMAT_VERSION, bytes)?;
         let body_error = |message| CheckpointFileError::Body {
@@ -161,6 +175,12 @@ impl EpochCut {
             message,
             written_by: None,
         };
+        if file_body.epoch != epoch.0 {
+            return Err(body_error(format!(
+                "the cut of epoch {} names epoch {}",
+                epoch.0, file_body.epoch
+            )));
+        }
         let positions = wire::offsets(file_body.positions).map_err(body_error)?;
         let ended = wire::splits(file_body.ended).map_err(body_error)?;
         Ok(Decoded {

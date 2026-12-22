@@ -193,7 +193,11 @@ async fn ended_edges_align_and_broken_edges_fail() {
             Err(e) => break e,
         }
     };
-    assert!(e.to_string().contains("while aligning 0"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("barrier 1 of input 1 outside its epoch"),
+        "{e}"
+    );
 
     let e = TaskAligner::new(Vec::new()).unwrap_err();
     assert_eq!(e.error_class().name(), "INTERNAL_ERROR", "{e}");

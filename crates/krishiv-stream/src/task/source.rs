@@ -363,12 +363,20 @@ impl<C: ControlInput> EpochSourceInput<C> {
                     reader,
                 } => {
                     let Some((split, unit, open)) = reader else {
-                        let Some((split, unit)) = units.pop_front() else {
+                        let Some((_, unit)) = units.front() else {
                             let barrier = *barrier;
                             self.state = EpochState::Between;
                             return Ok(Some(StreamFrame::Barrier(barrier)));
                         };
+                        // The unit leaves the queue only once its reader is open, so a dropped
+                        // `next` (a cancel) loses no unit.
                         let open = self.source.reader(unit.clone()).await?;
+                        let Some((split, unit)) = units.pop_front() else {
+                            return Err(InternalError {
+                                message: "the epoch's next unit vanished".to_owned(),
+                            }
+                            .into());
+                        };
                         *reader = Some((split, unit, open));
                         continue;
                     };
