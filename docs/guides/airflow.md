@@ -21,8 +21,8 @@ export AIRFLOW_CONN_KRISHIV_DEFAULT='{"conn_type": "krishiv", "host": "krishiv.e
 | --- | --- |
 | `host`, `port` | The server's Spark Connect address. Default `localhost:15002`. |
 | `password` | The server's token, if it has one. |
-| `schema` | The database that unqualified names use. A task may give its own (`database=`). |
-| `extra.tls` | `true` to use TLS. A token is refused without it, except to this machine. |
+| `schema` | The database that unqualified names use. A SQL task may give its own (`database=`). |
+| `extra.tls` | `true` to use TLS. A token is refused without it, except to this machine; a PySpark task then needs the host name `localhost`. |
 | `extra.ca_certificate` | A PEM file for a private CA. SQL only: the PySpark client reads the system's certificate store. |
 
 ## SQL tasks

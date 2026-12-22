@@ -88,3 +88,9 @@ def test_the_operators_database_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     hook.schema = "asked"
     hook.get_conn()
     assert statements == ["USE `from_connection`", "USE `asked`"]
+
+
+def test_the_spark_address_takes_a_token_without_tls_only_by_the_name_localhost() -> None:
+    assert "token=t" in Target(token="t").spark_connect_url
+    with pytest.raises(ValueError, match="only to `localhost`"):
+        _ = Target(host="127.0.0.1", token="t").spark_connect_url
