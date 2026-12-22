@@ -5,9 +5,10 @@ benchmarks and the Claude Code setup. **Decisions, plans and status live in `../
 not here). Start sessions here with `claude --add-dir ../krishiv-internal`.
 
 ## Read first (every session — skill `krishiv-handoff`)
-1. This file, then `crates/<crate>/CLAUDE.md` for each crate you touch.
+1. This file, then `crates/<crate>/CLAUDE.md` for each crate you touch. Large crates keep one line per file there and
+   the full entries (rules, limits, reasons) in `crates/<crate>/MAP.md`: read the entries of the files you change.
 2. `../krishiv-internal/CLAUDE.md` once, then `../krishiv-internal/STATUS.md` → the active plan it links
-   (`plans/P<n>-*.md`) → newest `handoffs/*.md`. The SessionStart hook prints STATUS.md and the latest handoff head.
+   (`plans/P<n>-*.md`) → newest `handoffs/*.md`. The SessionStart hook prints the paths of STATUS.md and of your newest handoff.
 3. Only the ADRs your task lists: `../krishiv-internal/adr/NNNN-*.md`. Spec chapters in `../krishiv-internal/spec/`
    only when an ADR or the task points there. Read by path; never paste docs into prompts.
 4. `git status`, `git log --oneline -10`, `git worktree list`, `gh pr list` before changing anything.
