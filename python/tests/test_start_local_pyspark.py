@@ -194,8 +194,29 @@ def test_guide_example_with_a_failing_query_exits_promptly(tmp_path: Any) -> Non
     assert "| id|" in done.stdout
 
 
-def test_python_table_functions_are_refused_as_unsupported(server: Any) -> None:
-    from pyspark.errors import PySparkException
+@pytest.mark.parametrize("second", [False, True])
+def test_leaving_the_with_block_without_spark_stop_exits_promptly(tmp_path: Any, second: bool) -> None:
+    """QA2-5: no `spark.stop()`; the server stops its clients first, so the exit hook has nothing to retry."""
+    import subprocess
+
+    script = (
+        "import krishiv\n"
+        "from pyspark.sql import SparkSession\n"
+        "with krishiv.start_local() as srv:\n"
+        "    s = SparkSession.builder.remote(srv.url).create()\n"
+        + ("    t = SparkSession.builder.remote(srv.url).create()\n    print(t.range(2).count())\n" if second else "")
+        + "    print(s.range(3).collect())\n"
+        "print('left', s.client.is_closed" + (", t.client.is_closed" if second else "") + ")\n"
+    )
+    path = tmp_path / "nostop.py"
+    path.write_text(script)
+    # The timeout is the hang guard: without the fix the exit hook retries for minutes.
+    done = subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    assert ("left True True" if second else "left True") in done.stdout.splitlines(), done.stdout
+
+
+def test_python_table_functions_run(server: Any) -> None:
     from pyspark.sql.functions import lit, udtf
 
     class Pair:
@@ -205,9 +226,9 @@ def test_python_table_functions_are_refused_as_unsupported(server: Any) -> None:
     spark = _remote(server.url)
     try:
         pair: Any = udtf(Pair, returnType="a int, b int")
-        for run in (lambda: spark.udtf.register("pair", pair), lambda: pair(lit(1)).collect()):
-            with pytest.raises(PySparkException, match=r"KRISHIV_UNSUPPORTED_FEATURE.*UDTF"):
-                run()
+        assert [tuple(r) for r in pair(lit(1)).collect()] == [(1, 2)]
+        spark.udtf.register("pair", pair)
+        assert [tuple(r) for r in spark.sql("SELECT * FROM pair(2)").collect()] == [(2, 3)]
     finally:
         spark.stop()
 

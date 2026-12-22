@@ -11,6 +11,7 @@ use futures::StreamExt;
 use krishiv_common::error::KrishivError;
 
 use super::DataFrame;
+use crate::session::QueryEnv;
 use crate::session::RecordBatchStream;
 
 impl DataFrame {
@@ -45,7 +46,10 @@ impl DataFrame {
                 .and_then(|settings| self.session.result_key(&a).map(|key| (settings, key)))
                 // A cached relation in the plan makes the rows depend on this session's state:
                 // neither served from nor stored into the shared cache.
-                .filter(|_| !self.session.state.cache.would_substitute(&a.analyzed));
+                .filter(|_| !self.session.state.cache.would_substitute(&a.analyzed))
+                // An internal run takes no result cap, so what it produces must never reach the
+                // shared cache, where a later plain read would be served it uncapped.
+                .filter(|_| !self.is_internal());
             // While draining nothing is replayed: the run path refuses a query that reads more than
             // `system.*` (design P3-T066 §5.1), and a cached answer must not get around that.
             if let Some((settings, key)) = &result
@@ -71,17 +75,25 @@ impl DataFrame {
                 });
             }
             let (physical, fill) = self
-                .physical_cached(&a)
+                .physical_cached(&a, true)
                 .instrument(tracing::info_span!("krishiv.plan"))
                 .await?;
             // The execution span stays open while the rows are produced and read: it closes when
             // the result stream is dropped, not when `run` returns the stream.
             let exec = tracing::info_span!("krishiv.execute");
-            let stream = self
-                .session
-                .run(&physical, &a.env)
-                .instrument(exec.clone())
-                .await?;
+            let run = async {
+                if self.is_internal() {
+                    self.session.run_internal(&physical, &a.env).await
+                } else {
+                    self.session.run(&physical, &a.env).await
+                }
+            };
+            let stream = run.instrument(exec.clone()).await?;
+            let stream = if crate::recursion::has_loop(a.analyzed.plan.root()) {
+                physical.hold(stream)
+            } else {
+                stream
+            };
             let stream = crate::telemetry::hold_span(stream, exec);
             let stream = fill.fill(stream, &self.session.state.cache);
             let stream = match result {
@@ -153,8 +165,10 @@ impl DataFrame {
                     df.session
                         .authorize_shown_definer_reads(&a.analyzed)
                         .await?;
-                    let (physical, fill) = df.physical_cached(&a).await?;
-                    let (stream, query) = df.session.run_with_query(&physical, &a.env).await?;
+                    let (physical, fill) = df.physical_cached(&a, true).await?;
+                    let mut env = QueryEnv::clone(&a.env);
+                    env.internal = df.is_internal();
+                    let (stream, query) = df.session.run_with_query(&physical, &env).await?;
                     let mut stream = fill.fill(stream, &df.session.state.cache);
                     let mut out = Vec::new();
                     while let Some(batch) = stream.next().await {

@@ -30,7 +30,9 @@ fn scan(ids: &[u64], names: &[&str]) -> LogicalPlan {
         .map(|(id, name)| bound(*id, name))
         .collect();
     LogicalPlan::new(PlanNode::Scan(crate::Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),
         },
@@ -244,6 +246,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
     let lit = |v: i32| Arc::new(Expr::literal(Literal::Integer(v)));
     let unresolved = |node: ExprNode| Arc::new(Expr::new(node));
     let call = |name: &str| FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: name.to_owned(),
         qualifier: Vec::new(),
@@ -295,6 +298,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
             input: base(),
             grouping: g,
             aggregates: vec![a()],
+            unsorted_map_keys_from: None,
         })
     };
     let join = |kind: JoinKind, condition: JoinCondition| {
@@ -678,6 +682,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
             (
                 "read-files",
                 node(PlanNode::Read(ReadSource::Files {
+                    time_travel: None,
                     format: "csv".into(),
                     paths: vec![
                         OptionValue::from_user("path", "/p"),
@@ -755,6 +760,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
             (
                 "read-table-options",
                 node(PlanNode::Read(ReadSource::Table {
+                    time_travel: None,
                     name: vec!["t".into()],
                     options: BTreeMap::from([("k".to_owned(), OptionValue::from_user("k", "v"))]),
                 })),

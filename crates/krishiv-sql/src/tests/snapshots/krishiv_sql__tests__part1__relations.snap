@@ -1001,6 +1001,7 @@ Query {
                                                 span: 23..32,
                                             },
                                         ],
+                                        builtin: false,
                                     },
                                     sample: None,
                                     alias: Some(
@@ -1285,6 +1286,7 @@ Query {
                                                                 null_treatment: None,
                                                                 over: None,
                                                                 dynamic_name: None,
+                                                                builtin: false,
                                                                 span: 23..29,
                                                             },
                                                         ),
@@ -1339,6 +1341,7 @@ Query {
                                                                 null_treatment: None,
                                                                 over: None,
                                                                 dynamic_name: None,
+                                                                builtin: false,
                                                                 span: 36..42,
                                                             },
                                                         ),
@@ -1583,6 +1586,7 @@ Query {
                                                                 null_treatment: None,
                                                                 over: None,
                                                                 dynamic_name: None,
+                                                                builtin: false,
                                                                 span: 23..29,
                                                             },
                                                         ),
@@ -2132,6 +2136,7 @@ Query {
                                                     null_treatment: None,
                                                     over: None,
                                                     dynamic_name: None,
+                                                    builtin: false,
                                                     span: 83..91,
                                                 },
                                             ),
@@ -2247,8 +2252,16 @@ Query {
                             },
                             span: 7..8,
                         },
-                        alias: None,
-                        span: 7..8,
+                        alias: Some(
+                            Name(
+                                Ident {
+                                    value: "FROM",
+                                    quoted: false,
+                                    span: 9..13,
+                                },
+                            ),
+                        ),
+                        span: 7..13,
                     },
                 ],
                 from: Some(
@@ -2261,34 +2274,22 @@ Query {
                                         name: ObjectName {
                                             parts: [
                                                 Ident {
-                                                    value: "from",
+                                                    value: "t",
                                                     quoted: false,
-                                                    span: 14..18,
+                                                    span: 19..20,
                                                 },
                                             ],
-                                            span: 14..18,
+                                            span: 19..20,
                                         },
                                         temporal: None,
                                         options: [],
                                     },
                                     sample: None,
-                                    alias: Some(
-                                        TableAlias {
-                                            name: Some(
-                                                Ident {
-                                                    value: "t",
-                                                    quoted: false,
-                                                    span: 19..20,
-                                                },
-                                            ),
-                                            columns: [],
-                                            span: 19..20,
-                                        },
-                                    ),
-                                    span: 14..20,
+                                    alias: None,
+                                    span: 19..20,
                                 },
                                 extensions: [],
-                                span: 14..20,
+                                span: 19..20,
                             },
                             Relation {
                                 lateral: false,
@@ -2390,7 +2391,7 @@ Query {
                         lateral_views: [],
                         pivot: None,
                         unpivot: None,
-                        span: 9..43,
+                        span: 14..43,
                     },
                 ),
                 lateral_views: [],

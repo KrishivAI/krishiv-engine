@@ -4,15 +4,15 @@ description: "The three deployment modes: embedded, single-node and distributed.
 
 # Deployment
 
-| Mode | Status in 0.2 |
+| Mode | Status in 0.3 |
 |---|---|
 | Embedded: `pip install krishiv`, the engine runs inside your Python process | Runs today |
-| Single-node: one `krishiv server` process that clients reach over Spark Connect | In development |
+| Single-node: one `krishiv server` process that clients reach over Spark Connect | Runs today |
 | Distributed: a scheduler and workers | In development |
 
 ## Embedded
 
-Nothing to deploy: import the package. Krishiv 0.2 is on PyPI (`pip install krishiv`). Supported CPUs are
+Nothing to deploy: import the package. Krishiv is on PyPI (`pip install krishiv`). Supported CPUs are
 x86-64-v3 (Intel Haswell or AMD Zen and newer) and Armv8.2 (AWS Graviton2 or newer, Apple silicon). On an older x86-64
 CPU install `krishiv-compat` instead (the same package, imports as `krishiv`; install one of the two, not both). An
 unsupported CPU is detected at import time and reported by name instead of crashing.
@@ -28,19 +28,22 @@ container, about 1.39 GiB in 2 GiB, 80% from about 4.4 GiB):
 the tightest cgroup limit that applies to the process (a Docker `--memory`, a Kubernetes memory limit, a systemd
 `MemoryMax`), else the machine's physical memory, or 2 GiB where neither can be read; when both a cgroup limit and the
 physical memory are known, the smaller of the two. A 4 GiB container on a 62 GB host therefore gets a pool of about
-3.2 GiB, not 50 GB. Set `krishiv.memory.limit` (a startup setting) to use another value.
+3.2 GiB, not 50 GB. Set `krishiv.memory.limit` (a startup setting) to use another value. A value that leaves less than
+384 MiB under the effective limit, once that eighth and 64 MiB are added, is lowered to the largest value that leaves
+it, with a warning: `krishiv.memory.limit` equal to a container's `--memory` gives about 1.39 GiB in 2 GiB and 4.94 GiB
+in 6 GiB, so the process spills instead of being OOM-killed.
 
 `SET krishiv.memory.limit` answers `<undefined>` while the key is unset, as `SET` does for any unset Spark key; it does
 not print the derived value. `EXPLAIN ANALYZE` prints the limit the query ran under (for example `limit 3.2 GiB`).
 
 ## Single-node
 
-The 0.2.0 command line has no `server` subcommand: it lists only `sql` and `debug-bundle`. In builds after 0.2.0,
-`krishiv server` (a binary built with the `server` feature) starts one process that serves Spark Connect, by default on
+`krishiv server` (the released `krishiv` binary, or a build with the `server` feature) starts one process that serves Spark Connect, by default on
 `127.0.0.1` port `15002` (`--connect-port`, `krishiv.connect.port`), and the admin API on port `8080` (`--port`).
 Settings are given as `--conf KEY=VALUE`. The server is standalone: one process plans and runs every query
 itself, and there is no coordinator or worker mode yet (see [distributed](#distributed)). See [configuration](../reference/config/index.md) and
 [known differences](../concepts/known-differences.md#krishiv-server-spark-connect).
+To connect a stock PySpark client to the server, see [Connect PySpark](run-krishiv-in-docker.md#connect-pyspark).
 
 ```bash
 krishiv server --port 8080 --connect-port 15002
@@ -55,7 +58,7 @@ the admin port.
 
 ### Authentication, roles and TLS
 
-These settings belong to the single-node server. The Spark Connect listener and its settings are not part of 0.2.
+These settings belong to the single-node server. The Spark Connect listener has its own settings; see the [configuration reference](../reference/config/index.md).
 
 Without authentication settings the server binds loopback only, and the admin port (`/metrics`, the web UI) prints a
 random token at start. To serve another address, configure at least one method with `--conf` (these settings are
@@ -64,8 +67,10 @@ read by the server itself and never become session configuration):
 - **Tokens:** `krishiv.auth.tokens.<name>.secret` (an `env:` or `file:` reference; a file readable by group or others
   is refused), `.principal`, `.role` (`viewer`, `operator` or `admin`). Spark's `spark.connect.authenticate.token` is
   one admin token.
-- **OIDC:** `krishiv.auth.oidc.issuer`, `audience` and the role lists `krishiv.auth.oidc.roles.*`. No released build
-  enables the `oidc` feature, so a build refuses these settings at start-up until it does.
+- **OIDC:** `krishiv.auth.oidc.issuer`, `audience` and the role lists `krishiv.auth.oidc.roles.*`. The
+  release binary and the Docker image up to 0.3.2 were built without it and refuse these settings at start-up.
+  With `krishiv.compute.id` set, a token whose audience is `krishiv:cmp:<that id>` is accepted too (a token bound
+  to this compute); the `audience` setting itself may not start with `krishiv:cmp:`.
 - **Client certificates:** `krishiv.auth.clientCertificates` (`optional` or `required`), `krishiv.auth.clientCa`,
   `krishiv.auth.mtls.principalFrom`, and the role lists `krishiv.auth.roles.*`.
 
@@ -86,7 +91,7 @@ they are not an audit trail. Use the counters to see how many refusals happened.
 
 ## The web console
 
-One console, the same pages, runs in three places. It comes with builds after 0.2.0: the released `krishiv` binary
+One console, the same pages, runs in three places. It comes with 0.3: the released `krishiv` binary
 and the Python wheel both carry it (a build from source needs the `ui` feature, and `server` for `krishiv server`).
 
 | | In your process | On a server | Saved profiles |

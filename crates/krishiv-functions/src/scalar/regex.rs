@@ -18,12 +18,13 @@
 //! groups, `\x` is the literal `x`. Replacement errors are raised on the
 //! first match, as Java does.
 //!
-//! `regexp_extract` takes the group index `idx` (default 1).
-//! `regexp_instr`'s `idx` (default 0) only selects which index is
-//! validated: the reported position is always the whole match's. An index
-//! outside `0..=groupCount` is `INVALID_PARAMETER_VALUE.REGEX_GROUP_INDEX`,
-//! checked lazily: only once the pattern matched, as in Spark, so a
-//! non-matching input never raises it.
+//! `regexp_extract` takes the group index `idx` (default 1); an index outside
+//! `0..=groupCount` is `INVALID_PARAMETER_VALUE.REGEX_GROUP_INDEX`, checked
+//! lazily: only once the pattern matched, so a non-matching input never
+//! raises it. `regexp_instr` takes an `idx` too and never reads it (a NULL
+//! one still makes the row NULL): its result is the whole match's position,
+//! counted in code points (`RegExpInStr`, v4.3.0; the same on 4.0.5 and
+//! 4.2.1 runs).
 //!
 //! Divergence from Spark: patterns with back-references or look-around are
 //! matched by backtracking, which can take exponential time on a crafted
@@ -39,9 +40,9 @@
 //! followed by a capture-free tail (`^https?://([^/]+)/.*$`) without running the capture
 //! engine over that tail: see [`cut`]. The results are those of the full capture search.
 //!
-//! Positions (`regexp_replace`'s `position`, `regexp_instr`'s result) count
-//! UTF-16 units, as Java's `Matcher` does; the goldens only pin ASCII, so
-//! supplementary characters stay unverified against Spark 4.2.0.
+//! `regexp_replace`'s `position` counts UTF-16 units, as Java's `Matcher`
+//! does; the goldens only pin ASCII, so supplementary characters stay
+//! unverified there.
 
 use std::cell::RefCell;
 use std::ops::Deref;
@@ -686,16 +687,15 @@ fn count(x: &Inputs<'_>) -> Result<ArrayRef, KrishivError> {
     Ok(Arc::new(Int32Array::from(out)) as ArrayRef)
 }
 
-/// The 1-based position of byte `at` in `text`, in UTF-16 units (as Java's
-/// `Matcher.start` reports it).
-fn utf16_position(text: &str, at: usize) -> i32 {
-    let units = text[..at].encode_utf16().count();
-    i32::try_from(units + 1).unwrap_or(i32::MAX)
+/// The 1-based position of byte `at` in `text`, in code points.
+fn code_point_position(text: &str, at: usize) -> i32 {
+    let points = text[..at].chars().count();
+    i32::try_from(points + 1).unwrap_or(i32::MAX)
 }
 
-/// `regexp_instr(str, regexp[, idx])`: the 1-based position of the start
-/// of the whole match in the first match (the group index `idx`, default 0,
-/// is only validated); 0 when the pattern did not match.
+/// `regexp_instr(str, regexp[, idx])`: the 1-based position, in code
+/// points, of the start of the first match; 0 when the pattern did not
+/// match. `idx` is never read beyond its NULL.
 fn instr(x: &Inputs<'_>, with_idx: bool) -> Result<ArrayRef, KrishivError> {
     const FUNCTION: &str = "`regexp_instr`";
     let strings = x.strings(0)?;
@@ -711,25 +711,15 @@ fn instr(x: &Inputs<'_>, with_idx: bool) -> Result<ArrayRef, KrishivError> {
             out.push(None);
             continue;
         };
-        let Some(idx) = idx_at(&idxs, row).or(if with_idx { None } else { Some(0) }) else {
+        if with_idx && idx_at(&idxs, row).is_none() {
             out.push(None);
             continue;
-        };
+        }
         let compiled = cache.compiled(pattern, FUNCTION)?;
-        let re = compiled.for_input(source);
-        let found = re
-            .captures_from_pos(source, 0)
-            .map_err(|e| compiled.backtrack(e))?;
-        // The index is validated only once the pattern matched (as in
-        // Spark): a non-matching input never raises.
-        let at = match found.as_ref() {
-            Some(caps) => {
-                compiled.group(idx)?;
-                caps.get(0).map(|m| utf16_position(source, m.start()))
-            }
-            None => None,
-        };
-        out.push(Some(at.unwrap_or(0)));
+        let found = find_at(compiled, source, 0)?;
+        out.push(Some(
+            found.map_or(0, |((start, _), _)| code_point_position(source, start)),
+        ));
     }
     Ok(Arc::new(Int32Array::from(out)) as ArrayRef)
 }

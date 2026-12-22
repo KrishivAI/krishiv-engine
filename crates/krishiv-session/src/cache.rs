@@ -53,6 +53,7 @@
 //! replacing or dropping a temporary view drop them too. Dropping an entry
 //! drops its spill scope (the directory and its file) once no query reads it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -66,10 +67,13 @@ use krishiv_memory::{ConsumerId, MemoryPool, Reservation, Spillable};
 use krishiv_plan::analyzer::AnalyzedPlan;
 use krishiv_plan::analyzer::TableIdent;
 use krishiv_plan::cache::{CacheKey, unversioned_subtree_hash};
-use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan, TableVersion};
+use krishiv_plan::{
+    BoundColumn, Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan, TableVersion,
+};
 use krishiv_types::batch::Batch;
 
 use crate::StorageLevel;
+use crate::catalog::key_of as name_key;
 use crate::dataframe::DataFrame;
 use crate::dataframe::checkpoint::stands_on_materializing_checkpoint;
 use crate::session::Session;
@@ -79,7 +83,7 @@ mod tier;
 mod checkpoint_stats;
 mod level;
 pub(crate) use checkpoint_stats::CheckpointStats;
-pub(crate) use tier::CacheDisk;
+pub(crate) use tier::{CacheDisk, Held};
 use tier::{CacheSpill, HeldTable, PoolHold, Tier};
 
 /// What a registration keeps alive beside its plan (table providers and the like).
@@ -90,8 +94,12 @@ struct PendingReg {
     plan: Arc<LogicalPlan>,
     keep: Vec<Arc<dyn std::any::Any + Send + Sync>>,
     level: StorageLevel,
+    /// The name `CACHE TABLE` or `catalog.cacheTable` cached it under; `None` for a frame's.
+    label: Option<Arc<str>>,
     /// `State::clears` when it was queued: a clear or close since then forgets it.
     clears: u64,
+    /// `spark.sql.caseSensitive` when it was queued: how its table names are keyed.
+    case_sensitive: bool,
 }
 
 impl std::fmt::Debug for PendingReg {
@@ -155,8 +163,12 @@ impl Drop for TakenReg<'_> {
             .unwrap_or_else(PoisonError::into_inner);
         let back = self.item.take();
         let wake = back.is_some() || self.counted;
-        let kept =
-            back.filter(|item| !state.is_forgotten(item.clears, &unresolved_tables(&item.plan)));
+        let kept = back.filter(|item| {
+            !state.is_forgotten(
+                item.clears,
+                &unresolved_tables(&item.plan, item.case_sensitive),
+            )
+        });
         if let Some(item) = kept {
             state.pending.push_front(item);
         }
@@ -170,9 +182,51 @@ impl Drop for TakenReg<'_> {
     }
 }
 
+/// What [`RelationCache::forget_table`] and [`RelationCache::forget_view`] name: a table in
+/// any letter case, or a temporary view by its exact key, so that views `LOW` and `low`
+/// (`spark.sql.caseSensitive`) keep their caches apart (Spark 4.2.0 run).
+///
+/// A view is only ever named bare (a temporary view has a single-part name), so for it `short`
+/// is `full`. A cache records the last part of the name it read, so a read of the global view
+/// `global_temp.low` records `low` and forgetting the local view `low` also forgets it: an
+/// over-approximation that predates the case keying.
+#[derive(Debug, Clone)]
+struct Forgotten {
+    full: String,
+    short: String,
+    exact: bool,
+}
+
+impl Forgotten {
+    fn new(full: String, exact: bool) -> Self {
+        let short = full.rsplit('.').next().unwrap_or(&full).to_owned();
+        Self { full, short, exact }
+    }
+
+    fn table(name: &str) -> Self {
+        Self::new(name.to_lowercase(), false)
+    }
+
+    fn view(name: &str, case_sensitive: bool) -> Self {
+        Self::new(name_key(name, case_sensitive).into_owned(), true)
+    }
+
+    /// Whether `table`, a name of [`read_tables`] or [`unresolved_tables`], is what was named.
+    fn matches(&self, table: &str) -> bool {
+        let table = if self.exact {
+            Cow::Borrowed(table)
+        } else {
+            Cow::Owned(table.to_lowercase())
+        };
+        *table == self.full || *table == self.short
+    }
+}
+
 /// A plan that was asked to be cached, with the level it was first asked at.
 struct Registration {
     level: StorageLevel,
+    /// [`PendingReg::label`] of the registration that won.
+    label: Option<Arc<str>>,
     /// The unanalyzed plan: a fill of it as a subtree runs this as a query.
     plan: Arc<LogicalPlan>,
     keep: Vec<Arc<dyn std::any::Any + Send + Sync>>,
@@ -285,7 +339,7 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
     let pins = if analyzed.pins.is_empty() {
         BTreeMap::new()
     } else {
-        let tables = read_tables(node);
+        let tables = read_tables(node, false);
         analyzed
             .pins
             .iter()
@@ -306,9 +360,10 @@ impl CacheState {
     /// Whether a `persist` queued at sequence `clears` that reads `tables` was forgotten since.
     fn is_forgotten(&self, clears: u64, tables: &[String]) -> bool {
         clears < self.cleared_at
-            || self.forgotten.iter().any(|(seq, name, short)| {
-                *seq > clears && tables.iter().any(|t| t == name || t == short)
-            })
+            || self
+                .forgotten
+                .iter()
+                .any(|(seq, what)| *seq > clears && tables.iter().any(|t| what.matches(t)))
     }
 }
 
@@ -325,8 +380,8 @@ struct CacheState {
     /// (`forgotten`), is forgotten too, as the registrations are.
     clears: u64,
     cleared_at: u64,
-    /// `(sequence, lowered name, last part)` of the tables forgotten recently; the oldest go first.
-    forgotten: VecDeque<(u64, String, String)>,
+    /// The tables and views forgotten recently, with their sequence; the oldest go first.
+    forgotten: VecDeque<(u64, Forgotten)>,
     /// Queued `persist`s a reader took off `pending` and is analyzing now
     /// (their lazy checkpoints taken): another reader waits for them.
     in_flight: usize,
@@ -462,11 +517,11 @@ impl Invalidation {
         }
     }
 
-    /// Drops the registrations and entries over the table `name` of every cache.
-    pub(crate) fn forget_table(&self, name: &str) {
-        self.results.invalidate_table(name);
+    /// Drops the registrations and entries over `what` of every cache.
+    fn forget(&self, what: &Forgotten) {
+        self.results.invalidate_table(&what.full);
         for cache in self.relations() {
-            cache.forget_local(name);
+            cache.forget_local(what);
         }
     }
 
@@ -653,6 +708,8 @@ impl RelationCache {
         plan: Arc<LogicalPlan>,
         keep: Vec<Arc<dyn std::any::Any + Send + Sync>>,
         level: StorageLevel,
+        case_sensitive: bool,
+        label: Option<Arc<str>>,
     ) {
         if level == StorageLevel::NONE {
             return;
@@ -663,7 +720,9 @@ impl RelationCache {
             plan,
             keep,
             level,
+            label,
             clears,
+            case_sensitive,
         });
     }
 
@@ -1055,7 +1114,7 @@ impl RelationCache {
             .entries
             .iter()
             .filter(|(_, entry)| {
-                entry.tables.iter().any(|t| matches(t))
+                entry.tables.iter().any(|t| matches(&t.to_lowercase()))
                     || entry.pins.keys().any(|id| matches(&id.name.to_lowercase()))
             })
             .map(|(key, _)| key.clone())
@@ -1079,31 +1138,32 @@ impl RelationCache {
     /// read it: `UNCACHE TABLE`, or the table or temporary view was replaced or
     /// dropped, so the plans no longer resolve to it.
     pub(crate) fn forget_table(&self, name: &str) {
-        self.hub.forget_table(name);
+        self.hub.forget(&Forgotten::table(name));
     }
 
-    /// [`Self::forget_table`] in this cache only.
-    fn forget_local(&self, name: &str) {
+    /// [`Self::forget_table`] for the temporary view or table `name`, replaced, dropped or
+    /// renamed: only what reads it under the key `case_sensitive` gives it.
+    pub(crate) fn forget_view(&self, name: &str, case_sensitive: bool) {
+        self.hub.forget(&Forgotten::view(name, case_sensitive));
+    }
+
+    /// [`Self::forget_table`] and [`Self::forget_view`] in this cache only.
+    fn forget_local(&self, what: &Forgotten) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.invalidated();
-        let lowered = name.to_lowercase();
-        let short = lowered.rsplit('.').next().unwrap_or(&lowered);
-        let matches = |table: &str| table == lowered || table == short;
         state.clears += 1;
         let seq = state.clears;
-        state
-            .forgotten
-            .push_back((seq, lowered.clone(), short.to_owned()));
+        state.forgotten.push_back((seq, what.clone()));
         if state.forgotten.len() > 1024 {
             // Past the log's size every older request is forgotten, a safe over-approximation.
-            if let Some((oldest, ..)) = state.forgotten.pop_front() {
+            if let Some((oldest, _)) = state.forgotten.pop_front() {
                 state.cleared_at = state.cleared_at.max(oldest);
             }
         }
         let stale: Vec<CacheKey> = state
             .registrations
             .iter()
-            .filter(|(_, reg)| reg.tables.iter().any(|t| matches(t)))
+            .filter(|(_, reg)| reg.tables.iter().any(|t| what.matches(t)))
             .map(|(key, _)| key.clone())
             .collect();
         let mut entries = Vec::with_capacity(stale.len());
@@ -1120,7 +1180,11 @@ impl RelationCache {
         let (queued, kept): (VecDeque<PendingReg>, VecDeque<PendingReg>) =
             std::mem::take(&mut state.pending)
                 .into_iter()
-                .partition(|p| unresolved_tables(&p.plan).iter().any(|t| matches(t)));
+                .partition(|p| {
+                    unresolved_tables(&p.plan, p.case_sensitive)
+                        .iter()
+                        .any(|t| what.matches(t))
+                });
         state.pending = kept;
         drop(state);
         // After the lock: dropping entries deletes their spill directories.
@@ -1185,7 +1249,27 @@ impl RelationCache {
     /// snapshots the plan now scans, by hidden name, so the query keeps them
     /// even if the cache is cleared before it is planned.
     pub(crate) fn substitute(&self, analyzed: &AnalyzedPlan) -> Option<Substituted> {
-        self.substitute_counting(analyzed, true)
+        self.substitute_counting(analyzed, true, false, false, None)
+    }
+
+    /// [`substitute`](Self::substitute) as `EXPLAIN` shows it: a registered relation that holds
+    /// no data yet is replaced too, by an empty scan (Spark names the cache before its first
+    /// action).
+    ///
+    /// A cache without data reports the row estimate of its plan under `stats`.
+    pub(crate) fn substitute_shown(
+        &self,
+        analyzed: &AnalyzedPlan,
+        stats: &dyn krishiv_optimizer::Statistics,
+    ) -> Option<Substituted> {
+        self.substitute_counting(analyzed, true, false, true, Some(stats))
+    }
+
+    /// [`substitute_shown`](Self::substitute_shown) of the nodes below the root only, uncounted:
+    /// the caches a cached plan reads.
+    pub(crate) fn substitute_below(&self, analyzed: &AnalyzedPlan) -> Option<Substituted> {
+        // No statistics on purpose: a cache read inside a cached plan is shown, never planned over.
+        self.substitute_counting(analyzed, false, true, true, None)
     }
 
     /// Whether the plan contains a registered relation, with or without data (it reads, or
@@ -1195,40 +1279,92 @@ impl RelationCache {
         !self.registered_nodes(analyzed).is_empty()
     }
 
-    fn substitute_counting(&self, analyzed: &AnalyzedPlan, count: bool) -> Option<Substituted> {
+    fn substitute_counting(
+        &self,
+        analyzed: &AnalyzedPlan,
+        count: bool,
+        below: bool,
+        unfilled: bool,
+        unfilled_stats: Option<&dyn krishiv_optimizer::Statistics>,
+    ) -> Option<Substituted> {
         // Nothing cached: skip hashing every node of the plan.
-        if self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entries
-            .is_empty()
         {
-            return None;
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.entries.is_empty() && (!unfilled || state.registrations.is_empty()) {
+                return None;
+            }
         }
         let root = Arc::clone(analyzed.plan.root());
         let mut tables: Vec<(String, Arc<dyn TableProvider>)> = Vec::new();
+        let mut scans = Vec::new();
         let out: Arc<LogicalPlan> = Arc::clone(&root)
             .transform_down(&mut |node| {
+                if below && Arc::ptr_eq(&node, &root) {
+                    return Ok::<_, Infallible>(node);
+                }
                 let key = key_of(&node, analyzed);
                 let found = {
                     let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    let entry = state.entries.get(&unpinned(&key)).filter(|e| e.holds(&key));
-                    entry.map(|e| {
-                        e.last_used.store(self.tick(), Ordering::Relaxed);
-                        (e.name.clone(), e.tier.provider())
-                    })
+                    let reg_key = unpinned(&key);
+                    let entry = state.entries.get(&reg_key).filter(|e| e.holds(&key));
+                    entry
+                        .map(|e| {
+                            e.last_used.store(self.tick(), Ordering::Relaxed);
+                            let label = state
+                                .registrations
+                                .get(&reg_key)
+                                .and_then(|r| r.label.clone());
+                            let held = (e.name.clone(), e.tier.provider());
+                            (Some(held), e.level, label)
+                        })
+                        .or_else(|| {
+                            let reg = state.registrations.get(&reg_key).filter(|_| unfilled)?;
+                            Some((None, reg.level, reg.label.clone()))
+                        })
                 };
-                let Some((name, table)) = found else {
+                let Some((held, level, label)) = found else {
                     return Ok::<_, Infallible>(node);
                 };
                 let Some(output) = node.resolved_output() else {
                     return Ok::<_, Infallible>(node);
                 };
+                let held = held.or_else(|| {
+                    let rows = unfilled_stats.and_then(|stats| {
+                        // Rows only when every table below reports statistics: a default guess is not
+                        // a count (Spark's `statsOfPlanToCache` has no `rowCount` then).
+                        let plan_stats = krishiv_optimizer::PlanStats::compute(&node, stats);
+                        if !plan_stats.has_statistics(&node) {
+                            return None;
+                        }
+                        // `rows` is at least 1 (`rows_for_costing`'s floor): never claim a cache is empty.
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "a row estimate is a finite, positive count"
+                        )]
+                        let rows = plan_stats.rows(&node).ceil() as u64;
+                        Some(rows)
+                    });
+                    let table = tier::UnfilledTable::over(&output, rows)?;
+                    let n = self.hidden.fetch_add(1, Ordering::AcqRel);
+                    Some((format!("{CACHE_PREFIX}{n}"), table))
+                });
+                let Some((name, table)) = held else {
+                    return Ok::<_, Infallible>(node);
+                };
                 tables.push((name.clone(), table));
+                scans.push(CacheScan {
+                    name: name.clone(),
+                    label,
+                    level,
+                    node: Arc::clone(&node),
+                    output: output.clone(),
+                });
                 Ok(Arc::new(
                     LogicalPlan::new(PlanNode::Scan(Scan {
+                        variant_requests: Vec::new(),
                         source: ReadSource::Table {
+                            time_travel: None,
                             name: vec![name],
                             options: BTreeMap::new(),
                         },
@@ -1248,7 +1384,11 @@ impl RelationCache {
             if count {
                 self.hits.fetch_add(1, Ordering::Relaxed);
             }
-            Some(Substituted { plan: out, tables })
+            Some(Substituted {
+                plan: out,
+                tables,
+                scans,
+            })
         }
     }
 }
@@ -1258,6 +1398,20 @@ impl RelationCache {
 pub(crate) struct Substituted {
     pub(crate) plan: Arc<LogicalPlan>,
     pub(crate) tables: Vec<(String, Arc<dyn TableProvider>)>,
+    pub(crate) scans: Vec<CacheScan>,
+}
+
+/// One cached subplan a substitution replaced, as `EXPLAIN` shows it.
+pub(crate) struct CacheScan {
+    /// The hidden table name its scan reads.
+    pub(crate) name: String,
+    /// [`PendingReg::label`].
+    pub(crate) label: Option<Arc<str>>,
+    pub(crate) level: StorageLevel,
+    /// The analyzed subplan the scan stands for.
+    pub(crate) node: Arc<LogicalPlan>,
+    /// Every column of the cached subplan, with the ids the scan reads them by.
+    pub(crate) output: Vec<BoundColumn>,
 }
 
 /// The snapshots one action reads, held until it ends: its query's catalog
@@ -1271,6 +1425,8 @@ pub(crate) struct SnapshotLease {
     catalog: Option<Arc<crate::catalog::QueryCatalog>>,
     names: Vec<String>,
     tables: Vec<Arc<dyn TableProvider>>,
+    /// What the pinned scans stand for (`EXPLAIN`).
+    pub(crate) scans: Vec<CacheScan>,
     cache: std::sync::Weak<RelationCache>,
 }
 
@@ -1285,6 +1441,7 @@ impl SnapshotLease {
             catalog: Some(Arc::clone(catalog)),
             names: Vec::with_capacity(tables.len()),
             tables: Vec::with_capacity(tables.len()),
+            scans: Vec::new(),
             cache: Arc::downgrade(cache),
         };
         for (name, table) in tables {
@@ -1326,10 +1483,10 @@ pub(crate) fn batch_bytes(batch: &RecordBatch) -> usize {
         .sum()
 }
 
-/// The table names (lower-case last parts) the resolved `plan` reads, for
-/// [`RelationCache::invalidate_table`]: every scan's table, subquery plans
-/// included.
-pub(crate) fn read_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
+/// The table names (last parts, as [`name_key`] gives them) the resolved `plan` reads, for
+/// [`RelationCache::invalidate_table`] and [`RelationCache::forget_view`]: every scan's
+/// table, subquery plans included.
+pub(crate) fn read_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<String> {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
         Expr(&'a Arc<Expr>),
@@ -1345,7 +1502,7 @@ pub(crate) fn read_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
                     && let ReadSource::Table { name, .. } = &s.source
                     && let Some(last) = name.last()
                 {
-                    out.push(last.to_lowercase());
+                    out.push(name_key(last, case_sensitive).into_owned());
                 }
                 p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
@@ -1363,11 +1520,11 @@ pub(crate) fn read_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
     out
 }
 
-/// The table names (lower-case last parts) the unresolved `plan` reads:
+/// The table names (last parts, as [`name_key`] gives them) the unresolved `plan` reads:
 /// what `REFRESH TABLE` / `UNCACHE TABLE` name. A view reads as its own
 /// name here while resolving to its snapshot pin, so entries over views
 /// clear by the view's name too.
-pub(crate) fn unresolved_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
+pub(crate) fn unresolved_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<String> {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
         Expr(&'a Arc<Expr>),
@@ -1380,7 +1537,7 @@ pub(crate) fn unresolved_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
                 if let PlanNode::Read(ReadSource::Table { name, .. }) = &p.node
                     && let Some(last) = name.last()
                 {
-                    out.push(last.to_lowercase());
+                    out.push(name_key(last, case_sensitive).into_owned());
                 }
                 p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
@@ -1479,8 +1636,9 @@ impl Session {
             }
         };
         let key = key_of(analysis.analyzed.plan.root(), &analysis.analyzed);
-        let mut tables = read_tables(analysis.analyzed.plan.root());
-        tables.extend(unresolved_tables(&frame.plan));
+        let case_sensitive = analysis.env.analysis.conf.case_sensitive;
+        let mut tables = read_tables(analysis.analyzed.plan.root(), case_sensitive);
+        tables.extend(unresolved_tables(&frame.plan, case_sensitive));
         tables.sort();
         tables.dedup();
         let Some(pending) = taken.item.take() else {
@@ -1488,6 +1646,7 @@ impl Session {
         };
         let registration = Registration {
             level: pending.level,
+            label: pending.label,
             plan: Arc::clone(&frame.plan),
             keep: frame.keep.clone(),
             tables,
@@ -1519,7 +1678,7 @@ impl Session {
                     continue;
                 };
                 let frame = DataFrame::over_plan(self.clone(), plan, keep);
-                let Ok(mut stream) = frame.execute_stream().await else {
+                let Ok(mut stream) = frame.internal().execute_stream().await else {
                     continue;
                 };
                 while let Some(Ok(_)) = futures::StreamExt::next(&mut stream).await {}
@@ -1600,6 +1759,41 @@ mod tests {
         stored
     }
 
+    /// What `EXPLAIN` plans over for an unfilled cache: rows only when every table its plan reads
+    /// has statistics (Spark's `statsOfPlanToCache` has no `rowCount` otherwise). `EXPLAIN COST`
+    /// prints the default guess either way, so the provider's statistics are what is asserted.
+    #[test]
+    fn an_unfilled_cache_has_statistics_only_over_tables_that_have_them() {
+        let s = session();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.csv");
+        std::fs::write(&path, "id\n1\n2\n3\n").unwrap();
+        let run =
+            |sql: &str| block_on(async { s.sql(sql).await.unwrap().collect().await }).unwrap();
+        run(&format!(
+            "CREATE TEMPORARY VIEW f USING csv OPTIONS (path '{}', header 'true', inferSchema 'true')",
+            path.display()
+        ));
+        run("CACHE LAZY TABLE with_stats AS SELECT * FROM t");
+        run("CACHE LAZY TABLE without_stats AS SELECT * FROM f");
+        let rows_of = |name: &str| {
+            let df = block_on(s.sql(&format!("SELECT * FROM {name}"))).unwrap();
+            let a = block_on(df.analysis()).unwrap();
+            let stats =
+                krishiv_exec::planner::ProviderStatistics(Arc::clone(&a.env.catalog)
+                    as Arc<dyn krishiv_exec::planner::TableProviderResolver>);
+            let sub = s
+                .state
+                .cache
+                .substitute_shown(&a.analyzed, &stats)
+                .expect("the lazy cache is substituted");
+            assert_eq!(sub.tables.len(), 1);
+            sub.tables[0].1.statistics().map(|st| st.rows)
+        };
+        assert_eq!(rows_of("with_stats"), Some(3));
+        assert_eq!(rows_of("without_stats"), None);
+    }
+
     /// Spark's `recacheByPlan` (design §3.1): a registration is not tied to the table versions
     /// it was filled under. After a write to its table the level stays, the next action
     /// refills it under the new versions, and no registration is left pending (review B2).
@@ -1608,6 +1802,7 @@ mod tests {
         let s = session();
         let cache = &s.state.cache;
         let reg = Registration {
+            label: None,
             level: StorageLevel::MEMORY_ONLY,
             plan: Arc::clone(&s.table("t").plan),
             keep: Vec::new(),
@@ -1651,6 +1846,7 @@ mod tests {
         let s = session();
         let cache = &s.state.cache;
         let reg = || Registration {
+            label: None,
             level: StorageLevel::MEMORY_ONLY,
             plan: Arc::clone(&s.table("t").plan),
             keep: Vec::new(),
@@ -1667,7 +1863,13 @@ mod tests {
         assert!(cache.level_of(&pinned(1)).is_none());
         // A taken item from before the clear is not requeued by its reader's drop.
         let df = s.table("t");
-        cache.request(Arc::clone(&df.plan), Vec::new(), StorageLevel::MEMORY_ONLY);
+        cache.request(
+            Arc::clone(&df.plan),
+            Vec::new(),
+            StorageLevel::MEMORY_ONLY,
+            false,
+            None,
+        );
         let item = cache.state.lock().unwrap().pending.pop_front().unwrap();
         cache.close();
         drop(super::TakenReg {
@@ -1677,14 +1879,22 @@ mod tests {
         });
         assert_eq!(queued(cache), 0);
         // The same for a taken item whose table was forgotten (`UNCACHE TABLE t`).
-        cache.request(Arc::clone(&df.plan), Vec::new(), StorageLevel::MEMORY_ONLY);
+        cache.request(
+            Arc::clone(&df.plan),
+            Vec::new(),
+            StorageLevel::MEMORY_ONLY,
+            false,
+            None,
+        );
         cache.request(
             Arc::clone(&s.table("other").plan),
             Vec::new(),
             StorageLevel::MEMORY_ONLY,
+            false,
+            None,
         );
         let taken = cache.state.lock().unwrap().pending.pop_front().unwrap();
-        cache.forget_local("t");
+        cache.forget_local(&super::Forgotten::table("t"));
         drop(super::TakenReg {
             cache,
             item: Some(taken),
@@ -1700,6 +1910,7 @@ mod tests {
         let s = session();
         let cache = &s.state.cache;
         let reg = || Registration {
+            label: None,
             level: StorageLevel::MEMORY_ONLY,
             plan: Arc::clone(&s.table("t").plan),
             keep: Vec::new(),

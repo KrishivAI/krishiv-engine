@@ -126,114 +126,6 @@ impl DiffArgs {
     fn range(&self) -> String {
         format!("{}...{}", self.base, self.head)
     }
-
-    fn head_ref(&self) -> &str {
-        &self.head
-    }
-}
-
-fn step_summary(text: &str) {
-    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(path)
-        {
-            let _ = writeln!(f, "{text}");
-        }
-    }
-}
-
-/// `xtask pr-size`: fails when the diff exceeds the cap, unless `SIZE_APPROVED=1`.
-///
-/// # Errors
-/// Returns the failure message when the cap is exceeded or git fails.
-pub fn run_pr_size(args: &DiffArgs) -> Result<(), String> {
-    let report = measure_pr_size(args)?;
-    print_pr_size(&report)
-}
-
-/// `xtask pr-size-value`: prints the measured value an approval is recorded against
-/// (`counted_lines N`), one line, and never fails on the cap.
-///
-/// # Errors
-/// Returns the failure message when git fails.
-pub fn run_pr_size_value(args: &DiffArgs) -> Result<(), String> {
-    let report = measure_pr_size(args)?;
-    println!("counted_lines {}", report.counted);
-    Ok(())
-}
-
-/// Measures the diff of `args`: counted lines, test lines, excluded data files and binaries.
-fn measure_pr_size(args: &DiffArgs) -> Result<ci::SizeReport, String> {
-    let numstat = args.git(&["diff", "--numstat", "-z", &args.range()])?;
-    let mut report = ci::measure_numstat(&numstat)?;
-    let deleted = args.git(&[
-        "diff",
-        "--name-only",
-        "-z",
-        "--diff-filter=D",
-        &args.range(),
-    ])?;
-    let deleted: Vec<&str> = deleted.split('\0').filter(|p| !p.is_empty()).collect();
-    for path in report.binaries.clone() {
-        if deleted.contains(&path.as_str()) {
-            continue; // a deleted binary adds nothing
-        }
-        // Fail closed: a binary present at the head must be sized.
-        let spec = format!("{}:{path}", args.head_ref());
-        let size = args.git(&["cat-file", "-s", &spec])?;
-        let bytes = size
-            .trim()
-            .parse::<u64>()
-            .map_err(|e| format!("cannot size binary {path}: {e} ({size:?})"))?;
-        report.add_binary(bytes);
-    }
-    Ok(report)
-}
-
-/// Prints the size summary and applies the cap and `SIZE_APPROVED`.
-fn print_pr_size(report: &ci::SizeReport) -> Result<(), String> {
-    let binaries = if report.binaries.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " Binary files (counted at {} bytes per line): {}.",
-            ci::BINARY_BYTES_PER_LINE,
-            report.binaries.join(", ")
-        )
-    };
-    let summary = format!(
-        "## PR size\n\n{} counted changed lines (cap {}), including {} test lines at 1/{} weight; {} more in allowlisted data files (lock files, snapshots, Spark goldens, test fixtures, vendored data; see `xtask/src/ci.rs`).{binaries}",
-        report.counted,
-        ci::MAX_CHANGED_LINES,
-        report.test_lines,
-        ci::TEST_LINE_DIVISOR,
-        report.excluded
-    );
-    println!("{summary}");
-    step_summary(&summary);
-    if report.near_cap() {
-        println!(
-            "::warning title=PR size::{} counted changed lines is over {} (70% of the {} cap); consider splitting the PR.",
-            report.counted,
-            ci::WARN_CHANGED_LINES,
-            ci::MAX_CHANGED_LINES
-        );
-    }
-    if report.within_cap() {
-        return Ok(());
-    }
-    if std::env::var("SIZE_APPROVED").is_ok_and(|v| v == "1") {
-        println!("Over the cap but approved via the `size-approved` label.");
-        return Ok(());
-    }
-    Err(format!(
-        "PR changes {} lines (cap {}). Split it, or ask the maintainer to apply the `size-approved` label.",
-        report.counted,
-        ci::MAX_CHANGED_LINES
-    ))
 }
 
 /// `xtask changes`: prints (and exports to `GITHUB_OUTPUT`) `rust=true|false`.
@@ -366,8 +258,61 @@ pub fn run_spdx(root: &Path) -> Result<(), String> {
     }
 }
 
-/// `xtask source-guard`: bans the parquet `object_store` adapters in `crates/`,
-/// confines `unsafe` in the kernel crates to `unsafe_*.rs` modules, requires
+/// Package pages (`python/PYPI.md`, crate READMEs) that carry the old tagline or a heading pinned to a
+/// release (`What works in 0.2`), which goes stale at the next release.
+fn stale_package_pages(root: &Path) -> Vec<String> {
+    let mut pages = vec![root.join("python/PYPI.md")];
+    if let Ok(entries) = std::fs::read_dir(root.join("crates")) {
+        pages.extend(
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path().join("README.md")),
+        );
+    }
+    let mut hits = Vec::new();
+    for page in pages {
+        let Ok(text) = std::fs::read_to_string(&page) else {
+            continue;
+        };
+        let rel = page
+            .strip_prefix(root)
+            .unwrap_or(&page)
+            .display()
+            .to_string();
+        for banned in ["Spark alternative", "What works in 0."] {
+            if text.contains(banned) {
+                hits.push(format!("{rel}: a package page must not say \"{banned}\" (stale tagline or release-pinned heading)"));
+            }
+        }
+    }
+    hits.sort();
+    hits
+}
+
+/// The publishable crates under `crates/` that have no `README.md`, one message each.
+fn crates_without_readme(root: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;
+    let mut missing = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let dir = entry.path();
+        let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if lint::is_publishable(&manifest).map_err(|e| format!("crates/{name}/Cargo.toml: {e}"))?
+            && !dir.join("README.md").is_file()
+        {
+            missing.push(format!(
+                "crates/{name}: a publishable crate needs a README.md (its crates.io page)"
+            ));
+        }
+    }
+    missing.sort();
+    Ok(missing)
+}
+
+/// `xtask source-guard`: bans the parquet `object_store` adapters in `crates/`, requires a
+/// `README.md` of every publishable crate, confines `unsafe` in the kernel crates to `unsafe_*.rs` modules, requires
 /// a `// cluster-scope:` reason on every `Admin` statement-class arm, and bans
 /// blocking calls in `crates/krishiv-exec/src` production code (P2-T061 yield
 /// discipline; the compile-time backstop is the workspace `clippy.toml`
@@ -439,6 +384,10 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
             }
         }
     }
+    hits.extend(crates_without_readme(root)?);
+    hits.extend(stale_package_pages(root));
+    hits.extend(crate::package_pages::stale_pages(root)?);
+    hits.extend(crate::packaging::stale(root)?);
     if hits.is_empty() {
         println!("source-guard: OK ({} files)", files.len());
         Ok(())

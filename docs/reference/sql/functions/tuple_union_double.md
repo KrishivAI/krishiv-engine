@@ -11,7 +11,7 @@ TupleSketch objects with double summary data type using a TupleSketch Union obje
 set lgNomEntries to a value between 4 and 26 (defaults to 12) and mode to 'sum', 'min', 'max',
 or 'alwaysone' (defaults to 'sum').
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -42,7 +42,7 @@ tuple_union_double(tupleSketch1, tupleSketch2, lgNomEntries, mode)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

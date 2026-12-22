@@ -4,6 +4,9 @@ description: "Install Krishiv, run your first SQL and DataFrame query, and decid
 
 # Get started
 
+Krishiv runs your PySpark code, UDFs included, inside your Python process: it installs with pip, and
+runs with no server, no cluster and no JVM. It reads and writes Delta Lake tables and reads Apache Iceberg tables.
+
 This section is for someone who has not run Krishiv yet. The steps below install the Python package, start a session,
 run a SQL query and a DataFrame query, and read the result back as Arrow data. They take a few minutes.
 
@@ -15,7 +18,7 @@ Install the package with pyarrow for the Arrow results:
 pip install "krishiv[pyarrow]"
 ```
 
-The command-line tool (the `krishiv` binary) installs from source with Rust 1.97 or newer: `cargo install krishiv-cli`. Prebuilt `krishiv` CLI binaries are not available yet.
+The command-line tool (the `krishiv` binary) installs from source with Rust 1.97 or newer: `cargo install krishiv-cli` (the embedded CLI; add `--features ui` for `krishiv server` and the web console). Prebuilt `krishiv` binaries, which include the server and the web console, are listed in [Install](install.md).
 
 Krishiv needs Python 3.11 or newer (the floor of the Spark 4.3 Python client); the examples run on 3.11 to 3.14. The `pyarrow` extra is needed for `collect()` and `toArrow()`, which return Arrow data.
 
@@ -81,6 +84,7 @@ assert plan.startswith("== Physical Plan (analyzed) ==")
 
 ## Next
 
+- Using Node: [JavaScript and TypeScript](javascript.md).
 - Moving an existing Spark job: [migrate a PySpark job](../guides/pyspark-migration.md), and check its functions
   against the [compatibility data](../concepts/compatibility.md).
 - Trying it on sample data: the [notebooks and datasets](../guides/notebooks-and-datasets.md).

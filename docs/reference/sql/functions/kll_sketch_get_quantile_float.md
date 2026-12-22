@@ -11,7 +11,7 @@ desired quantile given the input rank. The desired quantile can either be a sing
 or an array. In the latter case, the function will return an array of results of equal
 length to the input array.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -42,7 +42,7 @@ true
 ## Version history
 
 - Added in Spark 4.1.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

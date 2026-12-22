@@ -240,6 +240,7 @@ mod tests {
             name: "cd".to_owned(),
             written: "`cd`".to_owned(),
             bare: true,
+            session_view: false,
         };
         for change in [
             "insert into cd values (3, 3)",
@@ -280,6 +281,7 @@ mod tests {
             name: "cs".to_owned(),
             written: "`cs`".to_owned(),
             bare: true,
+            session_view: false,
         };
         run(&s, "drop table cs");
         run(&s, "create table cs(a int) using parquet");

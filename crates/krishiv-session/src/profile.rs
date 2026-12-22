@@ -334,7 +334,7 @@ impl DataFrame {
         self.session
             .authorize_shown_definer_reads(&a.analyzed)
             .await?;
-        let (physical, fill) = self.physical_cached(&a).await?;
+        let (physical, fill) = self.physical_cached(&a, true).await?;
         let _lease = fill.into_lease();
         self.run_profiled_plan(&a, &physical, keep).await
     }
@@ -458,7 +458,7 @@ impl DataFrame {
         &self,
         a: &Arc<crate::dataframe::Analysis>,
         analyzed: &krishiv_plan::analyzer::AnalyzedPlan,
-    ) -> Result<(ExplainVerbose, krishiv_exec::planner::PhysicalPlan), KrishivError> {
+    ) -> Result<(ExplainVerbose, crate::session::Planned), KrishivError> {
         let parsed = self.plan.to_string();
         let analyzed_text = analyzed.plan.root().to_string();
         let (optimized, physical, rules) =

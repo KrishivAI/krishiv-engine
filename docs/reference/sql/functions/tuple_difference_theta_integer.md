@@ -10,7 +10,7 @@ Subtracts the binary representation of a
 Datasketches ThetaSketch from a TupleSketch with integer summary data type using a TupleSketch
 AnotB object. Returns elements in the TupleSketch that are not in the ThetaSketch.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -41,7 +41,7 @@ tuple_difference_theta_integer(tupleSketch, thetaSketch)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

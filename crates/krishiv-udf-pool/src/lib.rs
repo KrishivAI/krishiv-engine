@@ -24,6 +24,8 @@ mod artifacts;
 #[cfg(target_os = "linux")]
 mod calls;
 #[cfg(target_os = "linux")]
+mod inspection;
+#[cfg(target_os = "linux")]
 mod interpreter;
 #[cfg(target_os = "linux")]
 mod package;
@@ -33,6 +35,8 @@ mod pool;
 mod relation;
 #[cfg(target_os = "linux")]
 mod runtime;
+#[cfg(target_os = "linux")]
+mod sources;
 #[cfg(target_os = "linux")]
 mod udtf;
 #[cfg(target_os = "linux")]
@@ -52,7 +56,9 @@ pub use pool::{
 #[cfg(target_os = "linux")]
 pub use runtime::{ConfSource, SessionUdfs};
 #[cfg(target_os = "linux")]
-pub use worker::{PythonPayload, decode_batch, decode_result};
+pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
+#[cfg(target_os = "linux")]
+pub use worker::{PythonPayload, decode_batch, decode_batches, decode_result};
 
 /// The hidden subcommand of the server's binary that runs the sandbox trampoline.
 pub const WORKER_SUBCOMMAND: &str = "__udf-worker";

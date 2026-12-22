@@ -16,7 +16,9 @@ fn scan(id: u64) -> PhysNode {
         decided: None,
         id: ScanId(id),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),
             },
@@ -45,6 +47,7 @@ fn filters_reach_the_scans_of_every_root() {
         id: FilterId(id),
         column: ColumnPath::new("k"),
         key_type: DataType::Int64,
+        spark_dpp: false,
     };
     let mut filters = HashMap::from([(ScanId(0), vec![filter(10)]), (ScanId(1), vec![filter(11)])]);
     let (mut a, mut b) = (scan(0), scan(1));

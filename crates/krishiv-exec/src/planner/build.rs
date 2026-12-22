@@ -406,6 +406,7 @@ impl<'a> Planner<'a> {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from: _,
             } => self.plan_aggregate(p, input, grouping, aggregates),
             PlanNode::PartialAggregate {
                 input,
@@ -952,7 +953,7 @@ impl<'a> Planner<'a> {
             .resolved_output()
             .ok_or_else(|| internal("a union without output"))?;
         let layout: Vec<AttrId> = out.iter().map(|c| c.id).collect();
-        let nullable: Vec<bool> = out.iter().map(|c| c.nullable).collect();
+        let mut nullable: Vec<bool> = out.iter().map(|c| c.nullable).collect();
         let mut branches = Vec::with_capacity(inputs.len());
         for input in inputs {
             let cols = input
@@ -964,6 +965,18 @@ impl<'a> Planner<'a> {
             branches.push((cols, self.plan(input)?));
         }
         let carriers = union_carriers(&out, &branches)?;
+        // A branch's expression can be nullable where the union's column is not (an array holding a NULL
+        // element, with ANSI off): every branch takes the nullability of the most nullable one.
+        for (cols, planned) in &branches {
+            for (n, c) in nullable.iter_mut().zip(cols) {
+                let index = planned.column(c.id)?;
+                *n |= planned
+                    .schema
+                    .fields()
+                    .get(index)
+                    .is_some_and(|f| f.is_nullable());
+            }
+        }
         let mut schema: Option<SchemaRef> = None;
         let mut nodes = Vec::with_capacity(inputs.len());
         let mut explain = Vec::with_capacity(inputs.len());
@@ -1032,7 +1045,10 @@ impl<'a> Planner<'a> {
             match &schema {
                 None => schema = Some(Arc::clone(&planned.schema)),
                 Some(s) if !crate::physical::same_columns(s, &planned.schema) => {
-                    return Err(internal("union inputs of different physical types"));
+                    return Err(internal(&crate::physical::union_mismatch(
+                        s,
+                        &planned.schema,
+                    )));
                 }
                 Some(_) => {}
             }
@@ -1249,6 +1265,9 @@ impl<'a> Planner<'a> {
                 })
         };
         let scan = narrowed.as_ref().unwrap_or(scan);
+        let whole = filter;
+        let (pushable, again) = variant::split_filter(scan, filter, self.env.ansi);
+        let filter = pushable.as_ref();
         let mut projection = Vec::with_capacity(scan.output.len());
         for c in &scan.output[..scan.output.len() - hidden] {
             let field = table
@@ -1299,12 +1318,16 @@ impl<'a> Planner<'a> {
             });
         }
         let pushdowns = ScanPushdowns {
-            projection: Some(projection.clone()),
+            projection: crate::operators::named_projection(&table, &projection),
             filters: pushed,
             row_id,
             metadata,
+            variant_requests: scan.variant_requests.clone(),
             ..ScanPushdowns::default()
         };
+        if let Some(v) = variant::shown(scan) {
+            detail.push_str(&format!(", {v}"));
+        }
         let bound = decision.as_ref().map(|d| Arc::clone(&d.bound));
         if let Some(d) = &decision
             && !d.shown.is_empty()
@@ -1333,6 +1356,8 @@ impl<'a> Planner<'a> {
                 .zip(&projection)
                 .map(|(c, column)| Site {
                     attr: c.id,
+                    partition: factory.is_partition_column(column),
+                    dpp_only: false,
                     column: column.clone(),
                     scan: id,
                     scan_rows,
@@ -1376,8 +1401,14 @@ impl<'a> Planner<'a> {
             sites,
             placement: Placement::Unknown,
         };
-        if let Some(predicate) = filter {
+        if let Some(predicate) = whole {
             self.no_runtime_filters_before(&mut planned, predicate);
+        }
+        if variant::may_raise(scan) {
+            no_runtime_filters_under(&mut planned);
+        }
+        if let (true, Some(predicate)) = (again, whole) {
+            return self.filter(planned, predicate);
         }
         match (decision, filter) {
             (Some(d), _) => match d.residual {
@@ -1675,6 +1706,8 @@ impl<'a> Planner<'a> {
         order: &[SortOrder],
     ) -> Result<(Planned, Vec<SortKey>)> {
         let exprs: Vec<Arc<Expr>> = order.iter().map(|o| Arc::clone(&o.expr)).collect();
+        // Keys calling Python UDFs read the calls' columns of a `PythonEval` below (R1-E-6).
+        let (input, exprs) = self.extract_python(input, &exprs)?;
         let input = self.with_columns(input, &exprs)?;
         let keys = order
             .iter()
@@ -1900,7 +1933,7 @@ impl<'a> Planner<'a> {
         let site = input
             .sites
             .iter()
-            .find(|s| s.attr == attr && s.scan == scan.id)?;
+            .find(|s| s.attr == attr && s.scan == scan.id && !s.dpp_only)?;
         let id = FilterId(self.next_filter);
         self.next_filter += 1;
         self.scan_filters
@@ -1910,6 +1943,7 @@ impl<'a> Planner<'a> {
                 id,
                 column: site.column.clone(),
                 key_type,
+                spark_dpp: false,
             });
         Some(id)
     }
@@ -1957,6 +1991,7 @@ impl<'a> Planner<'a> {
 #[cfg(test)]
 mod attach_tests;
 mod passes;
+mod variant;
 pub use passes::DefaultPlanner;
 
 pub(super) mod util;

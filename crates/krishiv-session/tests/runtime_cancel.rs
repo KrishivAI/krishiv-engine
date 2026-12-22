@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use arrow_array::{Array, RecordBatch, StringArray};
 use futures::StreamExt;
 use futures::executor::block_on;
+use krishiv_common::error::KrishivError;
 use krishiv_session::{
     CancelReason, EngineRuntime, QueryId, QueryOptions, RecordBatchStream, Session,
 };
@@ -20,13 +21,38 @@ const LONG: &str = "SELECT id FROM range(0, 4000000000)";
 const OP: &str = "00112233-4455-6677-8899-aabbccddeeff";
 
 /// Polls `stream` until it ends; the class of the error that ended it.
-fn end_of(mut stream: RecordBatchStream) -> Option<String> {
+fn end_of(stream: RecordBatchStream) -> Option<String> {
+    end_error(stream).map(|e| e.error_class().name().to_owned())
+}
+
+/// The error that ended `stream`, if any.
+fn end_error(mut stream: RecordBatchStream) -> Option<KrishivError> {
     while let Some(item) = block_on(stream.next()) {
         if let Err(e) = item {
-            return Some(e.error_class().name().to_owned());
+            return Some(e);
         }
     }
     None
+}
+
+/// The class of the error that ended statement `sql` run with `options` (see [`ended_by`]);
+/// `None` if it ended without one.
+fn ended(s: &Session, sql: &str, options: QueryOptions) -> Option<String> {
+    ended_by(s, sql, options).map(|e| e.error_class().name().to_owned())
+}
+
+/// The error that ended statement `sql` run with `options`, wherever it came: the statement, the
+/// start of its stream or the stream (a short deadline can pass at any of them on a loaded
+/// machine); `None` if it ended without one.
+fn ended_by(s: &Session, sql: &str, options: QueryOptions) -> Option<KrishivError> {
+    let df = match block_on(s.sql_with(sql, options)) {
+        Ok(df) => df,
+        Err(e) => return Some(e),
+    };
+    match block_on(df.execute_stream()) {
+        Ok(stream) => end_error(stream),
+        Err(e) => Some(e),
+    }
 }
 
 /// A running stream of `LONG` named `OP`, one batch already read.
@@ -87,8 +113,11 @@ fn a_statement_timeout_ends_the_stream_with_krishiv_query_timeout() {
         .set("krishiv.query.maxExecutionTime", "300ms")
         .unwrap();
     let started = Instant::now();
-    let stream = running(&s, QueryOptions::new());
-    assert_eq!(end_of(stream).as_deref(), Some("KRISHIV_QUERY_TIMEOUT"));
+    // Not `running`: under load the 300 ms limit can pass before the first batch.
+    assert_eq!(
+        ended(&s, LONG, QueryOptions::new()).as_deref(),
+        Some("KRISHIV_QUERY_TIMEOUT")
+    );
     assert!(
         started.elapsed() < Duration::from_secs(20),
         "{:?}",
@@ -99,23 +128,45 @@ fn a_statement_timeout_ends_the_stream_with_krishiv_query_timeout() {
 
 #[test]
 fn a_statement_deadline_tightens_the_session_limit_and_never_loosens_it() {
+    // The timeout names the limit it passed, so each assertion checks the limit that was in force
+    // (200 ms) against the one that would have been without the rule (30 s, one hour), with no
+    // wall-clock check: a suspended test thread cannot fail it.
+    let limit_of = |e: Option<KrishivError>| {
+        let e = e.expect("the statement ended with an error");
+        (e.error_class().name().to_owned(), e.to_string())
+    };
     let s = Session::new().unwrap();
     s.conf()
-        .set("krishiv.query.maxExecutionTime", "1h")
+        .set("krishiv.query.maxExecutionTime", "30s")
         .unwrap();
-    let stream = running(&s, QueryOptions::new().deadline(Duration::from_millis(200)));
-    assert_eq!(end_of(stream).as_deref(), Some("KRISHIV_QUERY_TIMEOUT"));
+    // Not `running`: on a loaded machine the 200 ms deadline can pass before the first batch,
+    // and the stream then ends at once with the timeout (CI flake on #1162, f6f3f692e).
+    let (class, message) = limit_of(ended_by(
+        &s,
+        LONG,
+        QueryOptions::new().deadline(Duration::from_millis(200)),
+    ));
+    assert_eq!(class, "KRISHIV_QUERY_TIMEOUT");
+    assert!(message.contains("its limit of 200ms, "), "{message}");
+    assert!(
+        message.contains("set by \"the statement's deadline\""),
+        "{message}"
+    );
     // A longer statement deadline does not lift a shorter session limit.
     s.conf()
         .set("krishiv.query.maxExecutionTime", "200ms")
         .unwrap();
-    let df = block_on(s.sql_with(
+    let (class, message) = limit_of(ended_by(
+        &s,
         "SELECT id FROM range(0, 4000000001)",
         QueryOptions::new().deadline(Duration::from_secs(3600)),
-    ))
-    .unwrap();
-    let stream = block_on(df.execute_stream()).unwrap();
-    assert_eq!(end_of(stream).as_deref(), Some("KRISHIV_QUERY_TIMEOUT"));
+    ));
+    assert_eq!(class, "KRISHIV_QUERY_TIMEOUT");
+    assert!(message.contains("its limit of 200ms, "), "{message}");
+    assert!(
+        message.contains("set by \"krishiv.query.maxExecutionTime\""),
+        "{message}"
+    );
 }
 
 #[test]
@@ -160,6 +211,30 @@ fn an_operators_kill_reaches_any_session_with_krishiv_query_killed() {
     assert_eq!(end_of(stream).as_deref(), Some("KRISHIV_QUERY_KILLED"));
     assert_eq!(settled(&a, LONG), ["cancelled|admin"]);
     assert!(!rt.cancel(&id, CancelReason::Drain), "it already ended");
+}
+
+#[test]
+fn a_scan_limit_cancel_of_a_query_within_its_limit_is_a_kill_naming_it() {
+    // `CancelReason::ScanLimit` given to a cancel API: with no budget, or one not exceeded, there
+    // are no bytes past a limit to report, so the query is killed, the reason named and recorded.
+    for limit in ["0", "1g"] {
+        let rt = EngineRuntime::builder().build().unwrap();
+        let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+        s.conf().set("krishiv.query.maxScanBytes", limit).unwrap();
+        let stream = running(&s, QueryOptions::new());
+        assert!(rt.cancel(&QueryId::parse(OP).unwrap(), CancelReason::ScanLimit));
+        let e = end_error(stream).unwrap_or_else(|| panic!("limit {limit}: no error"));
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_QUERY_KILLED",
+            "limit {limit}: {e}"
+        );
+        assert!(
+            e.to_string().contains("it was stopped for its scan limit"),
+            "limit {limit}: {e}"
+        );
+        assert_eq!(settled(&s, LONG), ["cancelled|scan_limit"], "limit {limit}");
+    }
 }
 
 #[test]
@@ -367,4 +442,48 @@ fn the_reserved_queue_time_is_accepted_and_has_no_effect() {
     assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
     assert_eq!(settled(&s, "SELECT 41 + 1"), ["finished|-"]);
     assert!(s.conf().set("krishiv.query.maxQueuedTime", "soon").is_err());
+}
+
+/// `krishiv.query.maxExecutionTime = 0` is no limit (AGN1), as an unset key is: a query runs past
+/// any instant a zero limit would have cancelled it at, and so does a session limit set to zero
+/// after a shorter one.
+#[test]
+fn a_zero_execution_time_limit_is_no_limit() {
+    for zero in ["0", "0s", "0ms"] {
+        let s = Session::new().unwrap();
+        s.conf()
+            .set("krishiv.query.maxExecutionTime", "200ms")
+            .unwrap();
+        block_on(
+            block_on(s.sql(&format!("SET krishiv.query.maxExecutionTime = {zero}")))
+                .unwrap()
+                .collect(),
+        )
+        .unwrap();
+        let mut stream = running(&s, QueryOptions::new());
+        std::thread::sleep(Duration::from_millis(400));
+        for _ in 0..3 {
+            assert!(
+                block_on(stream.next()).unwrap().is_ok(),
+                "a zero limit ({zero}) cancelled the query"
+            );
+        }
+        drop(stream);
+        assert_eq!(settled(&s, LONG), ["cancelled|-"], "{zero}");
+    }
+}
+
+/// A zero session limit leaves a statement's own deadline in force.
+#[test]
+fn a_zero_session_limit_keeps_the_statement_deadline() {
+    let s = Session::new().unwrap();
+    s.conf().set("krishiv.query.maxExecutionTime", "0").unwrap();
+    let e = ended_by(
+        &s,
+        LONG,
+        QueryOptions::new().deadline(Duration::from_millis(200)),
+    )
+    .expect("the statement deadline ended it");
+    assert_eq!(e.error_class().name(), "KRISHIV_QUERY_TIMEOUT");
+    assert!(e.to_string().contains("its limit of 200ms, "), "{e}");
 }

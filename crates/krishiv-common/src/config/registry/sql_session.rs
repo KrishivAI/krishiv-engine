@@ -62,6 +62,21 @@ pub static TIME_TYPE: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.timeType.enabled"),
 };
 
+/// Spark's `spark.sql.variant.pushVariantIntoScan`.
+pub static VARIANT_PUSH_INTO_SCAN: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.variant.pushIntoScan",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a scan reads the fields a query extracts from a VARIANT column (`variant_get`, \
+          `try_variant_get`, `::`, casts, null tests) in place of the whole variant (Spark's \
+          `pushVariantIntoScan` rule). The session sets it from its Spark profile: `false` under \
+          profiles before 4.1. A value that is not a Boolean is `INVALID_CONF_VALUE`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.pushVariantIntoScan"),
+};
+
 /// Whether CSV and JSON file-read schema inference may give `TIME`.
 pub static IO_TEXT_INFER_TIME: ConfigEntry = ConfigEntry {
     key: "krishiv.io.text.inferTime",
@@ -95,6 +110,54 @@ pub static IO_TEXT_COMPRESSION_SUFFIXES: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Whether CSV and JSON files take Java's charset names.
+pub static IO_TEXT_JAVA_CHARSETS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.javaCharsets",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether `encoding` of a CSV or JSON read or write takes any alias of a supported charset \
+          (Spark 3.5) or only Spark 4's names (`iso-8859-1`, `us-ascii`, `utf-8`, in any case), \
+          raising `INVALID_PARAMETER_VALUE.CHARSET` for another. The session sets it from its Spark \
+          profile: `true` under the 3.5 profile. `spark.sql.legacy.javaCharsets` turns the aliases \
+          on under any profile.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Whether a string column of a JSON read takes other values as written.
+pub static IO_JSON_EXACT_STRINGS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.json.exactStrings",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a string column of a JSON file read without an `encoding` takes an object, array \
+          or number as the file writes it (Spark 4.0 and later) or as Jackson writes it, without \
+          white space and with Java's numbers (`1e2` is `100.0`; Spark 3.5). With an `encoding` it \
+          is always the latter. The session sets it from its Spark profile: `false` under 3.5; \
+          a value set by the user wins, so `true` under 3.5 gives the text as written, which Spark \
+          3.5 has no switch for. Spark's `spark.sql.json.enableExactStringParsing`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: Some("spark.sql.json.enableExactStringParsing"),
+};
+
+/// Whether JSON reads take encoded surrogates.
+pub static IO_JSON_SURROGATES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.json.surrogates",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a JSON file read without an `encoding` takes UTF-8 bytes that encode a surrogate \
+          (a pair of them is its character, a lone one `?`) and a field name with a lone `\\ud800` \
+          escape (Spark before 4.2), or such a string makes its record malformed (Spark 4.2 and \
+          later). The session sets it from its Spark profile: `true` under profiles before 4.2.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
 /// Whether Parquet schema inference opens zero-byte files.
 pub static IO_PARQUET_INFER_EMPTY_FILES: ConfigEntry = ConfigEntry {
     key: "krishiv.io.parquet.inferFromEmptyFiles",
@@ -108,6 +171,126 @@ pub static IO_PARQUET_INFER_EMPTY_FILES: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Admin,
     version_added: "0.3.1",
     spark_alias: None,
+};
+
+/// Whether Parquet writes annotate a VARIANT group with the `VARIANT(1)` logical type.
+pub static IO_PARQUET_VARIANT_ANNOTATE: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.annotateLogicalType",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a Parquet write annotates each VARIANT group (at any depth) with the Parquet \
+          `VARIANT(1)` logical type (Spark 4.1 and later) or writes it as a plain group that only \
+          the footer's Spark schema types `variant` (Spark 4.0, whose readers cannot open a file \
+          with the annotation). The session sets it from its Spark profile: `false` under \
+          profiles before 4.1. A write option of the Spark key's name overrides it for one \
+          write, as in Spark. Spark's \
+          `spark.sql.parquet.variant.annotateLogicalType.enabled`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.parquet.variant.annotateLogicalType.enabled"),
+};
+
+/// Whether Parquet writes shred VARIANT columns.
+pub static IO_PARQUET_VARIANT_SHRED: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.writeShredding.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a Parquet write stores the frequent fields of VARIANT columns as typed Parquet \
+          columns (Parquet's variant shredding), as Spark does by default from 4.1. The session \
+          sets it from its Spark profile: `false` under profiles before 4.1. Spark's \
+          `spark.sql.variant.writeShredding.enabled`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.writeShredding.enabled"),
+};
+
+/// Whether a shredding Parquet write infers each file's shredding schema.
+pub static IO_PARQUET_VARIANT_INFER: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.inferShreddingSchema",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a Parquet write that shreds VARIANT columns infers the shredding schema of \
+          each file from its first 4,096 rows. Off, VARIANT columns are written unshredded. \
+          Spark's `spark.sql.variant.inferShreddingSchema`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.inferShreddingSchema"),
+};
+
+/// The shredding schema Parquet writes use in place of an inferred one.
+pub static IO_PARQUET_VARIANT_FORCED: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.forceShreddingSchemaForTest",
+    value_type: ValueType::String,
+    default: Some(ConfigValue::String(Cow::Borrowed(""))),
+    doc: "For tests. A DDL type (`array<bigint>`) or field list (`a int, b string`) that a \
+          shredding Parquet write uses for every VARIANT column instead of inferring a schema \
+          per file; empty infers. Spark's `spark.sql.variant.forceShreddingSchemaForTest`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.forceShreddingSchemaForTest"),
+};
+
+/// The most columns the shredded VARIANT columns of one Parquet file use.
+pub static IO_PARQUET_VARIANT_MAX_WIDTH: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.shredding.maxSchemaWidth",
+    value_type: ValueType::Int32 { min: i32::MIN },
+    default: Some(ConfigValue::Int(300)),
+    doc: "The most `value` and `typed_value` columns that shredding adds to one Parquet file, \
+          over all its VARIANT columns together. Spark's \
+          `spark.sql.variant.shredding.maxSchemaWidth`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.shredding.maxSchemaWidth"),
+};
+
+/// How deep into a VARIANT value Parquet writes shred.
+pub static IO_PARQUET_VARIANT_MAX_DEPTH: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.shredding.maxSchemaDepth",
+    value_type: ValueType::Int32 { min: i32::MIN },
+    default: Some(ConfigValue::Int(50)),
+    doc: "How many levels of objects and arrays of a VARIANT value a Parquet write shreds; what \
+          is nested deeper stays in `value`. Spark's `spark.sql.variant.shredding.maxSchemaDepth`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.shredding.maxSchemaDepth"),
+};
+
+/// Whether shredding schemas are inferred with Spark 4.3's algorithm.
+pub static IO_PARQUET_VARIANT_FIELD_STATISTICS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.shredding.fieldStatistics",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a Parquet write infers VARIANT shredding schemas as Spark 4.3 does (from \
+          per-field statistics: an object keeps its most frequent fields, a rare array gets no \
+          typed elements) or as Spark 4.1 and 4.2 do. The session sets it from its Spark \
+          profile: `true` from 4.3.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Whether Parquet reads treat a `VARIANT`-annotated group as its plain struct.
+pub static IO_PARQUET_IGNORE_VARIANT_ANNOTATION: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.ignoreVariantAnnotation",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a Parquet read may read a group annotated `VARIANT` as a struct of its \
+          fields when the read schema asks for a struct there (`struct<value: binary, \
+          metadata: binary>`). Off, such a read fails with `FAILED_READ_FILE.NO_HINT`, as \
+          Spark 4.1 and later fail it. A column the read schema types `variant` reads as a \
+          variant either way. Spark reads it from the session only, so a read option of this \
+          name is ignored. Spark's `spark.sql.parquet.ignoreVariantAnnotation`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.parquet.ignoreVariantAnnotation"),
 };
 
 /// Whether CSV and JSON writes and `to_json` / `to_csv` / `to_xml` keep the seconds of a zone

@@ -69,7 +69,8 @@ impl Finalizer {
             ansi: true,
             spill: None,
             require_unit_weights: false,
-            legacy_statistical: false,
+            moments: Default::default(),
+            unsorted_map_keys_from: usize::MAX,
             udafs: None,
         };
         let core = Arc::new(AggCore::new(spec)?);
@@ -326,7 +327,7 @@ impl Operator for CollectMetrics {
             finalizer: Arc::clone(&self.finalizer),
             partition: ctx.partition(),
             index: PartitionState::of(ctx),
-            lane: ctx.lane().map_or(0, |(lane, _)| lane),
+            lane: ctx.lane().map_or(0, |l| l.index),
             sent: false,
             reservation: ctx.consumer().reservation(),
             claimed: None,
@@ -415,7 +416,8 @@ mod tests {
             ansi: true,
             spill: None,
             require_unit_weights: false,
-            legacy_statistical: false,
+            moments: Default::default(),
+            unsorted_map_keys_from: usize::MAX,
             udafs: None,
         };
         let agg = AggregateExpr::new(

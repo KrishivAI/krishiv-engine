@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import statistics
 from pathlib import Path
 
 from . import compare
 from .paths import fmt_sf, results_dir
+from .resources import MIN_CPU_RATIO_S, cpu_cell
 
 
 def latest_results(suite: str, sf: float, dataset: str | None = None, directory: Path | None = None) -> dict[str, dict]:
@@ -43,6 +45,27 @@ def cache_mode_lines(results: dict[str, dict]) -> list[str]:
     return lines
 
 
+def clock_lines(results: dict[str, dict]) -> list[str]:
+    """The clock of each result: the engine's own timed call (``run``'s default) or the harness's clock around the
+    row fetch (``--no-timed-run``, and every result from before the record had the key). An h2o result is
+    engine-timed with or without the key: that suite has only ever timed ``timed_run``. Warns on a mix."""
+    from . import h2o
+
+    def engine_timed(r: dict) -> bool:
+        return bool(r.get("timed_run", h2o.is_h2o(r.get("suite", ""))))
+
+    clocks = {e: ("engine" if engine_timed(r) else "harness") for e, r in results.items()}
+    lines = ["- Clock: " + ", ".join(f"{e} {c}" for e, c in clocks.items())]
+    if len(set(clocks.values())) > 1:
+        lines += [
+            "",
+            "**Warning: engine-timed and harness-timed results are mixed; a harness-timed result includes the row "
+            "fetch, so their ratios are not comparable on short queries.**",
+            "",
+        ]
+    return lines
+
+
 def invalid_sample_lines(results: dict[str, dict], qids) -> list[str]:
     """A section listing timed runs discarded because the host reclaimed memory (``--min-mem-avail``); empty if none."""
     rows = []
@@ -70,6 +93,45 @@ def invalid_sample_lines(results: dict[str, dict], qids) -> list[str]:
     ]
 
 
+def cpu_table(results: dict[str, dict], engines: list[str], baseline: str, qids: list[str]) -> list[str]:
+    """CPU seconds of every query next to the latency table: median per engine, and the ratio to ``baseline``.
+
+    A query has a ratio when both engines measured at least ``MIN_CPU_RATIO_S``; nothing at all was measured: no table.
+    """
+
+    def cpu(engine: str, q: str) -> float | None:
+        return results[engine]["queries"].get(q, {}).get("cpu_seconds_median")
+
+    if all(cpu(e, q) is None for e in engines for q in qids):
+        return []
+    others = [e for e in engines if e != baseline]
+    ratios: dict[str, list[float]] = {e: [] for e in others}
+    rows = []
+    for q in qids:
+        base = cpu(baseline, q)
+        cells = []
+        for e in others:
+            x = cpu(e, q)
+            r = x / base if x is not None and base is not None and min(x, base) >= MIN_CPU_RATIO_S else None
+            if r is not None:
+                ratios[e].append(r)
+            cells.append("-" if r is None else f"{r:.2f}x")
+        rows.append(f"| {q} | " + " | ".join([*(cpu_cell(cpu(e, q)) for e in engines), *cells]) + " |")
+    foot = [f"**{statistics.geometric_mean(ratios[e]):.2f}x** ({len(ratios[e])})" if ratios[e] else "-" for e in others]
+    return [
+        "## Per-query CPU time (ms)",
+        "",
+        "User + system CPU milliseconds of the engine's process, median over the timed runs. Counted in ticks of 10 ms: a "
+        f"ratio needs {MIN_CPU_RATIO_S * 1000:.0f} ms on both sides.",
+        "",
+        "| Query | " + " | ".join([*engines, *(f"{e} / {baseline}" for e in others)]) + " |",
+        "|---" + "|---:" * (len(engines) + len(others)) + "|",
+        *rows,
+        "| **geomean (queries)** | " + " | ".join(["" for _ in engines] + foot) + " |",
+        "",
+    ]
+
+
 def render(results: dict[str, dict], baseline: str | None = None) -> str:
     engines = list(results)
     if not engines:
@@ -87,6 +149,7 @@ def render(results: dict[str, dict], baseline: str | None = None) -> str:
         f"- Iterations: {first['iterations']} timed + {first['warmup']} discarded warm-up runs per query; p99 is nearest-rank (== max for < 100 samples)",
         "- Absolute numbers from a shared laptop are for relative A/B only (see krishiv-benchmark skill).",
         *cache_mode_lines(results),
+        *clock_lines(results),
         "",
     ]
     L += ["| Engine | Version | Commit (dirty) | Result file | Config |", "|---|---|---|---|---|"]
@@ -152,6 +215,7 @@ def render(results: dict[str, dict], baseline: str | None = None) -> str:
         "",
     ]
 
+    L += cpu_table(results, engines, baseline, qids)
     L += [
         "## Resource use",
         "",

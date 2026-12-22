@@ -187,7 +187,7 @@ def _suite(
 def test_run_suite_retries_a_run_that_dipped_and_records_it(tmp_path, monkeypatch):
     rec, calls = _suite(monkeypatch, tmp_path, [900, 100, 900, 900])
     q = rec["queries"]["q01"]
-    assert len(calls) == 3  # two timed runs and one retry
+    assert len(calls) == 4  # two timed runs, one retry and the untimed answer run
     assert len(q["times_s"]) == 2
     assert [i["reason"] for i in q["invalid_samples"]] == ["memory reclaimed"]
     assert q["invalid_samples"][0]["min_mem_avail_bytes"] == 100 * 1024
@@ -200,7 +200,7 @@ def test_run_suite_keeps_a_run_whose_dip_is_the_engines_own_memory(tmp_path, mon
     q = rec["queries"]["q01"]
     assert "error" not in q
     assert "invalid_samples" not in q
-    assert len(calls) == 2
+    assert len(calls) == 3  # two timed runs and the untimed answer run
 
 
 def test_run_suite_still_flags_a_dip_larger_than_the_engines_growth(tmp_path, monkeypatch):
@@ -241,7 +241,7 @@ def test_run_suite_retries_a_query_that_raised_while_memory_was_reclaimed(tmp_pa
     assert "error" not in q
     assert len(q["times_s"]) == 2
     assert [i["reason"] for i in q["invalid_samples"]] == ["memory reclaimed"]
-    assert len(calls) == 3
+    assert len(calls) == 4  # the retry, two timed runs and the untimed answer run
 
 
 def test_run_suite_still_fails_a_query_that_raised_with_memory_free(tmp_path, monkeypatch):

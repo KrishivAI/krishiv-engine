@@ -1573,7 +1573,7 @@ fn a_permanent_view_may_not_reference_an_object_of_the_session() {
         ("SELECT * FROM t WHERE session.tf(a)", "`tf`", "FUNCTION"),
         (
             "SELECT * FROM t WHERE system.session.TF(a)",
-            "`tf`",
+            "`TF`",
             "FUNCTION",
         ),
         ("SELECT * FROM ttf()", "`ttf`", "FUNCTION"),
@@ -1876,4 +1876,21 @@ fn a_nested_definer_views_calls_are_asked_of_its_own_definer() {
     ok(&root, "REVOKE SELECT ON TABLE t FROM user:carl");
     let e = column(&bob, "SELECT * FROM default.dv1").unwrap_err();
     assert_redacted(&e.to_string(), &["`t`", "cf", "`carl`"]);
+}
+
+/// A change-feed conflict with a table inside a view's text is raised after the reader is asked
+/// about the view: without `Select` on it they learn nothing about what it reads.
+#[cfg(feature = "delta")]
+#[test]
+fn a_change_feed_conflict_does_not_name_what_an_unreadable_view_reads() {
+    let w = World::new();
+    let admin = w.admin();
+    run(&admin, "CREATE TABLE hidden_t (id INT) USING parquet").unwrap();
+    run(&admin, "CREATE VIEW v_feed AS SELECT id FROM hidden_t").unwrap();
+    let query = "SELECT * FROM v_feed, table_changes('hidden_t', 0)";
+    let e = run(&w.user("bob"), query).unwrap_err();
+    assert_eq!(e.error_class().name(), DENIED, "{e}");
+    assert!(!e.to_string().contains("hidden_t"), "{e}");
+    let e = run(&admin, query).unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
 }

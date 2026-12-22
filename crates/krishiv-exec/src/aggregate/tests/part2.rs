@@ -535,11 +535,13 @@ async fn row_layout_metrics() {
         .unwrap();
     assert!(extra(&m, "HashAggregate", "row_abandons") > 0);
     assert!(extra(&m, "HashAggregate", "row_final_tasks") > 1);
-    // Several final tasks need wide tables: some widened, copying rows.
-    let widens = extra(&m, "HashAggregate", "row_widens_early")
-        + extra(&m, "HashAggregate", "row_widens_late");
-    assert!(widens > 0);
-    assert!(extra(&m, "HashAggregate", "row_widened_rows") > 0);
+    // On the deterministic executor (3 slots) each driver's input keeps
+    // bringing new keys, so each of the 3 row tables widens once, at its
+    // first decision (early), holding 5,000 groups then; none is left
+    // narrow at the end of its input (late).
+    assert_eq!(extra(&m, "HashAggregate", "row_widens_early"), 3);
+    assert_eq!(extra(&m, "HashAggregate", "row_widens_late"), 0);
+    assert_eq!(extra(&m, "HashAggregate", "row_widened_rows"), 15_000);
     assert_eq!(extra(&m, "HashAggregate", "row_final_spills"), 0);
     assert_eq!(extra(&m, "HashAggregate", "row_final_flushes"), 0);
     assert_eq!(extra(&m, "HashAggregate", "groups"), 90_000);
@@ -952,7 +954,7 @@ async fn moments_legacy_flag_reaches_every_accumulator() {
     };
     for legacy in [false, true] {
         let mut sp = spec(&s, vec![0], moment_aggs());
-        sp.legacy_statistical = legacy;
+        sp.moments.legacy_nan = legacy;
         let want = moment_oracle(&b, 40, true, legacy);
         // The oracle itself shows the flag: some groups' cells are NaN or NULL.
         let nan_cells = want
@@ -1011,7 +1013,7 @@ async fn corr_of_a_constant_column_follows_ansi() {
         for ansi in [false, true] {
             let mut sp = spec(&s, vec![0], corr());
             sp.ansi = ansi;
-            sp.legacy_statistical = legacy;
+            sp.moments.legacy_nan = legacy;
             let plans: [Plan<'_>; 2] = [
                 Box::new(|b| node(scan(&s, b.to_vec()), sp.clone())),
                 Box::new(|b| {

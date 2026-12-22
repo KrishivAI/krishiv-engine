@@ -52,10 +52,12 @@ def test_eager_max_rows_defaults_and_bounds(spark: SparkSession) -> None:
     assert _eager_max_rows(spark) == 0
     spark.conf.set(EAGER_MAX_ROWS_KEY, "-3")
     assert _eager_max_rows(spark) == 0
-    # Spark's setting is an int: the server refuses a value that is not one.
+    # Spark's setting is an int: a value that is not one is refused as Spark 4.2.0
+    # refuses it (IllegalArgumentException, INVALID_CONF_VALUE.TYPE_MISMATCH).
     for bad in ("many", ""):
-        with pytest.raises(Exception, match="KRISHIV_INVALID_CONFIG_VALUE"):
+        with pytest.raises(errors.IllegalArgumentException) as refused:
             spark.conf.set(EAGER_MAX_ROWS_KEY, bad)
+        assert refused.value.getCondition() == "INVALID_CONF_VALUE.TYPE_MISMATCH"
         assert _eager_max_rows(spark) == 0
 
 

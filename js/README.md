@@ -1,13 +1,13 @@
-# krishiv
+# @krishivai/krishiv
 
 Krishiv for JavaScript and TypeScript: SQL and DataFrames over Apache Arrow, against a Krishiv server or embedded in Node.
 
 ```ts
-import { Session, col, count } from "krishiv";
+import { Session, col, count } from "@krishivai/krishiv";
 
 const spark = await Session.builder()
   .remote("krishiv://localhost:15002") // krishivs:// for TLS
-  .token(process.env.KRISHIV_TOKEN!)
+  .token(process.env.KRISHIV_SERVER_TOKEN!)
   .getOrCreate();
 
 const rows = await spark
@@ -23,6 +23,17 @@ const rows = await spark
 `Session.builder().remote("krishiv://host:port")` talks Arrow Flight SQL to `krishiv server` (the Spark Connect port,
 `krishiv.connect.port`, default 15002). The token is sent as a bearer token. A session keeps its settings and temporary
 views between calls (the server's session cookie). Remote mode needs no native binary.
+
+## Functions
+
+Spark's functions are exported under the camelCase of their PySpark names (`date_add` is `dateAdd`). A string argument
+is a column name where PySpark takes a column or a name; use `lit("...")` for a string value.
+
+```ts
+import { col, concatWs, upper } from "@krishivai/krishiv";
+
+const label = concatWs("-", upper("city"), col("zip")).alias("label");
+```
 
 ## Results
 
@@ -41,7 +52,7 @@ Every failure is a `KrishivError` with `errorClass` and `sqlState` (the Spark er
 ## Embedded engine
 
 `Session.builder().getOrCreate()` runs the engine in your process. npm installs the engine binary for your machine as
-one optional package, at the same version as `krishiv`:
+one optional package, at the same version as `@krishivai/krishiv`:
 
 | Platform | Package |
 |---|---|
@@ -57,5 +68,8 @@ remote mode instead. Remote mode needs `@grpc/grpc-js` and `protobufjs`, which a
 installed in `node_modules`). To load a local build instead of the package, set `KRISHIV_NATIVE_ENGINE` to the path of
 the `.node` file (`cargo build -p krishiv-node`, then copy `libkrishiv_node.so` on Linux, or
 `libkrishiv_node.dylib` on macOS, to `krishiv.node`).
+
+Guide: [`docs/get-started/javascript.md`](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/get-started/javascript.md);
+API reference: [`docs/reference/javascript`](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/reference/javascript/index.md).
 
 Node 22 or newer. Apache-2.0.

@@ -36,9 +36,7 @@ def df(spark: SparkSession) -> DataFrame:
 
 def shown(df: DataFrame, capsys: pytest.CaptureFixture[str], *args: Any, **kwargs: Any) -> str:
     df.show(*args, **kwargs)
-    out = capsys.readouterr().out
-    assert out.endswith("\n\n")  # PySpark's `print` adds an empty line after the table text (PY-079)
-    return out[:-1]
+    return capsys.readouterr().out
 
 
 def test_smoke_select_one_to_arrow(spark: SparkSession) -> None:
@@ -125,8 +123,8 @@ def test_lit_none(spark: SparkSession) -> None:
 
 
 def test_lit_rejects_other_types() -> None:
-    with pytest.raises(errors.PySparkTypeError, match="None, bool, int, float or str"):
-        F.lit(b"x")
+    with pytest.raises(errors.PySparkTypeError, match="None, bool, int, float, str, date"):
+        F.lit(object())
 
 
 def test_to_pandas_needs_pandas(df: DataFrame, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,6 +161,7 @@ def test_show(df: DataFrame, capsys: pytest.CaptureFixture[str]) -> None:
         "|  2|NULL| 2.5|\n"
         "|  3|   c|NULL|\n"
         "+---+----+----+\n"
+        "\n"  # PySpark's `print` adds an empty line after a complete result (PY-079)
     )
 
 
@@ -171,7 +170,7 @@ def test_show_limits_and_footer(df: DataFrame, capsys: pytest.CaptureFixture[str
     assert out == "+---+\n| id|\n+---+\n|  1|\n|  2|\n+---+\nonly showing top 2 rows\n"
     assert shown(df.orderBy("id").select("id"), capsys, 1).endswith("only showing top 1 row\n")
     assert shown(df.select("id"), capsys, 0) == "+---+\n| id|\n+---+\n+---+\nonly showing top 0 rows\n"
-    assert shown(df.filter(F.col("id") > 9).select("id"), capsys) == "+---+\n| id|\n+---+\n+---+\n"
+    assert shown(df.filter(F.col("id") > 9).select("id"), capsys) == "+---+\n| id|\n+---+\n+---+\n\n"
 
 
 def test_show_truncation_and_wide_characters(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
@@ -182,6 +181,7 @@ def test_show_truncation_and_wide_characters(spark: SparkSession, capsys: pytest
         "+--------------------+------+\n"
         "|abcdefghijklmnopq...|日本語|\n"
         "+--------------------+------+\n"
+        "\n"
     )
     assert shown(q, capsys, truncate=False) == (
         "+--------------------------+------+\n"
@@ -189,15 +189,19 @@ def test_show_truncation_and_wide_characters(spark: SparkSession, capsys: pytest
         "+--------------------------+------+\n"
         "|abcdefghijklmnopqrstuvwxyz|日本語|\n"
         "+--------------------------+------+\n"
+        "\n"
     )
     assert shown(q, capsys, truncate=5).splitlines()[3] == "|ab...|日本語|"
 
 
 def test_show_vertical(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
     q = spark.sql("select 1 as a, 'x' as b, 1.5 as c, cast(null as int) as d")
-    assert shown(q, capsys, vertical=True) == ("-RECORD 0---\n a   | 1    \n b   | x    \n c   | 1.5  \n d   | NULL \n")
+    assert shown(q, capsys, vertical=True) == (
+        "-RECORD 0---\n a   | 1    \n b   | x    \n c   | 1.5  \n d   | NULL \n\n"
+    )
     assert shown(q.filter(F.col("a") > 9), capsys, vertical=True) == "(0 rows)\n"
     two = spark.sql("select 1 as a union all select 2").orderBy("a")
+    assert shown(two, capsys, 0, vertical=True) == "(0 rows)\n"
     assert shown(two, capsys, 1, vertical=True) == "-RECORD 0--\n a   | 1   \nonly showing top 1 row\n"
 
 
@@ -463,14 +467,15 @@ def test_a_result_without_columns_keeps_its_rows(df: DataFrame, capsys: pytest.C
     assert empty.toArrow().num_rows == 3
     assert empty.collect() == [Row(), Row(), Row()]  # one empty Row per row, as PySpark
     assert empty.head() == Row()
-    assert shown(empty, capsys) == "++\n||\n++\n||\n||\n||\n++\n"
+    assert repr(empty.head()) == "Row()"  # Spark 4.3.0; a hand-made `Row()` prints `<Row()>`
+    assert shown(empty, capsys) == "++\n||\n++\n||\n||\n||\n++\n\n"
     assert empty.count() == 3
 
 
 def test_show_bounds_follow_spark(df: DataFrame, capsys: pytest.CaptureFixture[str]) -> None:
     one = df.select("id")
     assert shown(one, capsys, -5) == "+---+\n| id|\n+---+\n+---+\nonly showing top 0 rows\n"
-    assert shown(one.orderBy("id"), capsys, 2**31 - 1).count("\n") == 7  # no overflow of n + 1
+    assert shown(one.orderBy("id"), capsys, 2**31 - 1).count("\n") == 8  # no overflow of n + 1
 
 
 def test_timestamps_follow_the_time_zones(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
@@ -506,3 +511,66 @@ def test_session_zone_accepts_java_zone_id_forms() -> None:
         "Europe/Paris": "14:00:00",
     }.items():
         assert noon.astimezone(session_zone(name)).strftime("%H:%M:%S") == expected, name
+
+
+def test_to_arrow_returns_plain_string_columns_and_the_stream_keeps_views(spark: SparkSession, big: Any) -> None:
+    df = spark.createDataFrame(big).select("name")
+    assert df.toArrow().schema.field("name").type in (pa.string(), pa.large_string())
+    assert pa.table(df).schema.field("name").type == pa.string_view()
+
+
+def _view_types(t: Any) -> list[Any]:
+    """The ``string_view`` / ``binary_view`` types in the Arrow type ``t``, at any depth."""
+    if pa.types.is_string_view(t) or pa.types.is_binary_view(t):
+        return [t]
+    if pa.types.is_struct(t):
+        children = [t.field(i).type for i in range(t.num_fields)]
+    elif pa.types.is_map(t):
+        children = [t.key_type, t.item_type]
+    elif pa.types.is_list(t) or pa.types.is_large_list(t) or pa.types.is_fixed_size_list(t):
+        children = [t.value_type]
+    else:
+        return []
+    return [v for c in children for v in _view_types(c)]
+
+
+@pytest.mark.parametrize("file_format", ["parquet", "csv"])
+def test_to_arrow_of_a_file_source_aggregate_returns_plain_strings(
+    spark: SparkSession, tmp_path: Path, file_format: str
+) -> None:
+    path = tmp_path / f"t.{file_format}"
+    if file_format == "parquet":
+        pq.write_table(pa.table({"name": ["a long enough name to leave the view", "b", "b"]}), path)
+        source = spark.read.parquet(str(path))
+    else:
+        path.write_text("name\na long enough name to leave the view\nb\nb\n")
+        source = spark.read.csv(str(path), header=True)
+    df = source.groupBy("name").agg(F.count("*").alias("n"))
+    table = df.toArrow()
+    assert table.schema.field("name").type == pa.string()
+    assert sorted(table.column("name").to_pylist()) == ["a long enough name to leave the view", "b"]
+
+
+def test_to_arrow_returns_plain_strings_at_any_depth(spark: SparkSession, tmp_path: Path) -> None:
+    long = "a long enough value to leave the view"
+    kinds = pa.schema(
+        [
+            ("s", pa.struct([("name", pa.string()), ("raw", pa.binary())])),
+            ("a", pa.list_(pa.string())),
+            ("m", pa.map_(pa.string(), pa.binary())),
+            ("deep", pa.list_(pa.struct([("tags", pa.list_(pa.string()))]))),
+        ]
+    )
+    rows = [
+        {"s": {"name": long, "raw": b"x"}, "a": [long, None], "m": [(long, b"y")], "deep": [{"tags": [long]}]},
+        {"s": None, "a": None, "m": None, "deep": []},
+    ]
+    path = tmp_path / "nested.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=kinds), path)
+    df = spark.read.parquet(str(path))
+    # The stream keeps the views, so there is something for toArrow to convert.
+    assert any(_view_types(f.type) for f in pa.table(df).schema)
+    table = df.toArrow()
+    assert [v for f in table.schema for v in _view_types(f.type)] == []
+    table.validate(full=True)
+    assert table.to_pylist() == rows

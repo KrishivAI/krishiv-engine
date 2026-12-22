@@ -50,6 +50,10 @@ mod page_stage;
 mod row_filter;
 mod thrift_guard;
 mod variant;
+mod variant_check;
+pub(crate) mod variant_read;
+#[cfg(test)]
+mod variant_shred_tests;
 mod write;
 
 use std::sync::Arc;
@@ -68,8 +72,13 @@ use crate::format::{
 };
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
-use crate::request::ScanRequest;
+use crate::request::{FieldMapping, ScanRequest};
 use crate::stats::{TriState, prune};
+
+/// The session conf that lets a read take a group annotated `VARIANT` as the
+/// struct its schema asks for ([`variant_check`]); Spark reads it from the
+/// session only.
+const IGNORE_VARIANT_ANNOTATION: &str = "spark.sql.parquet.ignoreVariantAnnotation";
 
 static OPTIONS: OptionSchema = OptionSchema {
     format: "parquet",
@@ -241,6 +250,82 @@ static OPTIONS: OptionSchema = OptionSchema {
             doc: "Write: physical type of timestamps (INT96 cannot be written).",
         },
         OptionSpec {
+            name: IGNORE_VARIANT_ANNOTATION,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            // Its own conf: Spark reads it from the session only, so a read
+            // option of this name is dropped (`without_session_confs`).
+            conf_fallback: Some(IGNORE_VARIANT_ANNOTATION),
+            metadata_key: false,
+            doc: "Read (session only): read a group annotated `VARIANT` as the struct the read \
+                  schema asks for there (off: such a read fails, as in Spark 4.1 and later).",
+        },
+        OptionSpec {
+            name: write::ANNOTATE_VARIANT,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(true),
+            conf_fallback: Some("krishiv.io.parquet.variant.annotateLogicalType"),
+            metadata_key: false,
+            doc: "Write: annotate VARIANT groups with the Parquet `VARIANT(1)` logical type. \
+                  The default follows the Spark profile, not the reader: off under the 4.0 \
+                  profile, on from 4.1. Spark 4.0 fails on an annotated file, so turn it off \
+                  when a later profile writes for Spark 4.0 readers.",
+        },
+        OptionSpec {
+            name: write::shred::ENABLED,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(true),
+            conf_fallback: Some("krishiv.io.parquet.variant.writeShredding.enabled"),
+            metadata_key: false,
+            doc: "Write: shred VARIANT columns into typed Parquet columns. The default follows the Spark profile: off under the 4.0 profile, on from 4.1.",
+        },
+        OptionSpec {
+            name: write::shred::INFER,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(true),
+            conf_fallback: Some("krishiv.io.parquet.variant.inferShreddingSchema"),
+            metadata_key: false,
+            doc: "Write: infer each file's VARIANT shredding schema from its first 4,096 rows. Off: VARIANT columns are written unshredded.",
+        },
+        OptionSpec {
+            name: write::shred::FORCED,
+            kind: OptionKind::String,
+            default: OptionDefault::Str(""),
+            conf_fallback: Some("krishiv.io.parquet.variant.forceShreddingSchemaForTest"),
+            metadata_key: false,
+            doc: "Write: for tests. A DDL type or field list every VARIANT column is shredded as, instead of an inferred schema.",
+        },
+        OptionSpec {
+            name: write::shred::MAX_WIDTH,
+            kind: OptionKind::Int {
+                min: i32::MIN as i64,
+                max: i32::MAX as i64,
+            },
+            default: OptionDefault::Int(300),
+            conf_fallback: Some("krishiv.io.parquet.variant.shredding.maxSchemaWidth"),
+            metadata_key: false,
+            doc: "Write: the most columns shredding adds to one file.",
+        },
+        OptionSpec {
+            name: write::shred::MAX_DEPTH,
+            kind: OptionKind::Int {
+                min: i32::MIN as i64,
+                max: i32::MAX as i64,
+            },
+            default: OptionDefault::Int(50),
+            conf_fallback: Some("krishiv.io.parquet.variant.shredding.maxSchemaDepth"),
+            metadata_key: false,
+            doc: "Write: how many levels of a VARIANT value are shredded.",
+        },
+        OptionSpec {
+            name: write::shred::FIELD_STATISTICS,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: Some("krishiv.io.parquet.variant.shredding.fieldStatistics"),
+            metadata_key: false,
+            doc: "Write: infer VARIANT shredding schemas as Spark 4.3 does (off: as Spark 4.1 and 4.2). The default follows the Spark profile.",
+        },
+        OptionSpec {
             name: "datetimeRebaseModeInWrite",
             kind: OptionKind::Enum(REBASE_MODES),
             default: OptionDefault::Str("CORRECTED"),
@@ -396,6 +481,7 @@ impl FileFormat for ParquetFormat {
         c.row_index = true;
         c.selection = true;
         c.write = true;
+        c.variant_requests = true;
         c.random_access = Some(Granularity::Unit);
         c
     }
@@ -512,6 +598,30 @@ impl FileFormat for ParquetFormat {
         })
     }
 
+    fn check_read(
+        &self,
+        m: &dyn FileMetadata,
+        req: &ScanRequest,
+        o: &FormatOptions,
+    ) -> FormatResult<()> {
+        let FieldMapping::ByName { case_sensitive } = req.mapping else {
+            return Ok(());
+        };
+        if req.projection.is_empty() || o.bool(IGNORE_VARIANT_ANNOTATION).unwrap_or(false) {
+            return Ok(());
+        }
+        let any: &dyn std::any::Any = m;
+        let Some(meta) = any.downcast_ref::<ParquetMetadata>() else {
+            return Ok(());
+        };
+        if meta.variants.annotated.is_empty() {
+            return Ok(());
+        }
+        let requested = crate::request::project_schema(&req.table_schema, &req.projection)
+            .map_err(FormatError::Other)?;
+        variant_check::check(&meta.variants.annotated, &requested, case_sensitive)
+    }
+
     fn writer<'a>(
         &'a self,
         _io: &'a IoContext,
@@ -530,5 +640,9 @@ impl FileFormat for ParquetFormat {
 mod late_tests;
 #[cfg(test)]
 mod nanos_tests;
+#[cfg(test)]
+mod page_size_tests;
+#[cfg(test)]
+mod store_reads_tests;
 #[cfg(test)]
 mod tests;

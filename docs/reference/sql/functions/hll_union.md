@@ -11,7 +11,7 @@ Datasketches HllSketch objects, using a Datasketches Union object. Set
 allowDifferentLgConfigK to true to allow unions of sketches with different
 lgConfigK values (defaults to false).
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -42,7 +42,7 @@ hll_union(first, second, allowDifferentLgConfigK)
 ## Version history
 
 - Added in Spark 3.5.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

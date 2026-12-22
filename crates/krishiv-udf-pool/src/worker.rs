@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
-use std::io::{BufWriter, Read};
+use std::io::{BufWriter, Read, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::{Child, ExitStatus};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,7 +19,8 @@ use arrow_ipc::reader::StreamDecoder;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Schema, SchemaRef};
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivPythonWorkerExited, OperationCanceled, PythonException,
+    InternalError, KrishivError, KrishivPythonDataSourceLimit, KrishivPythonWorkerExited,
+    OperationCanceled, PythonDataSourceError, PythonException,
     TableValuedFunctionFailedToAnalyzeInPython,
 };
 use krishiv_exec::python_relation::Frame;
@@ -28,6 +29,8 @@ use rustix::process::{Pid, PidfdFlags, Signal};
 use serde_json::{Value, json};
 
 use crate::pool::CallWatch;
+use crate::runtime::Registered;
+use crate::sources::{MAX_STEP_JSON, StepAnswer, StepJson};
 use crate::wire::{self, Message};
 use krishiv_exec::python_relation::SchemaCheck;
 
@@ -370,6 +373,112 @@ impl Worker {
             wire::read_untrusted(fd, len, max).map_err(|e| self.protocol(&e.to_string()))?;
         serde_json::from_slice(bytes.as_slice())
             .map_err(|e| self.protocol(&format!("an analyze result that is not JSON: {e}")))
+    }
+
+    /// Runs `step` of loaded data source `source` (wire `source`) over `blob` and the JSON `request`, both in a
+    /// sealed memfd, and returns the answer's two parts, at most `max` bytes in all. A Python failure is
+    /// `PYTHON_DATA_SOURCE_ERROR` when the worker names the action that failed (`create` and `plan`), else
+    /// `PYTHON_EXCEPTION`; a read over its limit is `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The worker stays usable.
+    pub(crate) fn source_step(
+        &mut self,
+        source: &Registered,
+        step: &str,
+        blob: &[u8],
+        request: &Value,
+        max: u64,
+    ) -> Result<StepAnswer, KrishivError> {
+        let text = request.to_string();
+        let file = wire::memfd("krishiv-udf-source")
+            .and_then(|mut file| {
+                file.write_all(blob)?;
+                file.write_all(text.as_bytes())?;
+                wire::seal(&file)?;
+                Ok(file)
+            })
+            .map_err(|e| self.server_failure(&format!("cannot pass a data source: {e}")))?;
+        let header = json!({
+            "t": "source", "step": step, "udf": source.id, "blob": blob.len(), "len": text.len(),
+        });
+        let over = |bytes: String| {
+            KrishivError::from(KrishivPythonDataSourceLimit {
+                source: source.name.clone(),
+                bytes,
+                limit: max.to_string(),
+            })
+        };
+        // An instance or a reader over its bound, as the step's failure.
+        let too_large = |held: u64, max: u64| {
+            let (action, what) = if step == "create" {
+                ("create", "instance")
+            } else {
+                ("generate", "read partitions")
+            };
+            KrishivError::from(PythonDataSourceError {
+                action: action.to_owned(),
+                r#type: what.to_owned(),
+                msg: format!(
+                    "the pickled result takes {held} bytes, over the server's bound of {max} bytes"
+                ),
+            })
+        };
+        let mut reply = self.exchange(&header, &file)?;
+        match reply.kind() {
+            "sourced" => {}
+            "error" if step == "read" && reply.str_field("kind") == "limit" => {
+                return Err(match reply.str_field("message").parse::<u64>() {
+                    Ok(bytes) => over(bytes.to_string()),
+                    Err(_) => self.protocol("a data source limit without its bytes"),
+                });
+            }
+            "error"
+                if reply.str_field("kind") == "python" && !reply.str_field("action").is_empty() =>
+            {
+                return Err(PythonDataSourceError {
+                    action: reply.str_field("action").to_owned(),
+                    r#type: reply.str_field("type").to_owned(),
+                    msg: reply.str_field("message").to_owned(),
+                }
+                .into());
+            }
+            "error" => return Err(self.python_error(&reply)),
+            other => {
+                return Err(self.protocol(&format!("unexpected answer {other:?} to a data source")));
+            }
+        }
+        let (Some(blob_len), Some(len), Some(fd), true) = (
+            reply.u64_field("blob"),
+            reply.u64_field("len"),
+            reply.fds.pop(),
+            reply.fds.is_empty(),
+        ) else {
+            return Err(self
+                .protocol("a data source answer without exactly one descriptor and its lengths"));
+        };
+        let total = blob_len.saturating_add(len);
+        if step == "read" {
+            if len != 0 {
+                return Err(self.protocol("a read's answer with JSON"));
+            }
+            if total > max {
+                return Err(over(total.to_string()));
+            }
+        } else {
+            if len > MAX_STEP_JSON {
+                return Err(too_large(len, MAX_STEP_JSON));
+            }
+            if total > max {
+                return Err(too_large(total, max));
+            }
+        }
+        let bytes =
+            wire::read_untrusted(fd, total, max).map_err(|e| self.protocol(&e.to_string()))?;
+        let split = usize::try_from(blob_len).map_err(|e| self.protocol(&e.to_string()))?;
+        let json = StepJson::parse(step, bytes.as_slice().get(split..).unwrap_or_default())
+            .map_err(|e| self.protocol(&e))?;
+        Ok(StepAnswer {
+            blob: bytes.slice_with_length(0, split),
+            json,
+        })
     }
 
     /// The next message of a running task: a request for a frame, a result batch (checked against
@@ -768,7 +877,62 @@ fn stream_schema(bytes: &[u8]) -> Result<Option<Schema>, KrishivError> {
         .map_err(|e| invalid(format!("an unreadable schema: {e}")))
 }
 
-fn decode_stream(mut bytes: Buffer, types: &[DataType]) -> Result<RecordBatch, KrishivError> {
+fn decode_stream(bytes: Buffer, types: &[DataType]) -> Result<RecordBatch, KrishivError> {
+    let mut one = None;
+    decode_each(bytes, types, |batch| match one.replace(batch) {
+        None => Ok(()),
+        Some(_) => Err(invalid("more than one batch".to_owned())),
+    })?;
+    one.ok_or_else(|| invalid("no batch".to_owned()))
+}
+
+/// A data source read's batches, decoded as [`decode_batch`] decodes one: any number, each given `schema`.
+/// Batches without columns hold no bytes per row, so `max_rows_without_columns` bounds their rows in all. Public
+/// for the `udf_result_ipc` fuzz target only, so hidden from the documentation; not a supported interface.
+///
+/// # Errors
+/// Anything but a well-formed, uncompressed stream of batches of that schema's types, within that bound.
+#[doc(hidden)]
+pub fn decode_batches(
+    bytes: impl Into<Buffer>,
+    schema: &SchemaRef,
+    max_rows_without_columns: u64,
+) -> Result<Vec<RecordBatch>, KrishivError> {
+    let types: Vec<DataType> = schema
+        .fields()
+        .iter()
+        .map(|f| f.data_type().clone())
+        .collect();
+    let mut batches = Vec::new();
+    let mut rows = 0_u64;
+    decode_each(bytes.into(), &types, |batch| {
+        if types.is_empty() {
+            rows = rows.saturating_add(batch.num_rows() as u64);
+            if rows > max_rows_without_columns {
+                return Err(invalid(format!(
+                    "over {max_rows_without_columns} rows without columns"
+                )));
+            }
+        }
+        let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+        let batch = RecordBatch::try_new_with_options(
+            Arc::clone(schema),
+            batch.columns().to_vec(),
+            &options,
+        )
+        .map_err(|e| invalid(format!("a result unlike the declared schema: {e}")))?;
+        batches.push(batch);
+        Ok(())
+    })?;
+    Ok(batches)
+}
+
+/// Gives `each` every batch of the stream in `bytes`, whose columns have `types`.
+fn decode_each(
+    mut bytes: Buffer,
+    types: &[DataType],
+    mut each: impl FnMut(RecordBatch) -> Result<(), KrishivError>,
+) -> Result<(), KrishivError> {
     if let Some(schema) = stream_schema(bytes.as_slice())? {
         if schema.fields().len() != types.len() {
             return Err(invalid(format!(
@@ -791,22 +955,18 @@ fn decode_stream(mut bytes: Buffer, types: &[DataType]) -> Result<RecordBatch, K
         }
     }
     let mut decoder = StreamDecoder::new();
-    let mut batch = None;
     // `check_frames` saw a whole stream, so the decoder sees every message whole and keeps body slices.
     while !bytes.is_empty() {
         let decoded = decoder
             .decode(&mut bytes)
             .map_err(|e| invalid(format!("unreadable Arrow stream: {e}")))?;
-        if let Some(decoded) = decoded
-            && batch.replace(decoded).is_some()
-        {
-            return Err(invalid("more than one batch".to_owned()));
+        if let Some(decoded) = decoded {
+            each(decoded)?;
         }
     }
     decoder
         .finish()
-        .map_err(|e| invalid(format!("unreadable Arrow stream: {e}")))?;
-    batch.ok_or_else(|| invalid("no batch".to_owned()))
+        .map_err(|e| invalid(format!("unreadable Arrow stream: {e}")))
 }
 
 /// Walks the stream's messages before arrow-ipc decodes them: each has the continuation marker and a
@@ -868,6 +1028,9 @@ fn check_frames(bytes: &[u8]) -> Result<usize, String> {
             other => return Err(format!("an unexpected {other:?} message at byte {at}")),
         };
         if let Some(batch) = batch {
+            if batch.length() < 0 {
+                return Err(format!("a negative row count at byte {at}"));
+            }
             if batch.compression().is_some() {
                 return Err("a compressed batch (results must be uncompressed)".to_owned());
             }

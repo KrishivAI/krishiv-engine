@@ -6,6 +6,14 @@ use krishiv_plan::{Expr, ExprNode, Literal, Star};
 
 use crate::Column;
 
+mod args;
+#[cfg(test)]
+mod conformance;
+mod generated;
+
+pub use args::{BoolOrColumn, IntOrColumn, NumberOrColumn};
+pub use generated::*;
+
 /// The column named `name` (`a`, `t.a`, `` `a.b` ``, `*`, `t.*`).
 ///
 /// ```
@@ -102,6 +110,19 @@ pub fn lambda<S: Into<String>>(params: impl IntoIterator<Item = S>, body: Column
     ))
 }
 
+/// Starts a `CASE WHEN`: `value` where `condition` is true, as PySpark's `functions.when`.
+/// More branches come from [`Column::when`], the default from [`Column::otherwise`].
+///
+/// ```
+/// use krishiv_session::functions::{col, lit, when};
+/// let size = when(col("a").gt(lit(10)), lit("big")).otherwise(lit("small"))?;
+/// # Ok::<(), krishiv_common::error::KrishivError>(())
+/// ```
+#[must_use]
+pub fn when(condition: Column, value: Column) -> Column {
+    Column::function("when", vec![condition, value], false)
+}
+
 /// The untyped `NULL` literal (`lit(None)` in PySpark; Spark's `void` type).
 ///
 /// ```
@@ -139,6 +160,21 @@ into_literal!(
     f64 => Double,
     String => String,
 );
+
+/// A literal already built: a `DATE`, `TIMESTAMP`, `DECIMAL`, `BINARY` or interval
+/// value, as the Python `lit` builds them from `datetime`, `Decimal`, `bytes` and
+/// `timedelta`.
+///
+/// ```
+/// use krishiv_plan::Literal;
+/// use krishiv_session::functions::lit;
+/// let new_year = lit(Literal::Date(19_723));
+/// ```
+impl IntoLiteral for Literal {
+    fn into_literal(self) -> Literal {
+        self
+    }
+}
 
 impl IntoLiteral for &str {
     fn into_literal(self) -> Literal {

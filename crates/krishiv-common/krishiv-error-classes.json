@@ -71,6 +71,12 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED" : {
+    "message" : [
+      "<statement> needs a catalog that keeps dropped objects, and <catalog> does not. Dropped objects of this catalog cannot be listed or brought back; re-create the object or restore it from a backup."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_CATALOG_TABLE_UNSUPPORTED" : {
     "message" : [
       "The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read."
@@ -89,6 +95,18 @@
       "One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE" : {
+    "message" : [
+      "Cannot open a session on compute <computeId>: the platform's access check did not answer. Retry in a moment; if it keeps failing, tell the platform's operator."
+    ],
+    "sqlState" : "08004"
+  },
+  "KRISHIV_COMPUTE_RUN_REQUIRED" : {
+    "message" : [
+      "Cannot open a session on compute <computeId>: opening one needs the RUN privilege on it. Ask an administrator of the compute to grant RUN."
+    ],
+    "sqlState" : "42501"
   },
   "KRISHIV_CONCURRENT_COMMIT" : {
     "message" : [
@@ -259,6 +277,18 @@
     ],
     "sqlState" : "42P01"
   },
+  "KRISHIV_ICEBERG_REFS_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the ref <ref> of the Iceberg table <table> was not applied in any of <attempts> requests: other commits moved the ref each time. Nothing was changed. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the ref <ref> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's refs before running it again."
+    ],
+    "sqlState" : "40003"
+  },
   "KRISHIV_IDEMPOTENCY_KEY_REUSED" : {
     "message" : [
       "The request id <requestId> was already used for another request. Send a new request id for a different request."
@@ -308,6 +338,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_INVALID_SAMPLE_FRACTION" : {
+    "message" : [
+      "Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_INVALID_PYTHON_RELATION" : {
     "message" : [
       "The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>."
@@ -332,6 +368,37 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_INVALID_STORAGE_LEVEL" : {
+    "message" : [
+      "Invalid StorageLevel: <level>"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_IVM_LATE_RETRACTION" : {
+    "message" : [
+      "An incremental refresh retracted a row that operator <operatorId> does not hold in its state <stateName>: the source removed or updated a row the materialized view never saw. Set \"krishiv.ivm.lateRetraction\" to \"full_refresh\" to recompute instead, or run REFRESH MATERIALIZED VIEW ... FULL."
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_IVM_STATE_CORRUPT" : {
+    "message" : [
+      "The incremental state <stateName> of operator <operatorId> (key group <keyGroup>) cannot be read: <reason>. It is corrupt or was written by a newer build. Run REFRESH MATERIALIZED VIEW ... FULL to rebuild the state."
+    ],
+    "sqlState" : "XX001",
+    "audience" : "operator"
+  },
+  "KRISHIV_IVM_STATE_KEY_TOO_LARGE" : {
+    "message" : [
+      "An incremental refresh needs a state key of <size> bytes in the state <stateName> of operator <operatorId>, over the limit of <limit> bytes: the key holds the whole row the operator keeps, so a row this wide cannot be maintained incrementally. Remove the wide columns from the materialized view's query, or refresh it with REFRESH MATERIALIZED VIEW ... FULL."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_IVM_WEIGHT_OVERFLOW" : {
+    "message" : [
+      "An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query."
+    ],
+    "sqlState" : "22003"
+  },
   "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
     "message" : [
       "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
@@ -350,6 +417,29 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
+    "message" : [
+      "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
+    ],
+    "subClass" : {
+      "JOIN_TYPE" : {
+        "message" : [
+          "a lookup join is an inner or left outer join, not <joinType>. Remove the hint, or change the join type."
+        ]
+      },
+      "NOT_BUILT" : {
+        "message" : [
+          "this build has no lookup join operator yet. Turn \"krishiv.experimental.streaming.lookupJoin.enabled\" off to run the join as a stream-static join."
+        ]
+      },
+      "NO_KEY_EQUALITY" : {
+        "message" : [
+          "the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint."
+        ]
+      }
+    },
+    "sqlState" : "0A000"
+  },
   "KRISHIV_MALFORMED_JSON" : {
     "message" : [
       "The JSON string <json> is malformed. Provide valid JSON."
@@ -364,9 +454,41 @@
   },
   "KRISHIV_MCP_STATEMENT_NOT_ALLOWED" : {
     "message" : [
-      "The read-only MCP server runs one read statement; this statement is of class <statementClass>."
+      "A read-only session runs read statements only; this statement is of class <statementClass>."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR" : {
+    "message" : [
+      "The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
+  "KRISHIV_MV_INCREMENTAL_REFRESH_FAILED" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but this refresh cannot run incrementally: <reason>. Run REFRESH MATERIALIZED VIEW <mvName> FULL to recompute it."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MV_NOT_INCREMENTALIZABLE" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_MV_TABLE_STATE_MISMATCH" : {
+    "message" : [
+      "The table of the materialized view <mvName> does not hold the rows its incremental state expects (<count> rows): <reason>. The refresh failed and its state is retired; the next refresh of <mvName> is a full refresh."
+    ],
+    "sqlState" : "XX000",
+    "audience" : "operator"
+  },
+  "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
+    "message" : [
+      "The embedded engine could not be loaded: <reason>."
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_NO_OBSERVE_BEFORE_GET" : {
     "message" : [
@@ -401,7 +523,7 @@
   },
   "KRISHIV_PYTHON_DATA_SOURCE_LIMIT" : {
     "message" : [
-      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow the source's options or split it into smaller sources)."
+      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources)."
     ],
     "sqlState" : "53400"
   },
@@ -429,6 +551,19 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_PYTHON_WORKER_MODULE_MISSING" : {
+    "message" : [
+      "Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in \"krishiv.python.worker.executables\"."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_PYTHON_WORKER_UNAVAILABLE" : {
+    "message" : [
+      "This server has no Python interpreter that can run Python UDFs: <reason>. Have an administrator install \"pyspark-client\" (of the clients' PySpark version), \"pyarrow\" and \"pandas\" for a Python 3.11 or later on the server, list that interpreter in \"krishiv.python.worker.executables\" and restart the server."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
+  },
   "KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY" : {
     "message" : [
       "The query was aborted to free memory for other work: it held <heldBytes> bytes, the most of any query, and spilling did not free enough memory in time. Increase \"krishiv.memory.limit\" or run fewer concurrent queries."
@@ -441,9 +576,21 @@
     ],
     "sqlState" : "HY008"
   },
+  "KRISHIV_QUERY_RESULT_LIMIT" : {
+    "message" : [
+      "The query <queryId> returned more than its limit of <limit> <unit>, and was cancelled. The limit is its resource group's \"<setting>\", which only an administrator can raise: return less, with a LIMIT, a filter, an aggregate or fewer columns."
+    ],
+    "sqlState" : "HY008"
+  },
+  "KRISHIV_QUERY_SCAN_LIMIT" : {
+    "message" : [
+      "The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, set by \"<setting>\", and was cancelled. <advice>"
+    ],
+    "sqlState" : "HY008"
+  },
   "KRISHIV_QUERY_TIMEOUT" : {
     "message" : [
-      "The query <queryId> ran longer than its limit of <limit> and was cancelled. Raise \"krishiv.query.maxExecutionTime\", or make the query cheaper."
+      "The query <queryId> ran longer than its limit of <limit>, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
   },
@@ -461,7 +608,7 @@
   },
   "KRISHIV_RESERVED_TEMP_VIEW_NAME" : {
     "message" : [
-      "The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal snapshots. Choose a different name."
+      "The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal use. Choose a different name."
     ],
     "sqlState" : "42602"
   },
@@ -527,6 +674,12 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_SESSION_MODE_NOT_ALLOWED" : {
+    "message" : [
+      "This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows."
+    ],
+    "sqlState" : "42501"
+  },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
       "Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase \"krishiv.spill.maxBytes\" or run fewer spilling queries at once."
@@ -548,9 +701,168 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_STATEMENT_ACCESS_DENIED" : {
+    "message" : [
+      "The statement <statementId> does not exist or belongs to another caller."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_STATEMENT_EXPIRED" : {
+    "message" : [
+      "The result of statement <statementId> is no longer kept (\"krishiv.statement.resultTtl\"). Run the statement again."
+    ],
+    "sqlState" : "24000"
+  },
+  "KRISHIV_STATEMENT_INVALID_REQUEST" : {
+    "message" : [
+      "The statement request is invalid: <reason>."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATEMENT_KEY_ALREADY_RUN" : {
+    "message" : [
+      "A statement with this Idempotency-Key already ran as statement <statementId>, which has finished and is no longer kept, so its outcome cannot be reported. Nothing was run now. Send the request under a new Idempotency-Key only if running it twice is safe."
+    ],
+    "sqlState" : "24000"
+  },
+  "KRISHIV_STATEMENT_NOT_FINISHED" : {
+    "message" : [
+      "The statement <statementId> is <state>; its result can be read once it has succeeded."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE" : {
+    "message" : [
+      "The result of the statement passed the limit of <limitBytes> bytes (\"<limitKey>\"). Write large results with INSERT INTO or an export instead."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON" : {
+    "message" : [
+      "The result has <rows> rows and <bytes> bytes; JSON serves at most <maxRows> rows and <maxBytes> bytes. Ask for application/vnd.apache.arrow.stream."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_LARGE" : {
+    "message" : [
+      "The statement text is <bytes> bytes long, over the limit of <limit> bytes."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY" : {
+    "message" : [
+      "The caller has <active> statements pending or running, the limit of \"krishiv.statement.maxActivePerCaller\". Retry when one has finished."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY_KEYS" : {
+    "message" : [
+      "The caller holds <keys> Idempotency-Keys, the most kept. A key ages out 24 hours after its first use; a request without an Idempotency-Key is still admitted."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY_READS" : {
+    "message" : [
+      "The caller has <reads> result reads of the statement API in progress, the most served at once. Retry when one has been read."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_UNAUTHENTICATED" : {
+    "message" : [
+      "The statement API needs a valid bearer token: <reason>."
+    ],
+    "sqlState" : "28000"
+  },
+  "KRISHIV_STATEMENT_UNAVAILABLE" : {
+    "message" : [
+      "The statement API cannot serve the request now: <reason>. Retry later."
+    ],
+    "sqlState" : "08001"
+  },
+  "KRISHIV_STATEMENT_UNSUPPORTED_FORMAT" : {
+    "message" : [
+      "The statement API cannot answer in <format>: <reason>."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STATE_KEY_TOO_LARGE" : {
+    "message" : [
+      "A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Percentiles must be in the range [0, 1]"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES" : {
+    "message" : [
+      "The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
+    "message" : [
+      "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
+    "message" : [
+      "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
+    "message" : [
+      "The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join:"
+    ],
+    "subClass" : {
+      "JOIN_TYPE" : {
+        "message" : [
+          "a temporal join is an inner or left outer join, not <joinType>."
+        ]
+      },
+      "NOT_BUILT" : {
+        "message" : [
+          "this build has no temporal join operator yet. Turn \"krishiv.experimental.streaming.temporalJoin.enabled\" off for Spark's time travel."
+        ]
+      },
+      "NOT_VERSIONED" : {
+        "message" : [
+          "<relation> is neither a changelog with a declared primary key nor an append stream with one."
+        ]
+      },
+      "NO_PRIMARY_KEY_EQUALITY" : {
+        "message" : [
+          "the join condition does not compare every column of the primary key <key> of <relation> for equality. Add the missing equalities."
+        ]
+      },
+      "NO_WATERMARK" : {
+        "message" : [
+          "the <side> side has no watermark. Declare one with WATERMARK or withWatermark."
+        ]
+      }
+    },
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_SUBSTITUTION_LIMIT" : {
+    "message" : [
+      "The <what> of a ${..} substitution exceeds <limit>."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
+    "message" : [
+      "requirement failed: Circular reference in <text>: <reference>"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATISTICS_REQUIREMENT" : {
+    "message" : [
+      "requirement failed: <message>"
     ],
     "sqlState" : "22023"
   },
@@ -591,5 +903,11 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_XPATH_FAILED" : {
+    "message" : [
+      "The XPath function <function> failed: <reason>"
+    ],
+    "sqlState" : "22018"
   }
 }

@@ -17,12 +17,39 @@ fn code_lines(text: &str) -> impl Iterator<Item = &str> {
 /// events an outsider controls, so a workflow must never use them here.
 const BANNED_TRIGGERS: &[&str] = &["pull_request_target", "workflow_run", "issue_comment"];
 
+/// The one workflow that may use `issue_comment` (owner decision 2026-11-29): the Claude review
+/// runs on a `@claude` comment, and only when the comment's `author_association` is OWNER, MEMBER
+/// or COLLABORATOR, so an outsider's comment never starts the job or reaches its secret.
+const COMMENT_REVIEW_WORKFLOW: &str = "claude-review.yml";
+
+/// Whether `name` may use the banned `trigger`: only `claude-review.yml` may use `issue_comment`,
+/// and only while its condition admits OWNER, MEMBER and COLLABORATOR comment authors only.
+fn comment_trigger_allowed(name: &str, trigger: &str, text: &str) -> bool {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    trigger == "issue_comment"
+        && file == COMMENT_REVIEW_WORKFLOW
+        // Comments do not count: the check has to be in the workflow itself.
+        && code_lines(text).any(|l| l.contains(TRUSTED_AUTHORS_ONLY))
+}
+
+/// The condition `claude-review.yml` must carry.
+const TRUSTED_AUTHORS_ONLY: &str = r#"contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)"#;
+
 /// Whether `label` names a GitHub-hosted runner image.
 fn is_github_hosted(label: &str) -> bool {
     ["ubuntu-", "macos-", "windows-"]
         .iter()
         .any(|p| label.starts_with(p))
 }
+
+/// The one workflow that may send jobs to Celesto CI runners.
+const CELESTO_WORKFLOW: &str = "ci.yml";
+
+/// The whole `runs-on` value of a job that may run on a Celesto CI runner (ADR 0029, amendment 2026-12-17): pull
+/// requests from a branch of this repository and merge-queue runs, while the repository variable `KRISHIV_CELESTO` is
+/// not `off`. Every other event gets a GitHub-hosted runner. Compared whole; which jobs may carry it is
+/// pinned in `xtask/tests/policy.rs`.
+const CELESTO_GUARD: &str = "${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}";
 
 /// Whether `rest` (what follows `uses:`) is pinned: a local action (`./` or `$/`), a Docker
 /// image by digest, or `owner/repo[/path]@<40-hex commit SHA>`.
@@ -74,7 +101,8 @@ fn runs_on_labels(lines: &[&str], i: usize, rest: &str) -> Vec<String> {
 ///   (`pull_request_target`, `workflow_run`, `issue_comment`) are banned.
 /// - Only GitHub-hosted runners are allowed (public repository policy):
 ///   every `runs-on` label must be a literal `ubuntu-*`, `macos-*` or
-///   `windows-*` image. Self-hosted or custom labels and expressions fail.
+///   `windows-*` image. Self-hosted or custom labels and expressions fail, but
+///   for the exact `CELESTO_GUARD` in ci.yml.
 /// - Every `uses:` is pinned to a full commit SHA (or a local action, or a
 ///   Docker image by digest).
 #[must_use]
@@ -86,13 +114,26 @@ pub fn workflow_violations(name: &str, text: &str) -> Vec<String> {
             l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .any(|w| w == *trigger)
         });
-        if used {
+        if used && !comment_trigger_allowed(name, trigger, text) {
             out.push(format!("{name}: the `{trigger}` trigger is banned"));
         }
     }
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim_start();
         if t.starts_with('#') {
+            continue;
+        }
+        let guarded = name.rsplit(['/', '\\']).next() == Some(CELESTO_WORKFLOW)
+            && t.strip_prefix("runs-on:").map(str::trim) == Some(CELESTO_GUARD);
+        // Any mention outside the guard: a literal label, a matrix value, an expression of another shape. GitHub
+        // compares labels without case.
+        if !guarded && t.to_ascii_lowercase().contains("celesto") {
+            out.push(format!(
+                "{name}:{}: a Celesto runner is allowed only in {CELESTO_WORKFLOW}, as `runs-on: {CELESTO_GUARD}`",
+                i + 1
+            ));
+        }
+        if guarded {
             continue;
         }
         if let Some(rest) = t.strip_prefix("runs-on:") {
@@ -155,6 +196,21 @@ fn plain_value_ending_in_colon(line: &str) -> Option<&str> {
         && !value.starts_with(['\'', '"', '[', '{', '|', '>', '&', '*', '!', '#', '$'])
         && !value.contains(" #");
     (key_is_name && plain && value.ends_with(':')).then_some(key)
+}
+
+/// Whether a crate manifest can be published: `package.publish` is not `false` and not an empty
+/// registry list.
+///
+/// # Errors
+/// Returns the parse error of a manifest that is not TOML.
+pub fn is_publishable(manifest: &str) -> Result<bool, String> {
+    let table: toml::Table = manifest.parse().map_err(|e| format!("{e}"))?;
+    let publish = table.get("package").and_then(|p| p.get("publish"));
+    Ok(match publish {
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(toml::Value::Array(registries)) => !registries.is_empty(),
+        _ => true,
+    })
 }
 
 /// Whether a comment line in the first lines of `text` carries the SPDX tag.
@@ -1070,5 +1126,20 @@ mod exec_discipline_tests {
             ),
         ];
         assert!(exec_test_only_files(&files).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod publishable_tests {
+    use super::is_publishable;
+
+    #[test]
+    fn publish_false_and_an_empty_registry_list_are_not_publishable() {
+        assert_eq!(is_publishable("[package]\nname = \"a\"\n"), Ok(true));
+        assert_eq!(is_publishable("[package]\npublish = true\n"), Ok(true));
+        assert_eq!(is_publishable("[package]\npublish = false\n"), Ok(false));
+        assert_eq!(is_publishable("[package]\npublish = []\n"), Ok(false));
+        assert_eq!(is_publishable("[package]\npublish = [\"r\"]\n"), Ok(true));
+        assert!(is_publishable("[package\n").is_err());
     }
 }

@@ -24,7 +24,7 @@ use krishiv_common::error::{
     InvalidSqlSyntaxMultiPartName, InvalidStatementOrClause, InvalidTempObjQualifier, KrishivError,
     KrishivJvmFunctionUnsupported, KrishivUnsupportedFeature, LegacyErrorTemp0035,
     LegacyErrorTemp0045, LegacyErrorTemp0053, ParseEmptyStatement, ParseSyntaxError,
-    SyntaxDiscontinuedBangEqualsNot, UnclosedBracketedComment,
+    SyntaxDiscontinuedBangEqualsNot, TempViewNameTooManyNameParts, UnclosedBracketedComment,
 };
 
 use crate::ast::Span;
@@ -147,6 +147,11 @@ pub(crate) fn invalid_identifier(ident: &str, span: Span) -> ParseError {
         },
         span,
     )
+}
+
+/// `TEMP_VIEW_NAME_TOO_MANY_NAME_PARTS`: a temporary view named with a database before Spark 4.2.
+pub(crate) fn temp_view_name_too_many_name_parts(actual_name: String, span: Span) -> ParseError {
+    at(TempViewNameTooManyNameParts { actual_name }, span)
 }
 
 /// `IDENTIFIER_TOO_MANY_NAME_PARTS`: an identifier literal naming more than

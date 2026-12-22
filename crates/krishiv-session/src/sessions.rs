@@ -36,6 +36,8 @@ pub enum Transport {
     Mcp,
     /// The web UI.
     Ui,
+    /// The SQL statement API over HTTP (`/api/sql/v1/`).
+    Statement,
 }
 
 impl Transport {
@@ -46,6 +48,7 @@ impl Transport {
             Self::FlightSql => "flight_sql",
             Self::Mcp => "mcp",
             Self::Ui => "ui",
+            Self::Statement => "statement",
         }
     }
 
@@ -59,6 +62,7 @@ impl Transport {
             2 => Self::FlightSql,
             3 => Self::Mcp,
             4 => Self::Ui,
+            5 => Self::Statement,
             _ => Self::Embedded,
         }
     }
@@ -374,6 +378,8 @@ pub(crate) struct SessionView {
     pub(crate) registry: Arc<crate::sessions::SessionRegistry>,
     /// The running queries per session number, counted in one pass.
     pub(crate) running: Box<dyn Fn() -> HashMap<u64, i64> + Send + Sync>,
+    /// The runtime's streaming queries, for `system.streams`.
+    pub(crate) streams: Arc<crate::streams::StreamRegistry>,
 }
 
 impl Default for SessionView {
@@ -381,6 +387,7 @@ impl Default for SessionView {
         Self {
             registry: Arc::default(),
             running: Box::new(HashMap::new),
+            streams: Arc::default(),
         }
     }
 }

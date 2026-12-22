@@ -29,7 +29,9 @@ fn bound(id: u64) -> Expr {
 
 fn scan() -> LogicalPlan {
     LogicalPlan::new(PlanNode::Scan(Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),
         },
@@ -118,6 +120,7 @@ fn rename(e: Arc<Expr>) -> Result<Arc<Expr>, Infallible> {
 fn transforms_share_unchanged_subtrees() {
     let b = Arc::new(Expr::column(["b"]));
     let call = Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: "f".to_owned(),
         qualifier: Vec::new(),

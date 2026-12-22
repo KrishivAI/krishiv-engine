@@ -1131,6 +1131,53 @@ async fn a_local_relation_is_collected() {
     assert_eq!(rows(&again).num_rows(), 3);
 }
 
+/// An Arrow IPC stream of `(a: Int64, a: Utf8)`: a repeated column name, as `createDataFrame` allows.
+fn repeated_name_ipc() -> Vec<u8> {
+    use arrow_array::{Int64Array, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("a", DataType::Int64, true),
+        Field::new("a", DataType::Utf8, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int64Array::from(vec![1])),
+            Arc::new(StringArray::from(vec![Some("x")])),
+        ],
+    )
+    .expect("batch");
+    let mut out = Vec::new();
+    {
+        let mut w = arrow_ipc::writer::StreamWriter::try_new(&mut out, &schema).expect("writer");
+        w.write(&batch).expect("write");
+        w.finish().expect("finish");
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_relation_with_a_repeated_column_name_keeps_both_columns() {
+    let run = start().await;
+    let r = collect(
+        &run.channel,
+        request(root(local(Some(repeated_name_ipc()), None))),
+    )
+    .await
+    .expect("runs");
+    let got = rows(&r);
+    assert_eq!(got.num_rows(), 1);
+    assert_eq!(got.num_columns(), 2);
+    assert_eq!(
+        got.schema().field(0).data_type(),
+        &arrow_schema::DataType::Int64
+    );
+    assert_eq!(
+        got.schema().field(1).data_type(),
+        &arrow_schema::DataType::Utf8
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_relation_applies_its_schema_eagerly() {
     let run = start().await;
@@ -2376,6 +2423,43 @@ async fn show_string_lays_out_the_first_rows_like_dataset_show() {
     );
 }
 
+/// A geometry or geography value shows as Spark's Java object string, at any depth: the hashes are those
+/// `apache/spark:4.2.0` and `apache/spark:4.3.0` print for these values.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn show_string_prints_spatial_values_as_spark_does() {
+    let w = "X'0101000000000000000000F03F0000000000000040'";
+    let object = |hash: &str| format!("org.apache.spark.unsafe.types.BinaryView@{hash}");
+    let (a, b) = (object("15dc1861"), object("fc4ac8a6"));
+    for (query, cell) in [
+        (format!("SELECT st_geomfromwkb({w}, 4326) AS g"), a.clone()),
+        (format!("SELECT st_geogfromwkb({w}) AS g"), a.clone()),
+        (
+            "SELECT CAST(NULL AS GEOMETRY(4326)) AS g".to_owned(),
+            "NULL".to_owned(),
+        ),
+        (
+            format!("SELECT array(st_geomfromwkb({w}, 3857), NULL) AS g"),
+            format!("[{b}, NULL]"),
+        ),
+        (
+            format!("SELECT named_struct('p', st_geomfromwkb({w}, 4326)) AS g"),
+            format!("{{{a}}}"),
+        ),
+        (
+            format!("SELECT map('k', st_geogfromwkb({w})) AS g"),
+            format!("{{k -> {a}}}"),
+        ),
+    ] {
+        let width = cell.len().max(3);
+        let rule = format!("+{}+\n", "-".repeat(width));
+        assert_eq!(
+            shown(sql(&query), 20, 0, false).await,
+            format!("{rule}|{:<width$}|\n{rule}|{cell:<width$}|\n{rule}", "g"),
+            "{query}"
+        );
+    }
+}
+
 /// Every case of the Spark 4.3.0 `show_string` fixture (`tests/scripts/gen_show_string_goldens.py`, a real
 /// Spark run) answers the same text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2512,4 +2596,99 @@ async fn a_3_5_client_gets_the_3_5_ansi_default_through_execute_plan() {
         .await
         .expect_err("4.1 raises");
     assert_eq!(error_class(&e), "DIVIDE_BY_ZERO");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_sql_relation_runs_a_command_once_and_streams_its_rows() {
+    let run = start().await;
+    // Spark 4.2.0 ExecutePlan of a root `sql`: a command runs once, at execute time.
+    let r = collect(
+        &run.channel,
+        request(root(sql("CREATE TEMPORARY VIEW root_v AS SELECT 7 AS n"))),
+    )
+    .await
+    .expect("a command as a root relation runs");
+    assert!(batches(&r).iter().all(|b| b.row_count == 0), "{r:?}");
+    // SHOW TABLES answers (namespace, tableName, isTemporary) rows, not a parse error.
+    let r = collect(&run.channel, request(root(sql("SHOW TABLES"))))
+        .await
+        .expect("runs");
+    let rows: Vec<RecordBatch> = batches(&r).iter().flat_map(|b| read_ipc(&b.data)).collect();
+    let names: Vec<_> = rows[0]
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
+    assert_eq!(names, ["namespace", "tableName", "isTemporary"]);
+    assert_eq!(
+        rows.iter().map(RecordBatch::num_rows).sum::<usize>(),
+        1,
+        "{rows:?}"
+    );
+    // SHOW NAMESPACES, and a plain query still runs as a query.
+    let r = collect(&run.channel, request(root(sql("SHOW NAMESPACES"))))
+        .await
+        .expect("runs");
+    assert!(!batches(&r).is_empty(), "{r:?}");
+    let r = collect(&run.channel, request(root(sql("SELECT 1 AS a"))))
+        .await
+        .expect("runs");
+    assert_eq!(batches(&r).iter().map(|b| b.row_count).sum::<i64>(), 1);
+    // A parse error stays PARSE_SYNTAX_ERROR.
+    let e = collect(&run.channel, request(root(sql("SELEC 1"))))
+        .await
+        .unwrap_err();
+    assert_eq!(error_class(&e), "PARSE_SYNTAX_ERROR");
+}
+
+/// Sets `key` to `value` on session `SESSION` through the `Config` RPC.
+async fn set_session_conf(channel: &Channel, key: &str, value: &str) {
+    use pb::config_request::operation::OpType as ConfOp;
+    let request = pb::ConfigRequest {
+        session_id: SESSION.to_owned(),
+        user_context: Some(pb::UserContext {
+            user_id: "someone".to_owned(),
+            ..Default::default()
+        }),
+        operation: Some(pb::config_request::Operation {
+            op_type: Some(ConfOp::Set(pb::config_request::Set {
+                pairs: vec![pb::KeyValue {
+                    key: key.to_owned(),
+                    value: Some(value.to_owned()),
+                }],
+                silent: None,
+            })),
+        }),
+        ..Default::default()
+    };
+    let _: pb::ConfigResponse = unary(channel, "Config", request).await.expect("config set");
+}
+
+/// `krishiv.query.maxExecutionTime` set on one Connect session (AGN1) ends its next long query
+/// with `KRISHIV_QUERY_TIMEOUT`; set to `0` it is no limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_time_limit_set_over_config_cancels_its_queries() {
+    let run = start().await;
+    set_session_conf(&run.channel, "krishiv.query.maxExecutionTime", "200ms").await;
+    let status = tokio::time::timeout(
+        Duration::from_secs(30),
+        collect(&run.channel, request(endless())),
+    )
+    .await
+    .expect("the query never timed out")
+    .expect_err("the limit ended the query");
+    assert_eq!(error_class(&status), "KRISHIV_QUERY_TIMEOUT", "{status:?}");
+    set_session_conf(&run.channel, "krishiv.query.maxExecutionTime", "0").await;
+    let mut live = stream(&run.channel, "ExecutePlan", request(endless()))
+        .await
+        .expect("execute");
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < Duration::from_millis(600) {
+        let next = live.message().await;
+        assert!(
+            matches!(next, Ok(Some(_))),
+            "a zero limit ended the query: {next:?}"
+        );
+    }
 }

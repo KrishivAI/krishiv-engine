@@ -2,7 +2,7 @@
 //! Read options on a table reference (`FROM t WITH ('k' = 'v')`) apply to that reference alone
 //! (Spark 4.3 fixed two references to one table with different options sharing the first's).
 #![cfg(test)]
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 
 use arrow_array::Array;

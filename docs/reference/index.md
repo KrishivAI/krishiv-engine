@@ -8,6 +8,7 @@ Facts to look up, for someone who already knows what they want to do: the SQL la
 and Rust APIs, configuration settings, error classes, metrics and query profiles.
 
 - [SQL functions](sql/functions/index.md): one page per built-in function and operator.
+- [JavaScript and TypeScript API](javascript/index.md)
 - [Python API](python/index.md) and [Python package](python-package.md)
 - [Rust API](rust/index.md)
 - [Error classes](errors/index.md): the SQLSTATE and message of each.

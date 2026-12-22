@@ -46,6 +46,17 @@ Paths are relative to this crate.
   a control message, the result capped at `MAX_ANALYZE_RESULT` on both sides (the analyze class); the worker
   converts each constant as Spark does (internal value, then `fromInternal`). A UDTF task's call data goes in a
   memfd too (`udtf_len`)
+- `src/sources.rs` (P4 I6, IE-11c; design P3-T040 part 2 §5.3) a Connect client's Python data sources:
+  `SourcePayload` (one per registration: a worker loads its class once), `SessionUdfs::source_class`, then
+  `SourceClass::create` -> `SourceInstance::plan` (filters offered, partitions; no rows) -> `SourceRead::read`
+  (every partition in turn), each a future on a call thread, its worker killed when it is dropped (wire
+  `source`/`sourced`; the class loads under eval type -1). Pickled state stays opaque bytes here, so steps may run on
+  different workers; the reader is pickled before `partitions()` and each partition reads with a reader of its own, as
+  in Spark. A `create`/`plan` failure is `PYTHON_DATA_SOURCE_ERROR` with Spark's action and type, a `read` one
+  `PYTHON_EXCEPTION`, a read over `SourceReadLimits::max_bytes` `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The server's own bounds on an answer: 16 MiB pickled (no reservation counts it)
+  and 1 MiB of typed JSON. Python side:
+  `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of the result (the caller's
+  scan reserves it), writes. No caller yet: Connect register and read come next
 - Spark 4.1+'s result-schema check of the map kinds under
   `spark.sql.execution.arrow.pyspark.validateSchema.enabled` lives in `krishiv-exec`
   `src/python_relation/schema_check.rs` (`ARROW_TYPE_MISMATCH`, compatible nullability), shared by both runtimes
@@ -60,10 +71,10 @@ Paths are relative to this crate.
   (`take_slots`, never queued), a task with its slot submitted ahead of the queue (`submit_task`); with
   `maxPerSession` 1 a scalar call beside an open task is `KRISHIV_PYTHON_WORKER_LIMIT`
 - `src/artifacts.rs` (PR-26c-3) a session's pyfiles and archives (`SessionUdfs::set_artifacts`, `PythonArchive`
-  with its `#fragment` alias): paths checked when set (absolute, lexically canonical, a regular file opened by
+  with its `#fragment` alias): paths checked by the first call that needs them, not when set (absolute, lexically canonical, a regular file opened by
   `openat2` with `RESOLVE_NO_SYMLINKS`: no symbolic link anywhere, `INVALID_ARTIFACT_PATH`; an alias plain, not
   empty, hidden or with a `/`, `INVALID_ARTIFACT_PATH`; one name once across pyfiles and archives,
-  `ARTIFACT_ALREADY_EXISTS`; the device and inode recorded), prepared once per set by the first worker start into
+  `ARTIFACT_ALREADY_EXISTS`; the device and inode pinned then), prepared once per set by the first worker start into
   a directory of the pool (each file opened again the same way and refused unless it is the file checked; `py/`,
   the files directory, holds the pyfile copies and each archive unpacked into `py/<alias or file name>/`: the
   archive copied to `in/` and that copy unpacked by `unpack.py` with the worker interpreter, sandboxed when the
@@ -75,6 +86,15 @@ Paths are relative to this crate.
   extra read path; `py/` and each zip or egg go on `sys.path` (index 1, Spark's `add_path`) after the worker's own
   imports, an unpacked archive does not (as Spark); each entry of `py/` is linked into the worker's own working
   directory (`pool.rs` `link_files`); the pool key carries the set's id (a worker never serves another set)
+- `src/inspection.rs` `Inspection`: the listed interpreters inspected on a thread of their own, started by
+  `Pool::new` so the server's listeners open before Python has imported its libraries; `checkout` waits for it
+  (cancellably), `Pool::interpreters` and `Pool::refusal` wait for it (`PoolMonitor::refusal` does not: the server's start-up notice
+  polls it); no usable interpreter is `KRISHIV_PYTHON_WORKER_MODULE_MISSING` when a listed interpreter ran but lacks `pyspark` or
+  `pyarrow` (it names the missing modules), else `KRISHIV_PYTHON_WORKER_UNAVAILABLE` (none listed, or none could be
+  inspected; the reason is each interpreter's) (the client reads the fix, never the paths: `PoolMonitor::operator_refusal`
+  adds each rejected interpreter's path and reason for the server's start-up line on standard error); a thread that unwinds leaves an
+  `INTERNAL_ERROR` refusal, never a waiter waiting for ever; the pool's drop (`Inner`) stops it and joins its
+  thread, so no inspection process outlives the pool (its timeout lives on that thread)
 - `src/interpreter.rs` the startup record of each listed interpreter (version, read paths, packages) and `choose`;
   the inspection runs in a process group of its own, its output read while it runs (capped, under the timeout)
 - `src/package.rs` the embedded worker package and the `-c` bootstrap (`bootstrap_for`: the worker with its
@@ -99,7 +119,10 @@ Paths are relative to this crate.
   `KNOWN_GAPS` and `INCOMPATIBLE` (recorded in known-differences) must still differ. A 300 UDTF's rows are
   converted as Spark's JVM converts them (`udtf.py` `_from_java`); the JVM's own errors come back as the worker
   error kind `spark` (`worker.rs` `spark_error`: `STRUCT_ARRAY_LENGTH_MISMATCH`,
-  `NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION`)
+  `NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION`). The same file replays every statement of Spark 4.2.0's
+  `udtf/udtf.sql.out` with the suite's own test UDTFs (`python/tests/pyspark_udf/udtf/suite_udtfs.py`, exported by
+  `export_suite.py` to `tests/goldens/udtf_suite.json.gz`); it is the cover of the golden runner's
+  `divergence-python-test-udtfs` cases
 - `tests/pool.rs` real workers: needs `KRISHIV_TEST_UDF_PYTHON` (Python >= 3.11 with `pyspark-client`, `pyarrow`,
   `pandas`); without it the tests pass with a note unless `KRISHIV_UDF_POOL_REQUIRED` is set (the CI job sets both)
 
@@ -145,7 +168,8 @@ Paths are relative to this crate.
   `KRISHIV_PYTHON_WORKER_EXITED`; `INTERNAL_ERROR` is only for the server's own failures (memfd, socket calls).
 - The bootstrap closes every descriptor above 2 before anything else (`close_range` through `ctypes`, or
   `os.closerange` up to the server's `RLIMIT_NOFILE`), and the interpreter runs with `-I` and an environment of
-  `HOME`, `TMPDIR` and `LC_ALL` only. With the sandbox off the bootstrap applies the rlimits itself.
+  `HOME`, `TMPDIR`, `LC_ALL` and the server's `TZ` (when set; `PoolConfig::time_zone`: a PySpark worker inherits
+  the executor's zone) only. With the sandbox off the bootstrap applies the rlimits itself.
 - With the sandbox on and `allow_fork` off, the bootstrap's next statements stack a second seccomp filter that makes
   `execve`/`execveat` `EPERM` (`package::exec_deny_filter`), before `sys.path` changes: the parent-death signal is
   per thread, so an `exec` from any thread but the first (UDF calls run on such threads) would otherwise outlive

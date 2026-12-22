@@ -31,6 +31,8 @@ pub enum Command {
     PreparedUpdate,
     /// `ClosePreparedStatement`.
     PreparedClose,
+    /// `DoPut(CommandStatementIngest)`.
+    Ingest,
     /// `GetCatalogs`.
     Catalogs,
     /// `GetDbSchemas`.
@@ -59,7 +61,7 @@ pub enum Command {
 
 impl Command {
     /// Every command, in label order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Handshake,
         Self::StatementQuery,
         Self::StatementUpdate,
@@ -68,6 +70,7 @@ impl Command {
         Self::PreparedQuery,
         Self::PreparedUpdate,
         Self::PreparedClose,
+        Self::Ingest,
         Self::Catalogs,
         Self::DbSchemas,
         Self::Tables,
@@ -94,6 +97,7 @@ impl Command {
             Self::PreparedQuery => "prepared_query",
             Self::PreparedUpdate => "prepared_update",
             Self::PreparedClose => "prepared_close",
+            Self::Ingest => "ingest",
             Self::Catalogs => "catalogs",
             Self::DbSchemas => "db_schemas",
             Self::Tables => "tables",

@@ -1,5 +1,6 @@
 -- query 10: nope(1)
-SELECT map_keys(a, b) AS c1 FROM t10 WHERE x IN (1, 2) AND y = 'x(map_keys)';
-SELECT legacy_fn_14(a, b) AS c2 FROM t10 WHERE x IN (1, 2) AND y = 'x(legacy_fn_14)';
-SELECT legacy_fn_0(a, b) AS c3 FROM t10 WHERE x IN (1, 2) AND y = 'x(legacy_fn_0)';
-SELECT xpath_number(a, b) AS c4 FROM t10 WHERE x IN (1, 2) AND y = 'x(xpath_number)';
+SELECT python_worker_logs(a, b) AS c1 FROM t10 WHERE x IN (1, 2) AND y = 'x(python_worker_logs)';
+SELECT dayname(a, b) AS c2 FROM t10 WHERE x IN (1, 2) AND y = 'x(dayname)';
+SELECT substring(a, b) AS c3 FROM t10 WHERE x IN (1, 2) AND y = 'x(substring)';
+SELECT array_position(a, b) AS c4 FROM t10 WHERE x IN (1, 2) AND y = 'x(array_position)';
+SELECT sentences(a, b) AS c5 FROM t10 WHERE x IN (1, 2) AND y = 'x(sentences)';

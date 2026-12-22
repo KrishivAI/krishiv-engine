@@ -57,6 +57,8 @@ jobs:
             args: -max_len=262144
           - target: delta_commit_json
             args: -max_len=262144
+          - target: remap_alloc
+            args: -max_len=4096
     env:
       RUSTC_WRAPPER: "" # instrumented builds are not cacheable
       TARGET: ${{ matrix.target }}

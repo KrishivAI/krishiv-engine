@@ -323,6 +323,7 @@ struct Teardown {
 /// A node without children or heap data, swapped in for a dropped node.
 const fn empty_plan() -> PlanNode {
     PlanNode::Read(ReadSource::Table {
+        time_travel: None,
         name: Vec::new(),
         options: BTreeMap::new(),
     })
@@ -448,6 +449,7 @@ impl Teardown {
                 input,
                 grouping,
                 aggregates,
+                ..
             } => {
                 self.plans.push(input);
                 match grouping {
@@ -488,6 +490,8 @@ impl Teardown {
                     self.exprs.extend([m.left, m.right]);
                     self.exprs.extend(m.tolerance);
                     self.exprs.extend(m.distance);
+                    self.exprs
+                        .extend(m.sort.into_iter().flat_map(|(l, r)| [l, r]));
                 }
             }
             PlanNode::Sort { input, order, .. } => {

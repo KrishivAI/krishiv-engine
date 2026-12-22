@@ -3,7 +3,7 @@
 //! semantics (probed on 4.2.0), and snapshots of TPC-H Q1, Q3, Q9 and Q18.
 #![cfg(test)]
 
-mod common;
+use crate::common;
 
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType as T;
@@ -245,9 +245,8 @@ fn tpch_q1_q3_q9_q18_snapshots() {
 #[test]
 fn cost_of_a_query_that_fails_after_analysis_repeats_the_error() {
     let s = tpch();
-    // Analyzes, but the planner has no window form of
-    // `approx_count_distinct` yet.
-    let q = "SELECT approx_count_distinct(n_nationkey) OVER (PARTITION BY n_regionkey) FROM nation";
+    // Analyzes, but the planner has no window form of `hll_sketch_agg` yet.
+    let q = "SELECT hll_sketch_agg(n_nationkey) OVER (PARTITION BY n_regionkey) FROM nation";
     // The query analyzes; only planning fails.
     block_on(block_on(s.sql(q)).unwrap().schema()).unwrap();
     let t = explain_sql(&s, &format!("EXPLAIN COST {q}"));
@@ -279,4 +278,208 @@ fn collected_batches_carry_the_frames_nullability() {
             assert_eq!(batch.schema().fields(), schema.fields(), "{sql}");
         }
     }
+}
+
+/// `EXPLAIN INCREMENTAL` (P4-T046, shell): one `plan` row with the five fixed sections.
+#[test]
+fn explain_incremental_prints_the_fixed_sections() {
+    let s = Session::new().unwrap();
+    let text = explain_sql(&s, "EXPLAIN INCREMENTAL SELECT 1 AS x");
+    assert_eq!(headers(&text), krishiv_sql::explain_incremental::SECTIONS);
+}
+
+/// `REFRESH MATERIALIZED VIEW` parses but the session refuses it until the views run.
+#[test]
+fn refresh_materialized_view_is_refused() {
+    let s = Session::new().unwrap();
+    let e = block_on(s.sql("REFRESH MATERIALIZED VIEW mv FULL"))
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+}
+
+/// One section's lines of an `EXPLAIN INCREMENTAL` text.
+fn section<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    text.lines()
+        .skip_while(|l| *l != format!("== {name} =="))
+        .skip(1)
+        .take_while(|l| !l.starts_with("== "))
+        .collect()
+}
+
+#[test]
+fn explain_incremental_of_an_aggregate_shows_its_plan_and_state() {
+    let s = tpch();
+    let text = explain_sql(
+        &s,
+        "EXPLAIN INCREMENTAL SELECT n_regionkey, count(*) AS n FROM nation GROUP BY n_regionkey",
+    );
+    let plan = section(&text, "Incremental Plan").join("\n");
+    assert!(plan.contains("IncAggregate #"), "{text}");
+    assert!(plan.contains("DeltaScan #"), "{text}");
+    let state = section(&text, "State per Operator").join("\n");
+    assert!(state.contains("IncAggregate: unbounded"), "{text}");
+    assert_eq!(
+        section(&text, "Refresh-Level Reasons"),
+        ["(none)"],
+        "{text}"
+    );
+    assert_eq!(section(&text, "Operator Annotations"), ["(none)"], "{text}");
+    assert_eq!(section(&text, "Lints"), ["(none)"], "{text}");
+}
+
+#[test]
+fn explain_incremental_reasons() {
+    let s = tpch();
+    let one = explain_sql(
+        &s,
+        "EXPLAIN INCREMENTAL SELECT n_name FROM nation ORDER BY n_name LIMIT 3",
+    );
+    assert_eq!(
+        section(&one, "Refresh-Level Reasons"),
+        ["non_incremental_operator(sort_limit)"],
+        "{one}"
+    );
+    assert_eq!(
+        section(&one, "Incremental Plan"),
+        ["(none: every refresh recomputes the whole result)"],
+        "{one}"
+    );
+    // Every reason, in precedence order: a non-deterministic column beside an outer join.
+    let both = explain_sql(
+        &s,
+        "EXPLAIN INCREMENTAL SELECT n_name, rand() AS x FROM nation \
+         LEFT JOIN region ON n_regionkey = r_regionkey",
+    );
+    let lines = section(&both, "Refresh-Level Reasons");
+    assert_eq!(lines.len(), 2, "{both}");
+    assert!(
+        lines.contains(&"non_incremental_operator(outer_join)"),
+        "{both}"
+    );
+    assert!(lines.contains(&"non_deterministic_expression"), "{both}");
+    let ranks: Vec<u8> = lines
+        .iter()
+        .map(|l| krishiv_plan::ivm::reason::RefreshReason::from_name(l).precedence())
+        .collect();
+    assert!(ranks.is_sorted(), "{both}");
+}
+
+#[test]
+fn explain_incremental_fp_fallback() {
+    let s = tpch();
+    let text = explain_sql(
+        &s,
+        "EXPLAIN INCREMENTAL SELECT n_regionkey, sum(CAST(n_nationkey AS DOUBLE)) AS s \
+         FROM nation GROUP BY n_regionkey",
+    );
+    assert_eq!(
+        section(&text, "Operator Annotations"),
+        ["recompute_touched_groups(float_aggregate)"],
+        "{text}"
+    );
+    assert_eq!(
+        section(&text, "Refresh-Level Reasons"),
+        ["(none)"],
+        "{text}"
+    );
+}
+
+#[test]
+fn explain_incremental_of_a_never_view_names_the_mode() {
+    let s = tpch();
+    let text = explain_sql(
+        &s,
+        "EXPLAIN INCREMENTAL CREATE MATERIALIZED VIEW v INCREMENTAL NEVER \
+         AS SELECT n_regionkey, count(*) AS c FROM nation GROUP BY n_regionkey",
+    );
+    assert_eq!(
+        section(&text, "Refresh-Level Reasons"),
+        ["incremental_never"],
+        "{text}"
+    );
+    assert_eq!(
+        section(&text, "Incremental Plan"),
+        ["(none: every refresh recomputes the whole result)"],
+        "{text}"
+    );
+    assert_eq!(
+        section(&text, "State per Operator"),
+        ["(none: every refresh recomputes the whole result)"],
+        "{text}"
+    );
+}
+
+#[test]
+fn explain_incremental_lints_an_all_columns_key_without_a_primary_key() {
+    let s = tpch();
+    let q = "SELECT DISTINCT n_regionkey FROM nation";
+    let text = explain_sql(&s, &format!("EXPLAIN INCREMENTAL {q}"));
+    assert!(text.contains("ALL_COLUMNS_KEY_NO_PRIMARY_KEY"), "{text}");
+    let keyed = explain_sql(
+        &s,
+        &format!("EXPLAIN INCREMENTAL CREATE MATERIALIZED VIEW v PRIMARY KEY (n_regionkey) AS {q}"),
+    );
+    assert_eq!(section(&keyed, "Lints"), ["(none)"], "{keyed}");
+}
+
+#[test]
+fn explain_incremental_lints_an_implicitly_cast_join_key() {
+    let s = tpch();
+    let text = explain_sql(
+        &s,
+        "EXPLAIN INCREMENTAL SELECT n_name FROM nation JOIN \
+         (SELECT CAST(r_regionkey AS SMALLINT) AS k FROM region) r ON n_regionkey = k",
+    );
+    assert!(text.contains("IMPLICIT_CAST_JOIN_KEY"), "{text}");
+    let same = explain_sql(
+        &s,
+        "EXPLAIN INCREMENTAL SELECT n_name FROM nation JOIN region ON n_regionkey = r_regionkey",
+    );
+    assert!(!same.contains("IMPLICIT_CAST_JOIN_KEY"), "{same}");
+}
+
+#[test]
+fn explain_incremental_refuses_a_command() {
+    let s = Session::new().unwrap();
+    let e = block_on(s.sql("EXPLAIN INCREMENTAL SET spark.sql.ansi.enabled = true"))
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+}
+
+#[test]
+fn mv_always_refused_at_create() {
+    let s = tpch();
+    let e = block_on(s.sql(
+        "CREATE MATERIALIZED VIEW top_nations INCREMENTAL ALWAYS \
+         AS SELECT n_name FROM nation ORDER BY n_name LIMIT 3",
+    ))
+    .map(|_| ())
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivMvNotIncrementalizable,
+        "{e}"
+    );
+    assert!(e.to_string().contains("sort_limit"), "{e}");
+    // A view that can refresh incrementally gets the statement's own refusal.
+    let e = block_on(
+        s.sql("CREATE MATERIALIZED VIEW ok INCREMENTAL ALWAYS AS SELECT n_name FROM nation"),
+    )
+    .map(|_| ())
+    .unwrap_err();
+    assert_ne!(
+        e.error_class(),
+        ErrorClass::KrishivMvNotIncrementalizable,
+        "{e}"
+    );
 }

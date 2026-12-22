@@ -31,10 +31,13 @@ env:
   SCCACHE_CACHE_SIZE: 20G
 
 jobs:
-  # A scheduled run that GitHub delayed into the working day exits at once, so it never holds the runners
-  # the PR checks need. A manual run is not guarded. Window: scheduled runs may start 18:00-06:00 UTC.
-  # The window bounds the start only: a run that starts at 05:59 may still run into the morning (up to
-  # its job limit).
+  # GitHub starts scheduled runs late (since 2026-12-08 at 07:45, 06:52 and 10:32 UTC for a 22:23 cron, and
+  # the 12-10 run did not start at all). The guard used to skip every test job of a run that started between
+  # 06:00 and 18:00 UTC, and the run then showed SUCCESS: a lost night nobody saw. A scheduled run now always
+  # goes ahead (the scheduled time is the night it belongs to, not the start clock); one that starts in the
+  # working day says so in an annotation and in the summary. `nightly-result` fails a run in which every
+  # heavy job was skipped. A second cron entry is not added: a run that GitHub did not drop would run
+  # twice, and telling the two apart needs `actions: read` for this job.
   guard:
     if: github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
@@ -49,13 +52,15 @@ jobs:
         with:
           egress-policy: audit
       - id: g
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
           hour=$((10#$(date -u +%H)))
+          echo "go=true" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$hour" -ge 6 ] && [ "$hour" -lt 18 ]; then
-            echo "go=false" >> "$GITHUB_OUTPUT"
-            echo "A scheduled run that starts at $hour:xx UTC is outside the night window (18:00-06:00): skipped." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "go=true" >> "$GITHUB_OUTPUT"
+            msg="Scheduled run (cron '$SCHEDULE') started late, at $hour:xx UTC; it runs anyway."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           fi
   all-features:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
@@ -172,9 +177,18 @@ jobs:
             --fixture "$RUNNER_TEMP/diff/expr.json" \
             --known tests/fixtures/spark-4.2.0/expr-differential-known-failures.json \
             --out "$RUNNER_TEMP/diff/expr-mismatches.json"
+      # P4-T040: the IVM state oracles (aggregate, join, distinct, agg_keys, recompute) over eight fresh
+      # seeds; a failed test's output carries IVM_ORACLE_SEEDS=<list>, which replays it. Runs (and the step
+      # after it) even when an earlier differential step failed: the checks are independent.
+      - name: IVM oracles (random seeds)
+        if: ${{ !cancelled() }}
+        env:
+          IVM_ORACLE_SEEDS: random
+        run: cargo test -p krishiv-testkit --locked --test ivm_oracle
       # P2-T082b: Spark 4.2 writes and reads every partitioned-write case again; a difference from the committed
       # fixture (a Krishiv writer change Spark reads differently) fails the job.
       - name: Partitioned writes Spark reads back (Spark 4.2, local mode)
+        if: ${{ !cancelled() }}
         run: |
           cargo build -p krishiv-testkit --locked --bin write-partition-cases
           env -u SPARK_HOME uv run --no-project --python 3.12 --with 'pyspark==4.2.0' \
@@ -195,122 +209,6 @@ jobs:
           name: differential-${{ env.SEED }}
           path: ${{ runner.temp }}/diff
           retention-days: 30
-
-  # P2-T105: full line + branch coverage (branch needs nightly rustc). P2-T105b: the per-crate
-  # floors of `tests/coverage-floors.json` and the fall of the total against the previous
-  # nightly's `summary.json` fail the job; the report itself stays an artifact.
-  coverage:
-    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
-    needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    permissions:
-      contents: read
-      actions: read # the previous nightly's coverage-report artifact
-      id-token: write # Codecov OIDC upload (no secret)
-    env:
-      RUSTC_WRAPPER: "" # no sccache here: instrumented builds are not cacheable
-      # 2026-11-13: the all-features instrumented build filled the runner's disk even after the
-      # cleanup below (119 GB free at the start; "No space left on device", ld Bus error), as the
-      # test binaries grew with the P3 code. Coverage reads the instrumentation's own mapping, not
-      # DWARF, so no debug info at all.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      # 2026-11-23: full again (ld Bus error linking krishiv-session tests, 119 GB free): about 300
-      # krishiv-session test binaries of 341 MB each, 136 MB of that the symbol table. Coverage reads
-      # its own sections (`__llvm_covfun`, `__llvm_prf_*`), not symbols: the lcov export of a
-      # stripped binary is byte-identical, and the binary is 206 MB. Backtraces of a failing test
-      # here lose function names; the all-features job runs the same tests unstripped.
-      CARGO_PROFILE_DEV_STRIP: symbols
-      CARGO_PROFILE_TEST_STRIP: symbols
-    steps:
-      - name: Harden the runner (audit egress)
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The all-features instrumented build fills the runner's disk (2026-11-04: "No space left
-      # on device" 25 minutes in, the runner could not even write its own log). Drop the
-      # preinstalled toolchains this job never uses, as coverage.yml does.
-      - name: Free runner disk
-        run: |
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
-            /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium /usr/local/share/boost \
-            /opt/microsoft /opt/az /usr/lib/google-cloud-sdk /usr/lib/mono /usr/local/julia* /usr/local/graalvm \
-            /opt/hostedtoolcache/Java_* /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy
-          df -h /
-      # Pinned (`COVERAGE_NIGHTLY` in xtask/src/coverage.rs): the nightly of 2026-10-31
-      # cannot compile apache-avro 0.22 (async-drop cycle), which ended every run since.
-      - name: Nightly toolchain with llvm-tools (branch coverage)
-        run: rustup toolchain install nightly-2026-08-12 --profile minimal --component llvm-tools-preview
-      - uses: $/.github/actions/install-tool
-        with:
-          tool: cargo-llvm-cov,cargo-nextest
-      # No `--branch`: with branch coverage `llvm-cov export -format=lcov` crashes on the pinned
-      # nightly after all tests pass ("functions have mismatched data", then a stack dump), as it
-      # did every night from 2026-10-26 (the probe PR #440 ran the four variants: only
-      # `--no-branch` completes). Branch coverage returns when the LLVM bug is fixed.
-      # The Python UDF worker interpreter of krishiv-udf-pool's tests, as in CI's `test` job (the
-      # crate's coverage floor assumes real workers ran).
-      - uses: $/.github/actions/setup-uv
-      - name: UDF worker interpreter
-        run: |
-          uv venv --python 3.12 "$RUNNER_TEMP/udf-python"
-          uv pip install --python "$RUNNER_TEMP/udf-python/bin/python" --require-hashes --no-deps \
-            -r tests/udf-worker/requirements.txt
-      - run: cargo xtask coverage --all-features --html --no-branch
-        env:
-          KRISHIV_TEST_UDF_PYTHON: ${{ runner.temp }}/udf-python/bin/python
-          KRISHIV_UDF_POOL_REQUIRED: "1"
-      # Where the disk went, also when the run failed (as coverage.yml's PR job reports it).
-      - name: Coverage disk use
-        if: always()
-        run: |
-          df -h /
-          du -sh target/llvm-cov-target target/llvm-cov-target/debug/deps target/llvm-cov-target/debug/build 2> /dev/null || true
-          find target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' 2> /dev/null \
-            | awk '{ n++; s += $1 } END { printf "profraw: %d files, %.1f GB\n", n, s / 1e9 }'
-      - name: Per-crate summary
-        run: cargo xtask coverage-summary --markdown | tee -a "$GITHUB_STEP_SUMMARY"
-      # The newest coverage-report artifact is the previous nightly's (this run uploads its own
-      # below). None, or an expired one, is no failure: the total is then not compared.
-      - name: Previous nightly's coverage summary
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=coverage-report&per_page=1" --jq '.artifacts[0].id // empty')
-          [ -n "$id" ] || exit 0
-          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "${RUNNER_TEMP}/previous-coverage.zip"
-          # Into a temporary file, published only when the archive has the summary: an archive
-          # without it (an earlier run that failed before writing it) leaves no empty file behind.
-          unzip -p "${RUNNER_TEMP}/previous-coverage.zip" summary.json > "${RUNNER_TEMP}/previous-summary.tmp"
-          mv "${RUNNER_TEMP}/previous-summary.tmp" "${RUNNER_TEMP}/previous-summary.json"
-      - name: Coverage floors and total
-        run: cargo xtask coverage-summary --check tests/coverage-floors.json --previous "${RUNNER_TEMP}/previous-summary.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: coverage-report
-          path: |
-            target/coverage/html
-            target/coverage/summary.json
-            target/coverage/lcov.info
-          retention-days: 30
-      # Also when the floors step above failed: Codecov's `rust` flag came from this upload alone on main,
-      # and the floors have failed every nightly since 2026-11-24, so Codecov held only the Python and
-      # rust-from-python flags (39% against our measured 93.4%). A run without a report uploads nothing.
-      - name: Upload to Codecov (informational)
-        if: ${{ !cancelled() && hashFiles('target/coverage/lcov.info') != '' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          files: target/coverage/lcov.info
-          flags: rust,nightly
-          use_oidc: true
-          fail_ci_if_error: false
 
   # P2-T151: Rust code reached through the Python API. The extension is built
   # under cargo-llvm-cov instrumentation, the Python tests run against it, and the
@@ -476,7 +374,7 @@ jobs:
       - name: ICU collation goldens (collations-icu)
         run: "cargo test -p krishiv-testkit --release --locked --features collations-icu --test golden_icu"
       - name: Exact vector top-k at 100k x 768 (P3-T077 design 8.3)
-        run: "cargo test -p krishiv-session --release --locked --test vector_topk top_k_brute_force_at_100k_by_768 -- --ignored"
+        run: "cargo test -p krishiv-session --release --locked --test it vector_topk::top_k_brute_force_at_100k_by_768 -- --ignored"
 
   # Object stores against throw-away emulators (P2-T084): krishiv-io's S3 (MinIO) and Azure (Azurite) round trips,
   # then TPC-H SF1 uploaded to MinIO and read back over `s3a://`, equal to the local answers. The script names and
@@ -528,6 +426,32 @@ jobs:
         env:
           ICEBERG_REST_IMAGE: apache/iceberg-rest-fixture@sha256:df2e9dd421928b7aab01557678ce8e2bb73064d0e253baebd72adad3439ffc2e # 1.10.0
         run: tests/scripts/iceberg_rest_fixture.sh
+
+  # Unity Catalog client acceptance (UC-2) against a throw-away open-source UC server: the script names and removes
+  # only its own container, and pins the image by digest.
+  unity-catalog-fixture:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: Unity Catalog client against the OSS server
+        run: tests/scripts/unity_catalog_fixture.sh
 
   # Iceberg write conformance (P3-T028b, PR-53b): Krishiv's append sink writes tables, Spark 4.1.0 + Iceberg 1.12.0
   # (Docker, apache/spark:4.1.0; the runtime jar from Maven Central) reads them and appends on top, Krishiv reads
@@ -643,6 +567,36 @@ jobs:
           path: ${{ runner.temp }}/delta-roundtrip
           retention-days: 7
 
+  # Shredded VARIANT read-back (0.4 VS2): Krishiv writes the files of the shredding goldens; Spark 4.2.0 and 4.3.0 read
+  # them and compare values, variant types and an extraction with the files Spark wrote for the same rows.
+  variant-roundtrip:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: Krishiv writes shredded files, Spark reads them
+        env:
+          OUT: ${{ runner.temp }}/variant-roundtrip
+        run: |
+          mkdir -p "$OUT"
+          tests/scripts/variant_shredding_readback.sh
+
   # The Spark golden ratchet for other Spark versions (P3-T090): the upstream goldens of the tag are fetched
   # here (they are not committed, only v4.2.0 is), the baseline of failing statements is committed under
   # `tests/spark-golden/profiles/<tag>/`, with the phase gate's result rate and a floor (`gate.json`); each
@@ -704,6 +658,46 @@ jobs:
         env:
           KRISHIV_CONNECT_URL: sc://127.0.0.1:15002
         run: cargo test --locked --manifest-path tests/rust-client/Cargo.toml -- --ignored --skip blocked_ --test-threads=1
+
+  # `krishiv server` as the `flightsql` back end of a query router (QueryFlux): the calls its
+  # generic ADBC adapter makes, with the same driver. The router itself is not run.
+  queryflux-flightsql:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    timeout-minutes: 60
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: protoc
+        run: sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - uses: $/.github/actions/setup-uv
+      - name: Build the server
+        run: cargo build --locked -p krishiv-cli --features flight-sql
+      - name: The router's ADBC calls against the server
+        run: |
+          QF_TOKEN="$(openssl rand -hex 24)"
+          export QF_TOKEN
+          warehouse="$RUNNER_TEMP/warehouse"
+          mkdir -p "$warehouse"
+          target/debug/krishiv server --port 0 --connect-port 15002 \
+            --conf krishiv.auth.tokens.ci.secret=env:QF_TOKEN \
+            --conf krishiv.auth.tokens.ci.principal=queryflux \
+            --conf krishiv.auth.tokens.ci.role=admin \
+            --conf "krishiv.io.local.allowedRoots=$warehouse" \
+            --conf "spark.sql.warehouse.dir=$warehouse" > server.log 2>&1 &
+          for _ in $(seq 60); do (echo > /dev/tcp/127.0.0.1/15002) 2>/dev/null && break; sleep 1; done
+          uv run --script tests/scripts/queryflux_flightsql.py --addr 127.0.0.1:15002 --user queryflux --token "$QF_TOKEN" \
+            || { cat server.log; exit 1; }
 
   # Spark's own PySpark Connect tests against `krishiv server` (P3-T030, PR-01/PR-01b). Downloaded
   # test code runs here, in the hosted-runner sandbox only. Each version runs the suite, then the
@@ -1003,9 +997,51 @@ jobs:
         run: |
           cargo xtask docs-analyze --check --base origin/main
           cargo xtask docs-sql --check
+          cargo xtask docs-io --check
           cargo xtask docs-examples --check
           cargo xtask docs-python --check
           cargo xtask docs-errors --check
           cargo xtask docs-rust --check
           cargo xtask docs-config "$RUNNER_TEMP/configuration.md"
           diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"
+
+  # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
+  rerun-lost-runners:
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # dispatch the re-run workflow
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run rerun-lost-runners.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f run_id="$GITHUB_RUN_ID"
+
+  # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
+  # never a green run that tested nothing.
+  nightly-result:
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    if: always() && github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - name: Fail when every heavy job was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          ran=$(jq '[to_entries[] | select(.key != "guard") | select(.value.result != "skipped")] | length' <<<"$NEEDS")
+          if [ "$ran" -eq 0 ]; then
+            echo "::error::Every heavy nightly job was skipped: this run tested nothing."
+            echo "Every heavy nightly job was skipped: this run tested nothing." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

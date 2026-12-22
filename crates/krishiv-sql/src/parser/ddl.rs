@@ -16,13 +16,14 @@ use super::{Close, Fail, PR, Parser};
 use crate::ast::{
     AddResource, AlterColumnAction, AlterNamespace, AlterNamespaceAction, AlterTable,
     AlterTableAction, AlterView, AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache,
-    CacheKind, Call, ChangeColumnAction, ColumnName, CreatePermanentView, DdlName, Delete,
-    Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView, FunctionScope, Ident,
-    Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause,
-    MergeInsert, MergeMatched, MergeSource, NamespaceKind, PartitionSpec, PartitionSpecPart,
-    PartitionWithLocation, PermanentViewColumn, Query, Refresh, RefreshKind, Relation, RelationExt,
-    Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause, SetExprKind, Show,
-    ShowKind, ShowPattern, Span, SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
+    CacheKind, Call, ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName,
+    Delete, Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView,
+    FunctionScope, Ident, Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge,
+    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, NumKind,
+    PartitionSpec, PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef,
+    RefMode, Refresh, RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType,
+    SchemaBinding, SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span,
+    SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -363,6 +364,24 @@ impl<'s> Parser<'s> {
                 span: self.span_from(start),
             });
         }
+        if self.kw_at(0, "CREATE") || self.kw_at(0, "REPLACE") {
+            return self.alter_create_ref(start);
+        }
+        if (self.kw_at(0, "DROP")) && (self.kw_at(1, "BRANCH") || self.kw_at(1, "TAG")) {
+            self.pos += 1;
+            let tag = self.eat_kw("TAG");
+            if !tag {
+                self.expect_kw("BRANCH")?;
+            }
+            let if_exists = self.eat_if_exists();
+            let name = self.ident()?;
+            return Ok(AlterTableAction::DropRef {
+                tag,
+                name,
+                if_exists,
+                span: self.span_from(start),
+            });
+        }
         if self.eat_kw("DROP") {
             // `DROP [COLUMN|COLUMNS] ...` or `DROP [IF EXISTS] PARTITION
             // ..., PARTITION ... [PURGE]`.
@@ -402,7 +421,7 @@ impl<'s> Parser<'s> {
             // `CHANGE [COLUMN] name ...`: a bare name is
             // `_LEGACY_ERROR_TEMP_0035`, as in Spark.
             self.eat_kw("COLUMN");
-            let name = self.column_name()?;
+            let name = self.column_path()?;
             if self.eat_kw("TYPE") {
                 let data_type = self.data_type()?;
                 return Ok(AlterTableAction::ChangeColumn {
@@ -459,7 +478,7 @@ impl<'s> Parser<'s> {
         if self.eat_kw("ALTER") {
             // `ALTER [COLUMN] name ...`.
             self.eat_kw("COLUMN");
-            let name = self.column_name()?;
+            let name = self.column_path()?;
             if self.eat_kw("COMMENT") {
                 let comment = self.string_after()?;
                 return Ok(AlterTableAction::AlterColumn {
@@ -570,15 +589,112 @@ impl<'s> Parser<'s> {
         self.fail()
     }
 
-    /// `ADD [COLUMN|COLUMNS]` columns: one column or a parenthesized list.
-    fn alter_add_columns(&mut self) -> PR<AlterTableAction> {
-        if self.sym_at(0, Sym::LParen) {
-            Ok(AlterTableAction::AddColumns(
-                self.paren_list(Self::table_column)?,
-            ))
-        } else {
-            Ok(AlterTableAction::AddColumns(vec![self.table_column()?]))
+    /// `CREATE [OR REPLACE] BRANCH|TAG [IF NOT EXISTS] name ..` and `REPLACE BRANCH|TAG name ..`
+    /// (Iceberg's `IcebergSqlExtensions.g4`, same in 1.10.0 and 1.12.0).
+    fn alter_create_ref(&mut self, start: usize) -> PR<AlterTableAction> {
+        let replace_only = self.kw_at(0, "REPLACE");
+        self.pos += 1;
+        let or_replace = !replace_only && self.kw_at(0, "OR") && self.kw_at(1, "REPLACE");
+        if or_replace {
+            self.pos += 2;
         }
+        let tag = if self.eat_kw("TAG") {
+            true
+        } else {
+            self.expect_kw("BRANCH")?;
+            false
+        };
+        let if_not_exists = !replace_only && !or_replace && self.eat_if_not_exists();
+        let mode = match (replace_only, or_replace, if_not_exists) {
+            (true, ..) => RefMode::Replace,
+            (_, true, _) => RefMode::CreateOrReplace,
+            (_, _, true) => RefMode::IfNotExists,
+            _ => RefMode::Create,
+        };
+        let name = self.ident()?;
+        let (mut as_of, mut retain_ms, mut min_snapshots, mut max_snapshot_age_ms) =
+            (None, None, None, None);
+        if self.kw_at(0, "AS") && self.kw_at(1, "OF") && self.kw_at(2, "VERSION") {
+            self.pos += 3;
+            as_of = Some(self.signed_long()?);
+        }
+        if self.eat_kw("RETAIN") {
+            retain_ms = Some(self.ref_age()?);
+        }
+        if !tag && self.kw_at(0, "WITH") && self.kw_at(1, "SNAPSHOT") && self.kw_at(2, "RETENTION")
+        {
+            self.pos += 3;
+            // `[<n> SNAPSHOTS] [<n> <unit>]`: at least one, each once, in this order.
+            let minus = usize::from(self.sym_at(0, Sym::Minus));
+            if self.kw_at(minus + 1, "SNAPSHOTS") {
+                let n = self.signed_long()?;
+                self.pos += 1;
+                min_snapshots = Some(i32::try_from(n).or_else(|_| self.fail())?);
+            }
+            if min_snapshots.is_none()
+                || self.sym_at(0, Sym::Minus)
+                || self.kind(0) == Some(TokenKind::Number(NumKind::Int))
+            {
+                max_snapshot_age_ms = Some(self.ref_age()?);
+            }
+        }
+        Ok(AlterTableAction::CreateRef(RefDef {
+            tag,
+            mode,
+            name,
+            as_of,
+            retain_ms,
+            min_snapshots,
+            max_snapshot_age_ms,
+            span: self.span_from(start),
+        }))
+    }
+
+    /// An integer with an optional `-` (Iceberg's `number`); the commit refuses the values it
+    /// cannot take, with Iceberg's texts.
+    fn signed_long(&mut self) -> PR<i64> {
+        let negative = self.sym_at(0, Sym::Minus);
+        self.pos += usize::from(negative);
+        let digits = self.integer_text()?;
+        let sign = if negative { "-" } else { "" };
+        format!("{sign}{digits}").parse().or_else(|_| self.fail())
+    }
+
+    /// `<n> DAYS|HOURS|MINUTES`, in milliseconds, saturating as Java's `TimeUnit.toMillis`.
+    fn ref_age(&mut self) -> PR<i64> {
+        let n = self.signed_long()?;
+        let unit: i64 = if self.eat_kw("DAYS") {
+            86_400_000
+        } else if self.eat_kw("HOURS") {
+            3_600_000
+        } else if self.eat_kw("MINUTES") {
+            60_000
+        } else {
+            return self.fail();
+        };
+        Ok(n.saturating_mul(unit))
+    }
+
+    /// `ADD [COLUMN|COLUMNS]` columns: a parenthesized list, or the columns separated by commas
+    /// (`qualifiedColTypeWithPositionList`, which dbt-spark sends as `add columns a int, b string`).
+    fn alter_add_columns(&mut self) -> PR<AlterTableAction> {
+        let columns = if self.sym_at(0, Sym::LParen) {
+            self.paren_list(Self::positioned_column)?
+        } else {
+            self.comma_sep(Self::positioned_column)?
+        };
+        let (defs, positions) = columns.into_iter().unzip();
+        Ok(AlterTableAction::AddColumns(defs, positions))
+    }
+
+    /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
+    /// (a repeat is flagged on the column, which the validator reports as Spark does in its analysis).
+    fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
+        let start = self.start();
+        let mut position = None;
+        let mut def = self.table_column_at(Some(&mut position))?;
+        def.span = self.span_from(start);
+        Ok((def, position))
     }
 
     /// `DROP [COLUMN|COLUMNS]` columns: one column or a parenthesized
@@ -638,6 +754,10 @@ impl<'s> Parser<'s> {
                 span: self.span_from(start),
             });
         }
+        // `ADD` starts `ADD PARTITION` in Spark's `ALTER VIEW` grammar: the error is at the word after it.
+        if self.kw_at(0, "ADD") {
+            self.pos += 1;
+        }
         self.fail()
     }
 
@@ -654,7 +774,7 @@ impl<'s> Parser<'s> {
             }
             return self.fail();
         }
-        if self.kw_at(0, "DEFAULT") && self.kw_at(1, "COLLATION") {
+        if self.default_collation_at() {
             self.pos += 2;
             let collation = self.table_name()?;
             return Ok(AlterNamespaceAction::DefaultCollation(collation));
@@ -855,7 +975,7 @@ impl<'s> Parser<'s> {
             let clause = if self.eat_kw("COMMENT") {
                 view.comment = Some(self.string_after()?);
                 0
-            } else if self.kw_at(0, "DEFAULT") && self.kw_at(1, "COLLATION") {
+            } else if self.default_collation_at() {
                 self.pos += 2;
                 view.collation = Some(self.table_name()?);
                 1
@@ -1287,6 +1407,23 @@ impl<'s> Parser<'s> {
         if self.eat_kw("TABLE") {
             return self.describe_table();
         }
+        // `DESCRIBE HISTORY name [LIMIT n]`, taken only when it is the whole statement: otherwise the
+        // statement is a table named `history` (`DESCRIBE history PARTITION (..)`, `.. AS JSON`) and is
+        // read again as one. `DESCRIBE history c` is the history of `c`, as in Delta's grammar (Spark
+        // would read the column `c` of the table `history`: known-differences.md).
+        if self.kw_at(0, "HISTORY")
+            && (matches!(self.kind(1), Some(TokenKind::Word | TokenKind::QuotedIdent))
+                || (self.opts.double_quoted_identifiers
+                    && matches!(self.kind(1), Some(TokenKind::DoubleQuoted))))
+        {
+            let at = self.checkpoint();
+            self.pos += 1;
+            if let Some(found) = self.describe_history_rest(start)? {
+                self.commit(at);
+                return Ok(found);
+            }
+            self.restore(at);
+        }
         if self.query_starts() {
             let query_start = self.start();
             let query = Box::new(self.query()?);
@@ -1296,6 +1433,33 @@ impl<'s> Parser<'s> {
             });
         }
         self.describe_table()
+    }
+
+    /// What follows `DESCRIBE HISTORY`: the table and an optional `LIMIT n`, only when nothing else
+    /// follows in the statement; `None` leaves the cursor for the caller to restore.
+    fn describe_history_rest(&mut self, start: usize) -> PR<Option<DescribeKind>> {
+        let table = match self.ddl_name() {
+            Ok(table) => table,
+            Err(fatal @ Fail::Fatal(_)) => return Err(fatal),
+            Err(_) => return Ok(None),
+        };
+        let limit = if self.eat_kw("LIMIT") {
+            match self.expr() {
+                Ok(expr) => Some(Box::new(expr)),
+                Err(fatal @ Fail::Fatal(_)) => return Err(fatal),
+                Err(_) => return Ok(None),
+            }
+        } else {
+            None
+        };
+        if !self.item_end_at(0) {
+            return Ok(None);
+        }
+        Ok(Some(DescribeKind::History {
+            table,
+            limit,
+            span: self.span_from(start),
+        }))
     }
 
     /// `[EXTENDED|FORMATTED] table [PARTITION ...] [column] [AS JSON]`.
@@ -1448,6 +1612,21 @@ impl<'s> Parser<'s> {
             let start = p.start();
             p.expect_kw("REFRESH")?;
             let kind_start = p.start();
+            // A Krishiv extension (ADR 0018). Spark reads these words as a resource path with spaces in it,
+            // which it refuses.
+            if p.kw_at(0, "MATERIALIZED") && p.kw_at(1, "VIEW") {
+                p.pos += 2;
+                let name = p.ddl_name()?;
+                let full = p.eat_kw("FULL");
+                let kind = RefreshKind::MaterializedView {
+                    name,
+                    full,
+                    span: p.span_from(kind_start),
+                };
+                let span = p.span_from(start);
+                p.command_end()?;
+                return Ok(Statement::Refresh(Refresh { kind, span }));
+            }
             // `REFRESH TABLE|FUNCTION name` only when the name ends the
             // statement; anything else is `refreshResource`, which takes
             // the rest of the text (`REFRESH TABLE t ASYNC` is a path).

@@ -9,7 +9,7 @@ description: "Returns a bitmap that is the bitwise AND of all of the bitmaps fro
 Returns a bitmap that is the bitwise AND of all of the bitmaps from the child
 expression. The input should be bitmaps created from bitmap_construct_agg().
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -46,7 +46,7 @@ FF0000
 ## Version history
 
 - Added in Spark 4.1.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

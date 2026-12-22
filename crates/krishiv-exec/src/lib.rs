@@ -86,14 +86,19 @@ pub mod files;
 pub mod hash;
 pub mod idle;
 mod input_coalesce;
+// 0.4 M1 (design `0.4-M1-incrementalization` §2): incremental view maintenance state that exec owns
+// (the invertible aggregate state `IncAggregateOp` in krishiv-stream wraps).
+pub mod ivm;
 mod join;
 mod loops;
 mod map_keys;
 mod metrics;
 mod morsel;
+pub mod mv_table;
 mod numbering;
 mod operator;
 mod operators;
+mod ordered;
 mod output_spill;
 pub mod physical;
 mod pipeline;
@@ -111,6 +116,7 @@ pub(crate) mod shared;
 mod sync;
 pub mod testing;
 pub mod values;
+mod views;
 pub mod window;
 
 pub use cancel::CancellationToken;
@@ -126,10 +132,10 @@ pub use executor::{
 };
 pub use idle::{QueryRun, queries_running, query_run};
 pub use join::{
-    AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, BroadcastKey, BroadcastTables, HashJoin,
-    HashJoinNode, JoinRuntimeFilter, JoinSpec, JoinType, NestedLoopJoin, NestedLoopJoinNode,
-    NestedLoopSpec, SharedBuildJoinNode, SkewSplit, SortMergeJoin, SortMergeJoinNode,
-    merge_join_supported, skew_split_sides,
+    AsOfChecks, AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns, BroadcastKey,
+    BroadcastTables, HashJoin, HashJoinNode, JoinRuntimeFilter, JoinSpec, JoinType, NestedLoopJoin,
+    NestedLoopJoinNode, NestedLoopSpec, SharedBuildJoinNode, SkewSplit, SortMergeJoin,
+    SortMergeJoinNode, merge_join_supported, skew_split_sides,
 };
 pub use metrics::prometheus;
 pub use metrics::registry::{
@@ -144,18 +150,19 @@ pub use metrics::{
     DriverStats, ExtraMetrics, Metric, OperatorEntry, OperatorMetrics, OperatorRole,
     PipelineMetrics, QueryMemory, QueryMetrics,
 };
-pub use morsel::MorselCursor;
+pub use morsel::{Lane, MorselCursor};
 pub use operator::{
     FlushOutput, GlobalState, LocalState, Operator, OperatorOutput, Sink, SinkStatus, Source,
 };
 pub use operators::{
-    BoundScan, BoundScanId, DEFAULT_MAX_MERGE_FAN_IN, DecidedScan, ExecutionReads, Expand,
-    FetchSlot, FileScan, FileScanMetrics, FileScanSource, FileSelections, FileWrite, FileWriteSink,
-    Filter, FilterPushdown, FnPredicate, Generate, LateFetch, Limit, METADATA_COLUMN, MemoryScan,
-    NullOf, OfferedConjunct, PathRoots, Predicate, Project, ProjectItem, PushedFilter,
-    ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ReplicateRows, RowStageSettings, RuntimeFilters, Sample,
-    ScalarExpr, ScanDecision, ScanPushdown, ScanPushdowns, Sort, SortKey, SortMetrics,
-    SourceConjunct, SourceFilter, SourceRows, SpilledScan, TakeRows, TopN, UnionAlign,
+    BoundScan, BoundScanId, BoundsRefusal, DEFAULT_MAX_MERGE_FAN_IN, DecidedScan, ExecutionReads,
+    Expand, FetchSlot, FileScan, FileScanMetrics, FileScanSource, FileSelections, FileWrite,
+    FileWriteSink, Filter, FilterPushdown, FnPredicate, Generate, LateFetch, Limit,
+    METADATA_COLUMN, MemoryScan, NullOf, OfferedConjunct, PathRoots, Predicate, Project,
+    ProjectItem, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ReplicateRows,
+    RowStageSettings, RuntimeFilters, Sample, ScalarExpr, ScanDecision, ScanPushdown,
+    ScanPushdowns, Sort, SortKey, SortMetrics, SortedBounds, SortedBoundsTarget, SourceConjunct,
+    SourceFilter, SourceRows, SpilledScan, TakeRows, TopN, UnionAlign,
 };
 pub use pipeline::{ExecNode, PipelineBuilder};
 pub use runner::{QueryRunner, Scheduler};

@@ -546,6 +546,7 @@ impl<'a> Estimator<'a> {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from: _,
             } => {
                 let est = self.plan(input);
                 let rows = match grouping {

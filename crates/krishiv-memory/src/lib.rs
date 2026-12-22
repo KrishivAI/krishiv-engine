@@ -89,11 +89,11 @@ mod sync;
 
 pub use clock::{Clock, SystemClock};
 pub use cohort::{Cohort, Seat, SeatState};
-pub use consumer::{ConsumerHandle, GrantCredit, SpillStats, SpillWriting};
+pub use consumer::{ConsumerHandle, Finishing, GrantCredit, SpillStats, SpillWriting};
 pub use error::MemoryError;
 pub use limit::{
     DEFAULT_LIMIT_PERCENT, FALLBACK_LIMIT, MIN_HEADROOM, default_limit, effective_memory_limit,
-    explicit_limit,
+    explicit_limit, fitted_limit,
 };
 pub use pool::{
     ArbitrationStats, DEFAULT_PRIORITY, DEFAULT_SPILL_SCRATCH_RESERVE, MAX_PRIORITY, MemoryConfig,
@@ -193,6 +193,12 @@ pub trait MemoryPool:
     /// As [`try_reserve`](Self::try_reserve).
     fn try_reserve_unguarded(&self, id: ConsumerId, bytes: usize) -> Result<(), MemoryError> {
         self.try_reserve(id, bytes)
+    }
+    /// How long a spill writer refused its scratch waits, at most, for
+    /// other spill writes to give the shared floor back
+    /// (`krishiv.memory.spillWaitTimeout`, 2 s by default).
+    fn spill_wait_timeout(&self) -> std::time::Duration {
+        pool::DEFAULT_SPILL_WAIT_TIMEOUT
     }
     /// Slow path: may run arbitration. Called only by drivers between
     /// batches or from async code, never with a sync lock held; any executor

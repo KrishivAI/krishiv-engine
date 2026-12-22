@@ -374,9 +374,7 @@ impl Planner<'_> {
             lower(c.f).ok_or_else(|| unsupported(&format!("the window aggregate {name}")))?;
         if matches!(
             lowered.function,
-            AggregateFunction::PercentileApprox { .. }
-                | AggregateFunction::ApproxCountDistinct { .. }
-                | AggregateFunction::HistogramNumeric { .. }
+            AggregateFunction::HistogramNumeric { .. }
                 | AggregateFunction::BitmapConstructAgg
                 | AggregateFunction::BitmapOrAgg
                 | AggregateFunction::BitmapAndAgg
@@ -388,6 +386,9 @@ impl Planner<'_> {
                 | AggregateFunction::ThetaIntersectionAgg
                 | AggregateFunction::KllSketchAgg { .. }
                 | AggregateFunction::KllMergeAgg { .. }
+                | AggregateFunction::ApproxTopK { .. }
+                | AggregateFunction::ApproxTopKAccumulate { .. }
+                | AggregateFunction::ApproxTopKCombine { .. }
                 | AggregateFunction::TupleSketchAgg { .. }
                 | AggregateFunction::TupleUnionAgg { .. }
                 | AggregateFunction::TupleIntersectionAgg { .. }

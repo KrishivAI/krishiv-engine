@@ -427,8 +427,10 @@ fn meta_of(location: Path, st: &Stat) -> ObjectMeta {
     }
 }
 
-/// The object path of entry `name` under `rel` (below the anchor).
-fn child_path(base: &[String], rel: &[String], name: &str) -> StoreResult<Path> {
+/// The object path of entry `name` under `rel` (below the anchor), `None` for a name no object
+/// path holds (a control character such as a newline): no read can name that file, so a listing
+/// leaves it out instead of failing for every sibling.
+fn child_path(base: &[String], rel: &[String], name: &str) -> Option<Path> {
     let joined = base
         .iter()
         .chain(rel)
@@ -436,7 +438,12 @@ fn child_path(base: &[String], rel: &[String], name: &str) -> StoreResult<Path> 
         .chain(std::iter::once(name))
         .collect::<Vec<_>>()
         .join("/");
-    Path::parse(&joined).map_err(|e| object_store::Error::InvalidPath { source: e })
+    let parsed = Path::parse(&joined).ok();
+    if parsed.is_none() {
+        // Spark reads such a file (Hadoop's local file system opens it), so the omission is shown.
+        tracing::warn!(directory = %base.iter().chain(rel).map(String::as_str).collect::<Vec<_>>().join("/"), name = ?name, "a file name no object path holds is left out of the listing");
+    }
+    parsed
 }
 
 /// How many times a listing re-reads a directory in which an entry vanished
@@ -470,10 +477,12 @@ fn entries_with(dir: &OwnedFd, mut between: impl FnMut()) -> StoreResult<Vec<(St
             if raw == b"." || raw == b".." {
                 continue;
             }
-            let name = std::str::from_utf8(raw)
-                .map_err(|_| io_err(std::io::Error::other("a file name that is not UTF-8")))?
-                .to_owned();
-            names.push(name);
+            // A name that is not UTF-8 cannot be an object path either: left out, as there.
+            let Ok(name) = std::str::from_utf8(raw) else {
+                tracing::warn!(name = ?String::from_utf8_lossy(raw), "a file name that is not UTF-8 is left out of the listing");
+                continue;
+            };
+            names.push(name.to_owned());
         }
         between();
         let mut vanished = false;
@@ -532,27 +541,11 @@ impl BeneathStore {
     }
 
     fn list_all(&self, prefix: &Path) -> StoreResult<Vec<ObjectMeta>> {
-        let mut out = Vec::new();
-        // Directories still to read, by path below the anchor: each is
-        // re-resolved when its turn comes (never through a link), so one
-        // directory descriptor is open at a time however wide the tree is.
-        let mut pending = vec![self.rel(prefix)?];
-        while let Some(rel) = pending.pop() {
-            let dir = self.listing_rel(&rel, prefix)?;
-            let Some(dir) = dir else { continue };
-            for (name, st) in entries(&dir)? {
-                if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
-                    let mut sub = rel.clone();
-                    sub.push(name);
-                    pending.push(sub);
-                } else if !is_staging(&name) {
-                    // A link is an object of its own (its lstat size and
-                    // mtime), never descended into.
-                    out.push(meta_of(child_path(&self.inner.base, &rel, &name)?, &st));
-                }
-            }
-        }
-        Ok(out)
+        Ok(self
+            .walk(prefix, false)?
+            .into_iter()
+            .map(|e| e.meta)
+            .collect())
     }
 
     fn list_one_level(&self, prefix: &Path) -> StoreResult<ListResult> {
@@ -566,7 +559,9 @@ impl BeneathStore {
         };
         let rel = self.rel(prefix)?;
         for (name, st) in entries(&dir)? {
-            let at = child_path(&self.inner.base, &rel, &name)?;
+            let Some(at) = child_path(&self.inner.base, &rel, &name) else {
+                continue;
+            };
             if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
                 result.common_prefixes.push(at);
             } else if !is_staging(&name) {
@@ -926,6 +921,9 @@ impl MultipartUpload for BeneathUpload {
         .await
     }
 }
+
+mod tree;
+pub use tree::{TreeEntry, TreeEntryKind};
 
 #[cfg(test)]
 mod tests;

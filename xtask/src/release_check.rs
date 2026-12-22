@@ -14,6 +14,38 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+/// The released builder names of the generated function surfaces (ADR 0063, design D7).
+const RELEASED_NAMES: &str = "crates/krishiv-functions/src/surfaces/released-names.json";
+
+/// The test of the released names file, run in strict mode (every builder listed, none changed). The write
+/// switch is removed from the environment: a shell that kept it from release step 1 would make the test
+/// rewrite the file and pass without checking.
+fn released_names_command(root: &Path) -> Command {
+    let mut cmd = Command::new("cargo");
+    cmd.args([
+        "test",
+        "--locked",
+        "-p",
+        "krishiv-functions",
+        "released_names_match_the_tree",
+        "--",
+        "--exact",
+        "surfaces::released::tests::released_names_match_the_tree",
+    ])
+    .env("KRISHIV_RELEASE_CHECK", "1")
+    .env_remove("KRISHIV_WRITE_RELEASED_NAMES")
+    .current_dir(root);
+    cmd
+}
+
+/// Whether that test ran (exactly one) and passed; a filter that matches nothing exits 0, so a renamed test
+/// would otherwise turn the check green.
+fn released_names_match(root: &Path) -> bool {
+    released_names_command(root).output().is_ok_and(|o| {
+        o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed")
+    })
+}
+
 /// Files a release depends on; a missing one is a failed check.
 const REQUIRED_FILES: &[&str] = &[
     "RELEASING.md",
@@ -100,9 +132,12 @@ pub(crate) fn js_versions(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// The npm scope of the platform packages (`@krishivai/engine-<platform>`, one per `js/npm/<platform>`); the
-/// main package is unscoped `krishiv` (the `@krishiv` scope belongs to someone else).
+/// The npm scope of every package (the `@krishiv` scope belongs to someone else): the platform packages are
+/// `@krishivai/engine-<platform>`, one per `js/npm/<platform>`.
 pub(crate) const NPM_SCOPE: &str = "@krishivai";
+
+/// The main npm package: npm refuses the unscoped name `krishiv` as too similar to another package.
+const NPM_MAIN_PACKAGE: &str = "@krishivai/krishiv";
 
 /// The `name` of an npm `package.json`.
 fn npm_name(text: &str) -> Result<String, String> {
@@ -275,8 +310,8 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         let name =
             npm_name(&read("js/package.json")?).map_err(|e| format!("js/package.json: {e}"))?;
         r.check(
-            name == "krishiv",
-            format!("js/package.json is the unscoped package krishiv (found {name})"),
+            name == NPM_MAIN_PACKAGE,
+            format!("js/package.json is the package {NPM_MAIN_PACKAGE} (found {name})"),
         );
     }
     // `js/npm` is optional (no npm packages yet); any other failure to list it is an error, not a pass.
@@ -389,6 +424,15 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         );
     }
 
+    if root.join(RELEASED_NAMES).is_file() {
+        r.check(
+            released_names_match(root),
+            format!(
+                "{RELEASED_NAMES} lists exactly the generated builders (fix: KRISHIV_WRITE_RELEASED_NAMES={version} cargo test -p krishiv-functions released_names)"
+            ),
+        );
+    }
+
     let tag = format!("v{version}");
     let listed = Command::new("git")
         .args(["tag", "--list", &tag])
@@ -417,6 +461,15 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_released_names_check_never_writes() {
+        let cmd = released_names_command(Path::new("."));
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&(std::ffi::OsStr::new("KRISHIV_WRITE_RELEASED_NAMES"), None)));
+        let args: Vec<_> = cmd.get_args().collect();
+        assert!(args.contains(&std::ffi::OsStr::new("--exact")));
+    }
 
     #[test]
     fn versions() {
@@ -569,7 +622,7 @@ mod tests {
             )
             .expect("write");
         };
-        w("js/package.json", "krishiv");
+        w("js/package.json", "@krishivai/krishiv");
         w(
             "js/npm/linux-x64-gnu/package.json",
             "@krishivai/engine-linux-x64-gnu",
@@ -593,10 +646,14 @@ mod tests {
             "js/npm/darwin-arm64/package.json",
             "@krishivai/engine-darwin-arm64",
         );
-        w("js/package.json", "@krishivai/krishiv");
+        // The unscoped name npm refused fails.
+        w("js/package.json", "krishiv");
         let fails = failures(&d);
         assert_eq!(fails.len(), 1, "{fails:?}");
-        assert!(fails[0].contains("unscoped package krishiv"), "{fails:?}");
+        assert!(
+            fails[0].contains("is the package @krishivai/krishiv"),
+            "{fails:?}"
+        );
     }
 
     #[test]
@@ -669,7 +726,7 @@ mod tests {
         std::fs::create_dir_all(d.path().join("js")).expect("mkdir");
         std::fs::write(
             d.path().join("js/package.json"),
-            r#"{"name": "krishiv", "version": "0.3.0"}"#,
+            r#"{"name": "@krishivai/krishiv", "version": "0.3.0"}"#,
         )
         .expect("write");
         std::fs::write(

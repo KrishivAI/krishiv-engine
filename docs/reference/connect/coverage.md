@@ -9,7 +9,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Relation.rel_type
 
-62 arms: 25 done, 19 partial, 14 missing, 4 out of scope.
+62 arms: 26 done, 22 partial, 10 missing, 4 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -49,13 +49,13 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 35 | html_string | missing |  | as show_string, HTML form (served by the server as a ROOT, not translated) | P3-T012 | 4 |
 | 36 | cached_local_relation | done |  | Read(ReadSource::Local) through the same host request as local_relation; the host reads the session's own cache/<hash> artifact (CANNOT_FIND_CACHED_LOCAL_RELATION without one) and builds it as an inline local_relation | P3-T012 | 7 |
 | 37 | cached_remote_relation | done |  | a read of the reserved table `__krishiv_cached_remote.<id>`; the server resolves the id in its session (DATAFRAME_NOT_FOUND when absent) and splices the frame's plan in (`Session::from_plan_over`); a lazy checkpoint's rows are taken by the first analysis that reads it, AnalyzePlan included (Spark runs no job on analysis: a recorded difference); tests/cache.rs | P3-T083 | 7 |
-| 38 | common_inline_user_defined_table_function | missing | all of it: KRISHIV_UNSUPPORTED_FEATURE (Python table functions) | TableFunction with a Python UDTF (T014) | P3-T014 | 6 |
-| 39 | as_of_join | partial | using_columns, the nearest direction, tolerance | PlanNode::AsOfJoin, shared with the ASOF JOIN SQL syntax (Spark 4.3): inner and left, backward and forward, allow_exact_matches; run as the sort-merge as-of join; refused: floating-point values, TIMESTAMP values in a session time zone whose UTC offset ever decreases (a fixed offset such as UTC, or TIMESTAMP_NTZ, runs), and an integral or inexact decimal distance without ANSI | P3-T012 | 8 |
+| 38 | common_inline_user_defined_table_function | partial | TABLE arguments (SubqueryExpression TABLE_ARG, df.asTable()), eval types other than 300/301/302 | TableFunction over the session's encoded name of an unregistered UDTF (the host's inline_python_udtf: krishiv_session::python_udtf_call_name, the definition in the name, no entry in the session's UDTF library), analyzed and planned as SQL's FROM f(..); the resolved call shows the client's function_name in lower case; named arguments as Alias, a plain alias unwrapped to a positional argument (Spark's builder); Usage on System(udf) before it runs, and before AnalyzePlan when it has no return type (analyze runs Python) | P3-T014 | 6 |
+| 39 | as_of_join | partial | using_columns, the nearest direction, tolerance | PlanNode::AsOfJoin, shared with the ASOF JOIN SQL syntax (Spark 4.3): inner and left, backward and forward, allow_exact_matches; run as the sort-merge as-of join; refused: floating-point values, TIMESTAMP values matched within a DST fallback's reach in the session time zone (away from one, a fixed offset such as UTC, or TIMESTAMP_NTZ, runs), and an integral or inexact decimal distance without ANSI | P3-T012 | 8 |
 | 40 | common_inline_user_defined_data_source | missing |  | the Python data source scan (T040) | P3-T040 | 6 |
 | 41 | with_relations | partial | references around anything but SQL text (lateral joins, subqueries) | Sql with DataFrame references → WithCte over the text; errors INVALID_WITH_RELATION_REFERENCE; a cached_remote_relation inside a subquery is recorded by the translator but not spliced by Session::from_plan_over (it walks plan nodes, not expression subqueries): T012 must splice it | P3-T012 | 4 |
 | 42 | transpose | missing |  | new Transpose (output schema depends on data; Spark resolves it in the analyzer) | P3-T012 | 3 |
 | 43 | unresolved_table_valued_function | missing |  | TableFunction | P3-T012 | 4 |
-| 44 | lateral_join | missing |  | Join with a lateral right side; the IR has no lateral flag, so this is new | P3-T012 | 8 |
+| 44 | lateral_join | partial | a condition with JOIN_TYPE_LEFT_OUTER when the right side is a Python UDTF (refused by the analyzer, as SQL's LEFT JOIN LATERAL ... ON; known-differences); join types other than inner, cross and left outer are INVALID_LATERAL_JOIN_TYPE (Spark fails a classless require) | Join with JoinKind::LateralInner (inner, cross) or LateralLeft (left outer), the node SQL's JOIN LATERAL lowers to; outer references (Column.outer()) are plain attributes resolved with the left side in scope; tests/udf.rs replays the lateralJoin UDTF goldens | P3-T012 | 8 |
 | 45 | chunked_cached_local_relation | missing |  | as #36, from chunked artifacts (4.1+); CHUNKED_CACHED_LOCAL_RELATION_WITHOUT_DATA | P3-T083 | 7 |
 | 46 | relation_changes | missing |  | CDC read (DataFrameReader.changes()): Delta change data feed through table_changes; the Iceberg changelog and is_streaming come later | P3-T021b | 8 |
 | 47 | nearest_by_join | missing |  | top-k per left row by a ranking expression: new NearestByJoin, planned on T077's top-k (num_results 1–100,000) | P3-T077 | 8 |
@@ -68,8 +68,8 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 102 | describe | done |  | as summary with the fixed statistic list | P3-T012 | 5 |
 | 103 | cov | partial | a non-numeric column is answered when its values cast to double (Spark refuses by type; a value that is not a number is an error here, never 0.0) | Aggregate of coalesce(covar_samp over NULL-as-0.0 doubles, 0.0), as StatFunctions.calculateCov (a Spark 4.0 run) | P3-T012 | 5 |
 | 104 | corr | partial | method other than pearson; a non-numeric column is answered when its values cast to double (Spark refuses by type; a value that is not a number is an error here, never 0.0) | Aggregate of coalesce(corr over NULL-as-0.0 doubles, NaN); recorded difference: zero variance is NaN (Spark 4.0 ANSI: DIVIDE_BY_ZERO) | P3-T012 | 5 |
-| 105 | approx_quantile | missing |  | Aggregate approx_percentile with relative error | P3-T012 | 5 |
-| 106 | freq_items | missing |  | new aggregate (Spark's frequent-items sketch, support) | P3-T012 | 5 |
+| 105 | approx_quantile | partial | empty probabilities over a column with values is a Krishiv error (Spark's server throws a NullPointerException); values are Spark 4.1 and 4.2's (4.0 and 3.5 read the relative error without rounding it to an accuracy) | the server runs approx_percentile over each column's non-null, non-NaN doubles, as StatFunctions.multipleApproxQuantiles does (a Spark 4.2.0 run) | P3-T012 | 5 |
+| 106 | freq_items | done |  | the server runs Spark's FrequentItems sketch (Karp, size 1/support) over the collected column values while the plan is prepared, a Spark 4.2.0 run | P3-T012 | 5 |
 | 107 | sample_by | done |  | Filter(rand(seed) < CASE WHEN col = stratum THEN fraction ... ELSE 0.0 END), the draw made for every row as Spark does; a repeated stratum keeps its last fraction; strata compare with SQL = (numeric coercion), whether Spark's boxed lookup differs for an Int stratum on a Long column is not verified against a Spark run | P3-T012 | 5 |
 | 200 | catalog | done |  | a call of the session's `spark.catalog` run by the host while the plan is prepared (`LocalRequest::Catalog`), its rows the local relation the plan reads; `execute/catalog_call.rs`, tests/catalog.rs | P3-T082 | 9 |
 | 300 | ml_relation | out of scope |  | machine learning is out of scope |  | 0 |
@@ -96,7 +96,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 12 | unresolved_extract_value | missing |  | Field | P3-T012 | 2 |
 | 13 | update_fields | missing |  | UpdateFields | P3-T012 | 2 |
 | 14 | unresolved_named_lambda_variable | done |  | Column read by the lambda's binding (CONNECT_INVALID_PLAN.UNRESOLVED_NAMED_LAMBDA_VARIABLE_REQUIRES_NAME_PART without a name) | P3-T012 | 2 |
-| 15 | common_inline_user_defined_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250, additional_includes | Function over the session's encoded name of an unregistered Python UDF (PythonUdf), its payload registered with the session's UDF workers; Usage on System(udf) before any worker starts | P3-T014 | 6 |
+| 15 | common_inline_user_defined_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250 (scalar), 204/251 (scalar iterator) and 202/217/252/254 (grouped aggregate), additional_includes | Function over the session's encoded name of an unregistered Python UDF (PythonUdf), its payload registered with the session's UDF workers; Usage on System(udf) before any worker starts | P3-T014 | 6 |
 | 16 | call_function | done |  | Function (as #3, by name) | P3-T012 | 1 |
 | 17 | named_argument_expression | partial | outside a function call's arguments | FunctionCall.arg_names | P3-T012 | 1 |
 | 19 | merge_action | missing |  | MERGE actions for merge_into_table_command (T023, T021, T027) | P3-T023 | 11 |
@@ -107,11 +107,11 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Command.command_type
 
-20 arms: 3 done, 5 partial, 6 missing, 6 out of scope.
+20 arms: 3 done, 6 partial, 5 missing, 6 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
-| 1 | register_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250, additional_includes | Session::register_python_udf plus the payload on the session's UDF workers (translate_command; run by the server) | P3-T014 | 6 |
+| 1 | register_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250 (scalar), 204/251 (scalar iterator) and 202/217/252/254 (grouped aggregate), additional_includes | Session::register_python_udf plus the payload on the session's UDF workers (translate_command; run by the server) | P3-T014 | 6 |
 | 2 | write_operation | partial | clustering_columns, with_schema_evolution | krishiv-session's DataFrameWriter (write_to_with: save; write_table_with: saveAsTable, insertInto), the facade's path; save() without a path takes the path option (_LEGACY_ERROR_TEMP_2050 without one); run by the server after the Write class check | P3-T012 | 11 |
 | 3 | create_dataframe_view | done |  | DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`) | P3-T012 | 4 |
 | 4 | write_operation_v2 | partial | with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session) | krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check | P3-T012 | 11 |
@@ -120,7 +120,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 7 | streaming_query_command | out of scope |  | P4 |  | 0 |
 | 8 | get_resources_command | missing |  | an empty resource map (single node, no executors) | P3-T012 | 4 |
 | 9 | streaming_query_manager_command | out of scope |  | P4 |  | 0 |
-| 10 | register_table_function | missing | all of it: KRISHIV_UNSUPPORTED_FEATURE (Python table functions) | Python UDTF (T014) | P3-T014 | 6 |
+| 10 | register_table_function | partial | eval types other than 300/301/302 (Spark passes any to its worker) | Session::register_python_udtf (the eval type as sent; no return type = analyze) plus the payload on the session's UDF workers (translate_command; run by the server) | P3-T014 | 6 |
 | 11 | streaming_query_listener_bus_command | out of scope |  | P4 |  | 0 |
 | 12 | register_data_source | missing |  | T040 | P3-T040 | 6 |
 | 13 | create_resource_profile_command | missing |  | refusal: Krishiv has no stage-level resource profiles (an unsupported row; no IR) | P3-T012 | 4 |

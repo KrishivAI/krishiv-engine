@@ -24,6 +24,12 @@ ignore = [
     # it (arrow-array 60.1 among them). Unmaintained, not a vulnerability. Review by 2027-01-31,
     # or when Arrow switches.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained; required by every Arrow crate (arrow-array 60.1); no safe upgrade; review by 2027-01-31" },
+    # unsafe-libyaml is unmaintained (archived) and has no successor release. It comes only from
+    # serde_yaml 0.9 through figment's `yaml` feature, which SlateDB 0.18.1 enables unconditionally
+    # for reading its `Settings` files; Krishiv never calls figment (krishiv-state builds `Settings`
+    # from Krishiv config keys), so no YAML is parsed. Behind krishiv-state's `slatedb` feature, off
+    # for the CLI and wheels. Drop when SlateDB makes figment's formats optional.
+    { id = "RUSTSEC-2024-0449", reason = "unmaintained; only through SlateDB 0.18.1's figment yaml feature, never called; no safe upgrade; review by 2027-03-31" },
     # humantime was declared unmaintained in the same announcement as chrono
     # (chronotope/chrono#1768); it has no dependencies of its own. It is in default
     # builds through krishiv-store's `cloud` feature (HTTP client duration
@@ -31,7 +37,7 @@ ignore = [
     # (krishiv-testkit), and with all features also through console-subscriber
     # behind krishiv-exec's `tokio-console`. Unmaintained, not a vulnerability.
     # Revisit when those drop it and krishiv-store moves to a maintained parser.
-    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14, sqllogictest 0.29 and console-subscriber; no safe upgrade" },
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14, sqllogictest 0.29 and console-subscriber; no safe upgrade; review by 2027-01-31, replace with jiff after 0.3.1" },
 ]
 
 [licenses]
@@ -124,7 +130,9 @@ deny = [
     { crate = "actix", reason = "axum/tokio only (ADR 0028)" },
     { crate = "actix-web", reason = "axum/tokio only (ADR 0028)" },
     { crate = "actix-rt", reason = "axum/tokio only (ADR 0028)" },
-    { crate = "figment", reason = "typed config registry is our own (ADR 0028)" },
+    # SlateDB (ADR 0019; this exception: ADR 0028 update 2026-12-17) reads its own `Settings` with figment;
+    # Krishiv never calls it (krishiv-state builds `Settings` from Krishiv config keys).
+    { crate = "figment", wrappers = ["slatedb"], reason = "typed config registry is our own (ADR 0028)" },
     { crate = "chrono-tz", reason = "jiff only (ADR 0028)" },
     { crate = "pyo3-arrow", reason = "own PyCapsule bridge (ADR 0028)" },
     { crate = "arrow-pyarrow", reason = "own PyCapsule bridge (ADR 0028)" },

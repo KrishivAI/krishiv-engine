@@ -390,7 +390,7 @@ impl Encoder for NullPlaceholder {
 }
 
 /// The selected rows of `data` as newline-delimited JSON.
-fn encode(data: KernelResultIterator<'_, FilteredEngineData>) -> KernelResult<Vec<u8>> {
+pub(crate) fn encode(data: KernelResultIterator<'_, FilteredEngineData>) -> KernelResult<Vec<u8>> {
     let mut writer = WriterBuilder::new()
         .with_encoder_factory(Arc::new(NullValueMaps))
         .build::<_, LineDelimited>(Vec::new());
@@ -521,6 +521,8 @@ impl JsonHandler for KrishivJsonHandler {
         self.shared.check_cancelled()?;
         let bytes = encode(data)?;
         let size = bytes.len() as u64;
+        // Never publish a file the reader would refuse (`read_one`).
+        check_size(&self.shared.limits, path.as_str(), size).map_err(to_kernel)?;
         self.storage()
             .put_bytes(path, Bytes::from(bytes), overwrite)?;
         Ok(size)

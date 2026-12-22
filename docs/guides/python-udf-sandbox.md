@@ -4,8 +4,6 @@ description: "How Python UDFs run in a single-node Krishiv server: sandboxed wor
 
 # Python UDFs in the server: the sandbox
 
-> The single-node server is not part of 0.2.0. This page describes how it runs Python UDFs.
-
 There are two ways to run a Python UDF in Krishiv, and they are protected differently.
 
 - **In your own process** (`@udf`, `pandas_udf` and `arrow_udf` in the Python package). The function runs in the
@@ -22,7 +20,9 @@ Each worker belongs to one client session and one principal. The server never ru
 starts only when a UDF needs one, is reused for the next call of the same session, and stops after
 `krishiv.python.worker.idleTimeout` without use or when the session ends.
 
-In this release, the server runs scalar Python UDFs in workers. Other UDF forms are not covered yet.
+The server runs scalar Python UDFs (`udf`, `pandas_udf`, `arrow_udf`, also the iterator forms), grouped-aggregate
+`pandas_udf`s and `arrow_udf`s, the `mapInPandas` and `applyInPandas` families and Python table functions (UDTFs) in
+workers.
 
 ## Requirements
 
@@ -31,6 +31,18 @@ In this release, the server runs scalar Python UDFs in workers. Other UDF forms 
 - Each worker interpreter (`krishiv.python.worker.executables`) needs Python 3.11 or later, `pyspark-client`
   (or `pyspark`) of the same version as your client, `pyarrow` 18.0.0 or later (also with a PySpark 3.5 or 4.0
   client, whose own minimum is lower) and `pandas`. The worker does not need the `krishiv` package.
+
+The default interpreter is the `python3` on the server's `PATH`, which on most systems has none of these packages.
+Make an environment for the workers and name it when you start the server:
+
+```bash
+python3 -m venv /opt/krishiv-udf
+/opt/krishiv-udf/bin/pip install 'pyspark-client==4.2.0' 'pyarrow>=18' 'pandas<3'
+krishiv server --conf krishiv.python.worker.executables=/opt/krishiv-udf/bin/python
+```
+
+When no listed interpreter can run UDFs, the server prints `Python UDFs are refused` with the reason at start-up, and
+each UDF call fails with `KRISHIV_PYTHON_WORKER_UNAVAILABLE`. Queries without Python UDFs are not affected.
 
 ## What the sandbox allows and blocks
 
@@ -51,6 +63,7 @@ A UDF that breaks a limit gets an error, and the worker is replaced. The server 
 |---|---|
 | `PYTHON_EXCEPTION` | Your function raised an exception. The message includes the Python traceback. The worker is reused. |
 | `KRISHIV_PYTHON_WORKER_EXITED` | The worker stopped unexpectedly, through a crash, a signal, a memory limit or a protocol error. The message gives the exit code or signal and the last lines of the worker's stderr. |
+| `KRISHIV_PYTHON_WORKER_UNAVAILABLE` | No interpreter in `krishiv.python.worker.executables` has `pyspark` and `pyarrow` on Python 3.11 or later. See [Requirements](#requirements). Up to 0.3.2 this was a redacted `INTERNAL_ERROR`. |
 | `KRISHIV_UDF_SANDBOX_UNAVAILABLE` | The sandbox is on, but this system cannot enforce it, or a worker could not start inside it. The server log names the step that failed. Up to 0.3.0 a worker could fail this way at random under the default `krishiv.python.worker.memoryLimit`; on those releases, set it to `8g`. |
 | `PYTHON_VERSION_MISMATCH` | The client's PySpark version does not match the worker's. |
 

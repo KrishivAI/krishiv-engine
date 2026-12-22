@@ -150,6 +150,7 @@ fn ctx(files: &Arc<Files>) -> AnalysisContext {
 
 fn read(format: &str, paths: &[&str]) -> LogicalPlan {
     LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        time_travel: None,
         format: format.to_owned(),
         paths: paths
             .iter()
@@ -226,6 +227,7 @@ fn a_user_schema_reads_through_the_resolver_and_stays_on_the_scan() {
         krishiv_types::StructField::new("y", DataType::String, false),
     ]);
     let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        time_travel: None,
         format: "JSON".to_owned(),
         paths: vec![OptionValue::from_user("path", "part")],
         options: BTreeMap::new(),
@@ -612,11 +614,13 @@ fn read_with_secret(table: bool) -> LogicalPlan {
     let options = BTreeMap::from([("token".to_owned(), OptionValue::reference("prod", "k"))]);
     if table {
         LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options,
         }))
     } else {
         LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+            time_travel: None,
             format: "parquet".to_owned(),
             paths: vec![OptionValue::from_user("path", "/data/one")],
             options,
@@ -787,11 +791,11 @@ fn a_declared_schema_prints_and_encodes_apart() {
     let enc = |p: LogicalPlan| Plan::try_new(p).unwrap().canonical_encoding();
     let (a, b) = (enc(inferred), enc(plan));
     assert_ne!(a, b);
-    // Pinned: the bytes of a read that infers (source tag 2) never change.
+    // Pinned: the bytes of a read that infers (source tag 2) change only with the version (the first two).
     assert_eq!(
         a,
         [
-            13, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 45, 0, 0, 0, 0, 0, 0, 0, 80, 1, 2, 7, 0, 0,
+            16, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 45, 0, 0, 0, 0, 0, 0, 0, 80, 1, 2, 7, 0, 0,
             0, 0, 0, 0, 0, 112, 97, 114, 113, 117, 101, 116, 1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0,
             0, 0, 0, 0, 47, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ]

@@ -1207,7 +1207,8 @@ def expr(str: str) -> Column
 ```
 
 Parses the expression string into the column that it represents, as `pyspark.sql.functions.expr`
-(names resolve against the DataFrame's columns when the query is analyzed).
+(names resolve against the DataFrame's columns when the query is analyzed). The string is read now, with the
+active session's parser settings and `${name}` substitution; without an active session, with the defaults.
 
 ### `extract`
 
@@ -1927,8 +1928,9 @@ Not available: DISTINCT aggregates have no Column builder yet.
 def lit(col: Any) -> Column
 ```
 
-A literal (`None`, `bool`, `int`, `float`, `str`); a Column is returned as is. `lit(None)` is
-an untyped null (Spark's `void`).
+A literal (`None`, `bool`, `int`, `float`, `str`, `date`, `datetime`, `timedelta`,
+`Decimal`, `bytes` or a `list` of these, which is their `array`); a Column is returned as is.
+`lit(None)` is an untyped null (Spark's `void`).
 
 ### `ln`
 
@@ -4427,7 +4429,7 @@ Not available: time windows through the Column API are not implemented.
 def xpath(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath`.
 
 ### `xpath_boolean`
 
@@ -4435,7 +4437,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_boolean(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_boolean`.
 
 ### `xpath_double`
 
@@ -4443,7 +4445,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_double(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_double`.
 
 ### `xpath_float`
 
@@ -4451,7 +4453,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_float(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_float`.
 
 ### `xpath_int`
 
@@ -4459,7 +4461,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_int(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_int`.
 
 ### `xpath_long`
 
@@ -4467,7 +4469,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_long(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_long`.
 
 ### `xpath_number`
 
@@ -4475,7 +4477,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_number(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_number`.
 
 ### `xpath_short`
 
@@ -4483,7 +4485,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_short(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_short`.
 
 ### `xpath_string`
 
@@ -4491,7 +4493,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_string(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_string`.
 
 ### `xxhash64`
 

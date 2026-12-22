@@ -372,10 +372,12 @@ pub(super) fn write_buckets(
                 Arc::clone(encoder),
                 batches,
                 b,
+                None,
                 handle,
             )?),
         };
-        runs.push((b, write_rest(&mut merger, writer, rows, query)?));
+        let keys = handle.reservation().for_spill_scratch();
+        runs.push((b, write_rest(&mut merger, writer, keys, rows, query)?));
     }
     Ok((runs, Vec::new()))
 }

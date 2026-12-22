@@ -10,7 +10,7 @@ Returns the estimated number of unique values.
 `allowDifferentLgConfigK` (optional) Allow sketches with different lgConfigK values
  to be unioned (defaults to false).
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -41,7 +41,7 @@ hll_union_agg(expr, allowDifferentLgConfigK)
 ## Version history
 
 - Added in Spark 3.5.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

@@ -126,6 +126,40 @@ pub fn batch(schema: &SchemaRef, rows: usize, seed: u64) -> SuiteResult<RecordBa
     RecordBatch::try_new(Arc::clone(schema), cols).map_err(|e| format!("test data: {e}"))
 }
 
+/// [`batch`] for the format of `fx`: a format that cannot hold U+0000 in a
+/// string (XML 1.0) gets `\t` where the generator wrote it.
+///
+/// # Errors
+/// A type without a generator.
+pub fn batch_for(
+    fx: &dyn super::FormatFixture,
+    schema: &SchemaRef,
+    rows: usize,
+    seed: u64,
+) -> SuiteResult<RecordBatch> {
+    let b = batch(schema, rows, seed)?;
+    if fx.holds_nul() {
+        return Ok(b);
+    }
+    let cols = b.columns().iter().map(|c| strip_nul(c)).collect::<Vec<_>>();
+    RecordBatch::try_new(b.schema(), cols).map_err(|e| format!("test data: {e}"))
+}
+
+fn strip_nul(a: &ArrayRef) -> ArrayRef {
+    use arrow_array::{LargeStringArray, StringArray, StringViewArray};
+    let fix = |s: &str| s.replace('\u{0}', "\t");
+    if let Some(s) = a.as_string_view_opt() {
+        return Arc::new(StringViewArray::from_iter(s.iter().map(|v| v.map(fix))));
+    }
+    if let Some(s) = a.as_string_opt::<i32>() {
+        return Arc::new(StringArray::from_iter(s.iter().map(|v| v.map(fix))));
+    }
+    if let Some(s) = a.as_string_opt::<i64>() {
+        return Arc::new(LargeStringArray::from_iter(s.iter().map(|v| v.map(fix))));
+    }
+    Arc::clone(a)
+}
+
 fn nulls(rows: usize, seed: u64) -> Vec<bool> {
     let mut r = Rng::new(seed ^ 0xA5A5);
     (0..rows).map(|_| r.below(7) != 3).collect()

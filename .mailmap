@@ -1,0 +1,5 @@
+# Old commit identities that are the same person as the maintainer; keeps `git shortlog -sne` to the allowed identities.
+# (The old-identity column below is the only place these addresses appear.)
+gopal tathe <44522021+techgopal@users.noreply.github.com> <44521022+techgopal@users.noreply.github.com>
+gopal tathe <44522021+techgopal@users.noreply.github.com> <noreply@users.noreply.github.com>
+gopal tathe <44522021+techgopal@users.noreply.github.com> <krishiv@example.com>

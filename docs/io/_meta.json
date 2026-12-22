@@ -1,0 +1,12 @@
+{
+  "index": "Reading and writing files",
+  "parquet": "Parquet",
+  "csv": "CSV",
+  "json": "JSON",
+  "avro": "Avro",
+  "text": "Text",
+  "orc": "ORC",
+  "binaryFile": "Binary files",
+  "xml": "XML",
+  "excel": "Excel"
+}

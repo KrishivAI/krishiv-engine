@@ -2,9 +2,10 @@
 //! The `mode` accumulator: the most frequent non-NULL value of a group,
 //! with Spark 4.2's tie-breaking.
 //!
-//! A group's state is its distinct values in first-seen order, with their
-//! counts and first-seen samples (the input chunks shared, as the collect
-//! accumulator shares its). Merging adds the counts, so partial states
+//! A group's state is its distinct values in first-seen order with their
+//! counts, kept as `collect_set` keeps its: one table of the distinct
+//! (group, value) pairs, a count per pair, and the pairs' first samples in
+//! a chain per group ([`super::chained`]). Merging adds the counts, so partial states
 //! merge associatively and a partial phase, an exchange and a final phase
 //! compose. Partitions merge in partition-index order where the merge
 //! knows them (see [`is_order_sensitive`](super::is_order_sensitive)): the
@@ -14,35 +15,55 @@
 //! still vary with spill timing on those paths.
 //!
 //! # Tie-breaking
-//! Where several values share the greatest count, Spark's `Mode` keeps
-//! the first in its hash map's slot order (`maxBy(_._2)` over an
-//! `OpenHashMap`): the slot is `murmur3_32_fixed` (Guava, seed 0) of the
-//! key's `hashCode`, in a table of capacity 64 grown past 70% full, with
-//! linear probing. The key `hashCode` is the value's for integers (a
-//! `Long` folds its halves), Spark's `Murmur3_x86_32` (seed 42) of the
-//! bytes for strings, `Arrays.hashCode` for binaries, and the normalized
-//! bits for floating point (`-0.0` reads as `0.0`, every NaN as the
-//! canonical one, as `NormalizeFloatingNumbers` normalizes them).
+//! Where several values share the greatest count, Spark's `Mode` keeps the
+//! first in its hash map's slot order (`maxBy(_._2)` over an `OpenHashMap`,
+//! [`SparkTable`]), by the key's `hashCode`: the value's for integers (a
+//! `Long` folds its halves), Spark's `Murmur3_x86_32` (seed 42) of the bytes
+//! for strings, the normalized bits for floating point (`-0.0` reads as
+//! `0.0`, every NaN as the canonical one, as `NormalizeFloatingNumbers`
+//! normalizes them) and `Arrays.hashCode` for binaries, as Spark 4.3 hashes
+//! them (Spark 4.2 hashes a binary by its object's identity, so its pick
+//! differs from run to run). Decimal keys hash by their unscaled value, not
+//! by `Decimal.hashCode`, so a tie of decimals may pick another key than
+//! Spark. Ties of nested values keep the first seen, which is not Spark's
+//! pick either.
 //!
 //! The accumulator counts by the shared grouping-key encoding (so `NaN`
 //! equals `NaN` and `-0.0` equals `0.0`, as for grouping keys) and, for an
-//! arbitrary tie-break, replays Spark's table over the tied keys in
-//! first-seen order at evaluation: for key sets without collisions the
-//! slot order (and the pick) does not depend on insertion order at all,
-//! and the golden models never rehash. Only the tied keys are replayed,
-//! so a tie in an input with more than 44 distinct values (where Spark's
-//! table has grown) may pick another key than Spark; decimal keys hash
-//! by their unscaled value, not by `Decimal.hashCode`. No golden covers
-//! either case yet. The ordered forms (`ModeMin`,
-//! `ModeMax`) pick the smallest or largest among the most frequent by
-//! Spark's value ordering instead, and never touch the hash order.
+//! arbitrary tie-break, replays Spark's table over all the group's keys in
+//! first-seen order:
+//! - once for a window, where Spark fills one table (a running frame does it
+//!   as its rows come, [`Leader`]);
+//! - [`PHASES`] times for an aggregation ([`ModeAcc::in_phases`]). Spark's
+//!   partial phase writes its table out in slot order, the final phase reads
+//!   that into a second table and merges the second into a third, and keys
+//!   that collide or cross a doubling change places each time.
+//!
+//! An aggregation's pick can still differ from Spark's in three cases:
+//! - over several input partitions Spark's depends on which arrives first;
+//! - over a single one Spark 4.3 drops the partial phase where the plan needs
+//!   no exchange (`CombineAdjacentAggregation`) and picks as a window does;
+//!   the plan here does not know Spark's partitions;
+//! - a Spark task whose map reaches 128 groups with input left falls back to
+//!   sorting (`ObjectHashAggregateExec`) and merges its buffers into new
+//!   ones, two more tables in that phase. Which groups that hits depends on
+//!   the order of the input.
+//!
+//! The ordered forms (`ModeMin`, `ModeMax`) pick the smallest or largest
+//! among the most frequent by Spark's value ordering instead, and never
+//! touch the hash order.
 //!
 //! # Memory
 //! First-seen samples share their input buffers; [`kept_bytes`] (as the
 //! collect accumulator's reservation) bounds what an append keeps, and the
 //! accumulator's reservation (made by the table from
-//! [`ModeAcc::projected`] before folding) covers it.
+//! [`ModeAcc::projected`] before folding) covers it with the pair table and
+//! the counts. A running window frame's snapshot is the group's winner, not
+//! a copy of its counts.
 
+mod table;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -50,16 +71,22 @@ use arrow_array::types::{
     Date32Type, Decimal64Type, Decimal128Type, DurationMicrosecondType, Float32Type, Float64Type,
     Int8Type, Int16Type, Int32Type, Int64Type, IntervalYearMonthType, TimestampMicrosecondType,
 };
-use arrow_array::{Array, ArrayRef, ListArray, UInt32Array};
+use arrow_array::{Array, ArrayRef, Int64Array, ListArray, UInt32Array};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
-use arrow_select::concat::concat;
-use arrow_select::take::take;
 
-use super::collect::{kept_bytes, normalize};
+use super::accumulator::Running;
+use super::chained::{ChainedRows, narrowed};
+use super::collect::normalize;
+use super::kept::Kept;
 use super::{AggregateFunction, unsupported};
 use crate::error::{Result, internal};
-use crate::hash::{HashSeed, KeyEncoder, KeyTable};
+use crate::hash::{HashSeed, KeyEncoder, KeyTable, grown};
+use table::SparkTable;
+
+/// The tables an aggregation's keys pass through in Spark: the partial
+/// phase's, the one its state is read into, and the one that is merged into.
+const PHASES: u32 = 3;
 
 /// How ties break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,124 +126,90 @@ fn double_hash(bits: u64) -> i32 {
         .cast_signed()
 }
 
-/// Guava's `murmur3_32_fixed` hash of one `int` (seed 0): what Spark's
-/// `OpenHashSet` hashes every key's `hashCode` with.
-fn murmur_fixed(h: i32) -> i32 {
-    const C1: u32 = 0xcc9e2d51;
-    const C2: u32 = 0x1b873593;
-    let mut k = h.cast_unsigned();
-    k = k.wrapping_mul(C1);
-    k = k.rotate_left(15);
-    k = k.wrapping_mul(C2);
-    let mut h1 = k;
-    h1 = h1.rotate_left(13);
-    h1 = h1.wrapping_mul(5).wrapping_add(0xe6546b64);
-    // `fmix(h1, 4)`.
-    h1 ^= 4;
-    h1 ^= h1 >> 16;
-    h1 = h1.wrapping_mul(0x85ebca6b);
-    h1 ^= h1 >> 13;
-    h1 = h1.wrapping_mul(0xc2b2ae35);
-    h1 ^= h1 >> 16;
-    h1.cast_signed()
+/// `UTF8String`'s `hashCode`: Spark's `Murmur3_x86_32.hashUnsafeBytes` (seed
+/// 42), as `hash()` has it.
+fn string_hash(bytes: &[u8]) -> i32 {
+    krishiv_kernels::hash::murmur3_bytes(bytes, 42)
 }
 
-/// Spark's `Murmur3_x86_32.hashUnsafeBytes` (seed 42): `UTF8String`'s
-/// `hashCode`.
-fn murmur_bytes(data: &[u8]) -> i32 {
-    const C1: u32 = 0xcc9e2d51;
-    const C2: u32 = 0x1b873593;
-    let mut h1: u32 = 42;
-    let (words, tail) = data.as_chunks::<4>();
-    for w in words {
-        let mut k = u32::from_le_bytes(*w);
-        k = k.wrapping_mul(C1);
-        k = k.rotate_left(15);
-        k = k.wrapping_mul(C2);
-        h1 ^= k;
-        h1 = h1.rotate_left(13);
-        h1 = h1.wrapping_mul(5).wrapping_add(0xe6546b64);
-    }
-    if !tail.is_empty() {
-        let mut k: u32 = 0;
-        for (i, &b) in tail.iter().enumerate() {
-            // `Platform.getByte` is signed and widened to int.
-            k ^= i32::from(b.cast_signed()).cast_unsigned() << (8 * i);
-        }
-        k = k.wrapping_mul(C1);
-        k = k.rotate_left(15);
-        k = k.wrapping_mul(C2);
-        h1 ^= k;
-    }
-    h1 ^= u32::try_from(data.len()).unwrap_or(u32::MAX);
-    h1 ^= h1 >> 16;
-    h1 = h1.wrapping_mul(0x85ebca6b);
-    h1 ^= h1 >> 13;
-    h1 = h1.wrapping_mul(0xc2b2ae35);
-    h1 ^= h1 >> 16;
-    h1.cast_signed()
+/// Java's `Arrays.hashCode` of a `byte[]`, whose bytes are signed: the hash
+/// of Spark 4.3's `BinaryKey`.
+fn binary_hash(bytes: &[u8]) -> i32 {
+    bytes.iter().fold(1_i32, |h, &x| {
+        h.wrapping_mul(31).wrapping_add(i32::from(x.cast_signed()))
+    })
 }
 
-/// The winning key index of `hashes` with `counts` in Spark's slot order:
-/// the first maximum count in ascending slot order, growing the table
-/// past 70% full exactly as Spark's `OpenHashSet` grows it (a rehash
-/// reinserts in slot order).
-fn spark_pick(hashes: &[i32], counts: &[u64]) -> Option<usize> {
-    if hashes.is_empty() {
-        return None;
-    }
-    fn slot(slots: &[Option<usize>], hash: i32) -> usize {
-        let mut pos = (murmur_fixed(hash).cast_unsigned() as usize) & (slots.len() - 1);
-        while slots[pos].is_some() {
-            pos = (pos + 1) & (slots.len() - 1);
-        }
-        pos
-    }
-    let mut slots: Vec<Option<usize>> = vec![None; 64];
-    for key in 0..hashes.len() {
-        if (key + 1) as f64 > slots.len() as f64 * 0.7 {
-            let cap = slots.len() * 2;
-            let old = std::mem::replace(&mut slots, vec![None; cap]);
-            for s in old.into_iter().flatten() {
-                let pos = slot(&slots, hashes[s]);
-                slots[pos] = Some(s);
-            }
-        }
-        let pos = slot(&slots, hashes[key]);
-        slots[pos] = Some(key);
-    }
-    let mut best: Option<usize> = None;
-    for s in slots.into_iter().flatten() {
-        if best.is_none_or(|b| counts[s] > counts[b]) {
-            best = Some(s);
-        }
-    }
-    best
+/// The place of a kept sample: its batch and its row there.
+type Sample = (u32, u32);
+
+/// A snapshot to take: after how many folded rows, of which group, into
+/// which.
+type Stop = (usize, u32, u32);
+
+/// The bytes one entry of the snapshots' map takes (its load factor of 7/8
+/// and a growth step included).
+const WINNER_BYTES: usize = 2 * size_of::<(u32, Option<Sample>)>() + 2;
+
+/// The bytes a row of a running window takes in a [`ModeAcc`] when every row
+/// is a distinct pair with a snapshot: `width` is twice the bytes of its value
+/// (`window::eval::snapshot_width`), for the kept value and for its encoding
+/// in a buffer that doubled. The rest: the pair's group and markers, its
+/// offset, hash and count, each doubled, its link, three index buckets of five
+/// bytes (a doubled table after a step), its slots in Spark's table and the
+/// snapshot's winner. A function's first slots come on top
+/// ([`RUNNING_BYTES`]).
+pub(crate) fn running_row_bytes(width: usize) -> usize {
+    let pair = 2 * (8 + 3 * size_of::<u64>()) + 2 * size_of::<u128>() + 4 * 5;
+    width
+        .saturating_mul(2)
+        .saturating_add(pair + table::KEY_BYTES + WINNER_BYTES)
 }
 
-/// One group's distinct values in first-seen order.
-#[derive(Debug, Clone, Default)]
-struct Group {
-    /// The distinct keys (first-seen order).
-    seen: KeyTable,
-    /// One count per key.
-    counts: Vec<u64>,
-    /// First-seen sample chunks (shared input slices).
-    chunks: Vec<ArrayRef>,
-    /// `(chunk, row)` of each key's first sample.
-    loc: Vec<(usize, usize)>,
+/// What a running [`ModeAcc`] takes whatever its rows.
+pub(crate) const RUNNING_BYTES: usize = table::FIRST_BYTES;
+
+/// The winner of one group, kept as its rows come: a snapshot a row would
+/// otherwise look at all the group's values for each.
+#[derive(Debug)]
+struct Leader {
+    group: u32,
+    /// The greatest count (0: no value yet).
+    top: u64,
+    /// The winner: its pair's number and its sample.
+    win: (usize, Sample),
+    /// Its slot in `table`.
+    at: usize,
+    /// The group's pairs in Spark's slots, for an arbitrary tie-break of a
+    /// type that has a `hashCode` here; other ties keep the first seen.
+    table: Option<SparkTable>,
 }
 
 /// The per-group state of one `mode` aggregate.
 #[derive(Debug)]
 pub(super) struct ModeAcc {
     tiebreak: Tiebreak,
+    /// The tables Spark's keys pass through before the pick.
+    tables: u32,
     arg_type: DataType,
+    /// The encoding of a (group, value) pair.
     encoder: KeyEncoder,
+    /// The hash seed of the pairs (internal, never observable).
     seed: HashSeed,
-    groups: Vec<Group>,
-    /// Heap bytes: key tables plus sample chunks.
-    heap: usize,
+    /// The distinct pairs, numbered in the order they were first seen.
+    seen: KeyTable,
+    /// One count per pair.
+    counts: Vec<u64>,
+    /// The first sample of every pair: a batch holds the new pairs of one
+    /// fold, in order.
+    rows: ChainedRows,
+    /// The number of the first pair of each batch of `rows`.
+    firsts: Vec<u32>,
+    /// The winner each snapshot group took.
+    winners: HashMap<u32, Option<Sample>>,
+    /// The group the last snapshot was taken of: the rows of a window come a
+    /// partition after the other.
+    leader: Option<Leader>,
 }
 
 impl ModeAcc {
@@ -229,131 +222,192 @@ impl ModeAcc {
     pub(super) fn new(arg: DataType, function: &AggregateFunction) -> Result<Self> {
         Ok(Self {
             tiebreak: Tiebreak::of(function)?,
-            encoder: KeyEncoder::new(std::slice::from_ref(&arg))?,
+            tables: 1,
+            encoder: KeyEncoder::new(&[DataType::UInt32, arg.clone()])?,
             arg_type: arg,
             seed: HashSeed::new(Some(0)),
-            groups: Vec::new(),
-            heap: 0,
+            seen: KeyTable::default(),
+            counts: Vec::new(),
+            rows: ChainedRows::default(),
+            firsts: Vec::new(),
+            winners: HashMap::new(),
+            leader: None,
         })
+    }
+
+    /// The state is an aggregation's, not a window's: see the module docs.
+    pub(super) fn in_phases(&mut self) {
+        self.tables = PHASES;
     }
 
     /// Every per-group vector as (length, capacity, element size).
     pub(super) fn vecs(&self) -> Vec<(usize, usize, usize)> {
-        fn v<T>(x: &Vec<T>) -> (usize, usize, usize) {
-            (x.len(), x.capacity(), size_of::<T>())
-        }
-        vec![v(&self.groups)]
+        self.rows.vecs()
     }
 
     /// Bytes held.
     pub(super) fn size(&self) -> usize {
-        self.heap + self.vecs().iter().map(|(_, c, e)| c * e).sum::<usize>()
+        self.rows.size()
+            + self.seen.memory_size()
+            + self.counts.capacity() * size_of::<u64>()
+            + self.firsts.capacity() * size_of::<u32>()
+            + self.running_size()
+    }
+
+    /// The bytes its snapshots hold.
+    fn running_size(&self) -> usize {
+        let table = self.leader.as_ref().and_then(|l| l.table.as_ref());
+        self.winners.len() * WINNER_BYTES + table.map_or(0, SparkTable::size)
     }
 
     /// [`size`](Self::size) after [`resize`](Self::resize) to `new` more
-    /// groups and an update with `arg` (twice its kept bytes: the encode
-    /// buffer plus the kept samples).
-    pub(super) fn projected(&self, new: usize, arg: Option<&ArrayRef>) -> usize {
-        let vecs: usize = self
-            .vecs()
-            .iter()
-            .map(|&(len, cap, e)| {
-                let need = len.saturating_add(new);
-                let c = if need <= cap {
-                    cap
-                } else {
-                    need.max(cap * 2).max(if e == 1 { 8 } else { 4 })
-                };
-                c * e
-            })
-            .sum();
-        let keep = arg.map(kept_bytes).unwrap_or(0).saturating_mul(2);
-        vecs + self.heap + keep
+    /// groups and an update with `arg`, or a merge of it when it holds
+    /// `states` (twice its kept bytes: the kept samples plus the transient
+    /// take and encode buffers).
+    ///
+    /// Not what snapshots add: a running window prices them, and the rows
+    /// between them, by [`running_row_bytes`].
+    pub(super) fn projected(&self, new: usize, arg: Option<&ArrayRef>, states: bool) -> usize {
+        let kept = arg.map(|a| Kept::whole(a, states, true));
+        self.projected_kept(new, kept.unwrap_or_default())
+    }
+
+    /// [`projected`](Self::projected) for a batch of which the values `kept`
+    /// go to this accumulator.
+    pub(super) fn projected_kept(&self, new: usize, kept: Kept) -> usize {
+        let (rows, bytes) = (kept.values, kept.bytes.saturating_mul(2));
+        self.rows
+            .projected(new, rows, bytes)
+            .saturating_add(self.seen.projected_size(rows, kept.pair_bytes()))
+            .saturating_add(kept.encoded)
+            .saturating_add(grown(&self.counts, rows) * size_of::<u64>())
+            .saturating_add(grown(&self.firsts, usize::from(rows > 0)) * size_of::<u32>())
+            .saturating_add(self.running_size())
     }
 
     /// Adds groups up to `n` with empty states.
     pub(super) fn resize(&mut self, n: usize) {
-        self.groups.resize_with(n, Group::default);
+        self.rows.resize(n);
     }
 
     /// Reserves room for `new` more groups.
     pub(super) fn reserve(&mut self, new: usize) {
-        self.groups.reserve(new);
+        self.rows.reserve(new);
     }
 
-    /// Folds the valid rows of `col` into `groups`.
+    /// Folds the valid rows of `col` into `groups`, in row order. With `run`,
+    /// each snapshot takes the winner after its row.
     pub(super) fn fold(
         &mut self,
         groups: &[u32],
         col: &ArrayRef,
         valid: &dyn Fn(usize) -> bool,
+        run: Option<&Running<'_>>,
     ) -> Result<()> {
         if col.len() != groups.len() {
             return Err(internal(
                 "a mode column of another length than the group ids".to_owned(),
             ));
         }
-        if matches!(col.data_type(), DataType::Null) {
-            return Ok(());
+        // An untyped NULL column holds no values.
+        let typed = !matches!(col.data_type(), DataType::Null);
+        let mut keep = Vec::with_capacity(if typed { groups.len() } else { 0 });
+        let mut of = Vec::with_capacity(keep.capacity());
+        let mut stops: Vec<Stop> = Vec::new();
+        for (i, (row, &g)) in (0_u32..).zip(groups).enumerate() {
+            if typed && valid(i) {
+                keep.push(row);
+                of.push(g);
+            }
+            if let Some(run) = run
+                && let (Some(&to), Some(&from)) = (run.snapshots.get(i), run.parts.get(i))
+                && to != Running::NONE
+            {
+                stops.push((keep.len(), from, to));
+            }
         }
-        // One take per touched group, in row order (as the collect
-        // accumulator folds them).
-        let mut order: Vec<Vec<u32>> = vec![Vec::new(); self.groups.len()];
-        for (i, &g) in groups.iter().enumerate() {
-            if valid(i) {
-                order[g as usize].push(
-                    u32::try_from(i)
-                        .map_err(|_| internal("a mode batch past 2^32 rows".to_owned()))?,
+        let values = if keep.is_empty() {
+            arrow_array::new_empty_array(&self.arg_type)
+        } else {
+            normalize(narrowed(Arc::clone(col), &keep)?, &self.arg_type)?
+        };
+        self.add(&of, values, |_| 1, &stops)
+    }
+
+    /// Adds the rows of `values` (no NULLs), row `k` counted `count(k)`
+    /// times, to the groups `of`, taking the snapshots `stops` on the way.
+    fn add(
+        &mut self,
+        of: &[u32],
+        values: ArrayRef,
+        count: impl Fn(usize) -> u64,
+        stops: &[Stop],
+    ) -> Result<()> {
+        let mut ids = Vec::with_capacity(of.len());
+        let before = self.seen.len();
+        let mut batch = 0;
+        if !of.is_empty() {
+            let groups: ArrayRef = Arc::new(UInt32Array::from(of.to_vec()));
+            let pairs = self.encoder.encode(&[groups, Arc::clone(&values)])?;
+            // At once, as the projection assumes.
+            let bytes = pairs.iter().map(|r| r.data().len()).sum();
+            self.seen.reserve(pairs.num_rows(), bytes);
+            let new = self.seen.find_or_insert(&pairs, &self.seed, &mut ids)?;
+            if new > 0 {
+                // New ids are assigned in row order from the previous length:
+                // a row is new exactly when its id is the next one.
+                let mut next = before;
+                let mut fresh = Vec::with_capacity(new);
+                for (row, &id) in (0_u32..).zip(&ids) {
+                    if id as usize == next {
+                        next += 1;
+                        fresh.push(row);
+                    }
+                }
+                batch = self.rows.push(narrowed(values, &fresh)?)?;
+                self.firsts.push(
+                    u32::try_from(before)
+                        .map_err(|_| internal("a mode state past 2^32 values".to_owned()))?,
                 );
             }
         }
-        for (g, idx) in order.iter().enumerate() {
-            if idx.is_empty() {
-                continue;
+        self.counts.resize(self.seen.len(), 0);
+        let mut stops = stops.iter().peekable();
+        let mut next = before;
+        let mut fresh = 0_u32;
+        for (k, (&g, &id)) in of.iter().zip(&ids).enumerate() {
+            self.stop(&mut stops, k)?;
+            let id = id as usize;
+            let new = id == next;
+            if new {
+                self.rows.link(g, batch, fresh)?;
+                next += 1;
+                fresh += 1;
             }
-            let chunk = take(col.as_ref(), &UInt32Array::from(idx.clone()), None)
-                .map_err(|e| internal(e.to_string()))?;
-            let counts = vec![1_u64; chunk.len()];
-            self.fold_chunk(g, &chunk, &counts)?;
+            let c = self.counts.get_mut(id).ok_or_else(out_of_range)?;
+            *c = c.saturating_add(count(k));
+            if let Some(mut leader) = self.leader.take_if(|l| l.group == g) {
+                self.raise(&mut leader, id, self.sample(id)?, new)?;
+                self.leader = Some(leader);
+            }
         }
-        Ok(())
+        self.stop(&mut stops, of.len())
     }
 
-    /// Folds `chunk` (no NULLs) with per-row `counts` into group `g`.
-    fn fold_chunk(&mut self, g: usize, chunk: &ArrayRef, counts: &[u64]) -> Result<()> {
-        if chunk.len() != counts.len() {
-            return Err(internal(
-                "a mode chunk of another length than its counts".to_owned(),
-            ));
-        }
-        let chunk = normalize(Arc::clone(chunk), &self.arg_type)?;
-        let rows = self.encoder.encode(std::slice::from_ref(&chunk))?;
-        let group = &mut self.groups[g];
-        let before = group.seen.memory_size();
-        let mut ids = Vec::with_capacity(chunk.len());
-        group.seen.find_or_insert(&rows, &self.seed, &mut ids)?;
-        // New ids are sequential from the previous length, in row order.
-        let mut next = group.counts.len();
-        let chunk_at = group.chunks.len();
-        let mut kept = false;
-        for (j, &id) in ids.iter().enumerate() {
-            let id = id as usize;
-            if id == next {
-                next += 1;
-                if !kept {
-                    group.chunks.push(Arc::clone(&chunk));
-                    kept = true;
-                }
-                group.loc.push((chunk_at, j));
-                group.counts.push(0);
-            }
-            group.counts[id] = group.counts[id].saturating_add(counts[j]);
-        }
-        self.heap = self
-            .heap
-            .saturating_add(group.seen.memory_size().saturating_sub(before));
-        if kept {
-            self.heap = self.heap.saturating_add(kept_bytes(&chunk));
+    /// Takes the snapshots of `stops` that are due after `k` rows.
+    fn stop<'a>(
+        &mut self,
+        stops: &mut std::iter::Peekable<impl Iterator<Item = &'a Stop>>,
+        k: usize,
+    ) -> Result<()> {
+        while let Some(&(_, from, to)) = stops.next_if(|s| s.0 <= k) {
+            let leader = match self.leader.take_if(|l| l.group == from) {
+                Some(leader) => leader,
+                None => self.leader(from)?,
+            };
+            let winner = (leader.top > 0).then_some(leader.win.1);
+            self.leader = Some(leader);
+            self.winners.insert(to, winner);
         }
         Ok(())
     }
@@ -365,13 +419,13 @@ impl ModeAcc {
                 "a mode state of another shape than its keys and counts".to_owned(),
             ));
         };
-        let Some(keys) = keys.as_any().downcast_ref::<ListArray>() else {
+        let Some(keys) = keys.as_list_opt::<i32>() else {
             return Err(internal(format!(
                 "a mode keys state of another type than a list: {}",
                 keys.data_type()
             )));
         };
-        let Some(counts) = counts.as_any().downcast_ref::<ListArray>() else {
+        let Some(counts) = counts.as_list_opt::<i32>() else {
             return Err(internal(format!(
                 "a mode counts state of another type than a list: {}",
                 counts.data_type()
@@ -382,178 +436,247 @@ impl ModeAcc {
                 "a mode state of another length than the group ids".to_owned(),
             ));
         }
-        let key_values = keys.values();
-        let key_offsets = keys.value_offsets();
-        let count_values = counts
-            .values()
-            .as_any()
-            .downcast_ref::<arrow_array::Int64Array>()
-            .ok_or_else(|| {
-                internal(format!(
-                    "a mode counts state of another type than bigint: {}",
-                    counts.values().data_type()
-                ))
-            })?;
-        let count_offsets = counts.value_offsets();
+        let Some(count_values) = counts.values().as_primitive_opt::<Int64Type>() else {
+            return Err(internal(format!(
+                "a mode counts state of another type than bigint: {}",
+                counts.values().data_type()
+            )));
+        };
+        // The keys of every list, with a group and a count each; what a NULL
+        // list spans is left out.
+        let (first, spanned) = span(keys);
+        let mut of = Vec::with_capacity(spanned);
+        let mut keep = Vec::with_capacity(spanned);
+        let mut add = Vec::with_capacity(spanned);
         for (i, &g) in groups.iter().enumerate() {
             if keys.is_null(i) || counts.is_null(i) {
                 continue;
             }
-            let klen = usize::try_from(keys.value_length(i).max(0)).unwrap_or(0);
-            if klen == 0 {
-                continue;
-            }
-            if usize::try_from(counts.value_length(i).max(0)).unwrap_or(0) != klen {
+            let own = counts.value_length(i);
+            if own != keys.value_length(i) {
                 return Err(internal(
                     "a mode state whose keys and counts differ".to_owned(),
                 ));
             }
-            let kstart = usize::try_from(key_offsets[i].max(0)).unwrap_or(0);
-            let cstart = usize::try_from(count_offsets[i].max(0)).unwrap_or(0);
-            let chunk = key_values.slice(kstart, klen);
-            let mut add = Vec::with_capacity(klen);
-            for k in 0..klen {
-                add.push(u64::try_from(count_values.value(cstart + k).max(0)).unwrap_or(0));
+            let at = |l: &ListArray| {
+                let at = l.value_offsets().get(i).copied().unwrap_or(0);
+                usize::try_from(at).unwrap_or(0)
+            };
+            let start = at(counts);
+            let end = start + usize::try_from(own).unwrap_or(0);
+            let row = u32::try_from(at(keys).saturating_sub(first))
+                .map_err(|_| internal("a mode state past 2^32 values".to_owned()))?;
+            let own = count_values.values().get(start..end).unwrap_or_default();
+            for (row, &c) in (row..).zip(own) {
+                keep.push(row);
+                of.push(g);
+                add.push(u64::try_from(c).unwrap_or(0));
             }
-            self.fold_chunk(g as usize, &chunk, &add)?;
         }
-        Ok(())
+        if keep.is_empty() {
+            return Ok(());
+        }
+        let values = narrowed(keys.values().slice(first, spanned), &keep)?;
+        let values = normalize(values, &self.arg_type)?;
+        self.add(&of, values, |k| add.get(k).copied().unwrap_or(0), &[])
     }
 
-    /// Copies group `from`'s state to snapshot group `to` (a running
-    /// frame's snapshot; shares the sample chunks).
-    pub(super) fn snapshot(&mut self, from: usize, to: usize) {
-        self.groups[to] = self.groups[from].clone();
+    /// Calls `f` with every pair of group `g` in first-seen order: its
+    /// number and its sample.
+    fn each_pair(&self, g: u32, mut f: impl FnMut(usize, Sample)) -> Result<()> {
+        let mut known = true;
+        self.rows.each_run(g, |batch, row, len| {
+            let Some(&first) = self.firsts.get(batch as usize) else {
+                known = false;
+                return;
+            };
+            for row in row..row.saturating_add(len) {
+                f(first as usize + row as usize, (batch, row));
+            }
+        })?;
+        if known { Ok(()) } else { Err(out_of_range()) }
+    }
+
+    /// The count of pair `pair`.
+    fn count(&self, pair: usize) -> u64 {
+        self.counts.get(pair).copied().unwrap_or(0)
     }
 
     /// The partial states of groups `ids`: the distinct keys with their
     /// counts (never NULL; empty groups hold empty lists).
     pub(super) fn state(&self, ids: &[u32]) -> Result<Vec<ArrayRef>> {
-        let mut children: Vec<ArrayRef> = Vec::new();
-        let mut counts: Vec<ArrayRef> = Vec::new();
-        let mut key_total = 0_i32;
-        let mut key_offsets = Vec::with_capacity(ids.len() + 1);
-        let mut count_offsets = Vec::with_capacity(ids.len() + 1);
-        key_offsets.push(0);
-        count_offsets.push(0);
-        for &g in ids {
-            let group = &self.groups[g as usize];
-            // Every group's one-row slices go into one concatenation, so a
-            // buffer list the groups share is added to the state once.
-            for &(c, r) in &group.loc {
-                children.push(group.chunks[c].slice(r, 1));
-            }
-            key_total = key_total
-                .checked_add(
-                    i32::try_from(group.loc.len())
-                        .map_err(|_| internal("a mode group past 2^31 values".to_owned()))?,
-                )
-                .ok_or_else(|| internal("a mode group past 2^31 values".to_owned()))?;
-            key_offsets.push(key_total);
-            let array: ArrayRef = Arc::new(
-                group
-                    .counts
-                    .iter()
-                    .map(|&c| i64::try_from(c).unwrap_or(i64::MAX))
-                    .collect::<arrow_array::Int64Array>(),
-            );
-            if !group.counts.is_empty() {
-                counts.push(array);
-            }
-            count_offsets.push(
-                count_offsets.last().copied().unwrap_or(0)
-                    + i32::try_from(group.counts.len()).unwrap_or(i32::MAX),
-            );
+        if ids.iter().any(|g| self.winners.contains_key(g)) {
+            return Err(internal("a partial state of a mode snapshot".to_owned()));
         }
-        let key_values = super::chunks::concat_chunks(&children, &self.arg_type)?;
-        let count_values = if counts.is_empty() {
-            Arc::new(arrow_array::Int64Array::new_null(0)) as ArrayRef
-        } else {
-            let refs: Vec<&dyn Array> = counts.iter().map(AsRef::as_ref).collect();
-            concat(&refs).map_err(|e| internal(e.to_string()))?
+        let (offsets, keys) = self.rows.gather(ids, &self.arg_type)?;
+        let mut counts = Vec::with_capacity(keys.len());
+        for &g in ids {
+            self.each_pair(g, |pair, _| {
+                counts.push(i64::try_from(self.count(pair)).unwrap_or(i64::MAX));
+            })?;
+        }
+        let offsets = OffsetBuffer::new(ScalarBuffer::from(offsets));
+        let list = |name: &str, nullable: bool, values: ArrayRef| {
+            let field = Arc::new(Field::new(name, values.data_type().clone(), nullable));
+            ListArray::try_new(field, offsets.clone(), values, None)
+                .map(|a| Arc::new(a) as ArrayRef)
+                .map_err(|e| internal(e.to_string()))
         };
-        let keys_field = Arc::new(Field::new("key", self.arg_type.clone(), true));
-        let counts_field = Arc::new(Field::new("count", DataType::Int64, false));
-        let keys_list = ListArray::try_new(
-            keys_field,
-            OffsetBuffer::new(ScalarBuffer::from(key_offsets)),
-            key_values,
-            None,
-        )
-        .map_err(|e| internal(e.to_string()))
-        .map(|a| Arc::new(a) as ArrayRef)?;
-        let counts_list = ListArray::try_new(
-            counts_field,
-            OffsetBuffer::new(ScalarBuffer::from(count_offsets)),
-            count_values,
-            None,
-        )
-        .map_err(|e| internal(e.to_string()))
-        .map(|a| Arc::new(a) as ArrayRef)?;
-        Ok(vec![keys_list, counts_list])
+        Ok(vec![
+            list("key", true, keys)?,
+            list("count", false, Arc::new(Int64Array::from(counts)))?,
+        ])
     }
 
     /// The final values of groups `ids` (NULL for no value).
     pub(super) fn evaluate(&self, ids: &[u32]) -> Result<ArrayRef> {
-        let mut out: Vec<ArrayRef> = Vec::with_capacity(ids.len());
-        for &g in ids {
-            let group = &self.groups[g as usize];
-            out.push(match self.pick(group)? {
-                Some((c, r)) => group.chunks[c].slice(r, 1),
-                None => arrow_array::new_null_array(&self.arg_type, 1),
-            });
-        }
-        super::chunks::concat_chunks(&out, &self.arg_type)
-    }
-
-    /// The winning sample `(chunk, row)` of `group`, if it has a value.
-    fn pick(&self, group: &Group) -> Result<Option<(usize, usize)>> {
-        if group.counts.is_empty() {
-            return Ok(None);
-        }
-        let top = group.counts.iter().max().copied().unwrap_or(0);
-        let tied: Vec<usize> = group
-            .counts
+        let winners = ids
             .iter()
-            .enumerate()
-            .filter(|&(_, &c)| c == top)
-            .map(|(i, _)| i)
-            .collect();
-        let win = match self.tiebreak {
-            Tiebreak::Arbitrary => {
-                let mut hashes = Vec::with_capacity(tied.len());
-                for &i in &tied {
-                    let (c, r) = group.loc[i];
-                    hashes.push(spark_hash(&group.chunks[c], r, &self.arg_type)?);
-                }
-                let counts: Vec<u64> = tied.iter().map(|&i| group.counts[i]).collect();
-                spark_pick(&hashes, &counts).map(|k| tied[k])
-            }
-            Tiebreak::Smallest | Tiebreak::Largest => {
-                let mut win = tied[0];
-                for &i in tied.iter().skip(1) {
-                    let ord = self.cmp(group, win, i)?;
-                    let better = if self.tiebreak == Tiebreak::Smallest {
-                        ord.is_gt()
-                    } else {
-                        ord.is_lt()
-                    };
-                    if better {
-                        win = i;
-                    }
-                }
-                Some(win)
-            }
-        };
-        Ok(win.map(|i| group.loc[i]))
+            .map(|g| match self.winners.get(g) {
+                Some(&winner) => Ok(winner),
+                None => self.winner(*g),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.rows.at(&winners, &self.arg_type)
     }
 
-    /// Spark's value ordering of keys `a` and `b` (by first-seen index).
-    fn cmp(&self, group: &Group, a: usize, b: usize) -> Result<std::cmp::Ordering> {
+    /// The sample of pair `pair`.
+    fn sample(&self, pair: usize) -> Result<Sample> {
+        let batches = self.firsts.partition_point(|&f| f as usize <= pair);
+        let batch = batches.checked_sub(1).ok_or_else(out_of_range)?;
+        let first = self.firsts.get(batch).ok_or_else(out_of_range)?;
+        let row = pair - *first as usize;
+        match (u32::try_from(batch), u32::try_from(row)) {
+            (Ok(batch), Ok(row)) => Ok((batch, row)),
+            _ => Err(out_of_range()),
+        }
+    }
+
+    /// The winning sample of group `g`, if it has a value.
+    fn winner(&self, g: u32) -> Result<Option<Sample>> {
+        let (mut top, mut tied, mut win) = (0, false, None);
+        self.each_pair(g, |pair, sample| {
+            let count = self.count(pair);
+            if count > top {
+                (top, tied, win) = (count, false, Some(sample));
+            } else if count == top {
+                tied = true;
+            }
+        })?;
+        if !tied {
+            return Ok(win);
+        }
+        if self.tables > 1 && self.hashed() {
+            return self.replayed(g, top).map(Some);
+        }
+        Ok(Some(self.leader(g)?.win.1))
+    }
+
+    /// Whether ties take Spark's slot order.
+    fn hashed(&self) -> bool {
+        self.tiebreak == Tiebreak::Arbitrary && has_hash(&self.arg_type)
+    }
+
+    /// The first pair of group `g` with the greatest count `top`, in the slot
+    /// order of the last of Spark's `tables`, each filled in the slot order
+    /// of the one before. One table is held at a time.
+    fn replayed(&self, g: u32, top: u64) -> Result<Sample> {
+        let mut keys: Vec<(u32, i32)> = Vec::new();
+        let mut done = Ok(());
+        self.each_pair(g, |pair, (batch, row)| {
+            if done.is_ok() {
+                done = self.hash(pair, (batch, row)).map(|key| keys.push(key));
+            }
+        })?;
+        done?;
+        let mut table = SparkTable::new();
+        for _ in 0..self.tables {
+            table.clear();
+            for &(key, hash) in &keys {
+                table.insert(key, hash);
+            }
+            keys.clear();
+            keys.extend(table.keys());
+        }
+        let mut keys = keys.into_iter().map(|(key, _)| key as usize);
+        let pair = keys.find(|&pair| self.count(pair) == top);
+        self.sample(pair.ok_or_else(out_of_range)?)
+    }
+
+    /// The key of `pair` in Spark's table and its `hashCode`.
+    fn hash(&self, pair: usize, sample: Sample) -> Result<(u32, i32)> {
+        let key = u32::try_from(pair).map_err(|_| out_of_range())?;
+        let values = self.rows.values(sample.0)?;
+        let hash = spark_hash(values, sample.1 as usize, &self.arg_type)?;
+        Ok((key, hash))
+    }
+
+    /// The leader of group `g`, from all its pairs.
+    fn leader(&self, g: u32) -> Result<Leader> {
+        let mut leader = Leader {
+            group: g,
+            top: 0,
+            win: (0, (0, 0)),
+            at: 0,
+            table: self.hashed().then(SparkTable::new),
+        };
+        let mut done = Ok(());
+        self.each_pair(g, |pair, sample| {
+            if done.is_ok() {
+                done = self.raise(&mut leader, pair, sample, true);
+            }
+        })?;
+        done.map(|()| leader)
+    }
+
+    /// The count of `pair`, of the group of `leader`, rose; `new` when the
+    /// leader does not know the pair yet.
+    fn raise(&self, leader: &mut Leader, pair: usize, sample: Sample, new: bool) -> Result<()> {
+        let count = self.count(pair);
+        if count < leader.top && (!new || leader.table.is_none()) {
+            return Ok(());
+        }
+        if let Some(table) = &mut leader.table {
+            let (key, hash) = self.hash(pair, sample)?;
+            let at = if new {
+                table.insert(key, hash)
+            } else {
+                Some(table.find(key, hash))
+            };
+            let Some(at) = at else {
+                // Every key moved.
+                leader.top = leader.top.max(count);
+                let top = leader.top;
+                let (at, key) = table
+                    .first(|key| self.count(key as usize) == top)
+                    .ok_or_else(out_of_range)?;
+                leader.at = at;
+                leader.win = (key as usize, self.sample(key as usize)?);
+                return Ok(());
+            };
+            if count > leader.top || (count == leader.top && at < leader.at) {
+                (leader.top, leader.at, leader.win) = (count, at, (pair, sample));
+            }
+            return Ok(());
+        }
+        let wins = count > leader.top
+            || match self.tiebreak {
+                // Pairs are numbered as they were first seen.
+                Tiebreak::Arbitrary => pair < leader.win.0,
+                Tiebreak::Smallest => self.cmp((pair, sample), leader.win)?.is_lt(),
+                Tiebreak::Largest => self.cmp((pair, sample), leader.win)?.is_gt(),
+            };
+        if wins {
+            (leader.top, leader.win) = (count, (pair, sample));
+        }
+        Ok(())
+    }
+
+    /// Spark's value ordering of the pairs `a` and `b` of one group.
+    fn cmp(&self, a: (usize, Sample), b: (usize, Sample)) -> Result<std::cmp::Ordering> {
         use std::cmp::Ordering;
-        let (ac, ar) = group.loc[a];
-        let (bc, br) = group.loc[b];
-        let (x, y) = (&group.chunks[ac], &group.chunks[bc]);
+        let (x, y) = (self.rows.values(a.1.0)?, self.rows.values(b.1.0)?);
+        let (ar, br) = (a.1.1 as usize, b.1.1 as usize);
         Ok(match &self.arg_type {
             DataType::Int8
             | DataType::Int16
@@ -578,11 +701,52 @@ impl ModeAcc {
             DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView => {
                 byte_key(x, ar)?.cmp(byte_key(y, br)?)
             }
-            // Nested types have no value ordering here; their encoded
-            // keys compare deterministically (no golden pins it down).
-            _ => group.seen.row(a).cmp(group.seen.row(b)),
+            // Nested types have no value ordering here; their encoded keys
+            // (after the one group's number) compare deterministically (no
+            // golden pins it down).
+            _ => self.seen.row(a.0).cmp(self.seen.row(b.0)),
         })
     }
+}
+
+/// The first value the lists of `l` span and how many they span.
+fn span(l: &ListArray) -> (usize, usize) {
+    let offsets = l.value_offsets();
+    let first = offsets.first().copied().unwrap_or(0);
+    let last = offsets.last().copied().unwrap_or(0);
+    (
+        usize::try_from(first).unwrap_or(0),
+        usize::try_from(last.saturating_sub(first)).unwrap_or(0),
+    )
+}
+
+fn out_of_range() -> krishiv_common::error::KrishivError {
+    internal("a mode value out of range".to_owned())
+}
+
+/// Whether [`spark_hash`] knows the `hashCode` of type `t`.
+fn has_hash(t: &DataType) -> bool {
+    use DataType as T;
+    matches!(
+        t,
+        T::Int8
+            | T::Int16
+            | T::Int32
+            | T::Int64
+            | T::Date32
+            | T::Timestamp(TimeUnit::Microsecond, _)
+            | T::Interval(IntervalUnit::YearMonth)
+            | T::Duration(TimeUnit::Microsecond)
+            | T::Boolean
+            | T::Float32
+            | T::Float64
+            | T::Decimal64(..)
+            | T::Decimal128(..)
+            | T::Utf8
+            | T::Utf8View
+            | T::Binary
+            | T::BinaryView
+    )
 }
 
 /// Spark's `hashCode` of one value for an arbitrary mode tie-break (see
@@ -637,20 +801,10 @@ fn spark_hash(col: &ArrayRef, row: usize, t: &DataType) -> Result<i32> {
             let hi = i64::try_from((v >> 64) & 0xFFFF_FFFF).unwrap_or_default();
             long_hash(lo ^ hi)
         }
-        DataType::Utf8 => murmur_bytes(col.as_string::<i32>().value(row).as_bytes()),
-        DataType::Utf8View => murmur_bytes(col.as_string_view().value(row).as_bytes()),
-        DataType::Binary => {
-            let b = col.as_binary::<i32>().value(row);
-            b.iter().fold(1_i32, |h, &x| {
-                31_i32.wrapping_mul(h).wrapping_add(i32::from(x))
-            })
-        }
-        DataType::BinaryView => {
-            let b = col.as_binary_view().value(row);
-            b.iter().fold(1_i32, |h, &x| {
-                31_i32.wrapping_mul(h).wrapping_add(i32::from(x))
-            })
-        }
+        DataType::Utf8 => string_hash(col.as_string::<i32>().value(row).as_bytes()),
+        DataType::Utf8View => string_hash(col.as_string_view().value(row).as_bytes()),
+        DataType::Binary => binary_hash(col.as_binary::<i32>().value(row)),
+        DataType::BinaryView => binary_hash(col.as_binary_view().value(row)),
         _ => 0,
     })
 }
@@ -721,20 +875,465 @@ mod tests {
         Arc::new(Int64Array::from(v))
     }
 
-    /// The pick has no winner for no keys, returns a key of 200 (more than
-    /// the 44 a 64-slot table holds before it grows), and a strictly larger
-    /// count wins whatever the slot order.
+    fn longs(n: i64, v: fn(i64) -> i64) -> ArrayRef {
+        ints((0..n).map(v).collect())
+    }
+
+    fn floats(n: i64, v: fn(i64) -> f64) -> ArrayRef {
+        Arc::new(arrow_array::Float64Array::from_iter_values((0..n).map(v)))
+    }
+
+    fn strings(n: i64, v: fn(i64) -> String) -> ArrayRef {
+        Arc::new(arrow_array::StringViewArray::from_iter_values(
+            (0..n).map(v),
+        ))
+    }
+
+    /// Distinct values, so every one ties. First Spark 4.2.0's picks of
+    /// `mode(v) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT
+    /// ROW)`, as the rows where the pick changes and the row of the new pick.
+    /// Then those of a `GROUP BY` in two phases over one partition of the
+    /// first rows, as how many rows and the row of the pick, the same on
+    /// 4.2.0 and 4.3.0. The binaries are 4.3.0's alone (4.2.0 has no fixed
+    /// pick), with bytes over 0x7F. They cover collisions, tables
+    /// that doubled up to five times, whether the key that fills a table moves
+    /// with the others (the first case) and the tail bytes of a string.
     #[test]
-    fn spark_pick_survives_table_growth() {
-        assert_eq!(spark_pick(&[], &[]), None);
-        let hashes: Vec<i32> = (0..200).map(|k| long_hash(i64::from(k) * 7919)).collect();
-        let counts = vec![1_u64; 200];
-        let picked = spark_pick(&hashes, &counts).unwrap();
-        assert!(picked < 200);
-        // A strictly larger count always wins, whatever the slot order.
-        let mut counts = counts;
-        counts[137] = 2;
-        assert_eq!(spark_pick(&hashes, &counts), Some(137));
+    fn ties_pick_spark_s_value_in_every_frame() {
+        type Picks = &'static [(u32, u32)];
+        type Case = (i64, fn(i64) -> ArrayRef, Picks, Picks);
+        let cases: &[Case] = &[
+            (
+                120,
+                |n| longs(n, |i| i * 3_246_606 % 1_000_003),
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (21, 21),
+                    (44, 8),
+                    (79, 79),
+                    (89, 24),
+                    (91, 91),
+                    (108, 108),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 21),
+                    (45, 8),
+                    (46, 8),
+                    (60, 8),
+                    (89, 66),
+                    (90, 24),
+                    (91, 24),
+                    (120, 108),
+                ],
+            ),
+            (
+                800,
+                |n| longs(n, |i| i * 31_689 % 1_000_003),
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (15, 15),
+                    (89, 35),
+                    (124, 124),
+                    (179, 125),
+                    (199, 199),
+                    (290, 290),
+                    (349, 349),
+                    (358, 199),
+                    (397, 397),
+                    (572, 572),
+                    (716, 397),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 15),
+                    (45, 15),
+                    (46, 15),
+                    (60, 15),
+                    (89, 15),
+                    (90, 35),
+                    (91, 35),
+                    (200, 199),
+                    (800, 397),
+                ],
+            ),
+            (
+                400,
+                |n| longs(n, |i| i * 791_900_000_000_007 - 1_000_000_000_000_000),
+                &[(0, 0), (1, 1), (4, 4), (18, 18), (44, 40), (358, 152)],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 40),
+                    (45, 40),
+                    (46, 40),
+                    (60, 40),
+                    (89, 40),
+                    (90, 40),
+                    (91, 40),
+                    (200, 40),
+                    (400, 152),
+                ],
+            ),
+            (
+                800,
+                |n| floats(n, |i| (i * 160 % 1_009) as f64 / 8.0),
+                &[
+                    (0, 0),
+                    (4, 4),
+                    (5, 5),
+                    (8, 8),
+                    (15, 15),
+                    (44, 2),
+                    (89, 16),
+                    (179, 2),
+                    (358, 112),
+                    (716, 257),
+                ],
+                &[
+                    (1, 0),
+                    (2, 0),
+                    (44, 16),
+                    (45, 2),
+                    (46, 2),
+                    (60, 15),
+                    (89, 77),
+                    (90, 16),
+                    (91, 37),
+                    (200, 2),
+                    (800, 257),
+                ],
+            ),
+            (
+                800,
+                |n| floats(n, |i| (i * 67 % 1_009) as f64 / 8.0),
+                &[
+                    (0, 0),
+                    (3, 3),
+                    (9, 9),
+                    (17, 17),
+                    (65, 65),
+                    (89, 22),
+                    (156, 156),
+                    (179, 22),
+                    (358, 177),
+                    (403, 403),
+                    (716, 177),
+                ],
+                &[
+                    (1, 0),
+                    (2, 0),
+                    (44, 17),
+                    (45, 17),
+                    (46, 17),
+                    (60, 17),
+                    (89, 65),
+                    (90, 22),
+                    (91, 22),
+                    (200, 22),
+                    (800, 177),
+                ],
+            ),
+            (
+                400,
+                |n| {
+                    let v = |i: i64| f32::from(u16::try_from(i * 31 % 1_009).unwrap()) / 8.0;
+                    Arc::new(arrow_array::Float32Array::from_iter_values((0..n).map(v)))
+                },
+                &[
+                    (0, 0),
+                    (3, 3),
+                    (4, 4),
+                    (34, 34),
+                    (44, 2),
+                    (89, 51),
+                    (358, 143),
+                ],
+                &[
+                    (1, 0),
+                    (2, 0),
+                    (44, 34),
+                    (45, 2),
+                    (46, 2),
+                    (60, 51),
+                    (89, 51),
+                    (90, 51),
+                    (91, 51),
+                    (200, 51),
+                    (400, 143),
+                ],
+            ),
+            (
+                400,
+                |n| strings(n, |i| format!("é{}x", i * 7_919 % 100_003)),
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (22, 22),
+                    (38, 38),
+                    (89, 25),
+                    (179, 72),
+                    (197, 197),
+                    (242, 242),
+                    (257, 257),
+                    (347, 347),
+                    (358, 257),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 38),
+                    (45, 38),
+                    (46, 38),
+                    (60, 38),
+                    (89, 38),
+                    (90, 25),
+                    (91, 25),
+                    (200, 197),
+                    (400, 257),
+                ],
+            ),
+            (
+                400,
+                |n| strings(n, |i| format!("é{}x", i * 31_676 % 100_003)),
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (2, 2),
+                    (3, 3),
+                    (8, 8),
+                    (17, 17),
+                    (26, 26),
+                    (89, 74),
+                    (201, 201),
+                    (251, 251),
+                    (358, 202),
+                    (376, 376),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 26),
+                    (45, 26),
+                    (46, 26),
+                    (60, 26),
+                    (89, 26),
+                    (90, 74),
+                    (91, 74),
+                    (200, 74),
+                    (400, 376),
+                ],
+            ),
+            (
+                256,
+                |n| {
+                    Arc::new(arrow_array::Int8Array::from_iter_values(
+                        (0..n).map(|i| i8::try_from(i - 128).unwrap()),
+                    ))
+                },
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (5, 5),
+                    (6, 6),
+                    (7, 7),
+                    (12, 12),
+                    (21, 21),
+                    (48, 48),
+                    (179, 102),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 21),
+                    (45, 21),
+                    (46, 21),
+                    (60, 48),
+                    (89, 48),
+                    (90, 48),
+                    (91, 48),
+                    (200, 102),
+                    (256, 102),
+                ],
+            ),
+            (
+                400,
+                |n| {
+                    let v = |i: i64| u16::try_from(32_768 + i * 7_919 % 32_768).unwrap();
+                    Arc::new(arrow_array::BinaryViewArray::from_iter_values(
+                        (0..n).map(|i| v(i).to_be_bytes()),
+                    ))
+                },
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (5, 5),
+                    (6, 6),
+                    (41, 41),
+                    (44, 6),
+                    (52, 52),
+                    (89, 19),
+                    (179, 6),
+                    (189, 189),
+                    (349, 349),
+                    (358, 287),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 30),
+                    (45, 6),
+                    (46, 6),
+                    (60, 26),
+                    (89, 26),
+                    (90, 19),
+                    (91, 19),
+                    (200, 52),
+                    (400, 287),
+                ],
+            ),
+        ];
+        for (case, &(n, values, changes, grouped)) in cases.iter().enumerate() {
+            let col = values(n);
+            let n = u32::try_from(n).unwrap();
+            let mut want = Vec::new();
+            for (k, &(from, pick)) in changes.iter().enumerate() {
+                let to = changes.get(k + 1).map_or(n, |c| c.0);
+                want.extend((from..to).map(|_| pick));
+            }
+            let want = arrow_select::take::take(&col, &UInt32Array::from(want), None).unwrap();
+            let t = col.data_type();
+            let mut a = ModeAcc::new(t.clone(), &AggregateFunction::Mode).unwrap();
+            a.resize(n as usize + 1);
+            // In two batches: the leader goes on from one to the next.
+            for (from, to) in [(0, n / 3), (n / 3, n)] {
+                let parts = vec![0; (to - from) as usize];
+                let snapshots: Vec<u32> = (from + 1..=to).collect();
+                let run = Running {
+                    parts: &parts,
+                    snapshots: &snapshots,
+                };
+                let col = col.slice(from as usize, parts.len());
+                a.fold(&parts, &col, &|_| true, Some(&run)).unwrap();
+            }
+            let every: Vec<u32> = (1..=n).collect();
+            assert_eq!(&a.evaluate(&every).unwrap(), &want, "case {case}, {t}");
+            // A group of the first rows: a window's frame, then an aggregation.
+            for &(len, pick) in grouped {
+                let mut a = ModeAcc::new(t.clone(), &AggregateFunction::Mode).unwrap();
+                a.resize(1);
+                let groups = vec![0; len as usize];
+                a.fold(&groups, &col.slice(0, len as usize), &|_| true, None)
+                    .unwrap();
+                let got = a.evaluate(&[0]).unwrap();
+                let frame = want.slice(len as usize - 1, 1);
+                assert_eq!(&got, &frame, "case {case}, {t}, {len}");
+                a.in_phases();
+                let got = a.evaluate(&[0]).unwrap();
+                let pick = col.slice(pick as usize, 1);
+                assert_eq!(&got, &pick, "case {case}, {t}, {len} grouped");
+            }
+        }
+    }
+
+    /// A running frame's winner is the one of the same rows folded alone,
+    /// with repeated values, NULLs, two partitions in turn and a merge between
+    /// the batches, for every tie-break and for a type without a hash.
+    #[test]
+    fn a_running_winner_is_the_winner_of_its_rows() {
+        use AggregateFunction as F;
+        let n = 900_u32;
+        let v = |i: u32| i64::from(i * i % 83);
+        let lists = (0..n).map(|i| Some(vec![Some(v(i))]));
+        let cols: [ArrayRef; 2] = [
+            ints((0..n).map(v).collect()),
+            Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(lists)),
+        ];
+        let valid = |i: usize| !i.is_multiple_of(7);
+        for (f, col) in [F::Mode, F::ModeMin, F::ModeMax]
+            .iter()
+            .flat_map(|f| cols.iter().map(move |c| (f, c)))
+        {
+            let new = || ModeAcc::new(col.data_type().clone(), f).unwrap();
+            let mut other = new();
+            other.resize(1);
+            other
+                .fold(&[0; 5], &col.slice(40, 5), &|_| true, None)
+                .unwrap();
+            let state = other.state(&[0]).unwrap();
+            let state: Vec<&ArrayRef> = state.iter().collect();
+            let mut a = new();
+            a.resize(n as usize + 2);
+            let part = |i: u32| i / 100 % 2;
+            for from in [0, n / 2] {
+                let rows = from..from + n / 2;
+                let parts: Vec<u32> = rows.clone().map(part).collect();
+                let snapshots: Vec<u32> = rows.map(|i| i + 2).collect();
+                let run = Running {
+                    parts: &parts,
+                    snapshots: &snapshots,
+                };
+                let at = from as usize;
+                let half = col.slice(at, parts.len());
+                a.fold(&parts, &half, &|i| valid(i + at), Some(&run))
+                    .unwrap();
+                a.merge(&[part(from + n / 2 - 1)], &state).unwrap();
+            }
+            for i in (0..n).step_by(13) {
+                let mut alone = new();
+                alone.resize(1);
+                for from in [0, n / 2] {
+                    let at = from as usize;
+                    let end = (i + 1).min(from + n / 2).max(from) as usize;
+                    let half = col.slice(at, end - at);
+                    let mine =
+                        |r: usize| valid(r + at) && part(u32::try_from(r + at).unwrap()) == part(i);
+                    alone.fold(&vec![0; end - at], &half, &mine, None).unwrap();
+                    let merged = i >= n / 2 && from == 0;
+                    if merged && part(n / 2 - 1) == part(i) {
+                        alone.merge(&[0], &state).unwrap();
+                    }
+                }
+                let t = col.data_type();
+                let got = a.evaluate(&[i + 2]).unwrap();
+                assert_eq!(
+                    &got,
+                    &alone.evaluate(&[0]).unwrap(),
+                    "{f:?} of {t}, row {i}"
+                );
+            }
+        }
+    }
+
+    /// A snapshot a row costs no look at the rest of the group: 200,000 rows,
+    /// all distinct, would be 20 billion looks.
+    #[test]
+    fn a_large_running_partition_is_linear() {
+        use AggregateFunction as F;
+        let n = 200_000_u32;
+        for f in [F::Mode, F::ModeMin, F::ModeMax] {
+            let mut a = ModeAcc::new(DataType::Int64, &f).unwrap();
+            a.resize(n as usize + 1);
+            let parts = vec![0; n as usize];
+            let snapshots: Vec<u32> = (1..=n).collect();
+            let run = Running {
+                parts: &parts,
+                snapshots: &snapshots,
+            };
+            a.fold(
+                &parts,
+                &ints((0..i64::from(n)).collect()),
+                &|_| true,
+                Some(&run),
+            )
+            .unwrap();
+            let last = a.evaluate(&[n]).unwrap();
+            assert_eq!(&last, &a.evaluate(&[0]).unwrap(), "{f:?}");
+        }
     }
 
     /// Partial states merge: counts add, and the winner is the most
@@ -744,20 +1343,15 @@ mod tests {
         let mut a = acc();
         a.resize(2);
         a.reserve(1);
-        a.fold(&[0, 0, 0, 1], &ints(vec![5, 5, 7, 9]), &|_| true)
+        a.fold(&[0, 0, 0, 1], &ints(vec![5, 5, 7, 9]), &|_| true, None)
             .unwrap();
         let states = a.state(&[0, 1]).unwrap();
         let mut b = acc();
         b.resize(1);
-        b.fold(&[0, 0], &ints(vec![7, 7]), &|_| true).unwrap();
+        b.fold(&[0, 0], &ints(vec![7, 7]), &|_| true, None).unwrap();
         let refs: Vec<&ArrayRef> = states.iter().collect();
         b.merge(&[0, 0], &refs).unwrap();
         let out = b.evaluate(&[0]).unwrap();
-        assert_eq!(out.as_primitive::<Int64Type>().value(0), 7);
-        // A snapshot copies the state of its source group.
-        b.resize(2);
-        b.snapshot(0, 1);
-        let out = b.evaluate(&[1]).unwrap();
         assert_eq!(out.as_primitive::<Int64Type>().value(0), 7);
     }
 
@@ -792,7 +1386,7 @@ mod tests {
         }
         let col: ArrayRef = Arc::new(arrow_array::StringViewArray::from_iter_values(values));
         let bound = col.as_string_view().data_buffers().len();
-        a.fold(&rows, &col, &|_| true).unwrap();
+        a.fold(&rows, &col, &|_| true, None).unwrap();
         let mut states = a.state(&ids).unwrap();
         let want = a.evaluate(&ids).unwrap();
         assert!(key_buffers(&states) <= bound, "{}", key_buffers(&states));
@@ -815,11 +1409,154 @@ mod tests {
         }
     }
 
+    /// A state holds a group's keys in first-seen order, whatever repeats
+    /// lie between them in the input.
+    #[test]
+    fn a_state_is_in_first_seen_order() {
+        let mut a = acc();
+        a.resize(1);
+        a.reserve(1);
+        a.fold(&[0, 0, 0], &ints(vec![1, 2, 3]), &|_| true, None)
+            .unwrap();
+        // 2 repeats between the new keys 4 and 5, 1 after them.
+        a.fold(&[0; 5], &ints(vec![4, 2, 5, 1, 6]), &|_| true, None)
+            .unwrap();
+        let states = a.state(&[0]).unwrap();
+        let keys = states[0].as_list::<i32>().value(0);
+        let keys: Vec<i64> = keys.as_primitive::<Int64Type>().values().to_vec();
+        assert_eq!(keys, [1, 2, 3, 4, 5, 6]);
+        let counts = states[1].as_list::<i32>().value(0);
+        let counts: Vec<i64> = counts.as_primitive::<Int64Type>().values().to_vec();
+        assert_eq!(counts, [2, 2, 1, 1, 1, 1]);
+    }
+
+    /// Groups whose samples interleave across shared chunks: each group's
+    /// keys, in its first-seen order, from one copy into the state.
+    #[test]
+    fn interleaved_groups_state_their_own_keys() {
+        let mut a = acc();
+        a.resize(2);
+        a.reserve(2);
+        a.fold(&[0, 1, 0, 1], &ints(vec![1, 2, 3, 4]), &|_| true, None)
+            .unwrap();
+        a.fold(&[1, 0, 1, 0], &ints(vec![5, 1, 2, 6]), &|_| true, None)
+            .unwrap();
+        let states = a.state(&[1, 0]).unwrap();
+        let keys = |g: usize| -> Vec<i64> {
+            let k = states[0].as_list::<i32>().value(g);
+            k.as_primitive::<Int64Type>().values().to_vec()
+        };
+        assert_eq!(keys(0), [2, 4, 5]);
+        assert_eq!(keys(1), [1, 3, 6]);
+        assert!(a.state(&[]).unwrap()[0].is_empty());
+    }
+
     fn texts(a: &ArrayRef) -> Vec<Option<String>> {
         a.as_string_view()
             .iter()
             .map(|v| v.map(str::to_owned))
             .collect()
+    }
+
+    /// A running fold gives each snapshot the winner after its row, and the
+    /// group goes on counting behind it; a snapshot has no partial state.
+    #[test]
+    fn snapshots_hold_the_winner_after_their_row() {
+        let mut a = ModeAcc::new(DataType::Int64, &AggregateFunction::ModeMin).unwrap();
+        a.resize(6);
+        let col: ArrayRef = Arc::new(Int64Array::from(vec![
+            None,
+            Some(7),
+            Some(5),
+            Some(7),
+            Some(5),
+            Some(5),
+        ]));
+        let run = Running {
+            parts: &[0; 6],
+            snapshots: &[1, 2, 3, 4, Running::NONE, 5],
+        };
+        a.fold(&[0; 6], &col, &|i| col.is_valid(i), Some(&run))
+            .unwrap();
+        let out = a.evaluate(&[1, 2, 3, 4, 5, 0]).unwrap();
+        let want = vec![None, Some(7), Some(5), Some(7), Some(5), Some(5)];
+        assert_eq!(out.as_primitive::<Int64Type>(), &Int64Array::from(want));
+        assert!(a.state(&[0]).is_ok());
+        assert!(a.state(&[1]).is_err());
+        // An untyped NULL column still takes its snapshots.
+        let nulls = arrow_array::new_null_array(&DataType::Null, 1);
+        let run = Running {
+            parts: &[0],
+            snapshots: &[1],
+        };
+        a.fold(&[0], &nulls, &|_| false, Some(&run)).unwrap();
+        assert_eq!(
+            a.evaluate(&[1])
+                .unwrap()
+                .as_primitive::<Int64Type>()
+                .value(0),
+            5
+        );
+    }
+
+    /// The window's price of a row covers a running fold whose every row is a
+    /// new pair with a snapshot, over one partition or many.
+    #[test]
+    fn a_running_fold_is_within_its_price_a_row() {
+        let wide = |i: i64| format!("{i:0>60}");
+        let cols: [ArrayRef; 2] = [
+            ints((0..3_000).collect()),
+            Arc::new(arrow_array::StringViewArray::from_iter_values(
+                (0..3_000).map(wide),
+            )),
+        ];
+        for col in cols {
+            for (n, parts) in [(1, 1), (9, 1), (3_000, 1), (3_000, 400)] {
+                let col = col.slice(0, n as usize);
+                let t = col.data_type().clone();
+                let mut a = ModeAcc::new(t, &AggregateFunction::Mode).unwrap();
+                a.resize((parts + n) as usize);
+                let groups = a.size();
+                let of: Vec<u32> = (0..n).map(|i| i % parts).collect();
+                let snapshots: Vec<u32> = (parts..parts + n).collect();
+                let run = Running {
+                    parts: &of,
+                    snapshots: &snapshots,
+                };
+                a.fold(&of, &col, &|_| true, Some(&run)).unwrap();
+                let width = 2 * crate::aggregate::kept_bytes(&col).div_ceil(n as usize);
+                let price = n as usize * running_row_bytes(width.max(16));
+                // A batch's handles and the least buffers.
+                let held = a.size() - groups;
+                assert!(
+                    held <= price + RUNNING_BYTES + 1_024,
+                    "{n} rows: {held} > {price}"
+                );
+            }
+        }
+    }
+
+    /// A projection covers what the fold or merge after it holds.
+    #[test]
+    fn projections_cover_what_an_update_holds() {
+        let col = ints((0..3_000).map(|i| i % 700).collect());
+        let groups: Vec<u32> = (0..3_000).map(|i| i % 11).collect();
+        let mut a = acc();
+        let mut b = acc();
+        let ids: Vec<u32> = (0..11).collect();
+        for new in [11, 0, 0] {
+            let want = a.projected(new, Some(&col), false);
+            a.reserve(new);
+            a.resize(11);
+            a.fold(&groups, &col, &|_| true, None).unwrap();
+            assert!(a.size() <= want, "{} > {want}", a.size());
+            let states = a.state(&ids).unwrap();
+            let want = b.projected(new, Some(&states[0]), true);
+            b.reserve(new);
+            b.resize(11);
+            b.merge(&ids, &states.iter().collect::<Vec<_>>()).unwrap();
+            assert!(b.size() <= want, "{} > {want}", b.size());
+        }
     }
 
     /// Misshapen folds and states are refused, not misread; an untyped NULL
@@ -829,11 +1566,10 @@ mod tests {
         assert!(ModeAcc::new(DataType::Int64, &AggregateFunction::Count).is_err());
         let mut a = acc();
         a.resize(1);
-        assert!(a.fold(&[0, 0], &ints(vec![1]), &|_| true).is_err());
+        assert!(a.fold(&[0, 0], &ints(vec![1]), &|_| true, None).is_err());
         let nulls: ArrayRef = arrow_array::new_null_array(&DataType::Null, 1);
-        a.fold(&[0], &nulls, &|_| true).unwrap();
+        a.fold(&[0], &nulls, &|_| true, None).unwrap();
         assert!(a.evaluate(&[0]).unwrap().is_null(0));
-        assert!(a.fold_chunk(0, &ints(vec![1, 2]), &[1]).is_err());
         let one = ints(vec![1]);
         assert!(a.merge(&[0], &[&one]).is_err());
         assert!(a.merge(&[0], &[&one, &one]).is_err());

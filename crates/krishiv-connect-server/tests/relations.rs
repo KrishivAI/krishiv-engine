@@ -2093,6 +2093,131 @@ async fn a_crosstab_over_its_cells_is_refused() {
         status.message().contains("100000 distinct values"),
         "{status:?}"
     );
+    // Few cells, but 65 keys of a mebibyte each.
+    let pairs = "SELECT concat(repeat('x', 1048576), id) AS k, 1 AS v FROM range(65)";
+    let status = run(&server, crosstab(sql(pairs), "k", "v"))
+        .await
+        .expect_err("refused");
+    assert!(status.message().contains("67108864 bytes"), "{status:?}");
+}
+
+/// The column names of `AnalyzePlan(Schema)` over `rel`.
+async fn schema_names(run: &Running, rel: pb::Relation) -> Result<Vec<String>, tonic::Status> {
+    use pb::analyze_plan_request::{Analyze, Schema};
+    use pb::analyze_plan_response::Result as Answer;
+    let request = pb::AnalyzePlanRequest {
+        session_id: SESSION.to_owned(),
+        user_context: Some(pb::UserContext {
+            user_id: "someone".to_owned(),
+            ..Default::default()
+        }),
+        analyze: Some(Analyze::Schema(Box::new(Schema {
+            plan: Some(pb::Plan {
+                op_type: Some(OpType::Root(Box::new(rel))),
+            }),
+        }))),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let response = grpc
+        .unary(
+            tonic::Request::new(request),
+            "/spark.connect.SparkConnectService/AnalyzePlan"
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<pb::AnalyzePlanRequest, pb::AnalyzePlanResponse>::default(),
+        )
+        .await?
+        .into_inner();
+    let answer = response.result.and_then(|result| match result {
+        Answer::Schema(s) => s.schema.and_then(|s| s.kind),
+        _ => None,
+    });
+    let columns = answer.and_then(|kind| match kind {
+        pb::data_type::Kind::Struct(columns) => Some(columns),
+        _ => None,
+    });
+    let columns = columns.expect("a struct schema");
+    Ok(columns.fields.into_iter().map(|f| f.name).collect())
+}
+
+/// Spark 4.2.0 builds `describe` and `summary` lazily: their schema is answered over rows that
+/// fail to evaluate, and the failure belongs to the execution.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schema_request_does_not_run_the_statistics() {
+    let server = start_with(Some(("spark.sql.ansi.enabled", "true"))).await;
+    let bad = "SELECT CAST(IF(id = 1, 'x', '1') AS INT) AS v, id FROM range(3)";
+    for rel in [
+        describe(sql(bad), &[]),
+        summary(sql(bad), &["count", "50%"]),
+        describe(describe(sql(bad), &[]), &["v"]),
+    ] {
+        let names = schema_names(&server, rel.clone()).await.expect("analyzes");
+        assert_eq!(names.first().map(String::as_str), Some("summary"));
+        assert_eq!(names.get(1).map(String::as_str), Some("v"));
+        let status = run(&server, rel).await.expect_err("runs the cast");
+        assert_eq!(error_class(&status), "CAST_INVALID_INPUT");
+    }
+    // The checks that come before the rows are looked at still fail the schema request.
+    let status = schema_names(&server, summary(sql(bad), &["foo"]))
+        .await
+        .expect_err("refused");
+    assert_eq!(error_class(&status), "UNRECOGNIZED_STATISTIC");
+    // `crosstab` names its columns after the values, so it is eager, as in Spark; the
+    // statistics it reads are computed for it.
+    let names = schema_names(
+        &server,
+        crosstab(describe(sql(VALUES), &["id"]), "summary", "id"),
+    )
+    .await
+    .expect("analyzes");
+    assert_eq!(names.len(), 6, "{names:?}");
+    let status = schema_names(&server, crosstab(sql(bad), "v", "id"))
+        .await
+        .expect_err("runs the cast");
+    assert_eq!(error_class(&status), "CAST_INVALID_INPUT");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_describes_compute_each_layer_once() {
+    let server = start().await;
+    let rows: usize = run_batches(&server, nested_describes(8))
+        .await
+        .expect("runs")
+        .iter()
+        .map(RecordBatch::num_rows)
+        .sum();
+    assert_eq!(rows, 5);
+    // Deeper than the worker's stack holds: refused, not a crash.
+    for layers in [9, 40] {
+        let status = run(&server, nested_describes(layers))
+            .await
+            .expect_err("refused");
+        assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(
+            status.message().contains("inside one another"),
+            "{status:?}"
+        );
+    }
+}
+
+/// `layers` calls of `describe`, each over the renamed result of the one below.
+fn nested_describes(layers: usize) -> pb::Relation {
+    let mut input = sql("SELECT id FROM range(3)");
+    let mut names = vec!["id".to_owned()];
+    for layer in 0..layers {
+        let described = relation(RelType::Describe(Box::new(pb::StatDescribe {
+            input: Some(Box::new(input)),
+            cols: Vec::new(),
+        })));
+        names.insert(0, format!("c{layer}"));
+        input = relation(RelType::ToDf(Box::new(pb::ToDf {
+            input: Some(Box::new(described)),
+            column_names: names.clone(),
+        })));
+    }
+    input
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2148,9 +2273,459 @@ async fn sql_reads_the_data_frames_it_is_given() {
         run(&server, answer).await.expect("runs"),
         strings(&[&["3"]])
     );
-    // Its errors surface at `sql()`, as Spark's do.
+    // As Spark 4.2.0 (a run of `transformWithRelations`): the reference replaces a client view
+    // of its alias and the name is gone afterwards.
+    sql_command(
+        &server,
+        parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
+    )
+    .await
+    .expect("creates");
+    sql_command(&server, referencing("SELECT * FROM frame_0", &[]))
+        .await
+        .expect("analyzes");
+    let status = run(&server, sql("SELECT id FROM frame_0"))
+        .await
+        .expect_err("dropped");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
+    // Its errors surface at `sql()`, as Spark's do, and the client view is gone then too.
+    sql_command(
+        &server,
+        parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
+    )
+    .await
+    .expect("creates");
     let status = sql_command(&server, referencing("SELECT nope FROM frame_0", &[]))
         .await
         .expect_err("refused");
     assert_eq!(error_class(&status), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    let status = run(&server, sql("SELECT id FROM frame_0"))
+        .await
+        .expect_err("dropped");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
+    let server = start().await;
+    let with_frames = |query: &str, frames: &[(&str, &str)]| pb::SqlCommand {
+        input: Some(relation(RelType::WithRelations(Box::new(
+            pb::WithRelations {
+                root: Some(Box::new(
+                    parameterised(query, &[], &[]).input.expect("input"),
+                )),
+                references: frames
+                    .iter()
+                    .map(|(alias, query)| {
+                        relation(RelType::SubqueryAlias(Box::new(pb::SubqueryAlias {
+                            input: Some(Box::new(sql(query))),
+                            alias: (*alias).to_owned(),
+                            qualifier: Vec::new(),
+                        })))
+                    })
+                    .collect(),
+            },
+        )))),
+        ..Default::default()
+    };
+    let with_frame = |query: &str| with_frames(query, &[("frame_0", "SELECT id FROM range(3)")]);
+    // As Spark 4.2.0: the command runs at `sql()`, once.
+    sql_command(
+        &server,
+        with_frame("CREATE TEMP VIEW kept AS SELECT * FROM frame_0"),
+    )
+    .await
+    .expect("runs");
+    // The argument is gone afterwards, so the view over it cannot be read.
+    for query in ["SELECT * FROM kept", "SELECT * FROM frame_0"] {
+        let status = run(&server, sql(query)).await.expect_err("dropped");
+        assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND", "{query}");
+    }
+    sql_command(
+        &server,
+        with_frame("CACHE TABLE held AS SELECT * FROM frame_0"),
+    )
+    .await
+    .expect("runs");
+    // The command ran: `held` exists, and reading it fails on the argument it was made from (the
+    // error names `frame_0`, not `held`).
+    let status = run(&server, sql("SELECT * FROM held"))
+        .await
+        .expect_err("reads the dropped argument");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
+    // The error names the argument `held` was made from, so `held` itself exists (a command that
+    // returned success without running would say `held` is not found).
+    assert!(status.message().contains("frame_0"), "{}", status.message());
+    assert!(!status.message().contains("`held`"), "{}", status.message());
+    assert!(status.message().contains("`frame_0`"), "{status:?}");
+    // As Spark 4.2.0 (a run): an argument replaces a view of the client's under its alias, and
+    // the name is gone afterwards, so a view over it cannot be read either.
+    sql_command(
+        &server,
+        parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
+    )
+    .await
+    .expect("creates");
+    sql_command(
+        &server,
+        with_frame("CREATE TEMP VIEW other AS SELECT * FROM frame_0"),
+    )
+    .await
+    .expect("replaces");
+    for query in ["SELECT id FROM frame_0", "SELECT * FROM other"] {
+        let status = run(&server, sql(query)).await.expect_err("dropped");
+        assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND", "{query}");
+    }
+    // Two arguments under one alias: the later one is read (Spark 4.2.0 inserts 5).
+    sql_command(
+        &server,
+        parameterised("CREATE TABLE t_dup (n BIGINT) USING parquet", &[], &[]),
+    )
+    .await
+    .expect("creates");
+    sql_command(
+        &server,
+        with_frames(
+            "INSERT INTO t_dup SELECT count(*) FROM f",
+            &[("f", "SELECT 1 AS id"), ("f", "SELECT id FROM range(5)")],
+        ),
+    )
+    .await
+    .expect("inserts");
+    assert_eq!(
+        run(&server, sql("SELECT n FROM t_dup"))
+            .await
+            .expect("reads"),
+        strings(&[&["5"]])
+    );
+    let status = run(&server, sql("SELECT * FROM f"))
+        .await
+        .expect_err("dropped");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
+    // Commands of one session that bind the same alias run one after the other: each reads its own
+    // argument, and none drops the view of another.
+    let tables: Vec<String> = (0..4).map(|n| format!("t_conc_{n}")).collect();
+    for table in &tables {
+        sql_command(
+            &server,
+            parameterised(
+                &format!("CREATE TABLE {table} (n BIGINT) USING parquet"),
+                &[],
+                &[],
+            ),
+        )
+        .await
+        .expect("creates");
+    }
+    let runs = tables.iter().enumerate().map(|(n, table)| {
+        let query = format!("SELECT {n} AS id FROM range(3)");
+        let command = with_frames(
+            &format!("INSERT INTO {table} SELECT id FROM f"),
+            &[("f", &query)],
+        );
+        sql_command(&server, command)
+    });
+    for done in futures::future::join_all(runs).await {
+        done.expect("inserts");
+    }
+    for (n, table) in tables.iter().enumerate() {
+        assert_eq!(
+            run(
+                &server,
+                sql(&format!("SELECT count(*), min(n), max(n) FROM {table}"))
+            )
+            .await
+            .expect("reads"),
+            strings(&[&["3", &n.to_string(), &n.to_string()]]),
+            "{table}"
+        );
+    }
+}
+
+/// Every case of a Spark 4.2.0 run of `StatApproxQuantile`
+/// (`tests/scripts/gen_connect_approx_quantile_goldens.py`): values bit for bit, and the errors'
+/// conditions and messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approx_quantile_answers_as_spark_does() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/spark-4.2.0/connect-approx-quantile.json"
+    ))
+    .expect("fixture");
+    let server = start().await;
+    let double =
+        |v: &serde_json::Value| -> f64 { v.as_str().expect("a double").parse().expect("a double") };
+    let mut failures = Vec::new();
+    for case in fixture["cases"].as_array().expect("cases") {
+        let name = case["name"].as_str().expect("name");
+        let list = |key: &str| case[key].as_array().expect("list").clone();
+        let rel = relation(RelType::ApproxQuantile(Box::new(pb::StatApproxQuantile {
+            input: Some(Box::new(sql(case["input"].as_str().expect("input")))),
+            cols: list("cols")
+                .iter()
+                .map(|c| c.as_str().expect("column").to_owned())
+                .collect(),
+            probabilities: list("probabilities").iter().map(&double).collect(),
+            relative_error: double(&case["relative_error"]),
+        })));
+        let got = run_batches(&server, rel).await;
+        let expected = &case["relation"];
+        if let Some(error) = expected.get("error") {
+            let Err(status) = got else {
+                failures.push(format!("{name}: ran, Spark fails"));
+                continue;
+            };
+            let message = status.message();
+            let spark = error["message"].as_str().expect("message");
+            let matches = match error["condition"].as_str() {
+                Some(condition) if condition.starts_with("UNRESOLVED_COLUMN") => {
+                    error_class(&status).starts_with("UNRESOLVED_COLUMN")
+                }
+                Some(condition) => error_class(&status) == condition,
+                None if spark.starts_with("requirement failed") => message.contains(spark),
+                None => error_class(&status) == "KRISHIV_STATISTICS_REQUIREMENT",
+            };
+            if !matches {
+                failures.push(format!("{name}: {message}\n  Spark: {spark}"));
+            }
+            continue;
+        }
+        let batches = match got {
+            Ok(batches) => batches,
+            Err(status) => {
+                failures.push(format!("{name}: {}", status.message()));
+                continue;
+            }
+        };
+        let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        let Some(batch) = batches.iter().find(|b| b.num_rows() > 0) else {
+            failures.push(format!("{name}: no row"));
+            continue;
+        };
+        let outer = batch.column(0).as_list::<i32>().value(0);
+        let outer = outer.as_list::<i32>();
+        let values: Vec<Vec<u64>> = (0..outer.len())
+            .map(|i| {
+                let inner = outer.value(i);
+                let inner = inner.as_primitive::<arrow_array::types::Float64Type>();
+                inner.values().iter().map(|v| v.to_bits()).collect()
+            })
+            .collect();
+        let spark: Vec<Vec<u64>> = expected["value"]
+            .as_array()
+            .expect("value")
+            .iter()
+            .map(|column| {
+                let column = column.as_array().expect("column");
+                column.iter().map(|v| double(v).to_bits()).collect()
+            })
+            .collect();
+        let schema = batch.schema();
+        let field = schema.field(0);
+        if rows != 1 || field.name() != "approx_quantile" || field.is_nullable() || values != spark
+        {
+            failures.push(format!(
+                "{name}: {rows} rows, {field:?}, {values:?}, Spark {spark:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `values` as sorted text, for the column types whose values the fixture records as plain JSON.
+fn freq_items_text(values: &dyn Array) -> Option<Vec<String>> {
+    use arrow_array::types::{Float32Type, Float64Type, Int8Type, Int16Type};
+    let mut out: Vec<String> = match values.data_type() {
+        DataType::Null => vec!["null".to_owned(); values.len()],
+        DataType::Utf8 => {
+            let a = values.as_string::<i32>();
+            (0..a.len())
+                .map(|i| {
+                    if a.is_valid(i) {
+                        a.value(i).to_owned()
+                    } else {
+                        "null".to_owned()
+                    }
+                })
+                .collect()
+        }
+        DataType::Boolean => {
+            let a = values.as_boolean();
+            (0..a.len()).map(|i| a.value(i).to_string()).collect()
+        }
+        DataType::Int8 => values
+            .as_primitive::<Int8Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| v.to_string()))
+            .collect(),
+        DataType::Int16 => values
+            .as_primitive::<Int16Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| v.to_string()))
+            .collect(),
+        DataType::Int32 => values
+            .as_primitive::<Int32Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| v.to_string()))
+            .collect(),
+        DataType::Int64 => values
+            .as_primitive::<Int64Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| v.to_string()))
+            .collect(),
+        DataType::Float64 => values
+            .as_primitive::<Float64Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| format!("{v:?}")))
+            .collect(),
+        DataType::Float32 => values
+            .as_primitive::<Float32Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| format!("{:?}", f64::from(v))))
+            .collect(),
+        _ => return None,
+    };
+    out.sort();
+    Some(out)
+}
+
+/// Every case of a Spark 4.2.0 run of `StatFreqItems`
+/// (`tests/scripts/gen_connect_freq_items_goldens.py`): the schema, the number of items and, for
+/// plain types, the items as a set (Spark's order is a Scala hash map's), and the errors.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn freq_items_answers_as_spark_does() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/spark-4.2.0/connect-freq-items.json"
+    ))
+    .expect("fixture");
+    let server = start().await;
+    let mut failures = Vec::new();
+    for case in fixture["cases"].as_array().expect("cases") {
+        let name = case["name"].as_str().expect("name");
+        // The Python client of the generator cannot read a year-month interval.
+        if name == "type_year_month_interval" {
+            continue;
+        }
+        let support = case["support"]
+            .as_str()
+            .map(|s| s.parse::<f64>().expect("a double"));
+        let rel = relation(RelType::FreqItems(Box::new(pb::StatFreqItems {
+            input: Some(Box::new(sql(case["input"].as_str().expect("input")))),
+            cols: case["cols"]
+                .as_array()
+                .expect("cols")
+                .iter()
+                .map(|c| c.as_str().expect("column").to_owned())
+                .collect(),
+            support,
+        })));
+        let got = run_batches(&server, rel).await;
+        let expected = &case["relation"];
+        if let Some(error) = expected.get("error") {
+            let Err(status) = got else {
+                failures.push(format!("{name}: ran, Spark fails"));
+                continue;
+            };
+            let spark = error["message"].as_str().expect("message");
+            let ok = match error["condition"].as_str() {
+                Some(c) if c.starts_with("UNRESOLVED_COLUMN") => {
+                    error_class(&status).starts_with("UNRESOLVED_COLUMN")
+                }
+                Some(c) => error_class(&status) == c,
+                None => status.message().contains(spark),
+            };
+            if !ok {
+                failures.push(format!("{name}: {}\n  Spark: {spark}", status.message()));
+            }
+            continue;
+        }
+        let batches = match got {
+            Ok(b) => b,
+            Err(status) => {
+                failures.push(format!("{name}: {}", status.message()));
+                continue;
+            }
+        };
+        let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        let columns = expected["columns"].as_array().expect("columns");
+        let schema = expected["arrow_schema"].as_array().expect("schema");
+        if Some(rows)
+            != expected["row_count"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+        {
+            failures.push(format!("{name}: {rows} rows"));
+            continue;
+        }
+        let Some(batch) = batches.iter().find(|b| b.num_rows() > 0) else {
+            continue;
+        };
+        if batch.num_columns() != columns.len() {
+            failures.push(format!("{name}: {} columns", batch.num_columns()));
+            continue;
+        }
+        for (i, spark) in columns.iter().enumerate() {
+            let field = batch.schema().field(i).clone();
+            let list = batch.column(i).as_list::<i32>();
+            let items = list.value(0);
+            let spark_items = spark["sorted_items"].as_array().expect("items");
+            let element_nullable = !schema[i]["type"]
+                .as_str()
+                .expect("type")
+                .ends_with("not null>");
+            let DataType::List(element) = field.data_type() else {
+                failures.push(format!("{name}: {field:?} is no list"));
+                continue;
+            };
+            if field.name() != schema[i]["name"].as_str().expect("name")
+                || field.is_nullable()
+                || element.is_nullable() != element_nullable
+                || items.len() != spark_items.len()
+            {
+                failures.push(format!(
+                    "{name}: {field:?}, {} items, Spark {spark_items:?}",
+                    items.len()
+                ));
+                continue;
+            }
+            if let Some(got) = freq_items_text(items.as_ref()) {
+                let float = matches!(items.data_type(), DataType::Float32 | DataType::Float64);
+                let mut want: Vec<String> = spark_items
+                    .iter()
+                    .map(|v| match v {
+                        serde_json::Value::Null => "null".to_owned(),
+                        serde_json::Value::String(s) if float => {
+                            format!("{:?}", s.parse::<f64>().expect("a double"))
+                        }
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .collect();
+                want.sort();
+                if got != want {
+                    failures.push(format!("{name}: {got:?}, Spark {want:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// freqItems streams the input: over many batches its answer is still the majority value, and
+/// it is held as a buffer of `1 / support` keys, not as the rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn freq_items_streams_more_rows_than_one_batch() {
+    let server = start().await;
+    let rel = relation(RelType::FreqItems(Box::new(pb::StatFreqItems {
+        input: Some(Box::new(sql(
+            "SELECT CASE WHEN id % 4 = 0 THEN CAST(id AS BIGINT) ELSE 7 END AS v FROM range(1000000)",
+        ))),
+        cols: vec!["v".to_owned()],
+        support: Some(0.5),
+    })));
+    let batches = run_batches(&server, rel).await.expect("freqItems");
+    let batch = batches.iter().find(|b| b.num_rows() > 0).expect("a row");
+    let items = batch.column(0).as_list::<i32>().value(0);
+    let got = freq_items_text(items.as_ref()).expect("text");
+    assert!(got.contains(&"7".to_owned()), "{got:?}");
+    assert!(got.len() <= 2, "{got:?}");
 }

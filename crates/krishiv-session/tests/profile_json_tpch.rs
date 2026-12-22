@@ -5,7 +5,7 @@
 //! (parsed numbers are compared, with room for the display's rounding).
 #![cfg(test)]
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 
@@ -437,6 +437,7 @@ struct TextOp {
     drivers: u64,
     io_ns: Option<(TextTime, TextTime)>,
     mem_wait_ns: Option<TextTime>,
+    spill_time_ns: Option<TextTime>,
     sink_wait_ns: Option<TextTime>,
     peak_mem: Option<TextBytes>,
     spilled: Option<(u64, TextBytes)>,
@@ -556,6 +557,7 @@ fn parse_op(line: &str) -> (u32, TextOp) {
         drivers: 0,
         io_ns: None,
         mem_wait_ns: None,
+        spill_time_ns: None,
         sink_wait_ns: None,
         peak_mem: None,
         spilled: None,
@@ -583,12 +585,14 @@ fn parse_op(line: &str) -> (u32, TextOp) {
         } else if let Some(rest) = part.strip_prefix("peak mem ") {
             op.peak_mem = Some(parse_bytes(rest));
         } else if let Some(rest) = part.strip_prefix("spilled ") {
-            // `spilled 2x 3.0 KiB`.
+            // `spilled 2x 3.0 KiB in 1.2ms`.
             let (count, bytes) = rest.split_once('x').unwrap();
+            let (bytes, time) = bytes.split_once(" in ").unwrap();
             op.spilled = Some((
                 count.trim_end().parse::<u64>().unwrap(),
                 parse_bytes(bytes.trim_start()),
             ));
+            op.spill_time_ns = Some(parse_time(time));
         } else if let Some(rest) = part.strip_prefix("spill files ") {
             // `spill files 1 (2.0 KiB written)`.
             let (count, bytes) = rest.split_once(' ').unwrap();
@@ -1059,6 +1063,13 @@ fn check_text_matches_json(tag: &str, text: &str, doc: &Value) {
             "memory wait",
             op.mem_wait_ns,
             u64_of(&m["blocked_on_memory_ns"]),
+        );
+        check_time_opt(
+            tag,
+            *id,
+            "spill time",
+            op.spill_time_ns,
+            u64_of(&m["spill_time_ns"]),
         );
         check_time_opt(
             tag,

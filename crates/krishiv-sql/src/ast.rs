@@ -92,6 +92,20 @@ pub struct ObjectName {
     pub span: Span,
 }
 
+impl ObjectName {
+    /// Whether the qualifier (every part but the last) is `builtin` or `system.builtin`,
+    /// in any case: Spark 4.2's names of the built-in functions.
+    #[must_use]
+    pub fn names_builtin(&self) -> bool {
+        let is = |id: &Ident, word: &str| id.value.eq_ignore_ascii_case(word);
+        match self.parts.as_slice() {
+            [b, _] => is(b, "builtin"),
+            [s, b, _] => is(s, "system") && is(b, "builtin"),
+            _ => false,
+        }
+    }
+}
+
 /// A statement: what [`crate::parse_statement`] accepts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -196,6 +210,10 @@ pub enum Statement {
     InsertDirectory(Box<InsertDirectory>),
     /// `GRANT`, `REVOKE`, `SHOW GRANTS` and the role statements (P3-T062; a Krishiv extension).
     AccessControl(Box<AccessControl>),
+    /// `UNDROP TABLE|SCHEMA|CATALOG name [WITH ID 'id']` (a Krishiv extension).
+    Undrop(Undrop),
+    /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
+    ShowDropped(ShowDropped),
 }
 
 impl Statement {
@@ -249,6 +267,8 @@ impl Statement {
             Self::LoadData(l) => l.span,
             Self::InsertDirectory(i) => i.span,
             Self::AccessControl(a) => a.span,
+            Self::Undrop(u) => u.span,
+            Self::ShowDropped(s) => s.span,
         }
     }
 }
@@ -306,6 +326,10 @@ pub enum ExplainMode {
     /// statement's analyze document (`krishiv.analyze.v1`), without running
     /// it.
     Json,
+    /// `INCREMENTAL` (a Krishiv extension): how an incremental view's
+    /// definition would be maintained, with state, fallback reasons and lints
+    /// (P4-T046).
+    Incremental,
 }
 
 /// `SET`, `SET -v`, `SET key`, `SET key = value` or `SET TIME ZONE ...`:

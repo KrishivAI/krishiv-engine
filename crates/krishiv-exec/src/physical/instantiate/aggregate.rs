@@ -14,16 +14,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Schema, SchemaRef};
+use krishiv_io::ColumnPath;
 use krishiv_memory::SpillScope;
 use krishiv_plan::{AttrId, Expr, ExprNode, ResolvedExpr};
 
 use super::{Instantiation, Values, compile_one};
 use crate::aggregate::{AggregateNode, AggregateOutput, AggregateSpec, HashAggregate};
-use crate::aggregate::{OutputBound, OutputFilter, UdafEnv};
+use crate::aggregate::{OutputBound, OutputFilter, SortedRuns, UdafEnv};
 use crate::error::Result;
 use crate::operators::Predicate;
-use crate::operators::{SortKey, TopBound, TopN};
-use crate::physical::{AggregatePlan, PhysNode, ProjectItemPlan, SubqueryPlan};
+use crate::operators::{SortKey, SortedBounds, SortedBoundsTarget, TopBound, TopN};
+use crate::physical::{AggregatePlan, PhysNode, ProjectItemPlan, ScanId, SubqueryPlan};
 use crate::pipeline::ExecNode;
 use crate::planner::eval::{Compiled, EvalEnv};
 
@@ -41,22 +42,32 @@ pub(crate) fn aggregate_spec(
         ansi: env.ansi,
         spill,
         require_unit_weights: false,
-        legacy_statistical: env.legacy_statistical_aggregate,
+        moments: crate::aggregate::MomentRules::of(env),
+        unsorted_map_keys_from: a.unsorted_map_keys_from.unwrap_or(usize::MAX),
         udafs: UdafEnv::of(env.udfs.as_ref(), env.zone),
     }
 }
 
 /// The aggregate of `spec` over `input` (two for `DISTINCT` aggregates, or
 /// one counting at the merge with `count_at_merge`: see
-/// [`crate::aggregate::distinct_plan_with`]).
+/// [`crate::aggregate::distinct_plan_with`]); the distinct arguments keep
+/// their map entry order with `keep_map_order` (the plan's
+/// `unsorted_map_keys_from`, set by the planner), else their entries are sorted.
 pub(crate) fn aggregate_node(
     input: Arc<dyn ExecNode>,
     spec: AggregateSpec,
     distinct: &[bool],
     count_at_merge: bool,
+    keep_map_order: bool,
 ) -> Result<Arc<dyn ExecNode>> {
     if distinct.iter().any(|d| *d) {
-        crate::aggregate::distinct_plan_with(input, spec, distinct, count_at_merge)
+        crate::aggregate::distinct_plan_keeping(
+            input,
+            spec,
+            distinct,
+            count_at_merge,
+            keep_map_order,
+        )
     } else {
         Ok(AggregateNode::new(input, HashAggregate::new(spec)?))
     }
@@ -360,15 +371,73 @@ impl Instantiation<'_> {
         input: Arc<dyn ExecNode>,
         spec: AggregateSpec,
         distinct: &[bool],
+        sorted: Option<SortedRuns>,
     ) -> Result<Arc<dyn ExecNode>> {
         let addr = std::ptr::from_ref(n).addr();
+        // The plan carries whether distinct arguments keep map entry order (the analyzer decided
+        // from the profile and `insertMapSortInDistinctAggregates`, `unsorted_map_keys_from`).
+        let keep_map_order = spec.unsorted_map_keys_from != usize::MAX;
         if distinct.iter().any(|d| *d)
-            || !(self.output_filters.contains_key(&addr) || self.output_bounds.contains_key(&addr))
+            || !(self.output_filters.contains_key(&addr)
+                || self.output_bounds.contains_key(&addr)
+                || sorted.is_some())
         {
-            return aggregate_node(input, spec, distinct, self.worker.distinct_count_at_merge());
+            return aggregate_node(
+                input,
+                spec,
+                distinct,
+                self.worker.distinct_count_at_merge(),
+                keep_map_order,
+            );
         }
         let schema = spec.output_schema()?;
         let agg = self.with_output_filter(n, &schema, HashAggregate::new(spec)?)?;
+        let agg = match sorted {
+            Some(s) => HashAggregate::with_sorted(agg, s),
+            None => agg,
+        };
         Ok(AggregateNode::new(input, agg))
+    }
+
+    /// The sorted-runs state of an aggregate `plan` over `below` (design
+    /// `P3-sortagg-morsel-runs.md` §1, §2), when the planner marked it and
+    /// it is final: a cell the scan below fills, recorded for that scan.
+    /// Call before `below` is built.
+    pub(super) fn note_sorted(
+        &mut self,
+        plan: &AggregatePlan,
+        below: &PhysNode,
+    ) -> Option<SortedRuns> {
+        let key = plan
+            .sorted_key
+            .filter(|_| plan.output == AggregateOutput::Final)?;
+        let (scan, column) = sorted_scan(below, key)?;
+        let cell = Arc::new(SortedBounds::new());
+        self.sorted_scans.insert(
+            scan,
+            SortedBoundsTarget {
+                column,
+                cell: Arc::clone(&cell),
+            },
+        );
+        Some(SortedRuns::new(cell, key))
+    }
+}
+
+/// The scan and its table column that column `column` of `node` reads
+/// through `Filter`s and column-only `Project`s (the planner's allow list,
+/// `planner/aggregate.rs` `scan_column`).
+fn sorted_scan(node: &PhysNode, column: usize) -> Option<(ScanId, ColumnPath)> {
+    match node {
+        PhysNode::Scan(scan) => {
+            let path = scan.projection.get(column).filter(|p| p.0.len() == 1)?;
+            scan.decided.is_none().then(|| (scan.id, path.clone()))
+        }
+        PhysNode::Filter { input, .. } => sorted_scan(input, column),
+        PhysNode::Project { input, items, .. } => match items.get(column) {
+            Some(ProjectItemPlan::Column { index, .. }) => sorted_scan(input, *index),
+            _ => None,
+        },
+        _ => None,
     }
 }

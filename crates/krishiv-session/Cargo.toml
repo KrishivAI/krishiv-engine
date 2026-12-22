@@ -9,6 +9,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = true
+# One aggregate test binary (tests/it.rs) instead of ~300; the feature-gated tests keep their [[test]] entries.
+autotests = false
 
 [dependencies]
 arrow-array.workspace = true
@@ -129,6 +131,10 @@ telemetry-logs = [
 ]
 
 [[test]]
+name = "it"
+path = "tests/it.rs"
+
+[[test]]
 name = "otlp_collector"
 required-features = ["telemetry-otlp"]
 
@@ -175,7 +181,19 @@ required-features = ["delta"]
 name = "delta_gaps"
 required-features = ["delta"]
 
+[[test]]
+name = "delta_cdf_read"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_ddl"
+required-features = ["delta"]
+
 # The S3 round trip needs the S3 builder and an emulator (`KRISHIV_TEST_S3_ENDPOINT`).
 [[test]]
 name = "s3_tpch"
 required-features = ["cloud"]
+
+[[test]]
+name = "dbt_spark_sql"
+required-features = ["delta"]

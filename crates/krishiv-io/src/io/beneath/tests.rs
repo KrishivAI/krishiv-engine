@@ -893,3 +893,58 @@ async fn an_upload_in_flight_is_staged_under_a_hidden_name() {
         assert!(is_staging(&names[0]));
     }
 }
+
+/// A name no object path holds (a newline) cannot be addressed, but it must not make its
+/// siblings unreadable: the listing of the directory skips it and lists the rest, and a name
+/// with a `%` is an ordinary name.
+#[tokio::test]
+async fn an_unaddressable_name_does_not_hide_its_siblings() {
+    for components in [false, true] {
+        let f = fixture();
+        let s = store(&f, components);
+        let dir = f.root.join("a/t");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("x.parquet"), b"1").unwrap();
+        std::fs::write(dir.join("a%b.parquet"), b"2").unwrap();
+        std::fs::write(dir.join("new\nline.parquet"), b"3").unwrap();
+        std::fs::create_dir(dir.join("dir\nname")).unwrap();
+        std::fs::write(dir.join("dir\nname/y"), b"4").unwrap();
+        std::fs::write(dir.join("sub/z"), b"5").unwrap();
+        let at = obj(&f, "t");
+        let one = s.list_with_delimiter(Some(&at)).await.unwrap();
+        let mut objects: Vec<_> = one
+            .objects
+            .iter()
+            .map(|o| o.location.filename().unwrap().to_owned())
+            .collect();
+        objects.sort();
+        assert_eq!(objects, ["a%b.parquet", "x.parquet"], "{components}");
+        assert_eq!(one.common_prefixes.len(), 1, "{components}");
+        let all: Vec<_> = s.list(Some(&at)).try_collect().await.unwrap();
+        assert_eq!(all.len(), 3, "{components}: {all:?}");
+        // A name that is not UTF-8 is left out the same way.
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = std::ffi::OsStr::from_bytes(b"bad\xff.parquet");
+            if std::fs::write(dir.join(odd), b"6").is_ok() {
+                let again = s.list_with_delimiter(Some(&at)).await.unwrap();
+                assert_eq!(again.objects.len(), 2, "{components}");
+            }
+        }
+        // The tree walk emits neither the file nor the directory with such a name.
+        let tree = s.list_tree(&at).await.unwrap();
+        let mut seen: Vec<_> = tree
+            .iter()
+            .map(|e| e.meta.location.as_ref().to_owned())
+            .collect();
+        seen.sort();
+        assert!(
+            seen.iter().all(|p| !p.contains('\n')),
+            "{components}: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|p| p.ends_with("/sub")),
+            "{components}: {seen:?}"
+        );
+    }
+}

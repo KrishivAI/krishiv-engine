@@ -552,13 +552,6 @@ const ERRORS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Window percentile aggregates are not supported here (Spark evaluates them
-/// over the frame): they are refused, not evaluated.
-const REFUSED: &[&str] = &[
-    "SELECT percentile_approx(v, 0.5) OVER () FROM VALUES (1),(2),(3),(4),(5),(CAST(NULL AS INT)),(7),(8),(9),(10) t(v)",
-    "SELECT approx_count_distinct(v) OVER () FROM VALUES (1),(2),(3),(4),(5),(CAST(NULL AS INT)),(7),(8),(9),(10) t(v)",
-];
-
 #[test]
 fn rows_match_spark() {
     let s = Session::new().unwrap();
@@ -585,6 +578,36 @@ fn rows_match_spark() {
     );
 }
 
+/// Two `percentile_approx` calls over the same constant array in one aggregate (what Connect's
+/// `approxQuantile` sends for several columns): the optimizer's common-subexpression pass must leave
+/// the constant argument a literal, so each call returns what it returns alone.
+#[test]
+fn a_constant_array_shared_by_two_percentiles_stays_a_literal() {
+    let s = Session::new().unwrap();
+    let data = "FROM VALUES (1, 10),(2, 20),(3, 30),(4, 40),(5, 50),(6, 60),(7, 70),(8, 80),(9, 90) t(a, b)";
+    let both = rows(
+        &s,
+        &format!(
+            "SELECT percentile_approx(a, array(0.25, 0.5, 0.75), 10000), \
+             percentile_approx(b, array(0.25, 0.5, 0.75), 10000) {data}"
+        ),
+    )
+    .unwrap();
+    let first = rows(
+        &s,
+        &format!("SELECT percentile_approx(a, array(0.25, 0.5, 0.75), 10000) {data}"),
+    )
+    .unwrap();
+    let second = rows(
+        &s,
+        &format!("SELECT percentile_approx(b, array(0.25, 0.5, 0.75), 10000) {data}"),
+    )
+    .unwrap();
+    assert_eq!(both, vec![vec![first[0][0].clone(), second[0][0].clone()]]);
+    assert_eq!(first, vec![vec!["[3, 5, 7]".to_owned()]]);
+    assert_eq!(second, vec![vec!["[30, 50, 70]".to_owned()]]);
+}
+
 #[test]
 fn error_classes_match_spark() {
     let s = Session::new().unwrap();
@@ -605,19 +628,6 @@ fn error_classes_match_spark() {
         wrong.len(),
         wrong.join("\n")
     );
-}
-
-#[test]
-fn window_percentiles_are_refused() {
-    let s = Session::new().unwrap();
-    for sql in REFUSED {
-        let err = rows(&s, sql).expect_err(sql);
-        assert_eq!(
-            err.error_class().name(),
-            "KRISHIV_UNSUPPORTED_FEATURE",
-            "{sql}"
-        );
-    }
 }
 
 /// The approximate percentiles over inputs big enough to compress and merge

@@ -214,6 +214,8 @@ pub(super) struct Session {
     pub(super) ctx: krishiv_plan::analyzer::AnalysisContext,
     pub(super) tables: Arc<MemoryTables>,
     pub(super) config: Arc<Config>,
+    /// Whether queries may be answered from metadata ([`Self::answering`]).
+    answers: bool,
 }
 
 pub(super) fn session(tables: Vec<(&str, StructType, Arc<dyn TableProvider>)>) -> Session {
@@ -243,10 +245,29 @@ pub(super) fn session(tables: Vec<(&str, StructType, Arc<dyn TableProvider>)>) -
         ctx: context(catalog, conf),
         tables: Arc::new(providers),
         config: Arc::new(config),
+        answers: false,
     }
 }
 
 impl Session {
+    /// This session with `krishiv.optimizer.metadataAnswers` = `mode`, asked as a session's reads are.
+    pub(super) fn answering(mut self, mode: &str) -> Self {
+        Arc::make_mut(&mut self.config)
+            .set("krishiv.optimizer.metadataAnswers", mode)
+            .unwrap();
+        self.answers = true;
+        self
+    }
+
+    /// `plan` optimized: with the tables' statistics for [`Self::answering`], as a session does, else without.
+    fn optimize(&self, plan: &krishiv_plan::Plan) -> Result<krishiv_plan::Plan, KrishivError> {
+        if self.answers {
+            let stats = krishiv_exec::planner::ProviderStatistics(Arc::clone(&self.tables) as _);
+            return krishiv_optimizer::optimize_with(plan, &stats);
+        }
+        krishiv_optimizer::optimize(plan)
+    }
+
     /// Runs `sql` (joins in the optimizer's default order) to completion.
     pub(super) fn run(&self, sql: &str) -> Result<Vec<RecordBatch>, KrishivError> {
         Ok(self.run_metrics(sql)?.0)
@@ -261,8 +282,9 @@ impl Session {
             krishiv_sql::parse_and_lower(sql, &krishiv_sql::ParserOptions::default(), SourceId(0))
                 .map_err(KrishivError::from)?;
         let plan = block_on(DefaultAnalyzer.analyze(&plan, &self.ctx))?.plan;
-        let plan = krishiv_optimizer::optimize(&plan)?;
-        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config));
+        let plan = self.optimize(&plan)?;
+        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config))
+            .with_metadata_answers(self.answers);
         let physical = DefaultPlanner.plan(&plan, &cx)?;
         let worker = WorkerContext::new(Arc::clone(&self.tables) as _);
         let root = TreePool::new(&MemoryConfig::default());
@@ -299,8 +321,9 @@ impl Session {
         let plan = block_on(DefaultAnalyzer.analyze(&plan, &self.ctx))
             .unwrap()
             .plan;
-        let plan = krishiv_optimizer::optimize(&plan).unwrap();
-        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config));
+        let plan = self.optimize(&plan).unwrap();
+        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config))
+            .with_metadata_answers(self.answers);
         DefaultPlanner
             .plan(&plan, &cx)
             .unwrap()
@@ -945,4 +968,57 @@ fn tpch_over_iceberg_equals_tpch_over_parquet() {
     // The answers have 932 rows at SF 0.01 (Spark 4.2's, see
     // `tpch-sf0.01-parquet/spark-answers.json`).
     assert_eq!(rows_seen, 932);
+}
+
+/// A file whose columns carry each other's names (`a` holds id 2, `b` id 1,
+/// as after a swap rename) in two row groups: the filter on table column `a`
+/// (the file's `b`) keeps the first row group, whose file column `a` is
+/// below the bound. Weighed by the table's names, the morsels would keep only
+/// the second row group; they are weighed by the file's mapping, and every
+/// row group stays in a morsel's pieces either way.
+#[test]
+fn a_swap_renamed_file_keeps_every_matching_row_group() {
+    let env = env();
+    let schema = iceberg::spec::Schema::builder()
+        .with_fields(vec![
+            NestedField::optional(1, "a", Type::Primitive(PrimitiveType::Int)).into(),
+            NestedField::optional(2, "b", Type::Primitive(PrimitiveType::Int)).into(),
+        ])
+        .build()
+        .unwrap();
+    let t = env.create("t", schema, None);
+    // Row group 1: file `a` 0..10, file `b` (table `a`) 100..110; row group 2:
+    // file `a` 200..210, file `b` 0..10.
+    let file_a: Vec<i32> = (0..10).chain(200..210).collect();
+    let file_b: Vec<i32> = (100..110).chain(0..10).collect();
+    let swapped = batch(
+        vec![id_field("a", A::Int32, 2), id_field("b", A::Int32, 1)],
+        vec![
+            Arc::new(Int32Array::from(file_a)),
+            Arc::new(Int32Array::from(file_b)),
+        ],
+    );
+    let path = env.at("swapped.parquet");
+    let local = super::sink_tests::local_path(&path);
+    let props = parquet::file::properties::WriterProperties::builder()
+        .set_max_row_group_row_count(Some(10))
+        .build();
+    let mut w = parquet::arrow::ArrowWriter::try_new(
+        std::fs::File::create(&local).unwrap(),
+        swapped.schema(),
+        Some(props),
+    )
+    .unwrap();
+    w.write(&swapped).unwrap();
+    w.close().unwrap();
+    let size = std::fs::metadata(&local).unwrap().len();
+    let t = env.append(&t, vec![data_file(&path, size, 20, Struct::empty())]);
+    let table = env.load(&t);
+    let s = provider_session(env.provider(&table, &VersionSpec::Current).unwrap());
+    // The first scan reads the footer; morsels are weighed only from a cached
+    // one.
+    assert_eq!(s.rows("SELECT count(*) FROM t"), ["20"]);
+    let want: Vec<String> = (100..110).map(|v| format!("{v}|{}", v - 100)).collect();
+    assert_eq!(s.rows("SELECT a, b FROM t WHERE a >= 100 ORDER BY a"), want);
+    assert_eq!(s.rows("SELECT count(*) FROM t WHERE b >= 200"), ["10"]);
 }

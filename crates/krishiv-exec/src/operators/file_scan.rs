@@ -46,11 +46,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::builder::make_view;
 use arrow_array::{
-    ArrayRef, BinaryViewArray, Int64Array, RecordBatch, RecordBatchOptions, StringViewArray,
-    StructArray, TimestampMicrosecondArray,
+    ArrayRef, BinaryViewArray, Int64Array, RecordBatch, RecordBatchOptions, StructArray,
+    TimestampMicrosecondArray,
 };
 use arrow_buffer::{Buffer, ScalarBuffer};
-use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
+use arrow_schema::{DataType, FieldRef, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::runtime_filter::ScanFilter;
@@ -59,8 +59,8 @@ use krishiv_io::split::{
 };
 use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
-    IoContext, MetadataCols, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel, ScanOptions,
-    ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
+    HeldReads, IoContext, MetadataPins, PushdownExpr, RowFile, RowLevel, ScanOptions, ScanRequest,
+    ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -75,8 +75,16 @@ use super::scan::{
 use super::{global_ref, local_mut};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
+use crate::morsel::Lane;
 use crate::morsel::MorselCursor;
 use crate::operator::{GlobalState, LocalState, Source};
+
+mod meta_cols;
+pub(crate) use meta_cols::spark_dir_text;
+use meta_cols::{
+    any_metadata, constant_string, spark_file_name, spark_file_path, with_metadata_column,
+    with_row_id,
+};
 
 /// The row id's file column (`BinaryView`, an encoded [`RowFile`]). Internal:
 /// never reaches a query's output.
@@ -181,6 +189,11 @@ pub struct FileScan {
     case_sensitive: bool,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
+    /// Ranges a planning read of the files fetched ([`Self::offer_held`]),
+    /// shared by the clones: the first source built takes them.
+    held: Arc<Mutex<Option<Arc<HeldReads>>>>,
+    /// The footers the table was opened with, kept for this scan's reads.
+    pins: Option<Arc<MetadataPins>>,
 }
 
 impl std::fmt::Debug for FileScan {
@@ -218,7 +231,19 @@ impl FileScan {
             min_morsel_bytes: splits.open_cost_in_bytes,
             case_sensitive: false,
             roots: PathRoots::default(),
+            held: Arc::default(),
+            pins: None,
         }
+    }
+
+    /// Offers the ranges a planning read of these files fetched to the next
+    /// source built from this scan or a clone of it: that source reads them
+    /// from `held` instead of the store, and drops them when it is dropped
+    /// (its query ended). A later source fetches as usual. The planner hands
+    /// `held` to the query too, which clears it when it ends even if no
+    /// source took it ([`krishiv_io::IoContext::hold_until_query_end`]).
+    pub fn offer_held(&self, held: Arc<HeldReads>) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
     }
 
     /// The same scan with table columns matched to file columns by exact
@@ -226,6 +251,14 @@ impl FileScan {
     #[must_use]
     pub fn with_case_sensitive(mut self, case_sensitive: bool) -> Self {
         self.case_sensitive = case_sensitive;
+        self
+    }
+
+    /// The same scan keeping `pins`, its files' metadata as the planner read
+    /// it, until the scan and every source built from it are gone.
+    #[must_use]
+    pub fn with_metadata_pins(mut self, pins: Option<Arc<MetadataPins>>) -> Self {
+        self.pins = pins;
         self
     }
 
@@ -340,6 +373,14 @@ impl ScanPushdown for FileScan {
         Arc::clone(&self.table)
     }
 
+    fn is_partition_column(&self, column: &ColumnPath) -> bool {
+        column.0.len() == 1
+            && self
+                .partition_columns
+                .iter()
+                .any(|p| p.name() == column.root())
+    }
+
     /// Spark's `QUERY_ONLY_CORRUPT_RECORD_COLUMN` rule: a JSON or CSV read whose referenced data
     /// columns (partition columns left out; `_metadata` and the row index are not columns of the
     /// table) are exactly the corrupt-record column.
@@ -370,6 +411,12 @@ impl ScanPushdown for FileScan {
         self.format.capabilities(&self.format_options).selection
     }
 
+    fn supports_variant_requests(&self) -> bool {
+        self.format
+            .capabilities(&self.format_options)
+            .variant_requests
+    }
+
     fn build(&self, pushdowns: ScanPushdowns) -> Result<Arc<dyn Source>> {
         Ok(Arc::new(self.source(pushdowns)?))
     }
@@ -396,6 +443,7 @@ impl ScanPushdown for FileScan {
                 projection,
                 mem,
                 gate,
+                reads,
             } = take;
             let p = ScanPushdowns {
                 projection: Some(projection),
@@ -414,7 +462,7 @@ impl ScanPushdown for FileScan {
             );
             let stream = krishiv_io::take(
                 self.format.as_ref(),
-                &self.io,
+                &self.io.charging(reads.as_ref()),
                 request,
                 &self.format_options,
                 mem,
@@ -482,6 +530,10 @@ pub struct FileScanMetrics {
     pub row_filter_rows: u64,
     /// Rows it kept.
     pub row_filter_kept: u64,
+    /// Filters marked as Spark's dynamic partition pruning that were not
+    /// published when a scan under a row-level prefix started: treated as
+    /// absent (expected 0: the scan's pipeline waits for their builds).
+    pub dpp_filters_unready: u64,
     /// What the splits' reads cost (byte ranges read, bytes, time waited,
     /// time outstanding).
     pub reads: krishiv_io::ReadStats,
@@ -513,6 +565,12 @@ impl FileScanMetrics {
                 ("row_filter_rows", self.row_filter_rows),
                 ("row_filter_kept", self.row_filter_kept),
             ]));
+        }
+        if self.dpp_filters_unready > 0 {
+            out.extend(crate::metrics::counts([(
+                "dpp_filters_unready",
+                self.dpp_filters_unready,
+            )]));
         }
         if self.pages_pruned > 0 || self.page_index_rejected > 0 {
             out.extend(crate::metrics::counts([
@@ -619,6 +677,14 @@ pub struct FileScanSource {
     partition_order: bool,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
+    /// The key bounds cell a sorted-runs aggregate above reads
+    /// ([`ScanPushdowns::sorted_bounds`]), filled by the global state.
+    sorted_bounds: Option<super::SortedBoundsTarget>,
+    /// Ranges a planning read fetched, taken from the scan when this source
+    /// was built ([`FileScan::offer_held`]).
+    held: Option<Arc<HeldReads>>,
+    /// Held, never read: the cache serves the scan these footers.
+    _pins: Option<Arc<MetadataPins>>,
 }
 
 impl std::fmt::Debug for FileScanSource {
@@ -646,6 +712,9 @@ struct FileScanGlobal {
     partition_filters: Vec<(usize, ScanFilter)>,
     /// Rows returned by every driver (for a limit hint).
     returned: AtomicU64,
+    /// The scan's context forked for this execution: its reads charge this query's read budget
+    /// (`krishiv.query.maxScanBytes`) and no other execution's.
+    io: IoContext,
 }
 
 /// Adds what a finished (or abandoned) split cost to the scan's totals.
@@ -675,16 +744,23 @@ struct Current {
 type MetadataFuture = BoxFuture<'static, krishiv_io::Result<Arc<dyn FileMetadata>>>;
 
 struct FileScanLocal {
+    /// The execution's context ([`FileScanGlobal::io`]): every read of this driver goes through it.
+    io: IoContext,
     consumer: Arc<ConsumerHandle>,
     /// The query's scan decode gate.
     gate: Arc<krishiv_io::ScanGate>,
+    /// The driver's turn in an ordered result, handed to every stream it
+    /// opens ([`Source::set_turn`]).
+    turn: Option<Arc<krishiv_io::ScanTurn>>,
+    /// Where it reports each claim, with the turn ([`Source::set_turn`]).
+    claims: Option<crate::operator::ClaimReport>,
     /// The claimed morsel and its next piece.
     morsel: Option<(usize, usize)>,
     current: Option<Current>,
     /// The footer read in flight for a file this driver opens next.
     ahead: Option<(usize, MetadataFuture)>,
     claimed: u64,
-    lane: Option<(usize, usize)>,
+    lane: Option<Lane>,
     taken: usize,
     /// The claim ordinal of the claimed morsel.
     position: Option<u64>,
@@ -830,9 +906,23 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
         1 => exprs.into_iter().next(),
         _ => Some(PushdownExpr::And(exprs)),
     };
-    request.row_level = scan_row_level(&p.filters, usable.len());
+    // A pushed strict `variant_get` that may raise is evaluated on every row
+    // the scan reads, as Spark's reader does: no row stage, late
+    // materialisation or runtime filter keeps a row from it. Static
+    // row-group and page pruning and partition filters still apply.
+    request.row_level = if p
+        .variant_requests
+        .iter()
+        .any(krishiv_io::VariantRequest::may_raise)
+    {
+        RowLevel::Prefix(None)
+    } else {
+        scan_row_level(&p.filters, usable.len())
+    };
+    request.partition_columns = partition_fields.iter().map(|f| f.name().clone()).collect();
     request.limit = p.limit.filter(|_| p.filters.is_empty());
     request.metadata_cols = p.metadata;
+    request.variant_requests.clone_from(&p.variant_requests);
     request.metadata_cols.row_index |= p.row_id;
     request.mapping = match &p.mapping {
         // A pushdown that names no mapping takes the session's case rule.
@@ -973,6 +1063,13 @@ impl FileScanSource {
             row_id: p.row_id,
             partition_order: p.partition_order,
             roots: scan.roots.clone(),
+            _pins: scan.pins.clone(),
+            sorted_bounds: p.sorted_bounds,
+            held: scan
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
         })
     }
 
@@ -1066,10 +1163,12 @@ impl FileScanSource {
     /// file stays one morsel, so the first row in file order that raises
     /// is the one reported.
     ///
-    /// The weights use the table-level predicate, as the planner's
-    /// statistics do; a file whose columns map differently prunes less here
-    /// than in its reader (pruning answers Unknown), so its weight is a
-    /// superset of what it reads. A file a partition filter drops keeps
+    /// Each file's units are weighed with the file-level request its reader
+    /// uses (`SchemaMapper::file_request`): with the table-level one a
+    /// field-id read of a file whose names are swapped weighs another
+    /// column's units (rows are never lost: pruned units stay in the pieces,
+    /// `split::pruned_morsels`). A file that does not map (its reader fails)
+    /// gives up pruning. A file a partition filter drops keeps
     /// nothing. When nothing is kept, each partition is one morsel.
     ///
     /// A `small` scan (its byte morsels are at the floor) needs neither a
@@ -1083,7 +1182,7 @@ impl FileScanSource {
         splittable: &impl Fn(usize) -> bool,
         small: bool,
     ) -> Option<Vec<Vec<MorselSplit>>> {
-        if !request.row_level.runtime_filters() {
+        if !request.row_level.runtime_filters() && partition_filters.is_empty() {
             return None;
         }
         let mut conjuncts: Vec<PushdownExpr> = request.predicate.iter().cloned().collect();
@@ -1128,7 +1227,25 @@ impl FileScanSource {
                     &self.format_options,
                 )?;
                 meta.unit_count()?;
-                let plan = self.format.plan_units(meta.as_ref(), &s.range, &req).ok()?;
+                // The file-level request, mapped as the reader maps it
+                // (`ScanStream`): by the table's names, a field-id mapping
+                // could prune by another column of the file.
+                let file_schema = if self
+                    .format
+                    .capabilities(&self.format_options)
+                    .self_describing
+                {
+                    meta.schema()
+                } else {
+                    Arc::clone(&req.table_schema)
+                };
+                let file_req = SchemaMapper::new(&req, file_schema, "")
+                    .ok()?
+                    .file_request(&req);
+                let plan = self
+                    .format
+                    .plan_units(meta.as_ref(), &s.range, &file_req)
+                    .ok()?;
                 let units: Vec<KeptUnit> = plan
                     .units
                     .iter()
@@ -1157,6 +1274,81 @@ impl FileScanSource {
         ))
     }
 
+    /// The ranges of `column` in every row group a reader of this scan may
+    /// read (design `P3-sortagg-morsel-runs.md` §2), from the cached footers
+    /// only: this runs where no I/O is possible, so any miss proves nothing.
+    /// No predicate prunes here: the readers prune on their own, and a row
+    /// group left out here but read there would break the proof. A file a
+    /// partition filter drops is read by nobody and adds nothing: a file a
+    /// runtime filter drops now stays dropped for the rest of the query
+    /// (filters only tighten).
+    fn key_bounds(
+        &self,
+        partition_filters: &[(usize, ScanFilter)],
+        column: &ColumnPath,
+    ) -> std::result::Result<krishiv_io::key_bounds::KeyRanges, super::BoundsRefusal> {
+        use super::BoundsRefusal;
+        if !matches!(
+            self.request.mapping,
+            krishiv_io::FieldMapping::ByName { .. }
+        ) {
+            return Err(BoundsRefusal::MappedColumns);
+        }
+        // The data schema: a partition column, whose values come from the
+        // path, is not in it.
+        let table = &self.request.table_schema;
+        let Ok(field) = table.field_with_name(column.root()) else {
+            return Err(BoundsRefusal::TypeDiffers);
+        };
+        let caps = self.format.capabilities(&self.format_options);
+        let files: std::collections::BTreeSet<usize> = self
+            .partitions
+            .iter()
+            .flat_map(|p| &p.splits)
+            .map(|s| s.file)
+            .collect();
+        let mut metas = Vec::with_capacity(files.len());
+        for file in files {
+            let file = self
+                .files
+                .get(file)
+                .ok_or(BoundsRefusal::NoUnitStatistics)?;
+            if self.drops_file(partition_filters, file) {
+                continue;
+            }
+            if !caps.is_splittable(file.path.as_ref()) {
+                return Err(BoundsRefusal::NoUnitStatistics);
+            }
+            let needs = self.scan_options.needs;
+            let meta = self
+                .io
+                .cached_metadata(self.format.as_ref(), file, needs, &self.format_options)
+                .ok_or(BoundsRefusal::FooterNotCached)?;
+            let schema = meta.schema();
+            // Equal types do not cover unsigned columns: a `UINT_32` column
+            // reads as `Int64` and passes; `column_statistics` makes its
+            // bounds inexact, which `key_bounds` refuses.
+            match schema.field_with_name(column.root()) {
+                Ok(f) if f.data_type() == field.data_type() => {}
+                // A file without the column has no statistics for it.
+                Err(_) => {}
+                Ok(_) => return Err(BoundsRefusal::TypeDiffers),
+            }
+            metas.push(meta);
+        }
+        let mut stats = Vec::new();
+        for meta in &metas {
+            let count = meta.unit_count().ok_or(BoundsRefusal::NoUnitStatistics)?;
+            for i in 0..usize::try_from(count).unwrap_or(usize::MAX) {
+                stats.push(
+                    meta.unit_statistics(i)
+                        .ok_or(BoundsRefusal::NoUnitStatistics)?,
+                );
+            }
+        }
+        krishiv_io::key_bounds::key_bounds(stats, column).map_err(BoundsRefusal::Key)
+    }
+
     /// Starts reading the footer of the file after piece `next` of
     /// `morsel` if it is another file and none is in flight for it.
     fn read_ahead(
@@ -1180,7 +1372,7 @@ impl FileScanSource {
             if self.drops_file(partition_filters, file) {
                 return;
             }
-            let fut = self.io.prefetch_metadata(
+            let fut = local.io.prefetch_metadata(
                 Arc::clone(&self.format),
                 file.clone(),
                 self.scan_options.needs,
@@ -1245,8 +1437,8 @@ impl FileScanSource {
         } else {
             request
         };
-        let stream = ScanStream::open(
-            &self.io,
+        let mut stream = ScanStream::open(
+            &local.io,
             self.format.as_ref(),
             f,
             range,
@@ -1256,7 +1448,11 @@ impl FileScanSource {
             self.scan_options,
         )
         .await?
-        .with_gate(Arc::clone(&local.gate));
+        .with_gate(Arc::clone(&local.gate))
+        .with_turn(local.turn.clone());
+        if let Some(held) = &self.held {
+            stream = stream.serving_from(Arc::clone(held));
+        }
         if self
             .opened_files
             .lock()
@@ -1334,6 +1530,11 @@ impl FileScanSource {
                 return Ok(None);
             };
             local.position = Some(ordinal);
+            // Before the morsel's stream asks the gate for memory: with the
+            // last morsel's turn it would pass parked shares it must not.
+            if let Some(c) = &local.claims {
+                c.claimed(ordinal);
+            }
             if m >= g.morsels.len() {
                 return Err(internal(format!("morsel {m} out of {}", g.morsels.len())));
             }
@@ -1525,184 +1726,6 @@ impl FileScanSource {
     }
 }
 
-fn any_metadata(c: &MetadataCols) -> bool {
-    c.file_path
-        || c.file_name
-        || c.file_size
-        || c.file_block_start
-        || c.file_block_length
-        || c.file_modification_time
-        || c.row_index
-}
-
-/// `mapped` with the decoder's row-index column replaced by the row id.
-fn with_row_id(mapped: &SchemaRef) -> SchemaRef {
-    let mut fields: Vec<FieldRef> = mapped
-        .fields()
-        .iter()
-        .filter(|f| f.name() != ROW_INDEX_COLUMN)
-        .cloned()
-        .collect();
-    fields.push(Arc::new(Field::new(
-        ROW_FILE_COLUMN,
-        DataType::BinaryView,
-        false,
-    )));
-    fields.push(Arc::new(Field::new(
-        ROW_POSITION_COLUMN,
-        DataType::Int64,
-        false,
-    )));
-    Arc::new(Schema::new_with_metadata(fields, mapped.metadata().clone()))
-}
-
-/// `mapped` with the decoder's row-index column replaced by a `_metadata`
-/// struct of the requested fields (Spark's order and types, not null).
-fn with_metadata_column(mapped: &SchemaRef, c: &MetadataCols) -> SchemaRef {
-    if !any_metadata(c) {
-        return Arc::clone(mapped);
-    }
-    let string = krishiv_types::DataType::String.to_arrow();
-    let timestamp = krishiv_types::DataType::Timestamp.to_arrow();
-    let mut children = Vec::new();
-    for (wanted, name, dt) in [
-        (c.file_path, "file_path", &string),
-        (c.file_name, "file_name", &string),
-        (c.file_size, "file_size", &DataType::Int64),
-        (c.file_block_start, "file_block_start", &DataType::Int64),
-        (c.file_block_length, "file_block_length", &DataType::Int64),
-        (
-            c.file_modification_time,
-            "file_modification_time",
-            &timestamp,
-        ),
-        (c.row_index, "row_index", &DataType::Int64),
-    ] {
-        if wanted {
-            children.push(Field::new(name, dt.clone(), false));
-        }
-    }
-    let mut fields: Vec<Field> = mapped
-        .fields()
-        .iter()
-        .filter(|f| f.name() != ROW_INDEX_COLUMN)
-        .map(|f| f.as_ref().clone())
-        .collect();
-    fields.push(Field::new(
-        METADATA_COLUMN,
-        DataType::Struct(Fields::from(children)),
-        false,
-    ));
-    Arc::new(Schema::new_with_metadata(fields, mapped.metadata().clone()))
-}
-
-/// `value` repeated `rows` times, sharing one copy of its bytes.
-fn constant_string(value: &str, rows: usize) -> Result<ArrayRef> {
-    let bytes = value.as_bytes();
-    let len = u32::try_from(bytes.len())
-        .map_err(|_| internal("a _metadata string over 4 GiB".to_owned()))?;
-    let view = make_view(bytes, 0, 0);
-    let buffers = if len > 12 {
-        vec![Buffer::from(bytes)]
-    } else {
-        Vec::new()
-    };
-    let views = ScalarBuffer::from(vec![view; rows]);
-    let array = StringViewArray::try_new(views, buffers, None)
-        .map_err(|e| internal(format!("invalid _metadata string: {e}")))?;
-    Ok(Arc::new(array))
-}
-
-/// The file's URI as Spark prints `_metadata.file_path`: `file:/dir/f` for
-/// local files, `<scheme>://<authority>/key` otherwise (under the root the
-/// read's path was written with, else the store id), the path quoted as
-/// `java.net.URI` quotes it (Spark 4.2: `file:/tmp/données%20x/é%2541/...`
-/// for `/tmp/données x/é%41/...`).
-fn spark_file_path(file: &FileRef, roots: &PathRoots) -> String {
-    spark_location(
-        &file.store,
-        &file.path,
-        roots,
-        &uri_path(&decode_store_path(file.path.as_ref())),
-    )
-}
-
-/// The directory `dir` of `store` as Spark's errors print a Hadoop `Path` (`Path.toString`): as
-/// [`spark_file_path`] prints a file, the path not quoted (`file:/tmp/données x/k=1`).
-pub(crate) fn spark_dir_text(store: &StoreId, dir: &Path, roots: &PathRoots) -> String {
-    spark_location(store, dir, roots, &decode_store_path(dir.as_ref()))
-}
-
-/// `path` (the key `key` of `store`, decoded) under the root Spark prints it with.
-fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) -> String {
-    let store = roots
-        .root(store, key)
-        .map_or_else(|| store.to_string(), str::to_owned);
-    // A local store names itself `file://` or, for a session's tables, `file`.
-    match store
-        .strip_prefix("file://")
-        .or_else(|| (store == "file").then_some(""))
-    {
-        Some(rest) => format!("file:{}/{path}", rest.trim_end_matches('/')),
-        None => format!("{}/{path}", store.trim_end_matches('/')),
-    }
-}
-
-/// `_metadata.file_name`: the last segment of the file's URI path, still quoted (Spark 4.2.0
-/// `FileFormat`: `filePath.toUri.getRawPath` split on `/`; a run prints `with%20space%25.parquet`
-/// for the key `with space%.parquet`).
-fn spark_file_name(file: &FileRef) -> String {
-    uri_path(&decode_store_path(file.path.filename().unwrap_or("")))
-}
-
-/// The text of an `object_store` path, whose segments percent-encode the
-/// characters stores reject (`%` among them, so decoding is unambiguous).
-fn decode_store_path(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = bytes
-            .get(i + 1..i + 3)
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (bytes[i], hex) {
-            (b'%', Some(b)) => {
-                out.push(b);
-                i += 3;
-            }
-            (b, _) => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Quotes a path as `java.net.URI` does: unreserved and path punctuation
-/// stay, other non-ASCII characters stay literal, everything else (space,
-/// `%`, controls, `#`, `?`, ...) is percent-encoded as UTF-8.
-fn uri_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for c in path.chars() {
-        let keep = if c.is_ascii() {
-            c.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:@/".contains(c)
-        } else {
-            !c.is_control() && !c.is_whitespace()
-        };
-        if keep {
-            out.push(c);
-        } else {
-            let mut buf = [0u8; 4];
-            for b in c.encode_utf8(&mut buf).bytes() {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        }
-    }
-    out
-}
-
 impl Source for FileScanSource {
     fn name(&self) -> &'static str {
         "FileScan"
@@ -1714,16 +1737,22 @@ impl Source for FileScanSource {
 
     fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
         let mut request = self.request.clone();
-        let mut partition_filters = Vec::new();
-        // With a filter conjunct that may raise, no runtime filter: Spark
-        // evaluates its runtime filter as the filter's last conjunct, so it
-        // skips no split, row group or row that conjunct still has to see.
+        // With a filter conjunct that may raise, no runtime filter on rows or
+        // row groups: Spark evaluates its runtime filter as the filter's
+        // last conjunct, so it skips no row group or row that conjunct still
+        // has to see. Its dynamic partition pruning runs before files are
+        // listed, so those filters still drop files.
         if request.row_level.runtime_filters() {
             let table = &self.request.table_schema;
             request.dynamic = self.runtime.scan_filters(table);
-            partition_filters = self.partition_filters();
         }
+        let partition_filters = self.admitted_partition_filters()?;
         let morsels = self.morsels(ctx, &request, &partition_filters);
+        if let Some(target) = &self.sorted_bounds {
+            target
+                .cell
+                .fill(self.key_bounds(&partition_filters, &target.column));
+        }
         let morsel_partitions = if self.partition_order {
             // Partitions without splits give no morsel.
             let indexes: Vec<u32> = self
@@ -1750,6 +1779,7 @@ impl Source for FileScanSource {
             cursor: MorselCursor::new(morsels.len(), ctx.query().config().seed),
             morsels,
             returned: AtomicU64::new(0),
+            io: self.io.charging(ctx.query().read_budget()),
         }))
     }
 
@@ -1767,11 +1797,14 @@ impl Source for FileScanSource {
     fn local_state(&self, ctx: &TaskContext, global: &GlobalState) -> Result<LocalState> {
         let g = global_ref::<FileScanGlobal>(global, "FileScan")?;
         Ok(Box::new(FileScanLocal {
+            io: g.io.clone(),
             rows: self
                 .runtime
                 .scan_stage(&g.request.dynamic, &self.mapped, ctx.partition()),
             consumer: Arc::clone(ctx.consumer().consumer()),
             gate: Arc::clone(ctx.query().scan_gate()),
+            turn: None,
+            claims: None,
             morsel: None,
             current: None,
             ahead: None,
@@ -1803,6 +1836,27 @@ impl Source for FileScanSource {
         true
     }
 
+    fn set_turn(
+        &self,
+        local: &mut LocalState,
+        turn: Arc<krishiv_io::ScanTurn>,
+        claims: crate::operator::ClaimReport,
+    ) {
+        if let Some(l) = local.downcast_mut::<FileScanLocal>() {
+            l.turn = Some(turn);
+            l.claims = Some(claims);
+        }
+    }
+
+    fn parked(&self, local: &LocalState, parked: bool) {
+        if let Some(cur) = local
+            .downcast_ref::<FileScanLocal>()
+            .and_then(|l| l.current.as_ref())
+        {
+            cur.stream.park(parked);
+        }
+    }
+
     fn position(&self, local: &LocalState) -> Option<u64> {
         local
             .downcast_ref::<FileScanLocal>()
@@ -1811,9 +1865,18 @@ impl Source for FileScanSource {
 
     fn runtime_filters(&self) -> Vec<krishiv_io::FilterId> {
         if !self.request.row_level.runtime_filters() {
-            return Vec::new();
+            return self
+                .partition_filters()
+                .iter()
+                .map(|(_, f)| f.filter().id())
+                .filter(|id| self.runtime.is_spark_dpp(*id))
+                .collect();
         }
         self.runtime.filters().iter().map(|f| f.id()).collect()
+    }
+
+    fn unmark_spark_dpp(&self, id: krishiv_io::FilterId) {
+        self.runtime.unmark_spark_dpp(id);
     }
 
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
@@ -1828,8 +1891,17 @@ impl Source for FileScanSource {
     }
 }
 
+mod dpp;
+
 #[cfg(all(test, not(loom)))]
 mod tests;
 
 #[cfg(test)]
 mod row_level_tests;
+
+#[cfg(all(test, not(loom)))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test thread blocks on its own runtime to write a file; never a compute worker"
+)]
+mod bounds_tests;

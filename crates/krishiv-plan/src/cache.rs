@@ -272,9 +272,13 @@ impl Encoder {
         }
     }
 
-    fn source(&mut self, s: &ReadSource, _bias: u64) {
+    fn source(&mut self, s: &ReadSource, bias: u64) {
         match s {
-            ReadSource::Table { name, options } => {
+            ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            } => {
                 self.tag("table");
                 self.num(name.len() as u64);
                 for part in name {
@@ -285,6 +289,7 @@ impl Encoder {
                     self.text(key);
                     self.option_value(value);
                 }
+                self.time_travel(time_travel.as_ref(), bias);
             }
             ReadSource::Local(l) => {
                 self.tag("local");
@@ -298,6 +303,7 @@ impl Encoder {
                 paths,
                 options,
                 schema,
+                time_travel,
             } => {
                 self.tag("files");
                 self.text(format);
@@ -315,7 +321,25 @@ impl Encoder {
                     self.tag("schema");
                     self.debug(schema);
                 }
+                self.time_travel(time_travel.as_ref(), bias);
             }
+        }
+    }
+
+    /// A read's time-travel clause; nothing for a read of the current
+    /// version, so its key is unchanged.
+    fn time_travel(&mut self, t: Option<&crate::TimeTravel>, bias: u64) {
+        match t {
+            None => {}
+            Some(crate::TimeTravel::Spec(spec)) => {
+                self.tag("time_travel");
+                self.debug(spec);
+            }
+            Some(crate::TimeTravel::Timestamp(e)) => {
+                self.tag("time_travel_expr");
+                self.expr(e, bias);
+            }
+            Some(crate::TimeTravel::Unlowered) => self.tag("time_travel_unlowered"),
         }
     }
 
@@ -405,6 +429,10 @@ impl Encoder {
                     if let Some(name) = name {
                         self.text(name);
                     }
+                }
+                self.flag(f.sql_operator.is_some());
+                if let Some(pretty) = &f.sql_operator {
+                    self.text(pretty);
                 }
                 self.flag(f.distinct);
                 self.flag(f.filter.is_some());
@@ -800,10 +828,12 @@ impl Encoder {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
             } => {
                 self.tag("Aggregate");
                 self.grouping(grouping, bias);
                 self.exprs(aggregates, bias);
+                self.debug(unsorted_map_keys_from);
                 self.plan(input, bias);
             }
             PlanNode::Join {
@@ -875,6 +905,13 @@ impl Encoder {
                     None => self.tag("no-distance"),
                     Some(d) => self.expr(d, bias),
                 }
+                match &as_of.sort {
+                    None => self.tag("no-sort"),
+                    Some((l, r)) => {
+                        self.expr(l, bias);
+                        self.expr(r, bias);
+                    }
+                }
                 self.plan(left, bias);
                 self.plan(right, bias);
             }
@@ -912,7 +949,12 @@ impl Encoder {
                 columns,
             } => {
                 self.tag("SubqueryAlias");
-                self.text(alias);
+                // A relation cache finds a view in any letter case of its name, as Spark does.
+                if self.unversioned {
+                    self.text(&alias.to_lowercase());
+                } else {
+                    self.text(alias);
+                }
                 self.num(columns.len() as u64);
                 for c in columns {
                     self.text(c);

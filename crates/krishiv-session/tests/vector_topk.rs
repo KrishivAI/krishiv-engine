@@ -15,7 +15,7 @@ use futures::executor::block_on;
 use krishiv_session::Session;
 use serde_json::Value;
 
-mod vector_support;
+use crate::vector_support;
 use vector_support::random_vector;
 
 fn schema() -> Arc<Schema> {
@@ -266,7 +266,7 @@ fn top_k_is_the_first_k_of_a_brute_force_ordering() {
 }
 
 /// Design section 8.3 at full size: 100k x 768, k in {1, 10, 1000}. Slow in a debug build:
-/// `cargo test --release -p krishiv-session --test vector_topk -- --ignored`.
+/// `cargo test --release -p krishiv-session --test it vector_topk -- --ignored`.
 #[test]
 #[ignore = "100k x 768 vectors: run in release (design 8.3)"]
 fn top_k_brute_force_at_100k_by_768() {

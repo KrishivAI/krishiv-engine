@@ -9,6 +9,7 @@ registration that names one is refused. This guide shows what to use instead.
 A statement that registers a function implemented by a JVM class fails at parse time with
 `KRISHIV_JVM_FUNCTION_UNSUPPORTED` (SQLSTATE `0A000`), which names the function and points at a replacement:
 
+<!-- no-run: shows the JVM UDF refusal on purpose (KRISHIV_JVM_FUNCTION_UNSUPPORTED) -->
 ```sql
 CREATE TEMPORARY FUNCTION my_upper AS 'com.example.MyUpper' USING JAR 'my-udfs.jar';
 -- KRISHIV_JVM_FUNCTION_UNSUPPORTED: The function my_upper is implemented by a JVM class, which Krishiv cannot load:
@@ -40,7 +41,7 @@ Work down this list. The first option that fits your function is usually the sim
 3. **A Rust UDF.** A function that needs real code is written in Rust, compiled into the application, and
    registered on the session. See [Native Rust UDFs](../reference/rust-udfs.md).
 4. **A Python UDF.** Register it with `@udf` (or `pandas_udf` / `arrow_udf`) in the Python package; it runs in your own
-   process. Python UDFs sent to a single-node server are not part of 0.2.0.
+   process. Python UDFs sent to a single-node server run in the server's Python UDF workers (see [the sandbox](python-udf-sandbox.md)).
 
 ## Common Hive and Spark-community UDFs
 

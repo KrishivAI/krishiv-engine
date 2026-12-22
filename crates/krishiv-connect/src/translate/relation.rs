@@ -4,7 +4,7 @@
 //!
 //! Supported: `Read` (named tables and data sources), `SQL`, `Project`,
 //! `Filter`, `Join`, `Sort`, `Limit`, `Aggregate`, `SubqueryAlias`,
-//! `WithColumns`, `Range` and the Python UDF relations (`relation_udf`).
+//! `WithColumns`, `Range`, `LateralJoin` and the Python UDF relations (`relation_udf`).
 //! The `plan_id` of a relation's `RelationCommon` becomes the `Origin` of
 //! the node it translates to, as Spark tags the plan it builds for the
 //! relation; `df["a"]` references name that id.
@@ -31,6 +31,12 @@ use crate::proto::v4_3::{
     Relation, aggregate::GroupType, join::JoinType, read::ReadType, relation::RelType,
 };
 
+/// A copy of `value` that is cloned (and later dropped) on a big-stack thread: a message under a
+/// relation near the root may nest far deeper than the caller's stack holds.
+fn deep_copy<T: Clone + Send + Sync>(value: &T) -> Result<crate::Deep<T>> {
+    crate::stack::on_deep_stack(|| crate::Deep::new(value.clone()))
+}
+
 impl Translator<'_> {
     /// Translates a relation and everything below it.
     pub(crate) fn relation(&mut self, rel: &Relation) -> Result<Arc<LogicalPlan>> {
@@ -55,6 +61,7 @@ impl Translator<'_> {
                 krishiv_plan::select_with_generators(
                     input,
                     self.expressions(&p.expressions)?,
+                    self.conf.parser.qualified_temp_functions,
                     || Origin::UNKNOWN,
                 )
             }
@@ -100,9 +107,22 @@ impl Translator<'_> {
             RelType::WithColumns(w) => self.with_columns(w)?,
             RelType::Range(r) => self.range(r)?,
             RelType::SetOp(s) => self.set_op(s, origin_of(rel))?,
+            // The rest in a function of its own: a frame per arm here is a frame per level of
+            // a deep `Filter`/`Project` chain (`deep_relations_translate_on_a_small_stack`).
+            other => self.relation_more(other, rel.common.as_ref().and_then(|c| c.plan_id))?,
+        };
+        Ok(Arc::new(LogicalPlan::new(node).with_origin(origin_of(rel))))
+    }
+
+    /// The relations [`Self::relation_inner`] does not dispatch itself.
+    #[inline(never)]
+    fn relation_more(&mut self, kind: &RelType, plan_id: Option<i64>) -> Result<PlanNode> {
+        Ok(match kind {
+            RelType::LateralJoin(j) => self.lateral_join(j)?,
             RelType::MapPartitions(m) => self.map_partitions(m)?,
             RelType::GroupMap(g) => self.group_map(g)?,
             RelType::CoGroupMap(g) => self.cogroup_map(g)?,
+            RelType::CommonInlineUserDefinedTableFunction(f) => self.inline_udtf(f)?,
             RelType::LocalRelation(l) => {
                 let opts = self.conf.parser;
                 PlanNode::Read(ReadSource::Local(
@@ -117,10 +137,24 @@ impl Translator<'_> {
                 })?))
             }
             RelType::Catalog(c) => {
-                let call = super::catalog::catalog_call(c)?;
-                PlanNode::Read(ReadSource::Local(
-                    self.local_relation(|| Ok(super::LocalRequest::Catalog(call)))?,
-                ))
+                let mut call = super::catalog::catalog_call(c)?;
+                // `createTable` answers the table itself, read lazily by name: the host creates it
+                // while the plan is prepared (Spark's `transformCreateTable` returns a table read).
+                let created = if let super::CatalogCall::CreateTable(t) = &mut call {
+                    t.plan_id = plan_id;
+                    Some(parse_multipart_identifier(&t.table)?)
+                } else {
+                    None
+                };
+                let local = self.local_relation(|| Ok(super::LocalRequest::Catalog(call)))?;
+                match created {
+                    Some(name) => PlanNode::Read(ReadSource::Table {
+                        time_travel: None,
+                        name,
+                        options: BTreeMap::new(),
+                    }),
+                    None => PlanNode::Read(ReadSource::Local(local)),
+                }
             }
             RelType::Describe(d) => self.statistics(
                 "StatDescribe",
@@ -140,10 +174,28 @@ impl Translator<'_> {
                     col2: c.col2.clone(),
                 },
             )?,
+            RelType::ApproxQuantile(q) => self.statistics(
+                "StatApproxQuantile",
+                q.input.as_deref(),
+                super::StatisticsCall::ApproxQuantile {
+                    columns: q.cols.clone(),
+                    probabilities: q.probabilities.iter().map(|p| p.to_bits()).collect(),
+                    relative_error: q.relative_error.to_bits(),
+                },
+            )?,
+            RelType::FreqItems(f) => self.statistics(
+                "StatFreqItems",
+                f.input.as_deref(),
+                super::StatisticsCall::FreqItems {
+                    columns: f.cols.clone(),
+                    support: f.support.map(f64::to_bits),
+                },
+            )?,
             RelType::WithRelations(w) => self.with_relations(w)?,
             RelType::CachedRemoteRelation(c) => {
                 self.conf.cached_remote.record(&c.relation_id);
                 PlanNode::Read(ReadSource::Table {
+                    time_travel: None,
                     name: super::cached_remote_table(&c.relation_id),
                     options: std::collections::BTreeMap::new(),
                 })
@@ -228,17 +280,13 @@ impl Translator<'_> {
                     ));
                 }
             },
-            RelType::CommonInlineUserDefinedTableFunction(_) => {
-                return Err(super::errors::python_udtf());
-            }
             other => {
                 return Err(unsupported_variant(
                     "spark.connect.Relation",
                     other.variant(),
                 ));
             }
-        };
-        Ok(Arc::new(LogicalPlan::new(node).with_origin(origin_of(rel))))
+        })
     }
 
     /// `Sample`, as Spark's `transformSample`: Bernoulli sampling without replacement, the seed
@@ -369,6 +417,7 @@ impl Translator<'_> {
             input,
             grouping: Grouping::GroupBy(Vec::new()),
             aggregates: vec![Arc::new(value)],
+            unsorted_map_keys_from: None,
         })
     }
 
@@ -731,7 +780,7 @@ impl Translator<'_> {
         Ok(PlanNode::Read(ReadSource::Local(self.local_relation(
             || {
                 Ok(super::LocalRequest::Statistics {
-                    input: crate::Deep::new(input.clone()),
+                    input: deep_copy(input)?,
                     call,
                 })
             },
@@ -806,6 +855,7 @@ impl Translator<'_> {
         };
         Ok(PlanNode::Read(match read_type {
             ReadType::NamedTable(t) => ReadSource::Table {
+                time_travel: None,
                 name: parse_multipart_identifier(&t.unparsed_identifier)?,
                 options: typed(&t.options),
             },
@@ -878,7 +928,7 @@ impl Translator<'_> {
             SqlArgs::None
         };
         Ok(PlanNode::Sql {
-            query: s.query.clone(),
+            query: self.conf.variables.apply_to_sql(&s.query)?,
             args,
         })
     }
@@ -1001,6 +1051,7 @@ impl Translator<'_> {
             // passing right row, which evaluates the distance on each.
             distance_on_every_pair: true,
             as_written: false,
+            sort: None,
         };
         Ok(PlanNode::AsOfJoin {
             left: self.relation(left)?,
@@ -1008,6 +1059,60 @@ impl Translator<'_> {
             kind,
             condition,
             as_of: Arc::new(as_of),
+        })
+    }
+
+    /// `LateralJoin` (`DataFrame.lateralJoin`), after Spark v4.3.0's `transformLateralJoin`: both sides
+    /// required, the condition translated first, then the join type. It is the join SQL's
+    /// `[CROSS|INNER|LEFT] JOIN LATERAL` lowers to: the right side reads the left side's columns by
+    /// name (PySpark's `Column.outer()` sends the plain attribute, the analyzer resolves it with the left
+    /// side in scope), inner and cross are [`JoinKind::LateralInner`], left outer
+    /// [`JoinKind::LateralLeft`] (whose condition the analyzer refuses over a
+    /// Python UDTF, a recorded difference). Any other
+    /// type is `INVALID_LATERAL_JOIN_TYPE`, as SQL refuses it (Spark's `LateralJoin` fails a `require`
+    /// with no error class); an unspecified or unknown one `CONNECT_INVALID_PLAN.INVALID_ENUM`
+    /// (`transformJoinType`).
+    fn lateral_join(&mut self, j: &pb::LateralJoin) -> Result<PlanNode> {
+        let (Some(left), Some(right)) = (&j.left, &j.right) else {
+            return Err(assertion("Both join sides must be present"));
+        };
+        let condition = match &j.join_condition {
+            Some(c) => JoinCondition::On(self.expression(c)?),
+            None => JoinCondition::None,
+        };
+        let refused = |join_type: &str| -> krishiv_common::error::KrishivError {
+            krishiv_common::error::InvalidLateralJoinType {
+                join_type: join_type.to_owned(),
+            }
+            .into()
+        };
+        let kind = match JoinType::try_from(j.join_type) {
+            Ok(JoinType::Inner | JoinType::Cross) => JoinKind::LateralInner,
+            Ok(JoinType::LeftOuter) => JoinKind::LateralLeft,
+            Ok(JoinType::RightOuter) => return Err(refused("RIGHT OUTER")),
+            Ok(JoinType::FullOuter) => return Err(refused("FULL OUTER")),
+            Ok(JoinType::LeftSemi) => return Err(refused("LEFT SEMI")),
+            Ok(JoinType::LeftAnti) => return Err(refused("LEFT ANTI")),
+            Ok(JoinType::Unspecified) => {
+                return Err(invalid_enum(
+                    "spark.connect.Join.JoinType",
+                    "JOIN_TYPE_UNSPECIFIED",
+                    0,
+                ));
+            }
+            Err(_) => {
+                return Err(invalid_enum(
+                    "spark.connect.Join.JoinType",
+                    "UNRECOGNIZED",
+                    j.join_type,
+                ));
+            }
+        };
+        Ok(PlanNode::Join {
+            left: self.relation(left)?,
+            right: self.relation(right)?,
+            kind,
+            condition,
         })
     }
 
@@ -1065,6 +1170,7 @@ impl Translator<'_> {
             input,
             grouping,
             aggregates: keys.into_iter().chain(aggregates).collect(),
+            unsorted_map_keys_from: None,
         })
     }
 
@@ -1093,8 +1199,8 @@ impl Translator<'_> {
             self.locals += 1;
             let request = || {
                 Ok(super::LocalRequest::PivotValues {
-                    input: crate::Deep::new(input.clone()),
-                    column: crate::Deep::new(col.clone()),
+                    input: deep_copy(input)?,
+                    column: deep_copy(col)?,
                 })
             };
             self.conf
@@ -1203,7 +1309,8 @@ impl Translator<'_> {
         // Generator columns are lifted as the native DataFrame API does (one column at a time,
         // each reading the ones before it).
         if columns.iter().any(|(n, e)| {
-            krishiv_plan::with_column_generator(&input, n, e, || Origin::UNKNOWN).is_some()
+            let builtin = self.conf.parser.qualified_temp_functions;
+            krishiv_plan::with_column_generator(&input, n, e, builtin, || Origin::UNKNOWN).is_some()
         }) {
             // Spark binds every alias to the input; the one-at-a-time lift below would let an alias read a
             // column an earlier alias of the same call has just replaced (`x = y, y = x`).
@@ -1222,12 +1329,17 @@ impl Translator<'_> {
             let mut plan = input;
             let last = columns.len() - 1;
             for (i, (name, value)) in columns.into_iter().enumerate() {
-                let node =
-                    krishiv_plan::with_column_generator(&plan, &name, &value, || Origin::UNKNOWN)
-                        .unwrap_or_else(|| PlanNode::WithColumns {
-                            input: Arc::clone(&plan),
-                            columns: vec![(name, value)],
-                        });
+                let node = krishiv_plan::with_column_generator(
+                    &plan,
+                    &name,
+                    &value,
+                    self.conf.parser.qualified_temp_functions,
+                    || Origin::UNKNOWN,
+                )
+                .unwrap_or_else(|| PlanNode::WithColumns {
+                    input: Arc::clone(&plan),
+                    columns: vec![(name, value)],
+                });
                 if i == last {
                     return Ok(node);
                 }

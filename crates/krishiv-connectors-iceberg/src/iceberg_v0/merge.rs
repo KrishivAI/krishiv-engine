@@ -351,6 +351,96 @@ async fn copy_entries(
     version: FormatVersion,
     writer: &mut ManifestWriter,
 ) -> Result<(), KrishivError> {
+    let ours = cx.snapshot_id;
+    let entries = read_copies(cx.io, cx.metadata, m, version, cx.max_metadata_bytes).await?;
+    for c in entries {
+        let result = match c.status {
+            ManifestStatus::Deleted if c.snapshot_id == ours => writer.add_delete_file(
+                c.file.clone(),
+                c.explicit_data(&m.manifest_path)?,
+                Some(c.explicit_file(&m.manifest_path)?),
+            ),
+            // A removal by another snapshot: not live, never carried over.
+            ManifestStatus::Deleted => continue,
+            ManifestStatus::Added if c.snapshot_id == ours => writer.add_file(
+                c.file.clone(),
+                c.own_sequence_number.unwrap_or(UNASSIGNED_SEQUENCE_NUMBER),
+            ),
+            ManifestStatus::Added | ManifestStatus::Existing => writer.add_existing_file(
+                c.file.clone(),
+                c.snapshot_id,
+                c.explicit_data(&m.manifest_path)?,
+                Some(c.explicit_file(&m.manifest_path)?),
+            ),
+        };
+        result.map_err(from_iceberg)?;
+    }
+    Ok(())
+}
+
+/// One entry of a manifest as a copy writes it: the file with its partition tuple widened to
+/// the current type and, for a live data file of a v3 table, its resolved `first_row_id`; the
+/// snapshot id and sequence numbers after inheritance.
+#[derive(Debug, Clone)]
+pub(crate) struct CopiedEntry {
+    /// The entry's status in its manifest.
+    pub(crate) status: ManifestStatus,
+    /// The file.
+    pub(crate) file: DataFile,
+    /// The snapshot that added (or removed) it.
+    pub(crate) snapshot_id: i64,
+    /// The data sequence number, inherited when the entry leaves it unset.
+    pub(crate) data_sequence_number: Option<i64>,
+    /// The file sequence number, inherited likewise.
+    pub(crate) file_sequence_number: Option<i64>,
+    /// The data sequence number the entry itself carries.
+    pub(crate) own_sequence_number: Option<i64>,
+}
+
+impl CopiedEntry {
+    fn explicit(&self, v: Option<i64>, what: &str, manifest: &str) -> Result<i64, KrishivError> {
+        v.filter(|n| *n >= 0).ok_or_else(|| {
+            internal(format!(
+                "the {what} sequence number of {} in manifest {} is unknown, so the \
+                 manifest cannot be merged",
+                self.file.file_path(),
+                manifest
+            ))
+        })
+    }
+
+    /// The data sequence number a copy writes explicitly (`manifest` names the source in the
+    /// error).
+    ///
+    /// # Errors
+    /// An internal error when it is unknown.
+    pub(crate) fn explicit_data(&self, manifest: &str) -> Result<i64, KrishivError> {
+        self.explicit(self.data_sequence_number, "data", manifest)
+    }
+
+    /// The file sequence number a copy writes explicitly.
+    ///
+    /// # Errors
+    /// An internal error when it is unknown.
+    pub(crate) fn explicit_file(&self, manifest: &str) -> Result<i64, KrishivError> {
+        self.explicit(self.file_sequence_number, "file", manifest)
+    }
+}
+
+/// The entries of `m` (of a table of `metadata` in format `version`) as a copy writes them
+/// ([`CopiedEntry`]), in manifest order, `DELETED` ones included.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for an encrypted manifest; `KRISHIV_CATALOG_LIMIT_EXCEEDED`
+/// for one over the parse limit; an internal error for a row id overflow; iceberg-rust's read
+/// and parse failures.
+pub(crate) async fn read_copies(
+    io: &FileIO,
+    metadata: &TableMetadata,
+    m: &ManifestFile,
+    version: FormatVersion,
+    max_metadata_bytes: u64,
+) -> Result<Vec<CopiedEntry>, KrishivError> {
     if m.key_metadata.is_some() {
         return Err(KrishivUnsupportedFeature {
             feature: "merging encrypted Iceberg manifests".to_owned(),
@@ -359,17 +449,16 @@ async fn copy_entries(
     }
     let declared = u64::try_from(m.manifest_length).ok().filter(|n| *n > 0);
     let bytes = read_capped(
-        cx.io,
+        io,
         "manifest",
         &m.manifest_path,
         declared,
-        cx.max_metadata_bytes,
+        max_metadata_bytes,
     )
     .await?;
     let (entries, _) = Manifest::parse_avro(&bytes)
         .map_err(from_iceberg)?
         .into_parts();
-    let ours = cx.snapshot_id;
     let lineage = version == FormatVersion::V3 && m.content == ManifestContentType::Data;
     // `plan::entry::inherit`'s row-id rule: assigned in order to the live
     // entries without one, from the manifest's `first_row_id`; without one, each entry
@@ -383,17 +472,16 @@ async fn copy_entries(
         })?),
         _ => None,
     };
+    let mut out = Vec::with_capacity(entries.len());
     for e in &entries {
         let status = e.status();
         let snapshot_id = e.snapshot_id().unwrap_or(m.added_snapshot_id);
         let inherits = status == ManifestStatus::Added || m.sequence_number == 0;
         let seq = |v: Option<i64>| v.or(inherits.then_some(m.sequence_number));
-        let data_seq = seq(e.sequence_number());
-        let file_seq = seq(e.file_sequence_number);
         // A manifest written before `int -> long` or `float -> double` on a
         // partition source column holds the old literal, which the writer on
         // the current schema refuses (review 36b2b round 2, finding 1).
-        let file = &widen_partition(e.data_file().clone(), cx.metadata, m.partition_spec_id)?;
+        let file = widen_partition(e.data_file().clone(), metadata, m.partition_spec_id)?;
         let row_id = match &mut next_row_id {
             Some(next) if status != ManifestStatus::Deleted && file.first_row_id().is_none() => {
                 let id = *next;
@@ -409,45 +497,24 @@ async fn copy_entries(
             // carry explicit ids, review 36b2a B2).
             _ => file.first_row_id(),
         };
-        let explicit = |v: Option<i64>, what: &str| {
-            v.filter(|n| *n >= 0).ok_or_else(|| {
-                internal(format!(
-                    "the {what} sequence number of {} in manifest {} is unknown, so the \
-                     manifest cannot be merged",
-                    file.file_path(),
-                    m.manifest_path
-                ))
-            })
+        let file = if status != ManifestStatus::Deleted
+            && lineage
+            && file.content_type() == DataContentType::Data
+        {
+            with_first_row_id(&file, row_id, m.partition_spec_id)?
+        } else {
+            file
         };
-        let result = match status {
-            ManifestStatus::Deleted if snapshot_id == ours => writer.add_delete_file(
-                file.clone(),
-                explicit(data_seq, "data")?,
-                Some(explicit(file_seq, "file")?),
-            ),
-            // A removal by another snapshot: not live, never carried over.
-            ManifestStatus::Deleted => continue,
-            ManifestStatus::Added if snapshot_id == ours => writer.add_file(
-                file.clone(),
-                e.sequence_number().unwrap_or(UNASSIGNED_SEQUENCE_NUMBER),
-            ),
-            ManifestStatus::Added | ManifestStatus::Existing => {
-                let file = if lineage && file.content_type() == DataContentType::Data {
-                    with_first_row_id(file, row_id, m.partition_spec_id)?
-                } else {
-                    file.clone()
-                };
-                writer.add_existing_file(
-                    file,
-                    snapshot_id,
-                    explicit(data_seq, "data")?,
-                    Some(explicit(file_seq, "file")?),
-                )
-            }
-        };
-        result.map_err(from_iceberg)?;
+        out.push(CopiedEntry {
+            status,
+            file,
+            snapshot_id,
+            data_sequence_number: seq(e.sequence_number()),
+            file_sequence_number: seq(e.file_sequence_number),
+            own_sequence_number: e.sequence_number(),
+        });
     }
-    Ok(())
+    Ok(out)
 }
 
 /// `f` with `first_row_id` `id` (iceberg-rust has no setter: every field is
