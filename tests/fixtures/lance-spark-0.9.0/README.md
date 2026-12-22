@@ -1,0 +1,24 @@
+# Tables and statement results of lance-spark 0.9.0 on Spark 4.2.0
+
+The oracle for the Lance connector's tests. Written by `tests/scripts/gen_lance_fixtures.py`; its header has the
+Docker command. Never edit a file here by hand: run the script again.
+
+| File | Script mode | What it records |
+|---|---|---|
+| `TYPES.json` | `types` | each Spark type created, written and read back, and the types refused |
+| `WRITE.json` | `write` | save modes, options, CTAS and replace, the schema of written rows |
+| `SAVES.json` | `saves` | columns of appends and overwrites, `NOT NULL`, vectors, missing paths |
+| `REFS.json` | `refs` | versions, timestamps, tags and branches |
+| `ALTER.json` | `alter` | column, primary key, property and name changes |
+| `DML.json` | `dml` | DELETE, UPDATE and MERGE, with and without stable row ids, and metadata columns |
+| `MAINTAIN.json` | `maintain` | OPTIMIZE, VACUUM and indexes |
+| `STREAM.json` | `stream` | Structured Streaming reads and writes |
+
+Each file maps a case to its steps. A step has the statement, then `schema` and `rows` or `error`, and the table's
+`state` where it names one. The script replaces text that changes from run to run by a mark such as `<volatile>`,
+`<path>` or `<id>`; two runs then give the same JSON files. Table files differ between runs, because Lance names them
+at random.
+
+`tables/<name>/` are the tables the `types` mode left on disk, as written, for tests that read a Lance table made by
+another writer. The step in `TYPES.json` that names `lance.db.<name>` tells what a table holds. Only the folder's
+name was changed, from `<hash>_db$<name>`. A table that `TYPES.json` names but that has no folder here was refused.
