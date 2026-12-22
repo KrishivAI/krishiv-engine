@@ -220,9 +220,13 @@ impl Resolver<'_> {
                     ));
                 }
             }
-            // `m.k` on a map is the lookup `m['k']` (Spark's `ExtractValue`).
+            // `m.k` on a map is the lookup `m['k']`, and `a.k` on an array `a['k']` (Spark's
+            // `ExtractValue`): the field of every element when they are structs.
             ExprNode::Field { base: _, name }
-                if matches!(kids[0].ty.data_type, Some(DataType::Map(_))) =>
+                if matches!(
+                    kids[0].ty.data_type,
+                    Some(DataType::Map(_) | DataType::Array(_))
+                ) =>
             {
                 let call = Expr::function(
                     "__subscript",
@@ -1190,16 +1194,7 @@ impl Resolver<'_> {
                     && let ExprNode::Literal(Literal::String(name)) = &kids[1].expr.node
                 {
                     let cs = self.ctx.conf.case_sensitive;
-                    let Some(field) = st.fields().iter().find(|f| same(f.name(), name, cs)) else {
-                        return Err(unresolved_field(
-                            &[
-                                pretty(&kids[0].shown(), self.ctx.conf.session_zone),
-                                name.clone(),
-                            ],
-                            st,
-                            e.origin,
-                        ));
-                    };
+                    let (_, field) = find_field(std::slice::from_ref(name), st, cs, e.origin)?;
                     let element = Expr::new(ExprNode::Column(ColumnRef::new(vec![
                         "__subscript_element".to_owned(),
                     ])))

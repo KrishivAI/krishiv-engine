@@ -88,6 +88,8 @@ mod array_scan_functions;
 mod array_set_functions;
 #[path = "array_shape_functions.rs"]
 mod array_shape_functions;
+#[path = "array_struct_field.rs"]
+mod array_struct_field;
 #[path = "asof_join.rs"]
 mod asof_join;
 #[path = "auto_traits.rs"]
