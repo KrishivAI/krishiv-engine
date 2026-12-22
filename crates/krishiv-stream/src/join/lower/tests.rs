@@ -155,7 +155,13 @@ fn an_interval_join_keeps_each_sides_range_time_and_keys() {
     assert!(right.ordinal == 1 && !right.late && right.null == NullTime::Keep);
     assert_eq!(spec.left.keys.len(), 1);
     assert_eq!(spec.bucket_us, None);
-    SymmetricJoin::new(spec).expect("a join");
+
+    // Spark bounds a side by a time range only when both sides have a watermark.
+    let error = SymmetricJoin::new(spec).expect_err("refused").to_string();
+    assert!(error.contains("a watermark on both sides"), "{error}");
+    let mut plan = interval();
+    plan.right = side(false, true, false);
+    SymmetricJoin::new(lower(&plan).expect("a spec")).expect("a join");
 }
 
 #[test]

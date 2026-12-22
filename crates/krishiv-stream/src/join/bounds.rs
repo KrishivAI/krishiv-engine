@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::layout::NULL_TIME;
+
 /// One side of a join.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum JoinSide {
@@ -116,21 +118,24 @@ impl JoinStateBounds {
 }
 
 /// Spark compares event times in milliseconds: an inclusive lower end keeps the rows of its own millisecond.
-const MILLISECOND_US: i64 = 1_000;
+const MILLISECOND_US: i128 = 1_000;
 
 /// The time up to which (inclusive) `side`'s stored rows are expired at the eviction watermark `watermark_us`, or
-/// `None` for a side whose state never expires.
+/// `None` for a side with no expired row: its state never expires, or the time is before the first one there is.
+///
+/// A time past the last one stops before [`NULL_TIME`], so a row without a time never expires by its time.
 #[must_use]
 pub fn state_watermark(bounds: &JoinStateBounds, side: JoinSide, watermark_us: i64) -> Option<i64> {
     match bounds.side(side) {
         SideBound::KeyWatermark { .. } => Some(watermark_us),
         SideBound::Interval { lower, .. } | SideBound::LowerOnly { lower } => {
-            let at = watermark_us.saturating_add(lower.offset_us);
-            Some(if lower.strict {
+            let at = i128::from(watermark_us) + i128::from(lower.offset_us);
+            let at = if lower.strict {
                 at
             } else {
-                at.saturating_sub(MILLISECOND_US)
-            })
+                at - MILLISECOND_US
+            };
+            i64::try_from(at.min(i128::from(NULL_TIME - 1))).ok()
         }
         SideBound::UpperOnly { .. } | SideBound::None => None,
     }

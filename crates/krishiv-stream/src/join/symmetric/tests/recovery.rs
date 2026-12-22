@@ -160,9 +160,14 @@ async fn a_hot_key_larger_than_memory_joins_within_the_budget() {
         let step = step.expect("prefetch");
         let cursor = run.task().cursor.as_ref().expect("a cursor");
         let largest = cursor.pinned.iter().map(|row| row.value.len()).max();
+        let held = cursor
+            .pinned
+            .iter()
+            .map(|row| row.key.len() + row.value.len());
+        let held: usize = held.sum();
         // The read stops at the entry that reaches the budget.
-        assert!(cursor.pinned_bytes <= BUDGET + 2 * largest.unwrap_or(0) + 64);
-        read += cursor.pinned_bytes;
+        assert!(held <= BUDGET + 2 * largest.unwrap_or(0) + 64);
+        read += held;
         slices += 1;
         match run.op.process(1, &right, &mut run.local).expect("process") {
             OperatorOutput::NeedMoreInput(out) => {

@@ -41,10 +41,12 @@ pub struct Span<'a> {
 /// One slice of a read.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Chunk {
-    /// Live entries in key order.
+    /// Live entries in key order. None, with more to read, when the slice met only deleted ones.
     pub entries: Vec<(Bytes, Bytes)>,
-    /// The first live key left unread, or `None` when the span is done.
+    /// The first key left unread, live or not, or `None` when the span is done.
     pub next: Option<Bytes>,
+    /// The bytes of the keys and values read, those of deletes and of the committed entries they hide too.
+    pub read: usize,
 }
 
 fn cost(key: &Bytes, value: Option<&Bytes>) -> usize {
@@ -52,10 +54,19 @@ fn cost(key: &Bytes, value: Option<&Bytes>) -> usize {
 }
 
 impl Overlay {
-    /// What one write adds to [`held_bytes`](Self::held_bytes), at most.
+    /// What one write adds to [`held_bytes`](Self::held_bytes), less what [`replaced_bytes`](Self::replaced_bytes)
+    /// says; a delete costs as much as a write of no value.
     #[must_use]
     pub fn entry_bytes(key: &Bytes, value: &Bytes) -> usize {
         cost(key, Some(value))
+    }
+
+    /// What a write at `key` frees: the bytes of the write it replaces.
+    #[must_use]
+    pub fn replaced_bytes(&self, key: &Bytes) -> usize {
+        self.points
+            .get(key)
+            .map_or(0, |value| cost(key, value.as_ref()))
     }
 
     /// The bytes held, to charge to the task's reservation.
@@ -115,8 +126,9 @@ impl Overlay {
 
     /// The live entries of `at_span`: those committed at `at` with this overlay's writes on top.
     ///
-    /// Returns at least one entry when there is one. Once the entries reach `budget` bytes the read stops before the
-    /// next key that does not start with the last row's key, so a row is never parted from its marker.
+    /// Reads at least one entry when there is one, live or not. Once it has read `budget` bytes it stops before the
+    /// next key that does not start with the last live row's key, so a row is never parted from its marker, and a run
+    /// of deleted rows takes several slices as well.
     pub fn read<'a>(
         &'a self,
         state: &'a dyn StateHandle,
@@ -143,8 +155,7 @@ impl Overlay {
             let mut own = self.points.range::<[u8], _>(span(from, to)).peekable();
             let mut stored = committed.next().await.transpose()?;
             let mut chunk = Chunk::default();
-            let mut read = 0;
-            let mut row = Bytes::new();
+            let mut row: Option<Bytes> = None;
             loop {
                 let own_first = match (own.peek(), &stored) {
                     (None, None) => return Ok(chunk),
@@ -152,28 +163,42 @@ impl Overlay {
                     (None, Some(_)) => false,
                     (Some((mine, _)), Some((theirs, _))) => *mine <= theirs,
                 };
+                let next = if own_first {
+                    own.peek().map(|(key, _)| *key)
+                } else {
+                    stored.as_ref().map(|(key, _)| key)
+                };
+                if chunk.read >= budget.max(1)
+                    && let Some(next) = next
+                    && !row.as_ref().is_some_and(|row| next.starts_with(row))
+                {
+                    chunk.next = Some(next.clone());
+                    return Ok(chunk);
+                }
                 let entry = if own_first {
                     let point = own.next();
-                    if let (Some((mine, _)), Some((theirs, _))) = (point, &stored)
+                    if let Some((key, value)) = point {
+                        chunk.read += key.len() + value.as_ref().map_or(0, Bytes::len);
+                    }
+                    if let (Some((mine, _)), Some((theirs, hidden))) = (point, &stored)
                         && mine == theirs
                     {
+                        chunk.read += theirs.len() + hidden.len();
                         stored = committed.next().await.transpose()?;
                     }
                     point.and_then(|(key, value)| Some((key.clone(), value.clone()?)))
                 } else {
                     let entry = stored.take();
+                    if let Some((key, value)) = &entry {
+                        chunk.read += key.len() + value.len();
+                    }
                     stored = committed.next().await.transpose()?;
                     entry
                 };
                 let Some((key, value)) = entry else { continue };
-                if chunk.entries.is_empty() || !key.starts_with(&row) {
-                    if read >= budget && !chunk.entries.is_empty() {
-                        chunk.next = Some(key);
-                        return Ok(chunk);
-                    }
-                    row = key.clone();
+                if !row.as_ref().is_some_and(|row| key.starts_with(row)) {
+                    row = Some(key.clone());
                 }
-                read += key.len() + value.len();
                 chunk.entries.push((key, value));
             }
         })

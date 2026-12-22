@@ -23,7 +23,8 @@ docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@
   `numRowsUpdated`, `numRowsRemoved`, `numRowsDroppedByWatermark`, and the rows emitted (`emitted`, sorted; a
   window is `start/end`). After each step, `join_plan` holds the join node of the executed plan; its
   `state cleanup [...]` part is the state watermark predicate Spark derived per side (golden 3). Checkpoint paths,
-  run ids and expression ids (`#N`) are scrubbed. A run that fails holds the error instead.
+  run ids and expression ids (`#N`) are scrubbed. `schema` holds the output columns (name, `simpleString` type,
+  nullable), the same for every batch, also one without rows. A run that fails holds the error instead.
 - `support_matrix` (goldens 1-2): join type x condition x which side has a watermark x output mode, both sides
   streaming; and join type x which side is static x output mode. `started`, or the error from `start()`.
 - `static_refresh` (golden 7): one running query (`processAllAvailable` per step) joining a stream to a static JSON
@@ -104,10 +105,10 @@ watermark that evicts them (`*-held-back-wm-{both,left,right}`; their `wm` key n
     exactly the key predicate. Krishiv evicts whole buckets, so it skips the evicted rows that are still in a kept bucket.
 20. A row that arrives already below its state predicate still matches the rows of its own batch and those not yet
     evicted, but is not stored, unless it is an unmatched row of a right or full outer join's right side.
-21. **Krishiv differs in one case, on purpose** (`left_semi-held-back-*`, left row `c`). Left semi reads the right side
-    first; as rule 20 does not store its expiring row, the left row that arrives in the same batch finds no match, though
-    it would in Spark's own inner join and in a batch query. Krishiv returns `c`. The replay expects exactly that one
-    extra row, and fails on any other difference.
+21. **A left semi join does not return a left row whose only match expires in the batch both arrive in**
+    (`left_semi-held-back-*`, left row `c`). Left semi reads the right side first; as rule 20 does not store its
+    expiring row, the left row that arrives in the same batch finds no match, though it would in Spark's own inner join
+    and in a batch query. Krishiv does the same, whichever side's rows it reads first.
 
 Stream-static (golden 7, `static_refresh`):
 22. **A file added to the static path after the query started is not seen** (step 2: `b` still null-extended); a

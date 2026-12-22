@@ -3,6 +3,7 @@
 
 use super::recovery::{parts, push_routed, task_over};
 use super::*;
+use krishiv_memory::Reservation;
 
 fn join(how: StreamJoinType, backend: &Arc<MemoryBackend>, bucket: i64) -> SymmetricJoinSpec {
     let mut spec = interval(backend);
@@ -170,26 +171,66 @@ async fn only_a_preserved_side_is_read_at_an_eviction() {
     }
 }
 
+/// Spark reads the right side of a left semi join first and does not store a right row that the batch evicts.
+#[tokio::test]
+async fn an_expiring_right_row_of_a_left_semi_join_matches_earlier_epochs_only() {
+    for (right_first, checkpoint) in [(false, false), (false, true), (true, false), (true, true)] {
+        let at = format!("right first: {right_first}, checkpoint: {checkpoint}");
+        let backend = Arc::new(MemoryBackend::new());
+        let mut run = Run::new(join(StreamJoinType::LeftSemi, &backend, 1)).await;
+        run.begin(NO_WATERMARK).await;
+        run.push(Left, &batch(&[row(1, 15, 10)])).await;
+        run.barrier(if checkpoint {
+            BarrierKind::Checkpoint
+        } else {
+            BarrierKind::EpochOnly
+        })
+        .await;
+
+        run.begin_with(0, 20).await;
+        let left = batch(&[row(1, 16, 11), row(2, 16, 12)]);
+        let right = batch(&[row(1, 18, 20), row(2, 21, 21)]);
+        let mut rows = Vec::new();
+        for side in if right_first {
+            [Right, Left]
+        } else {
+            [Left, Right]
+        } {
+            let input = if side == Left { &left } else { &right };
+            rows.extend(run.push(side, input).await);
+        }
+        rows.sort_unstable();
+        // The right row at 18 is evicted by this epoch, the one at 21 is not.
+        assert_eq!(rows, [(10, NONE), (12, NONE)], "{at}");
+        assert_eq!(run.stored(Right).await, 1, "{at}");
+    }
+}
+
+/// Takes everything the pool has left.
+fn fill(reservation: &mut Reservation) {
+    let mut step = 1 << 20;
+    while step > 0 {
+        if reservation.try_grow(step).is_err() {
+            step /= 2;
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_full_pool_at_a_barrier_loses_and_repeats_nothing() {
     let backend = Arc::new(MemoryBackend::new());
     // The bucket outlives the eviction, so each returned row is deleted by its own write.
     let spec = join(StreamJoinType::LeftOuter, &backend, 100);
-    let mut run = Run::with_memory(spec, Some(1 << 20)).await;
+    let context = context(Some(1 << 20));
+    let mut other = context.exec.consumer().reservation();
+    let mut run = Run::in_context(spec, &context).await;
     run.begin(NO_WATERMARK).await;
     run.push(Left, &batch(&[row(1, 1, 10), row(1, 60, 11)]))
         .await;
     run.checkpoint().await;
     run.begin(20).await;
 
-    let (mut taken, mut step) = (0, 1 << 20);
-    while step > 0 {
-        if run.task().memory.try_grow(step).is_ok() {
-            taken += step;
-        } else {
-            step /= 2;
-        }
-    }
+    fill(&mut other);
     let frame = BarrierFrame {
         epoch: EpochId(run.epoch),
         kind: BarrierKind::Checkpoint,
@@ -199,10 +240,30 @@ async fn a_full_pool_at_a_barrier_loses_and_repeats_nothing() {
         assert!(matches!(step, Ok(EmitStep::NeedMemory)));
         assert_eq!(run.stored(Left).await, 2);
     }
-    run.task().memory.shrink(taken);
+    other.shrink(other.size());
     run.checkpoint().await;
     assert_eq!(returned(&mut run), [(10, NONE)]);
     assert_eq!(run.stored(Left).await, 1);
+}
+
+#[tokio::test]
+async fn a_full_pool_takes_a_change_that_frees_memory() {
+    let backend = Arc::new(MemoryBackend::new());
+    let context = context(Some(1 << 20));
+    let mut other = context.exec.consumer().reservation();
+    let mut run = Run::in_context(join(StreamJoinType::LeftSemi, &backend, 1), &context).await;
+    run.begin(NO_WATERMARK).await;
+    run.push(Left, &batch(&[row(1, 15, 10)])).await;
+    run.barrier(BarrierKind::EpochOnly).await;
+    run.begin_with(0, 20).await;
+
+    fill(&mut other);
+    let held = run.task().held();
+    // The right row expires, so it is not stored; the write that deletes its match replaces the held row.
+    let rows = run.push(Right, &batch(&[row(1, 18, 20)])).await;
+    assert_eq!(rows, [(10, NONE)]);
+    assert!(run.task().held() < held);
+    assert_eq!(run.stored(Left).await, 0);
 }
 
 #[tokio::test]
@@ -220,7 +281,15 @@ async fn more_tasks_return_the_unmatched_rows_of_one() {
         own.map(|k| row(k, 2, id + k)).collect()
     };
     let before = run.push(Right, &batch(&right(3, 1000))).await;
-    assert_eq!(before.len(), 67);
+    let every = |n: i64, id: i64| -> Vec<(i64, i64)> {
+        let own = keys.clone().filter(|k| k % n == 0);
+        own.map(|k| (k, id + k)).collect()
+    };
+    let in_order = |mut rows: Vec<(i64, i64)>| {
+        rows.sort_unstable();
+        rows
+    };
+    assert_eq!(in_order(before), every(3, 1000));
     let snapshots = run.checkpoint().await;
 
     let mut tasks = Vec::new();
@@ -234,7 +303,7 @@ async fn more_tasks_return_the_unmatched_rows_of_one() {
     let mut late_key = right(5, 2000);
     late_key.push(row(900, 2, 2900));
     let after = push_routed(&mut tasks, Right, &late_key).await;
-    assert_eq!(after.len(), 40);
+    assert_eq!(in_order(after), every(5, 2000));
     let mut rows = Vec::new();
     for (_, run) in &mut tasks {
         run.checkpoint().await;

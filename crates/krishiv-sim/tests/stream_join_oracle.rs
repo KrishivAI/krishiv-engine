@@ -6,9 +6,11 @@
 //! Conditions: an interval, a window key and a raw event-time key. A one-sided time condition needs the key-first state
 //! layout and is not covered here.
 //!
-//! A stream differs from the batch query in two ways, both as in Spark 4.2.0 (`tests/spark-golden/streaming/join`):
+//! A stream differs from the batch query in three ways, all as in Spark 4.2.0 (`tests/spark-golden/streaming/join`):
 //! - a full outer join matches NULL `=` NULL keys (`full_outer-nulls`), so its batch query compares `k` with `<=>`;
-//! - a preserved row without an event time is held for ever and never returned ([`Schedule::never_returned`]).
+//! - a preserved row without an event time is held for ever and never returned ([`Schedule::never_returned`]);
+//! - a left semi join does not match a right row that expires in the epoch it arrives in with that epoch's left rows
+//!   (`left_semi-*`, rule 21 of the README; [`Schedule::expires_on_arrival`]).
 #![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
 use std::collections::BTreeMap;
@@ -214,6 +216,17 @@ impl Schedule {
             .flat_map(|b| b.1.iter().copied())
     }
 
+    /// Whether the watermark for eviction of the epoch a right row arrives in passes the row's state: no later left row
+    /// can match it.
+    fn expires_on_arrival(&self, epoch: &Epoch, row: Row) -> bool {
+        let expired = match self.on {
+            // `r.t >= l.t`: Spark's state watermark is one millisecond below that of an end that is included.
+            On::Interval => epoch.evict.saturating_sub(1_000),
+            On::Window | On::RawTime => epoch.evict,
+        };
+        row.time.is_some_and(|time| time <= expired)
+    }
+
     /// Whether the stream never returns this row of a preserved side, which the batch query returns with NULLs. A row
     /// that fails its own side's condition is returned as it arrives, unless its window is NULL.
     fn never_returned(&self, side: usize, row: Row) -> bool {
@@ -316,20 +329,27 @@ impl Schedule {
         }
     }
 
-    /// The same join as a batch query.
-    fn sql(&self) -> String {
+    /// The same join as a batch query; `expiry` applies the rule for right rows that expire as they arrive, which only a
+    /// left semi join has.
+    fn sql(&self, expiry: bool) -> String {
         let [left, right] = [0, 1].map(|side| {
             let null = || "CAST(NULL AS BIGINT)".to_owned();
             // A side without rows still has its columns.
-            let mut values = "(0L, 0L, 0L)".to_owned();
-            for row in self.rows(side) {
+            let mut values = "(0L, 0L, 0L, 0L, false)".to_owned();
+            let epochs = self.epochs.iter().zip(1..);
+            let rows = epochs.flat_map(|(epoch, n)| {
+                let batches = epoch.batches.iter().filter(move |b| b.0 == side);
+                batches.flat_map(move |b| b.1.iter().map(move |row| (epoch, n, *row)))
+            });
+            for (epoch, n, row) in rows {
                 // A key of its own, so that an old row matches nothing.
                 let key = if row.old { Some(1_000 + row.id) } else { row.key };
                 let [k, t] = [key, row.time].map(|v| v.map_or_else(null, |v| format!("{v}L")));
-                write!(values, ", ({k}, {t}, {}L)", row.id).unwrap();
+                let expires = self.expires_on_arrival(epoch, row);
+                write!(values, ", ({k}, {t}, {}L, {n}L, {expires})", row.id).unwrap();
             }
             format!(
-                "(SELECT k, timestamp_micros(t) AS t, id FROM VALUES {values} AS v(k, t, id) WHERE id > 0)"
+                "(SELECT k, timestamp_micros(t) AS t, id, epoch, expires FROM VALUES {values} AS v(k, t, id, epoch, expires) WHERE id > 0)"
             )
         });
         let mut on = match self.join_type {
@@ -345,6 +365,7 @@ impl Schedule {
             (self.left_predicate, " AND l.id % 7 <> 0"),
             (self.right_predicate, " AND r.id % 5 <> 0"),
             (self.residual, " AND (l.id + r.id) % 3 <> 0"),
+            (expiry, " AND (l.epoch <> r.epoch OR NOT r.expires)"),
         ] {
             on += if used { condition } else { "" };
         }
@@ -362,7 +383,8 @@ impl Schedule {
 
     /// What the stream has to return, sorted.
     async fn expected(&self) -> Vec<(i64, i64)> {
-        let mut pairs = run_batch(&self.sql()).await;
+        let semi = self.join_type == StreamJoinType::LeftSemi;
+        let mut pairs = run_batch(&self.sql(semi)).await;
         let sides = preserved(self.join_type);
         for (side, _) in sides.iter().enumerate().filter(|(_, kept)| **kept) {
             let held = self
@@ -693,6 +715,7 @@ async fn batch_equals_stream(on: On, join_type: StreamJoinType) {
     let (mut left_first, mut right_first, mut restored) = (0, 0, 0);
     let mut extended = [0, 0];
     let mut old = [0, 0];
+    let mut expired = 0;
     for seed in 0..SEEDS {
         let mut rng = Rng(seed);
         let schedule = Schedule::new(on, join_type, &mut rng);
@@ -711,6 +734,9 @@ async fn batch_equals_stream(on: On, join_type: StreamJoinType) {
             missing(&returned, &expected),
         );
         restored += restores;
+        if join_type == StreamJoinType::LeftSemi {
+            expired += run_batch(&schedule.sql(false)).await.len() - expected.len();
+        }
         for (side, old) in old.iter_mut().enumerate() {
             *old += schedule.rows(side).filter(|row| row.old).count();
         }
@@ -731,6 +757,10 @@ async fn batch_equals_stream(on: On, join_type: StreamJoinType) {
     );
     if join_type == StreamJoinType::LeftSemi {
         assert!(extended[0] > 0, "{on:?}: no left row matched");
+        assert!(
+            expired > 0,
+            "{on:?}: no left row lost its match to the watermark"
+        );
         return;
     }
     assert!(

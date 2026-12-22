@@ -76,11 +76,23 @@ fn a_watermark_key_expires_both_sides_at_the_watermark() {
 }
 
 #[test]
-fn the_state_watermark_saturates() {
+fn a_state_watermark_before_the_first_time_expires_nothing() {
     let lower = SideBound::LowerOnly {
         lower: TimeEnd::inclusive(-5),
     };
-    assert_eq!(both(lower, lower, i64::MIN), [Some(i64::MIN); 2]);
+    // A row at `i64::MIN` is not expired: the exact state watermark lies before it.
+    assert_eq!(both(lower, lower, i64::MIN), [None; 2]);
+    let first = i64::MIN + 1_005;
+    assert_eq!(both(lower, lower, first - 1), [None; 2]);
+    assert_eq!(both(lower, lower, first), [Some(i64::MIN); 2]);
+}
+
+#[test]
+fn a_state_watermark_past_the_last_time_leaves_the_rows_without_one() {
+    let lower = SideBound::LowerOnly {
+        lower: TimeEnd::strict(5),
+    };
+    assert_eq!(both(lower, lower, i64::MAX - 1), [Some(i64::MAX - 1); 2]);
 }
 
 #[test]

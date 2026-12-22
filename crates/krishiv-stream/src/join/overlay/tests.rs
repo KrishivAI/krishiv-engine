@@ -133,6 +133,19 @@ async fn a_slice_keeps_a_row_with_its_marker() {
     );
 }
 
+#[tokio::test]
+async fn deleted_rows_use_up_a_slice() {
+    let state = committed(&[("a", "1"), ("b", "1"), ("c", "1"), ("d", "1")]).await;
+    let mut overlay = Overlay::default();
+    for key in ["a", "b", "c"] {
+        overlay.delete(b(key));
+    }
+    let got = read_all(&overlay, &*state, "", 1).await;
+    assert!(got.len() > 2, "{got:?}");
+    assert_eq!(got.concat(), ["d=1"]);
+    assert_eq!(read_all(&overlay, &*state, "", usize::MAX).await, [["d=1"]]);
+}
+
 #[test]
 fn forgotten_writes_leave_nothing() {
     let mut overlay = Overlay::default();
