@@ -2,5 +2,6 @@
   "index": "Concepts",
   "compatibility": "Compatibility",
   "known-differences": "Known differences",
+  "variant": "VARIANT and shredding",
   "stability": "API stability"
 }
