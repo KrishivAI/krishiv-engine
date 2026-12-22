@@ -1569,7 +1569,8 @@ impl Session {
                 return Err(crate::catalog::schema_not_found(namespace));
             }
             let current = store.functions();
-            if !f.or_replace && current.get(namespace, &entry.def.name).is_some() {
+            let exists = !f.or_replace && current.get(namespace, &entry.def.name).is_some();
+            if exists && !f.if_not_exists {
                 return Err(RoutineAlreadyExists {
                     new_routine_type: "function".to_owned(),
                     routine_name: quote_all(&qualified),
@@ -1598,6 +1599,10 @@ impl Session {
                 .await?;
             self.refuse_session_variables(&object, &entry.def, unvaried, redacted)
                 .await?;
+            // Spark analyses the body first, then `IF NOT EXISTS` leaves the existing function alone.
+            if exists {
+                return self.empty_frame().await;
+            }
             let mut entry = entry.clone();
             self.describe_determinism(f, &mut entry, &*candidate);
             entry.described = crate::sql_functions::with_columns(&entry, columns);

@@ -1145,10 +1145,11 @@ fn no_map_columns(k: &Rel, origin: Origin) -> Result<(), AnalysisError> {
 }
 
 /// Whether `t` is, or nests, a variant.
-fn holds_variant(t: &DataType) -> bool {
+pub(in crate::analyzer) fn holds_variant(t: &DataType) -> bool {
     match t {
         DataType::Variant => true,
         DataType::Array(a) => holds_variant(a.element_type()),
+        DataType::Map(m) => holds_variant(m.key_type()) || holds_variant(m.value_type()),
         DataType::Struct(s) => s.fields().iter().any(|f| holds_variant(f.data_type())),
         _ => false,
     }
