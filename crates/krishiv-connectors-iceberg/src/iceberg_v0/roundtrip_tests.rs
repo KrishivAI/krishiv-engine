@@ -27,7 +27,7 @@ use std::sync::Arc;
 use iceberg::spec::{
     DataContentType, DataFileFormat, Manifest, ManifestContentType, ManifestStatus, TableMetadata,
 };
-use krishiv_exec::planner::{RowLevelOperation, TableProvider as _};
+use krishiv_exec::planner::{RowLevelOperation, TableProvider as _, WriteMode, WriteRequest};
 use krishiv_exec::testing::Batches;
 use krishiv_exec::{Sink, Source};
 use krishiv_types::batch::Batch;
@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 
 use super::append_tests::MAX;
 use super::cow_tests::Dml;
-use super::provider_tests::{Env, env_in};
+use super::provider_tests::{Env, env_in, provider_session};
 use super::scan::read_manifest_files;
 use super::sink_tests::{Catalog, input_schema, local_path, provider, range, request, rows, run};
 use super::write_conformance_tests::{krishiv_rows, snapshot_json, spark_rows, text};
@@ -89,6 +89,8 @@ fn publish_to_hadoop_catalog(name: &str, location: &str) -> String {
     let next = meta.join(format!("v{}.metadata.json", hint + 1));
     std::fs::copy(local_path(location), &next).unwrap();
     std::fs::write(meta.join("version-hint.text"), (hint + 1).to_string()).unwrap();
+    // Hadoop's checksum of the old hint; a stale one makes Spark log errors.
+    let _ = std::fs::remove_file(meta.join(".version-hint.text.crc"));
     format!("file:{}", next.display())
 }
 
@@ -241,11 +243,37 @@ fn krishiv_meets_spark_tables() {
         );
     }
     race_tables(&env, &spark, &mut record);
+    append_variants(&env, &spark, &mut record);
     std::fs::write(
         out_dir().join("KRISHIV-RT.json"),
         serde_json::to_vec_pretty(&Value::Object(record)).unwrap(),
     )
     .unwrap();
+}
+
+/// Step 2's `variant` table (v3): Krishiv appends to it the rows it reads
+/// from Spark's file; Spark reads both in step 3.
+fn append_variants(env: &Env, spark: &Value, record: &mut serde_json::Map<String, Value>) {
+    let location = spark["variant"]["metadata"].as_str().unwrap();
+    let catalog = Catalog::with_metadata(metadata_at(location), location.to_owned());
+    let read = provider(env, location, &catalog);
+    let batches = provider_session(read)
+        .run("SELECT id, v FROM t ORDER BY id")
+        .unwrap();
+    let schema = batches[0].schema();
+    let sink = provider(env, location, &catalog)
+        .writer(&WriteRequest::new(
+            WriteMode::Append,
+            "`db`.`t`",
+            Arc::clone(&schema),
+        ))
+        .unwrap();
+    let input = Batches::new(schema, batches.into_iter().map(Batch::new).collect());
+    run(env, sink, input, None).0.unwrap();
+    record.insert(
+        "variant".to_owned(),
+        json!({ "metadata": publish_to_hadoop_catalog("variant", &catalog.location()) }),
+    );
 }
 
 /// The concurrent-writer tables (PR-53b, added 2026-11-20): v2, copy-on-write, partitioned by `x`.
@@ -481,6 +509,14 @@ fn krishiv_reads_spark_on_top() {
     let spark = read_json("SPARK-READBACK.json");
     let env = local_env();
     check_races(&env, &created, &krishiv, &spark);
+    // Spark reads its VARIANT rows and Krishiv's copy of each.
+    let want: Vec<Value> = created["variant"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|row| [row.clone(), row.clone()])
+        .collect();
+    assert_eq!(spark["variant"]["rows"], Value::Array(want));
     for name in TABLES {
         let k = &krishiv[name];
         let s = &spark[name];

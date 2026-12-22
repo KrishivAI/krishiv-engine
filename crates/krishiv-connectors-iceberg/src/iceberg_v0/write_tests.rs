@@ -1209,3 +1209,70 @@ impl object_store::ObjectStore for GatedDeletes {
         self.0.copy_opts(from, to, options).await
     }
 }
+
+/// The VARIANT rows Iceberg wrote (the `mixed` fixture), written again by
+/// Krishiv: unshredded `{metadata, value}` under the column's field id, the
+/// same bytes, and Java's counts without bounds.
+#[test]
+fn variants_are_written_unshredded_with_counts() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/iceberg-1.12.0/variant");
+    let json = std::fs::read_to_string(fixtures.join("wh/EXPECTED.json")).unwrap();
+    let exp: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let source = super::oracle_tests::open_table_in(&fixtures, "mixed", &exp)
+        .session(&VersionSpec::Current)
+        .run("SELECT id, v FROM t ORDER BY id")
+        .unwrap();
+    let source = arrow_select::concat::concat_batches(&source[0].schema(), &source).unwrap();
+
+    let env = env();
+    let schema = IcebergSchema::builder()
+        .with_fields(vec![
+            NestedField::optional(1, "id", Type::Primitive(PrimitiveType::Int)).into(),
+            NestedField::optional(2, "v", Type::Variant(iceberg::spec::VariantType)).into(),
+        ])
+        .build()
+        .unwrap();
+    let creation = TableCreation::builder()
+        .name("variants".to_owned())
+        .schema(schema)
+        .format_version(iceberg::spec::FormatVersion::V3)
+        .build();
+    let m = env.rt.block_on(async {
+        env.catalog
+            .create_table(&NamespaceIdent::new("db".to_owned()), creation)
+            .await
+            .unwrap()
+            .metadata()
+            .clone()
+    });
+    let files = write_all(&env, writer(&env, &m, 1), std::slice::from_ref(&source));
+    let [file] = &files[..] else {
+        panic!("one file, not {}", files.len());
+    };
+
+    let written = read(&file.location);
+    let v = written.column(1).as_struct();
+    assert_eq!(v.column_names(), ["metadata", "value"]);
+    let want = source.column(1).as_struct();
+    assert_eq!(v.nulls(), want.nulls());
+    for name in ["metadata", "value"] {
+        let got = arrow_cast::cast(v.column_by_name(name).unwrap(), &A::Binary).unwrap();
+        let want = arrow_cast::cast(want.column_by_name(name).unwrap(), &A::Binary).unwrap();
+        for row in (0..written.num_rows()).filter(|r| v.is_valid(*r)) {
+            assert_eq!(
+                got.as_binary::<i32>().value(row),
+                want.as_binary::<i32>().value(row),
+                "{name} of row {row}"
+            );
+        }
+    }
+    assert!(footer_ids(&file.location).contains(&("v".to_owned(), 2)));
+    let rows = source.num_rows() as u64;
+    let nulls = source.column(1).null_count() as u64;
+    assert!(nulls > 0, "the fixture has a SQL NULL");
+    assert_eq!(file.metrics.value_counts[&2], rows);
+    assert_eq!(file.metrics.null_counts[&2], nulls);
+    assert!(!file.metrics.lower_bounds.contains_key(&2));
+    assert!(!file.metrics.upper_bounds.contains_key(&2));
+}

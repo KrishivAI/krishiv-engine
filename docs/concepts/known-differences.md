@@ -547,6 +547,12 @@ A variant read from a shredded Parquet file (plain Parquet, Delta or Iceberg) is
 differ where the order of keys does. The bytes show only where a client sees them, such as PySpark's `VariantVal`
 (`value`, `metadata`).
 
+## Iceberg `VARIANT` columns are written unshredded
+
+Krishiv writes a `VARIANT` column of an Iceberg table unshredded, also where `write.parquet.shred-variants` asks
+for shredding (Spark with Iceberg 1.12 shreds when that property and its session switch are on). The rows read the
+same in both engines; reads of a single field cannot skip the rest of the value.
+
 ## Variant fields read in the scan, and which partitions raise
 
 With `spark.sql.variant.pushVariantIntoScan` on, a strict `variant_get` or cast of a Parquet variant runs in the scan,

@@ -110,6 +110,26 @@ pub(crate) fn schema_fields(schema: &Schema) -> Vec<SchemaField> {
     out
 }
 
+/// The `variant` columns reachable through structs, as field id and path.
+/// [`schema_fields`] leaves them out: they are not primitive, so nothing
+/// prunes or partitions on them.
+pub(crate) fn variant_fields(schema: &Schema) -> Vec<(i32, ColumnPath)> {
+    fn walk(fields: &[Arc<NestedField>], prefix: &[String], out: &mut Vec<(i32, ColumnPath)>) {
+        for f in fields {
+            let mut path = prefix.to_vec();
+            path.push(f.name.clone());
+            match f.field_type.as_ref() {
+                Type::Variant(_) => out.push((f.id, ColumnPath(path))),
+                Type::Struct(s) => walk(s.fields(), &path, out),
+                Type::Primitive(_) | Type::List(_) | Type::Map(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(schema.as_struct().fields(), &[], &mut out);
+    out
+}
+
 /// The table's partition specs; a source column's type comes from `read` or,
 /// when a later schema dropped it, from the newest schema that has it.
 pub(crate) fn partition_specs(metadata: &TableMetadata, read: &Schema) -> PartitionSpecs {

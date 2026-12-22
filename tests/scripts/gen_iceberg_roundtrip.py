@@ -135,7 +135,23 @@ def create(spark, wh):
             spark.sql(f"DELETE FROM {t} WHERE x = 0")
         entry["spark"] = state(spark, wh, name, version == 3)
         result[name] = entry
+    spark.sql("CREATE TABLE o.db.variant (id INT, v VARIANT) USING iceberg TBLPROPERTIES ('format-version'='3')")
+    spark.sql(f"SELECT col1 AS id, parse_json(col2) AS v FROM VALUES {VARIANTS}").coalesce(1).writeTo(
+        "o.db.variant"
+    ).append()
+    result["variant"] = {"metadata": "file:" + latest_metadata(wh, "variant"), "rows": variant_rows(spark)}
     return result
+
+
+# VARIANT rows of every shape, a SQL NULL and a variant null.
+VARIANTS = (
+    '(1, \'{"a": 1, "b": "x", "c": {"d": 1.5}}\'), (2, \'[1, "two", null]\'), (3, \'"s"\'), '
+    "(4, '42'), (5, 'null'), (6, NULL)"
+)
+
+
+def variant_rows(spark):
+    return rows_of(spark.sql("SELECT id, to_json(v) AS v FROM o.db.variant ORDER BY id, v"))
 
 
 def readback(spark, wh, out_dir):
@@ -163,6 +179,7 @@ def readback(spark, wh, out_dir):
         spark.sql(f"INSERT INTO {t} VALUES {values([400])}")
         entry["after"] = state(spark, wh, name, v3)
         result[name] = entry
+    result["variant"] = {"rows": variant_rows(spark)}
     return result
 
 
