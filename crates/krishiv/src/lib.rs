@@ -70,8 +70,8 @@ pub mod arrow {
     pub use arrow_schema as datatypes;
 }
 
-/// Declared `iceberg-rest` catalogs on the session builder (feature `iceberg`).
-#[cfg(feature = "iceberg")]
+/// Declared catalogs on the session builder (features `iceberg`, `unity`).
+#[cfg(any(feature = "iceberg", feature = "unity"))]
 pub use krishiv_catalogs as catalogs;
 /// The Spark Connect server (feature `connect`). It hosts the Python UDF worker pool, which an embedder builds with
 /// the `krishiv-udf-pool` crate: the binary must call `krishiv_udf_pool::run_trampoline_if_requested()` first thing in
