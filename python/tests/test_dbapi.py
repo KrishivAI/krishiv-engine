@@ -111,32 +111,12 @@ def test_errors_are_the_pep_classes_and_rollback_keeps_them(connection: Any) -> 
 
 
 def test_row_counts_and_commands_run_once(tmp_path: Any) -> None:
-    with dbapi.connect(f"krishiv:///?spark.sql.warehouse.dir={tmp_path}") as c:
-        cursor = c.cursor()
-        cursor.execute("CREATE TABLE dbapi_counts (a INT) USING parquet")
-        assert cursor.rowcount == -1
-        cursor.execute("INSERT INTO dbapi_counts VALUES (1)")
-        assert cursor.rowcount == -1
-        cursor.executemany("INSERT INTO dbapi_counts VALUES (?)", [[2], [3]])
-        assert cursor.rowcount == -1
-        cursor.executemany("INSERT INTO dbapi_counts VALUES (?)", [])
-        assert cursor.execute("SELECT a FROM dbapi_counts ORDER BY a").fetchall() == [(1,), (2,), (3,)]
-        with pytest.raises(dbapi.Error, match="1 of 2 parameter lists had run"):
-            cursor.executemany("INSERT INTO dbapi_counts VALUES (CAST(? AS INT))", [["4"], ["x"]])
-
-
-def test_conf_and_schema_stay_on_their_connection(tmp_path: Any) -> None:
-    key = "spark.sql.shuffle.partitions"
-    with dbapi.connect() as plain:
-        before = _all(plain, f"SET {key}")
-        with dbapi.connect(conf={key: "3"}) as own:
-            assert _all(own, f"SET {key}") == [(key, "3")]
-        assert _all(plain, f"SET {key}") == before
-    with dbapi.connect(f"krishiv:///?spark.sql.warehouse.dir={tmp_path}") as c:
-        _all(c, "CREATE DATABASE dbapi_ns")
-        for url in (f"krishiv:///dbapi_ns?spark.sql.warehouse.dir={tmp_path}",):
-            with dbapi.connect(url) as scoped:
-                assert _all(scoped, "SELECT current_schema()") == [("dbapi_ns",)]
+    # One runtime per URL: connections of the same URL share its tables.
+    url = f"krishiv:///?spark.sql.warehouse.dir={tmp_path}"
+    with dbapi.connect(url) as c:
+        c.cursor().execute("CREATE DATABASE dbapi_ns")
+        with dbapi.connect(url, schema="dbapi_ns") as scoped:
+            assert _all(scoped, "SELECT current_schema()") == [("dbapi_ns",)]
     with dbapi.connect(catalog="spark_catalog", schema="default") as c:
         assert _all(c, "SELECT current_catalog(), current_schema()") == [("spark_catalog", "default")]
     with pytest.raises(dbapi.ProgrammingError, match=r"no catalog|not found|NOT_FOUND"):

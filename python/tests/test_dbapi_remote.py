@@ -124,7 +124,7 @@ def test_parameters_errors_and_row_counts(server: _Server) -> None:
 
 def test_schema_and_conf(server: _Server) -> None:
     with _connect(server) as c:
-        _all(c, "CREATE DATABASE dbapi_ns")
+        c.cursor().execute("CREATE DATABASE dbapi_ns")
     with _connect(server, schema="dbapi_ns", conf={"spark.sql.shuffle.partitions": "3"}) as c:
         assert _all(c, "SELECT current_schema()") == [("dbapi_ns",)]
         assert _all(c, "SET spark.sql.shuffle.partitions") == [("spark.sql.shuffle.partitions", "3")]
@@ -157,7 +157,7 @@ def test_close_frees_the_server_session(server: _Server) -> None:
 def test_a_reset_session_is_noticed(server: _Server) -> None:
     with _connect(server) as c:
         # RESET drops the temporary views, so the marker is gone and the connection must say so.
-        _all(c, "RESET")
+        c.cursor().execute("RESET")
         c._backend._check_due = True
         with pytest.raises(dbapi.OperationalError):
             _all(c, "SELECT 1")

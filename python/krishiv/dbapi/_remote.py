@@ -6,7 +6,7 @@ from __future__ import annotations
 import contextlib
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,7 @@ _LOST = "the server session was reset; settings and temporary views are lost"
 
 
 @contextlib.contextmanager
-def _adbc_errors() -> Iterator[None]:
+def _adbc_errors() -> Generator[None]:
     try:
         yield
     except Error:
@@ -163,7 +163,7 @@ class _Statement:
         return self._cursor
 
     @contextlib.contextmanager
-    def _tracked(self) -> Iterator[None]:
+    def _tracked(self) -> Generator[None]:
         try:
             with _adbc_errors():
                 yield

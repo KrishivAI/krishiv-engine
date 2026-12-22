@@ -7,7 +7,7 @@ import contextlib
 import tempfile
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from typing import Any
 
 from krishiv import _native
@@ -26,7 +26,7 @@ _runtimes: dict[tuple[str, tuple[tuple[str, str], ...]], tuple[SparkSession, Any
 
 
 @contextlib.contextmanager
-def _engine_errors() -> Iterator[None]:
+def _engine_errors() -> Generator[None]:
     try:
         yield
     except PySparkException as e:
@@ -62,7 +62,7 @@ def _open(url: str, catalog: str | None, schema: str | None, settings: dict[str,
     statement = use_statement(catalog, schema)
     if statement is not None:
         session._native.sql(statement)
-        if schema is None and session.catalog.currentCatalog().lower() != catalog.lower():
+        if schema is None and catalog is not None and session.catalog.currentCatalog().lower() != catalog.lower():
             raise ProgrammingError(f"there is no catalog named {catalog!r}")
     return session
 
@@ -77,7 +77,7 @@ class EmbeddedBackend:
 
     def close(self) -> None:
         # The sessions are the process's; a child session goes with its last reference.
-        self.session = None  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+        self.session = None  # type: ignore[assignment]
 
 
 class _Statement:
