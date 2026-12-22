@@ -223,11 +223,13 @@ impl PlanningClock {
     }
 
     /// A run counted the env's reads per location up to `counted`.
-    pub(crate) fn count_locations(&self, counted: Vec<krishiv_io::LocationBytes>) {
-        *self
+    pub(crate) fn count_locations(&self, counted: &[krishiv_io::LocationBytes]) {
+        let mut all = self
             .locations_counted
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = counted;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // As `count_bytes`: two runs of one analysis may report out of order.
+        krishiv_io::LocationBytes::keep_larger(&mut all, counted);
     }
 
     /// A run counted the env's reads up to `read` bytes.

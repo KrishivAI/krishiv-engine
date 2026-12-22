@@ -33,14 +33,25 @@ impl LocationBytes {
         self.location == other.location && self.cloud == other.cloud && self.region == other.region
     }
 
-    /// Raises each entry of `end` to the counts `seen` holds for the same place.
-    pub fn raise_to(end: &mut [Self], seen: &[Self]) {
-        for entry in end {
-            if let Some(s) = seen.iter().find(|s| s.same_place(entry)) {
-                entry.bytes_read = entry.bytes_read.max(s.bytes_read);
-                entry.bytes_written = entry.bytes_written.max(s.bytes_written);
+    /// Raises `into` to `seen`, place by place: each entry keeps the larger count, and a place
+    /// `into` does not have yet is added. Nothing is folded.
+    pub fn keep_larger(into: &mut Vec<Self>, seen: &[Self]) {
+        for s in seen {
+            match into.iter_mut().find(|e| e.same_place(s)) {
+                Some(e) => {
+                    e.bytes_read = e.bytes_read.max(s.bytes_read);
+                    e.bytes_written = e.bytes_written.max(s.bytes_written);
+                }
+                None => into.push(s.clone()),
             }
         }
+    }
+
+    /// Raises the folded `end` figures to `seen`, so no count in the last record is below a
+    /// sample and a store only the sample saw is not lost.
+    pub fn raise_to(end: &mut Vec<Self>, seen: &[Self]) {
+        Self::keep_larger(end, seen);
+        *end = Self::fold(std::mem::take(end));
     }
 
     /// What `now` holds beyond `base` (an earlier snapshot of the same counters), without the
@@ -59,24 +70,24 @@ impl LocationBytes {
     }
 
     /// At most [`MAX_LOCATIONS`] named entries, in the order the stores were first used; the
-    /// rest add up in one entry with no location.
+    /// rest add up in one last entry with no location.
     #[must_use]
-    pub fn fold(mut all: Vec<Self>) -> Vec<Self> {
-        if all.len() > MAX_LOCATIONS {
-            let mut rest = Self {
-                location: None,
-                cloud: "other",
-                region: None,
-                bytes_read: 0,
-                bytes_written: 0,
-            };
-            for e in all.drain(MAX_LOCATIONS..) {
-                rest.bytes_read = rest.bytes_read.saturating_add(e.bytes_read);
-                rest.bytes_written = rest.bytes_written.saturating_add(e.bytes_written);
-            }
-            all.push(rest);
-        }
-        all
+    pub fn fold(all: Vec<Self>) -> Vec<Self> {
+        let (mut rest, mut named): (Vec<_>, Vec<_>) =
+            all.into_iter().partition(|e| e.location.is_none());
+        rest.extend(named.drain(named.len().min(MAX_LOCATIONS)..));
+        let sum = rest.into_iter().reduce(|mut sum, e| {
+            sum.bytes_read = sum.bytes_read.saturating_add(e.bytes_read);
+            sum.bytes_written = sum.bytes_written.saturating_add(e.bytes_written);
+            sum
+        });
+        named.extend(sum.map(|sum| Self {
+            location: None,
+            cloud: "other",
+            region: None,
+            ..sum
+        }));
+        named
     }
 }
 

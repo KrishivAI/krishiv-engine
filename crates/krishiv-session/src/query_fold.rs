@@ -42,7 +42,7 @@ impl Drop for QueryStart {
     fn drop(&mut self) {
         self.planning
             .count_bytes(IoCounters::get(&self.io.counters().bytes_read));
-        self.planning.count_locations(self.io.bytes_by_location());
+        self.planning.count_locations(&self.io.bytes_by_location());
     }
 }
 

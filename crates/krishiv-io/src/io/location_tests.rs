@@ -7,7 +7,11 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 
 use super::*;
+#[cfg(feature = "cloud")]
+use crate::io::register_with_options;
 use crate::io::{CacheScope, IoConfig, IoScheduler, StorePolicy};
+#[cfg(feature = "cloud")]
+use krishiv_common::secret::OptionValue;
 
 fn named(location: &str, read: u64, written: u64) -> LocationBytes {
     LocationBytes {
@@ -120,8 +124,50 @@ async fn two_stores_in_one_query_add_up_to_its_totals() {
 }
 
 #[test]
-fn raise_to_lifts_each_place_to_the_counts_seen_for_it() {
+fn raise_to_lifts_each_place_and_keeps_the_ones_only_seen() {
     let mut end = vec![named("s3://a", 1, 8), named("s3://b", 4, 4)];
-    LocationBytes::raise_to(&mut end, &[named("s3://a", 3, 2), named("s3://gone", 9, 9)]);
-    assert_eq!(end, [named("s3://a", 3, 8), named("s3://b", 4, 4)]);
+    LocationBytes::raise_to(&mut end, &[named("s3://a", 3, 2), named("s3://late", 9, 9)]);
+    assert_eq!(
+        end,
+        [
+            named("s3://a", 3, 8),
+            named("s3://b", 4, 4),
+            named("s3://late", 9, 9)
+        ]
+    );
+}
+
+#[test]
+fn raise_to_keeps_the_limit_and_one_rest_entry() {
+    let all: Vec<_> = (0..=MAX_LOCATIONS)
+        .map(|i| named(&format!("s3://b{i}"), 1, 0))
+        .collect();
+    let mut end = LocationBytes::fold(all);
+    let rest = end
+        .last()
+        .cloned()
+        .map(|r| LocationBytes { bytes_read: 5, ..r });
+    let mut seen = vec![named("s3://late", 2, 0)];
+    seen.extend(rest);
+    LocationBytes::raise_to(&mut end, &seen);
+    assert_eq!(end.len(), MAX_LOCATIONS + 1);
+    let last = end.last().cloned();
+    assert_eq!(last.map(|r| (r.location, r.bytes_read)), Some((None, 7)));
+}
+
+#[cfg(feature = "cloud")]
+#[tokio::test]
+async fn registering_with_options_places_the_store_in_its_region() {
+    let sched = Arc::new(IoScheduler::new(IoConfig::default()));
+    let registry = crate::query_registry(Arc::default(), &sched);
+    let options = [
+        ("fs.s3a.endpoint.region", "eu-west-1"),
+        ("fs.s3a.access.key", "k"),
+        ("fs.s3a.secret.key", "s"),
+    ]
+    .map(|(k, v)| (k.to_owned(), OptionValue::Plain(v.to_owned())))
+    .into();
+    let (id, _, _) = register_with_options(&sched, &registry, "s3://b/k", &options).unwrap();
+    let place = Arc::clone(&sched.stores.read().unwrap().get(&id).unwrap().lane.place);
+    assert_eq!(place.region.as_deref(), Some("eu-west-1"));
 }
