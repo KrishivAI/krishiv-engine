@@ -535,6 +535,22 @@ pub(crate) fn content_file(f: &iceberg::spec::DataFile, spec_id: i32) -> Content
     }
 }
 
+/// [`parse_manifest`] on the runtime's blocking pool, as decoding a large manifest would hold an async
+/// worker; outside a runtime, here. The pool's thread waits for nothing.
+async fn parse_off_workers(
+    bytes: &bytes::Bytes,
+    spec_id: i32,
+) -> Result<Vec<ParsedEntry>, KrishivError> {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return parse_manifest(bytes, spec_id);
+    };
+    let bytes = bytes.clone();
+    handle
+        .spawn_blocking(move || parse_manifest(&bytes, spec_id))
+        .await
+        .map_err(|e| internal(format!("decoding a manifest did not finish: {e}")))?
+}
+
 /// The live entries of one manifest, read, parsed and inherited, or from the
 /// manifest cache of `env`.
 async fn manifest_entries(
@@ -570,10 +586,11 @@ async fn manifest_entries(
         env.max_metadata_bytes,
     )
     .await?;
-    let entries: Arc<[CachedEntry]> = inherit(manifest, parse_manifest(&bytes, manifest.spec_id)?)?
-        .into_iter()
-        .map(CachedEntry::from)
-        .collect();
+    let entries: Arc<[CachedEntry]> =
+        inherit(manifest, parse_off_workers(&bytes, manifest.spec_id).await?)?
+            .into_iter()
+            .map(CachedEntry::from)
+            .collect();
     if let (Some((c, limit)), Some(k)) = (cache, key) {
         let cached = Cached {
             entries: Arc::clone(&entries),

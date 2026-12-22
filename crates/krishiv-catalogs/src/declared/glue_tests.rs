@@ -19,7 +19,7 @@ use krishiv_store::egress::PrivateAddresses;
 
 use super::GlueFactory;
 use super::metastore_test_tables::{EVOLVED_QUERY, evolved_iceberg, evolved_result, evolved_rows};
-use super::read_tests::{pairs, rows};
+use super::read_tests::{FEW_THREADS, every_open_ends, pairs, rows};
 use super::tests::deps;
 use crate::http_test_server::{Reply, Seen, Server, serve};
 
@@ -59,6 +59,11 @@ fn glue(metadata_location: &str, columns: &str) -> Server {
 const ID_NAME: &str = r#"{"Name": "id", "Type": "bigint"}, {"Name": "name", "Type": "string"}"#;
 
 fn session(server: &Server, secret: &str) -> Session {
+    session_on(server, secret, "8")
+}
+
+/// A session with `threads` `krishiv.io.blockingThreads`.
+fn session_on(server: &Server, secret: &str, threads: &str) -> Session {
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(GlueFactory))
         .setting("krishiv.catalog.gl.type", "glue")
@@ -66,8 +71,28 @@ fn session(server: &Server, secret: &str) -> Session {
         .setting("krishiv.catalog.gl.option.endpoint", server.base.as_str())
         .setting("krishiv.catalog.gl.option.accessKeyId", "AKIDEXAMPLE")
         .setting("krishiv.catalog.gl.option.secretAccessKey", secret);
-    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let runtime = EngineRuntime::builder()
+        .catalogs(setup)
+        .config("krishiv.io.blockingThreads", threads)
+        .build()
+        .unwrap();
     Session::builder().runtime(runtime).build().unwrap()
+}
+
+#[test]
+fn opens_end_on_few_blocking_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = glue(&table.metadata_location, ID_NAME);
+    let secret = secret_file(dir.path());
+    for (threads, at_once) in FEW_THREADS {
+        every_open_ends(
+            session_on(&server, &secret, threads),
+            "SELECT id, name FROM gl.db.t",
+            at_once,
+            pairs(&[(1, "a"), (2, "b"), (3, "c")]),
+        );
+    }
 }
 
 #[test]

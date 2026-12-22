@@ -18,7 +18,7 @@ use krishiv_session::{EngineRuntime, Session};
 use krishiv_store::egress::PrivateAddresses;
 
 use super::UnityFactory;
-use super::read_tests::{pairs, rows};
+use super::read_tests::{FEW_THREADS, every_open_ends, pairs, rows};
 use super::table::EmbeddedLocations;
 use super::tests::{FORM, deps, ident, oidc_caller, path};
 use super::vended::VendedCache;
@@ -83,11 +83,20 @@ fn pairs_of<'a>(server: &'a Server, extra: &[(&'a str, &'a str)]) -> Vec<(&'a st
 const PREFIXES: (&str, &str) = ("krishiv.catalog.lake.storage", "allowed-prefixes");
 
 fn session(server: &Server) -> Session {
+    session_on(server, "8")
+}
+
+/// A session with `threads` `krishiv.io.blockingThreads`.
+fn session_on(server: &Server, threads: &str) -> Session {
     let mut setup = CatalogSetup::new(DeclMode::Embedded).factory(Arc::new(UnityFactory));
     for (k, v) in pairs_of(server, &[PREFIXES]) {
         setup = setup.setting(k, v);
     }
-    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let runtime = EngineRuntime::builder()
+        .catalogs(setup)
+        .config("krishiv.io.blockingThreads", threads)
+        .build()
+        .unwrap();
     Session::builder().runtime(runtime).build().unwrap()
 }
 
@@ -121,6 +130,21 @@ fn sent(server: &Server, at: &str) -> Vec<Seen> {
 
 fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
+}
+
+#[test]
+fn opens_end_on_few_blocking_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = server("EXTERNAL", Some(body(&table)));
+    for (threads, at_once) in FEW_THREADS {
+        every_open_ends(
+            session_on(&server, threads),
+            QUERY,
+            at_once,
+            pairs(&[(1, "a"), (2, "b"), (3, "c")]),
+        );
+    }
 }
 
 #[test]

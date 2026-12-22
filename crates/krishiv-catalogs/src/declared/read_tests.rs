@@ -122,6 +122,66 @@ pub(super) fn pairs(v: &[(i64, &str)]) -> Vec<(i64, String)> {
     v.iter().map(|(i, s)| (*i, (*s).to_owned())).collect()
 }
 
+/// The thread settings and numbers of simultaneous reads an open must end with: one read on one
+/// `krishiv.io.blockingThreads` thread, and more reads than threads.
+pub(super) const FEW_THREADS: [(&str, usize); 2] = [("1", 1), ("2", 8)];
+
+/// Reads `sql` once and then `at_once` times together, each with the rows `expected`. An open that
+/// holds a blocking thread while it waits for another one never ends when the opens hold them all,
+/// so the reads get a time limit and the test fails instead of hanging.
+pub(super) fn every_open_ends(
+    s: Session,
+    sql: &'static str,
+    at_once: usize,
+    expected: Vec<(i64, String)>,
+) {
+    let (done, ended) = std::sync::mpsc::channel();
+    let reads = std::thread::spawn(move || {
+        assert_eq!(rows(&s, sql), expected);
+        let start = std::sync::Barrier::new(at_once);
+        std::thread::scope(|scope| {
+            for _ in 0..at_once {
+                scope.spawn(|| {
+                    start.wait();
+                    assert_eq!(rows(&s, sql), expected);
+                });
+            }
+        });
+        let _ = done.send(());
+    });
+    match ended.recv_timeout(Duration::from_secs(60)) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("{at_once} opens at once did not end within the time limit")
+        }
+        // Ended, or panicked: the join passes a failed assertion on.
+        _ => reads.join().unwrap(),
+    }
+}
+
+#[test]
+fn opens_end_on_few_blocking_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = catalog(body(&table, "{}", ""));
+    for (threads, at_once) in FEW_THREADS {
+        let s = session_with(
+            DeclMode::Embedded,
+            &[
+                ("krishiv.catalog.lake.type", "iceberg-rest"),
+                ("krishiv.catalog.lake.uri", server.base.as_str()),
+                ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+            ],
+            &[("krishiv.io.blockingThreads", threads)],
+        );
+        every_open_ends(
+            s,
+            "SELECT id, name FROM lake.db.t",
+            at_once,
+            pairs(&[(1, "a"), (2, "b"), (3, "c")]),
+        );
+    }
+}
+
 #[test]
 fn declared_table_reads_rows() {
     let dir = tempfile::tempdir().unwrap();

@@ -21,7 +21,7 @@ use super::HiveFactory;
 use super::metastore_test_tables::{
     EVOLVED_QUERY, delta_table, evolved_iceberg, evolved_result, evolved_rows,
 };
-use super::read_tests::{pairs, rows};
+use super::read_tests::{FEW_THREADS, every_open_ends, pairs, rows};
 use super::tests::deps;
 use crate::hive::test_server::fake::{
     field, map_field, reply_with, serve_connections, string_field, struct_field,
@@ -106,12 +106,21 @@ fn declaration(pairs: &[(&str, &str)]) -> Result<CatalogDecl, KrishivError> {
 }
 
 fn session(address: &str) -> Session {
+    session_on(address, "8")
+}
+
+/// A session with `threads` `krishiv.io.blockingThreads`.
+fn session_on(address: &str, threads: &str) -> Session {
     let uri = format!("thrift://{address}");
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(HiveFactory))
         .setting("krishiv.catalog.hms.type", "hive")
         .setting("krishiv.catalog.hms.uri", uri.as_str());
-    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let runtime = EngineRuntime::builder()
+        .catalogs(setup)
+        .config("krishiv.io.blockingThreads", threads)
+        .build()
+        .unwrap();
     Session::builder().runtime(runtime).build().unwrap()
 }
 
@@ -183,22 +192,56 @@ fn an_iceberg_table_reads_with_the_schema_of_its_metadata_file() {
     server.join().unwrap();
 }
 
+/// A Delta table under `dir` as Spark registers it: no usable columns, its directory as the serde
+/// `path` and a placeholder location.
+fn spark_delta(dir: &Path) -> Table {
+    let data = dir.join("t");
+    delta_table(&data);
+    Table {
+        cols: vec![("col", "array<string>")],
+        location: krishiv_exec::files::file_url(&dir.join("t-__PLACEHOLDER__")),
+        input_format: "org.apache.hadoop.mapred.SequenceFileInputFormat",
+        serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        serde_params: vec![("path", krishiv_exec::files::file_url(&data))],
+        params: vec![("spark.sql.sources.provider", "delta".to_owned())],
+    }
+}
+
+#[test]
+fn opens_end_on_few_blocking_threads() {
+    for (threads, at_once) in FEW_THREADS {
+        let dir = tempfile::tempdir().unwrap();
+        let cols = vec![("id", "bigint"), ("name", "string")];
+        let (address, _server) = metastore(1, iceberg(dir.path(), cols));
+        every_open_ends(
+            session_on(&address, threads),
+            "SELECT id, name FROM hms.db.t",
+            at_once,
+            pairs(&[(1, "a"), (2, "b"), (3, "c")]),
+        );
+    }
+}
+
+#[test]
+fn delta_opens_end_on_few_blocking_threads() {
+    for (threads, at_once) in FEW_THREADS {
+        let dir = tempfile::tempdir().unwrap();
+        let (address, _server) = metastore(1, spark_delta(dir.path()));
+        every_open_ends(
+            session_on(&address, threads),
+            "SELECT id, name FROM hms.db.t",
+            at_once,
+            pairs(&[(1, "a"), (2, "b")]),
+        );
+    }
+}
+
 /// Spark registers a Delta table with no usable columns and its directory as the serde `path`;
 /// the location is a placeholder. The load reads the columns from the log.
 #[test]
 fn a_spark_delta_table_reads_its_log_at_the_serde_path() {
     let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("t");
-    delta_table(&data);
-    let t = Table {
-        cols: vec![("col", "array<string>")],
-        location: krishiv_exec::files::file_url(&dir.path().join("t-__PLACEHOLDER__")),
-        input_format: "org.apache.hadoop.mapred.SequenceFileInputFormat",
-        serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
-        serde_params: vec![("path", krishiv_exec::files::file_url(&data))],
-        params: vec![("spark.sql.sources.provider", "delta".to_owned())],
-    };
-    let (address, _server) = metastore(1, t);
+    let (address, _server) = metastore(1, spark_delta(dir.path()));
     assert_eq!(
         rows(&session(&address), "SELECT id, name FROM hms.db.t"),
         pairs(&[(1, "a"), (2, "b")])

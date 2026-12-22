@@ -814,9 +814,6 @@ pub(super) struct OpenTable {
 
 /// The connector's provider of `table` read through `registration`, and the registration, which the caller keeps
 /// while the query holds the table. `what` names the table kind in a failure.
-///
-/// The connector's planning future is not provably `Send` (a closure over manifest entries), so it runs to
-/// completion on one blocking-pool thread, off the compute workers; outside a runtime, on the caller's thread.
 pub(super) async fn open_iceberg(
     table: OpenTable,
     registration: StorageRegistration,
@@ -825,8 +822,7 @@ pub(super) async fn open_iceberg(
 ) -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
     let config = Arc::clone(&inputs.config);
     let slots = inputs.worker_slots;
-    let handle = tokio::runtime::Handle::try_current().ok();
-    let work = move || -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
+    on_io(inputs, what, async move {
         let mut opened = IcebergTable::from_metadata(
             &registration,
             &table.metadata,
@@ -838,23 +834,50 @@ pub(super) async fn open_iceberg(
         if let Some(c) = table.committer {
             opened = opened.with_rest_commit(c);
         }
-        let open = IcebergTableProvider::open(&opened, &table.spec, &config, slots);
-        let provider = match handle {
-            Some(h) => h.block_on(open),
-            None => tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| unsupported(format!("reading {what} ({e})")))?
-                .block_on(open),
-        }?;
+        let provider = IcebergTableProvider::open(&opened, &table.spec, &config, slots).await?;
         Ok((provider, registration))
-    };
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => handle
-            .spawn_blocking(work)
-            .await
-            .map_err(|_| unsupported(format!("reading {what} (the open did not finish)")))?,
-        Err(_) => work(),
+    })
+    .await
+}
+
+/// `open` run as a task on the query's I/O runtime, else on the current one, else on a runtime of its own on
+/// this thread; dropping the returned future aborts the task. `what` names the table in a failure.
+///
+/// A task and never a blocking thread: a local store's reads run on the I/O runtime's blocking pool
+/// (`krishiv.io.blockingThreads`), so opens that each held one of its threads while they waited for such a read
+/// would wait for each other for ever once they held them all.
+pub(super) async fn on_io<T: Send + 'static>(
+    inputs: &ScanInputs,
+    what: &str,
+    open: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+) -> Result<T, KrishivError> {
+    let handle = inputs
+        .io
+        .scheduler()
+        .runtime()
+        .cloned()
+        .or_else(|| tokio::runtime::Handle::try_current().ok());
+    match handle {
+        Some(h) => {
+            let mut task = AbortOnDrop(h.spawn(open));
+            (&mut task.0)
+                .await
+                .map_err(|_| unsupported(format!("reading {what} (the open did not finish)")))?
+        }
+        None => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| unsupported(format!("reading {what} ({e})")))?
+            .block_on(open),
+    }
+}
+
+/// A spawned task aborted when dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
