@@ -433,6 +433,9 @@ impl ScanStream {
         if self.pinned > 0 {
             self.pinned = 0;
             self.account();
+            if let Some((gate, id)) = &self.gate {
+                gate.working(*id);
+            }
         }
         match self.next_inner().await {
             Ok(Some(b)) => {

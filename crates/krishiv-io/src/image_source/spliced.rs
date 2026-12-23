@@ -151,11 +151,9 @@ fn gif(file: &[u8]) -> Option<Vec<Cow<'_, [u8]>>> {
                 let Some(end) = past_sub_blocks(file, at + 2) else {
                     break;
                 };
-                match label {
-                    0xF9 => control = Some(Cow::Borrowed(&file[at..end])),
-                    // A control before a plain text block belongs to that block.
-                    0x01 => control = None,
-                    _ => {}
+                // A plain text block leaves the control to the image after it, as in Spark's reader.
+                if label == 0xF9 {
+                    control = Some(Cow::Borrowed(&file[at..end]));
                 }
                 at = end;
             }

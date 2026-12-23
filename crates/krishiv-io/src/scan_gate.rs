@@ -254,7 +254,13 @@ impl Inner {
             .sum();
         self.revocable.store(revocable, Ordering::Release);
         self.peak_over.fetch_max(st.over, Ordering::Relaxed);
-        if share.bytes() < old.bytes()
+        // A held stream that starts working lengthens the others' wait (`waits_on_held`).
+        let works = share.held
+            && share.bytes() > 0
+            && !share.delivered
+            && (old.delivered || old.bytes() == 0);
+        if works
+            || share.bytes() < old.bytes()
             || (old.active() && !share.active())
             || (share.parked && !old.parked)
             || (share.delivered && !old.delivered)
@@ -588,6 +594,17 @@ impl ScanGate {
         let mut share = st.get(id);
         if share.active() && !share.delivered {
             share.delivered = true;
+            inner.set(&mut st, id, share);
+        }
+    }
+
+    /// Stream `id`'s consumer asked for the next batch: its stream works again.
+    pub(crate) fn working(&self, id: u64) {
+        let inner = &self.inner;
+        let mut st = inner.state();
+        let mut share = st.get(id);
+        if share.active() && share.delivered {
+            share.delivered = false;
             inner.set(&mut st, id, share);
         }
     }

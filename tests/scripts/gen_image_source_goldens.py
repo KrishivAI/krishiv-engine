@@ -82,7 +82,9 @@ def bmp24() -> bytes:
     return b"BM" + struct.pack("<IHHI", 54 + len(rows), 0, 0, 54) + info + rows
 
 
-def gif(transparent: bool = False, screen: tuple[int, int] = (W, H), at: tuple[int, int] = (0, 0)) -> bytes:
+def gif(
+    transparent: bool = False, screen: tuple[int, int] = (W, H), at: tuple[int, int] = (0, 0), text: bool = False
+) -> bytes:
     """A W x H first frame at `at` on a logical screen of size `screen`."""
     palette = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 40, 80, 120])
     codes: list[int] = []
@@ -93,6 +95,8 @@ def gif(transparent: bool = False, screen: tuple[int, int] = (W, H), at: tuple[i
     data = bits.to_bytes((3 * len(codes) + 7) // 8, "little")
     # A graphic control extension with a transparent colour index (3) makes Java's colour model carry alpha.
     control = bytes([0x21, 0xF9, 4, 1, 0, 0, 3, 0]) if transparent else b""
+    if text:  # a plain text extension between the graphic control and the image
+        control += bytes([0x21, 0x01, 12]) + struct.pack("<HHHHBBBB", 0, 0, W, H, 1, 1, 0, 1) + b"\x01A\0"
     return (
         b"GIF89a"
         + struct.pack("<HHBBB", *screen, 0x91, 0, 0)
@@ -181,6 +185,7 @@ def host_files() -> dict[str, bytes]:
         "wbmp/b.wbmp": wbmp(10, 3),
         "gif/four.gif": gif(),
         "gif/transparent.gif": gif(transparent=True),
+        "gif/transparent_text.gif": gif(transparent=True, text=True),
         "gif/inside.gif": gif(screen=(8, 6), at=(2, 1)),
         "gif/inside_transparent.gif": gif(transparent=True, screen=(8, 6), at=(2, 1)),
         "gif/beyond.gif": gif(screen=(2, 2)),

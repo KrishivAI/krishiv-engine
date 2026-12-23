@@ -171,3 +171,18 @@ async fn a_stream_waits_for_room_holding_nothing() {
     assert_eq!(batch.expect("batch").expect("a row").num_rows(), 1);
     assert_eq!(pool.reserved(), held());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_with_its_consumer_is_waited_for_briefly() {
+    let (io, file) = file().await;
+    let (_root, pool) = query_pool(held() + bmp().len() + 10);
+    let gate = Arc::new(ScanGate::new(&pool, usize::MAX));
+    let mut first = stream(&io, &file, &pool, Some(&gate)).await;
+    let _batch = first.next_batch().await.expect("batch").expect("a row");
+    let mut second = stream(&io, &file, &pool, Some(&gate)).await;
+    let minute = std::time::Duration::from_secs(60);
+    let got = tokio::time::timeout(minute, second.next_batch())
+        .await
+        .expect("only the first stream's consumer can return its bytes");
+    assert_refused(got);
+}

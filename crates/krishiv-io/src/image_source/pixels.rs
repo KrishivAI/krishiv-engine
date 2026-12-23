@@ -322,11 +322,9 @@ fn gif_is_transparent(file: &[u8]) -> bool {
             if file.get(at) != Some(&0x21) {
                 return Some(transparent);
             }
-            match *file.get(at + 1)? {
-                0xF9 => transparent = *file.get(at + 2)? != 0 && file.get(at + 3)? & 1 == 1,
-                // A control before a plain text block belongs to that block.
-                0x01 => transparent = false,
-                _ => {}
+            // A plain text block leaves the control to the image after it, as in Spark's reader.
+            if *file.get(at + 1)? == 0xF9 {
+                transparent = *file.get(at + 2)? != 0 && file.get(at + 3)? & 1 == 1;
             }
             at += 2;
             loop {
