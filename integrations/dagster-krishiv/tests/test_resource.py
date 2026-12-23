@@ -38,7 +38,7 @@ def test_schema_quoting() -> None:
 
 
 def test_the_spark_address_takes_a_token_without_tls_only_by_the_name_localhost() -> None:
-    assert "token=t" in Target(token="t").spark_connect_url
+    assert Target(token="t").spark_connect_url == "sc://localhost:15002/;use_ssl=false;token=t"
     for host in ("127.0.0.1", "::1"):
         with pytest.raises(ValueError, match="only to `localhost`"):
             _ = Target(host=host, token="t").spark_connect_url
