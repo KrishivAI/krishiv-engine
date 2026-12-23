@@ -65,6 +65,7 @@ pub mod commit;
 pub mod engine;
 pub mod error;
 pub mod features;
+pub mod mv;
 pub mod table;
 pub mod vacuum;
 pub mod write;

@@ -276,6 +276,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["S".into(), "X".into()],
         &comment,
         &request(false),
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -292,6 +293,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["name".into()],
         &ColumnChange::DropNotNull,
         &request(false),
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -305,6 +307,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["name".into()],
         &ColumnChange::SetNotNull,
         &request(false),
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -317,6 +320,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["s".into(), "x".into()],
         &ColumnChange::SetNotNull,
         &request(false),
+        false,
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2330);
@@ -326,6 +330,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["arr".into(), "element".into()],
         &ColumnChange::SetNotNull,
         &request(false),
+        false,
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2330);
@@ -335,6 +340,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["arr".into(), "element".into()],
         &ColumnChange::Comment("x".into()),
         &request(false),
+        false,
     )
     .unwrap_err();
     assert_eq!(
@@ -346,11 +352,13 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["s".into(), "missing".into()],
         &comment,
         &request(false),
+        false,
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::UnresolvedColumnWithSuggestion);
     assert_eq!(param(&e, "objectName"), "`s`.`missing`");
-    let e = change_column(&mut fields, &["ID".into()], &comment, &request(true)).unwrap_err();
+    let e =
+        change_column(&mut fields, &["ID".into()], &comment, &request(true), false).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::UnresolvedColumnWithSuggestion);
 }
 
@@ -465,4 +473,62 @@ fn the_type_tag_check_follows_every_wrapper_and_the_variant_extension() {
     )]));
     assert!(carries_type_tag(&variant));
     assert!(!carries_type_tag(&Field::new("p", ArrowType::Int32, true)));
+}
+
+#[test]
+fn column_defaults_are_set_and_dropped_only_when_the_table_supports_them() {
+    let mut fields = schema();
+    let set = ColumnChange::SetDefault("5".into());
+    let e = change_column(&mut fields, &["id".into()], &set, &request(false), false).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::WrongColumnDefaultsForDeltaFeatureNotEnabled
+    );
+    let p = change_column(&mut fields, &["id".into()], &set, &request(false), true).unwrap();
+    assert!(p["column"].as_str().unwrap().contains("CURRENT_DEFAULT"));
+    assert!(fields[0].metadata.contains_key(CURRENT_DEFAULT));
+    // DROP DEFAULT removes it, and a drop of a default that is not there still succeeds.
+    for _ in 0..2 {
+        let p = change_column(
+            &mut fields,
+            &["id".into()],
+            &ColumnChange::DropDefault,
+            &request(false),
+            true,
+        )
+        .unwrap();
+        assert!(!p["column"].as_str().unwrap().contains("CURRENT_DEFAULT"));
+    }
+    assert!(!fields[0].metadata.contains_key(CURRENT_DEFAULT));
+    // A default on a column inside an array element or a map is refused as the other changes are.
+    for change in [set, ColumnChange::DropDefault] {
+        let e = change_column(
+            &mut fields,
+            &["arr".into(), "element".into()],
+            &change,
+            &request(false),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation
+        );
+    }
+}
+
+#[test]
+fn a_new_column_with_a_default_is_refused() {
+    let mut fields = schema();
+    let mut c = column(&[], "d", None);
+    c.field = c.field.with_metadata(
+        [(CURRENT_DEFAULT.to_owned(), "1".to_owned())]
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>(),
+    );
+    let e = add(&mut fields, &[c]).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::WrongColumnDefaultsForDeltaAlterTableAddColumnNotSupported
+    );
 }
