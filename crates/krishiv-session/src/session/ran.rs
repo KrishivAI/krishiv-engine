@@ -87,6 +87,19 @@ pub(crate) fn refused_in_script_statement(id: &str) {
     });
 }
 
+/// The id of the last `system.queries` row a query of the running command began, `None` when none did.
+pub(crate) fn command_row() -> Option<String> {
+    COMMAND
+        .try_with(|c| {
+            c.row
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        })
+        .ok()
+        .flatten()
+}
+
 /// The command the calling task is running, for a query begun with no text of its own (`has_text` false),
 /// begun by a statement of a script, or run to evaluate an expression of the command.
 pub(crate) fn command_statement(has_text: bool) -> Option<Listing> {

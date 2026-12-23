@@ -316,3 +316,171 @@ fn a_multi_table_insert_maps_each_write_and_its_checks_record_nothing() {
     block_on(s.sql("FROM src INSERT INTO t SELECT a INSERT INTO u SELECT b")).unwrap();
     assert_eq!(mapped(), ["k <- src.a", "v <- src.b"]);
 }
+
+/// [`session`] with a Delta table `t (a INT, d INT, e INT DEFAULT 7)` that holds the row (1, 2, 3).
+#[cfg(feature = "delta")]
+fn delta_session() -> crate::Session {
+    let s = session();
+    for sql in [
+        "CREATE TABLE t (a INT, d INT, e INT DEFAULT 7) USING delta \
+         TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported')",
+        "INSERT INTO t VALUES (1, 2, 3)",
+    ] {
+        block_on(s.sql(sql)).unwrap();
+    }
+    s
+}
+
+#[cfg(feature = "delta")]
+#[test]
+fn an_update_maps_the_columns_it_sets_in_the_tables_order() {
+    let s = delta_session();
+    assert_eq!(
+        recorded(&s, "UPDATE t SET D = a + 1, a = d WHERE e = 3"),
+        ["a <- t.d: identity", "d <- t.a: expression", "filter t.e"]
+    );
+    // An alias is not a table: the leaves keep the table's name.
+    assert_eq!(
+        recorded(&s, "UPDATE t AS x SET x.a = x.d WHERE x.e > 0"),
+        ["a <- t.d: identity", "filter t.e"]
+    );
+    // A cast to the column's type is a step of its own.
+    assert_eq!(
+        recorded(&s, "UPDATE t SET a = CAST(d AS SMALLINT)"),
+        ["a <- t.d: expression"]
+    );
+    // A `DEFAULT` takes no output of the check query, so `d` after it still maps to its own value.
+    assert_eq!(
+        recorded(&s, "UPDATE t SET e = DEFAULT, a = DEFAULT, d = a"),
+        ["d <- t.a: identity", "e <- : generated"]
+    );
+}
+
+#[cfg(feature = "delta")]
+#[test]
+fn a_delete_records_what_its_condition_reads() {
+    let s = delta_session();
+    assert_eq!(recorded(&s, "DELETE FROM t WHERE d = 99"), ["filter t.d"]);
+    assert_eq!(recorded(&s, "DELETE FROM t WHERE d = 2"), ["filter t.d"]);
+    // Every row: only the table's log changes, and nothing decides which rows go.
+    assert!(recorded(&s, "DELETE FROM t").is_empty());
+}
+
+#[cfg(feature = "delta")]
+#[test]
+fn a_merge_unites_what_its_clauses_give_a_column() {
+    let s = delta_session();
+    assert_eq!(
+        recorded(
+            &s,
+            "MERGE INTO t USING src AS x ON t.a = x.a \
+             WHEN MATCHED AND x.s = 'x' THEN UPDATE SET d = x.b \
+             WHEN MATCHED THEN UPDATE SET d = t.e + 1 \
+             WHEN NOT MATCHED THEN INSERT (a, d) VALUES (x.a, x.b)"
+        ),
+        [
+            "a <- src.a: identity",
+            "d <- src.b, t.e: expression",
+            "e <- : generated",
+            "filter src.s",
+            "join src.a",
+            "join t.a",
+        ]
+    );
+    // Only deletes: no column is written.
+    assert_eq!(
+        recorded(
+            &s,
+            "MERGE INTO t USING src ON t.a = src.a WHEN MATCHED AND t.d > 5 THEN DELETE"
+        ),
+        ["filter t.d", "join src.a", "join t.a"]
+    );
+}
+
+#[cfg(feature = "delta")]
+#[test]
+fn a_merge_with_stars_reads_through_a_source_query_over_two_tables() {
+    let s = delta_session();
+    block_on(s.sql("CREATE TABLE more (a INT, e INT)")).unwrap();
+    block_on(s.sql("INSERT INTO more VALUES (1, 5)")).unwrap();
+    assert_eq!(
+        recorded(
+            &s,
+            "MERGE INTO t USING (SELECT src.a, src.b AS d, more.e FROM src JOIN more ON src.a = more.a) AS x \
+             ON t.a = x.a WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
+        ),
+        [
+            "a <- src.a: identity",
+            "d <- src.b: identity",
+            "e <- more.e: identity",
+            "join more.a",
+            "join src.a",
+            "join t.a",
+        ]
+    );
+}
+
+/// The rewrite reads a pinned source through a hidden table and a spilled one from a file: neither shows.
+#[cfg(feature = "delta")]
+#[test]
+fn a_merge_maps_a_pinned_and_a_spilled_source_alike() {
+    use crate::table_commands::merge_source::SourceKind;
+
+    let s = delta_session();
+    block_on(s.sql("CREATE TABLE pin (a INT, b INT) USING delta")).unwrap();
+    block_on(s.sql("INSERT INTO pin VALUES (1, 4), (9, 9)")).unwrap();
+    // A random column makes the source one that two reads would see differently.
+    let copied = "SELECT a, b, uuid() AS u FROM pin";
+    for (query, kind) in [
+        ("SELECT * FROM pin", SourceKind::Pinned),
+        (copied, SourceKind::Spilled),
+    ] {
+        let source = block_on(s.sql(query)).unwrap();
+        let held = block_on(s.merge_source(&source, false)).unwrap();
+        assert_eq!(held.kind, kind, "{query}");
+    }
+    for source in ["pin".to_owned(), format!("({copied})")] {
+        let merge = format!(
+            "MERGE INTO t USING {source} AS x ON t.a = x.a \
+             WHEN MATCHED THEN UPDATE SET d = x.b WHEN NOT MATCHED THEN INSERT (a, d) VALUES (x.a, x.b)"
+        );
+        assert_eq!(
+            recorded(&s, &merge),
+            [
+                "a <- pin.a: identity",
+                "d <- pin.b: identity",
+                "e <- : generated",
+                "join pin.a",
+                "join t.a",
+            ],
+            "{source}"
+        );
+    }
+}
+
+/// A failed statement, and any statement with the setting off, leaves no mapping.
+#[cfg(feature = "delta")]
+#[test]
+fn row_level_writes_that_fail_or_are_not_asked_for_record_nothing() {
+    let s = delta_session();
+    let merge = "MERGE INTO t USING (SELECT 1 AS a UNION ALL SELECT 1) AS x ON t.a = x.a \
+                 WHEN MATCHED THEN UPDATE SET d = x.a";
+    let before = s.state.runtime.history.snapshot(None).len();
+    let mapped = || {
+        let rows = s.state.runtime.history.snapshot(None);
+        rows[before..].iter().any(|r| r.column_lineage.is_some())
+    };
+    // Two source rows match the target's one.
+    assert!(block_on(s.sql(merge)).is_err());
+    assert!(block_on(s.sql("UPDATE t SET d = raise_error('no')")).is_err());
+    assert!(!mapped());
+    block_on(s.sql("SET krishiv.lineage.columns.enabled = false")).unwrap();
+    for sql in [
+        "UPDATE t SET d = a",
+        "DELETE FROM t WHERE d = 99",
+        "MERGE INTO t USING src ON t.a = src.a WHEN MATCHED THEN UPDATE SET d = src.b",
+    ] {
+        block_on(s.sql(sql)).unwrap();
+    }
+    assert!(!mapped());
+}
