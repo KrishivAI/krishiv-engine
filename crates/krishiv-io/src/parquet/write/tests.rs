@@ -512,6 +512,59 @@ fn a_mark_that_came_with_the_data_is_ignored() {
     }
 }
 
+/// A timestamp shredded out of a variant stays `INT64` microseconds, as in
+/// Spark (`inShredded` in its `ParquetSchemaConverter` and
+/// `ParquetWriteSupport`), and the leaves shredding adds do not shift the
+/// mark of the column after them.
+#[test]
+fn a_shredded_timestamp_is_not_int96() {
+    use parquet::basic::Type::{BYTE_ARRAY, INT64, INT96};
+    let micros = 1_700_000_000_123_456_i64;
+    // `{a: <micros>}`: one field, its offsets 0 and 9, then a timestamp.
+    let mut value = vec![0x02, 0x01, 0x00, 0x00, 0x09, 0x30];
+    value.extend_from_slice(&micros.to_le_bytes());
+    let mut v = krishiv_kernels::variant::VariantColumnBuilder::with_capacity(2);
+    for _ in 0..2 {
+        v.append(&[0x01, 0x01, 0x00, 0x01, b'a'], &value);
+    }
+    let v = v.finish().unwrap();
+    let ts = Arc::clone(instants(&[Some(micros), None]).column(0));
+    let fields = vec![
+        Field::new("v", v.data_type().clone(), true),
+        Field::new("ts", ts.data_type().clone(), true),
+    ];
+    let schema = Arc::new(Schema::new(fields));
+    let batch = RecordBatch::try_new(schema, vec![v, Arc::clone(&ts)]).unwrap();
+    let file = write(&[batch], &options(&[("outputTimestampType", "INT96")])).unwrap();
+
+    let reader = SerializedFileReader::new(file.clone()).unwrap();
+    let descr = reader.metadata().file_metadata().schema_descr_ptr();
+    let mut stored: Vec<_> = descr
+        .columns()
+        .iter()
+        .map(|c| (c.path().string(), c.physical_type()))
+        .collect();
+    stored.sort_by(|a, b| a.0.cmp(&b.0));
+    let expected = [
+        ("ts", INT96),
+        ("v.metadata", BYTE_ARRAY),
+        ("v.typed_value.a.typed_value", INT64),
+        ("v.typed_value.a.value", BYTE_ARRAY),
+        ("v.value", BYTE_ARRAY),
+    ]
+    .map(|(path, t)| (path.to_owned(), t));
+    assert_eq!(stored, expected);
+
+    let back = read(&file).remove(0);
+    assert_eq!(back.column(1), &ts);
+    let mut leaf = Arc::clone(back.column(0));
+    for name in ["typed_value", "a", "typed_value"] {
+        leaf = Arc::clone(leaf.as_struct().column_by_name(name).unwrap());
+    }
+    let leaf = leaf.as_primitive::<TimestampMicrosecondType>();
+    assert_eq!(leaf.values(), &[micros, micros]);
+}
+
 /// `file` with a footer key renamed to another of the same length, which no reader looks up.
 fn without_key(file: &Bytes, key: &str) -> Vec<u8> {
     let mut out = file.to_vec();
