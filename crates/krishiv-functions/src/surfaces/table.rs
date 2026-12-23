@@ -140,6 +140,10 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
     Exclusion::all("__time_add_interval", "operator: `time + interval`"),
     Exclusion::all("__subtract_times", "operator: `time - time`"),
     Exclusion::all(
+        "__try_to_timestamp_ntz",
+        "the analyzer's `try_to_timestamp` under `TIMESTAMP_NTZ`",
+    ),
+    Exclusion::all(
         "__contains_lcase",
         "the analyzer's `contains` over `UTF8_LCASE` strings",
     ),
@@ -307,51 +311,51 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
     ),
     Exclusion::python_rust(
         "transform",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "filter",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "exists",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "forall",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "aggregate",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "reduce",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "zip_with",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "map_filter",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "map_zip_with",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "transform_keys",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "transform_values",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "array_sort",
-        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python(
         "make_ym_interval",

@@ -270,12 +270,12 @@ fn with_children(e: &Expr, kids: Vec<Arc<Expr>>) -> Arc<Expr> {
 
 /// The `TIMESTAMP_NTZ` function a timestamp-producing call runs as under
 /// `spark.sql.timestampType = TIMESTAMP_NTZ`, with how many of `kids` it
-/// takes: `to_timestamp` over a string, date or timestamp, and the numeric
+/// takes: `to_timestamp` and `try_to_timestamp` over a string, date or timestamp, and the numeric
 /// forms of `make_timestamp` / `try_make_timestamp` (the optional zone is
 /// ignored). `None` for any other call.
 fn ntz_variant(name: &str, kids: &[Bound]) -> Option<(&'static str, usize)> {
     let is = |n: &str| name.eq_ignore_ascii_case(n);
-    if is("to_timestamp") && (1..=2).contains(&kids.len()) {
+    if (is("to_timestamp") || is("try_to_timestamp")) && (1..=2).contains(&kids.len()) {
         // A numeric argument (integral, floating or decimal) is cast to a string first, as Spark's implicit casts
         // do (Spark 4.2.0: `to_timestamp(1.5D)` is `CAST_INVALID_INPUT` of '1.5' under ANSI); an untyped NULL is a NULL.
         let ok = matches!(
@@ -295,7 +295,12 @@ fn ntz_variant(name: &str, kids: &[Bound]) -> Option<(&'static str, usize)> {
                     | DataType::Decimal(_)
             )
         );
-        return ok.then_some(("to_timestamp_ntz", kids.len()));
+        let ntz = if is("try_to_timestamp") {
+            "__try_to_timestamp_ntz"
+        } else {
+            "to_timestamp_ntz"
+        };
+        return ok.then_some((ntz, kids.len()));
     }
     if (6..=7).contains(&kids.len()) {
         if is("make_timestamp") {

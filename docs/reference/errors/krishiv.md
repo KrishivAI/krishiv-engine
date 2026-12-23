@@ -128,6 +128,22 @@ SQLSTATE `54000`.
 One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files.
 ~~~
 
+## KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE
+
+SQLSTATE `08004`.
+
+~~~text
+Cannot open a session on compute <computeId>: the platform's access check did not answer. Retry in a moment; if it keeps failing, tell the platform's operator.
+~~~
+
+## KRISHIV_COMPUTE_RUN_REQUIRED
+
+SQLSTATE `42501`.
+
+~~~text
+Cannot open a session on compute <computeId>: opening one needs the RUN privilege on it. Ask an administrator of the compute to grant RUN.
+~~~
+
 ## KRISHIV_CONCURRENT_COMMIT
 
 SQLSTATE `40001`. Only operators see its details: a server sends a client the message with its values replaced.

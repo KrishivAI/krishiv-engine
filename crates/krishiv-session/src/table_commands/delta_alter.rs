@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `ALTER TABLE` and `COMMENT ON TABLE` on a Delta table (DBT-E3, for dbt's `persist_docs` and
 //! `on_schema_change`): the table comment, column comments, `ADD COLUMNS` and the nullability of
-//! a column. Each is one metadata-only commit of the connector
+//! a column; column defaults (D5: `ALTER COLUMN .. SET | DROP DEFAULT`, the `allowColumnDefaults`
+//! feature by `SET TBLPROPERTIES`, a default checked as Spark's analyzer checks it first,
+//! `DEFAULTS.json`). Each is one metadata-only commit of the connector
 //! ([`krishiv_connectors_delta::table::DeltaTable::alter`]); every other `ALTER` stays refused by
 //! name. The oracle is `tests/fixtures/delta-4.4.1/DDL.json`.
 
@@ -25,6 +27,34 @@ enum Ask {
         path: Vec<String>,
         change: ColumnChange,
     },
+    /// `SET TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported')`, the key as
+    /// written.
+    Feature(String),
+}
+
+/// The table property that adds the column defaults feature.
+const ALLOW_COLUMN_DEFAULTS: &str = "delta.feature.allowColumnDefaults";
+
+/// The name and type of the column `path` of `table` (through structs), as the entry has it.
+fn column_type(
+    table: &CatalogTable,
+    path: &[String],
+    case_sensitive: bool,
+) -> Option<(String, DataType)> {
+    let same = |a: &str, b: &str| names_match(a, b, case_sensitive);
+    let (first, rest) = path.split_first()?;
+    let top = table.columns.iter().find(|c| same(&c.name, first))?;
+    let mut name = top.name.clone();
+    let mut data_type = top.data_type.clone();
+    for part in rest {
+        let DataType::Struct(s) = &data_type else {
+            return None;
+        };
+        let f = s.fields().iter().find(|f| same(f.name(), part))?;
+        name = f.name().to_owned();
+        data_type = f.data_type().clone();
+    }
+    Some((name, data_type))
 }
 
 /// Whether `action` is one a Delta table takes (the rest are refused by name); the keys of a
@@ -46,6 +76,8 @@ pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
             AlterColumnAction::Comment(_)
                 | AlterColumnAction::SetNotNull
                 | AlterColumnAction::DropNotNull
+                | AlterColumnAction::SetDefault(_)
+                | AlterColumnAction::DropDefault
         ),
         _ => false,
     }
@@ -96,6 +128,12 @@ impl Session {
                 let props = options_of(props, original);
                 match props.iter().collect::<Vec<_>>().as_slice() {
                     [(k, v)] if k.as_str() == "comment" => Ask::Comment(Some((*v).clone())),
+                    [(k, v)]
+                        if k.eq_ignore_ascii_case(ALLOW_COLUMN_DEFAULTS)
+                            && v.eq_ignore_ascii_case("supported") =>
+                    {
+                        Ask::Feature((*k).clone())
+                    }
                     _ => {
                         return Err(refused("ALTER TABLE"));
                     }
@@ -110,7 +148,20 @@ impl Session {
                 }
             }
             AlterTableAction::AddColumns(defs, positions) => {
-                self.delta_new_columns(defs, positions, table, name)?
+                let ask = self.delta_new_columns(defs, positions, table, name, original)?;
+                if let Ask::Add(added) = &ask {
+                    let columns: Vec<StoreColumn> =
+                        added.iter().map(|(_, c, _)| c.clone()).collect();
+                    let defs: Vec<&ColumnDef> = defs.iter().collect();
+                    self.check_column_defaults(
+                        &defs,
+                        &columns,
+                        original,
+                        "ALTER TABLE ADD COLUMNS",
+                    )
+                    .await?;
+                }
+                ask
             }
             AlterTableAction::ChangeColumn {
                 name: column,
@@ -132,15 +183,34 @@ impl Session {
                 action,
                 ..
             } => {
+                let path = path_of(column)?;
                 let change = match action {
                     AlterColumnAction::Comment(c) => ColumnChange::Comment(c.clone()),
                     AlterColumnAction::SetNotNull => ColumnChange::SetNotNull,
+                    AlterColumnAction::SetDefault(e) => {
+                        let text = original
+                            .get(e.span.start..e.span.end)
+                            .unwrap_or_default()
+                            .to_owned();
+                        // A column that does not resolve is the connector's error.
+                        if let Some((leaf, data_type)) =
+                            column_type(table, &path, env.analysis.conf.case_sensitive)
+                        {
+                            self.check_column_default(
+                                &leaf,
+                                &data_type,
+                                e,
+                                &text,
+                                "ALTER TABLE ALTER COLUMN",
+                            )
+                            .await?;
+                        }
+                        ColumnChange::SetDefault(text)
+                    }
+                    AlterColumnAction::DropDefault => ColumnChange::DropDefault,
                     _ => ColumnChange::DropNotNull,
                 };
-                Ask::Column {
-                    path: path_of(column)?,
-                    change,
-                }
+                Ask::Column { path, change }
             }
             _ => return Err(refused("ALTER TABLE")),
         };
@@ -162,6 +232,7 @@ impl Session {
                     path: path.clone(),
                     change: change.clone(),
                 },
+                Ask::Feature(key) => AlterAction::SupportColumnDefaults(key.clone()),
             },
             table: name.quoted(),
             case_sensitive: env.analysis.conf.case_sensitive,
@@ -182,8 +253,14 @@ impl Session {
         let mut changed = (**table).clone();
         match &ask {
             Ask::Comment(comment) => changed.comment.clone_from(comment),
+            Ask::Feature(_) => {}
             Ask::Add(_) | Ask::Column { .. } => {
                 let fresh = self.query_env();
+                let defaults = fresh
+                    .catalog
+                    .delta
+                    .column_defaults(&source, label.clone())
+                    .await?;
                 let logged = fresh.catalog.delta.columns(&source, label).await?;
                 changed.columns = logged
                     .iter()
@@ -208,6 +285,11 @@ impl Session {
                         };
                         column.data_type = l.data_type.clone();
                         column.nullable = l.nullable;
+                        // An `INSERT` reads the default from the entry.
+                        column.default = defaults
+                            .iter()
+                            .find(|(n, _)| *n == l.name)
+                            .and_then(|(_, d)| d.clone());
                         column
                     })
                     .collect();
@@ -239,6 +321,7 @@ impl Session {
         positions: &[Option<ChangeColumnAction>],
         table: &CatalogTable,
         name: &TableName,
+        original: &str,
     ) -> Result<Ask, KrishivError> {
         let refused = |what: &str| delta_write_refused(name.quoted(), what);
         if table.collation.is_some_and(|c| !c.is_utf8_binary()) {
@@ -248,15 +331,23 @@ impl Session {
         }
         let mut added = Vec::with_capacity(defs.len());
         for (def, position) in defs.iter().zip(positions) {
-            if def.default.is_some() || def.generated.is_some() || !def.constraints.is_empty() {
+            if def.generated.is_some() || !def.constraints.is_empty() {
                 return Err(refused(
-                    "ALTER TABLE ... ADD COLUMNS with DEFAULT, GENERATED or a constraint",
+                    "ALTER TABLE ... ADD COLUMNS with GENERATED or a constraint",
                 ));
             }
             let mut path = path_of(&def.name)?;
             let leaf = path.pop().unwrap_or_default();
+            // A default reaches the connector as the field's `CURRENT_DEFAULT`; delta-spark
+            // refuses it after its NOT NULL check (`WRONG_COLUMN_DEFAULTS_FOR_DELTA_ALTER_TABLE_ADD_COLUMN_NOT_SUPPORTED`).
+            let default = def.default.as_ref().map(|e| {
+                original
+                    .get(e.span.start..e.span.end)
+                    .unwrap_or_default()
+                    .to_owned()
+            });
             let mut column =
-                StoreColumn::declared(leaf, &def.data_type, None, def.comment.clone())?;
+                StoreColumn::declared(leaf, &def.data_type, default, def.comment.clone())?;
             column.nullable = !def.not_null;
             let position = match position {
                 None => None,

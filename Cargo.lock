@@ -3910,6 +3910,7 @@ dependencies = [
  "prost",
  "prost-reflect",
  "prost-types",
+ "reqwest 0.13.5",
  "serde_json",
  "sha2",
  "tempfile",
