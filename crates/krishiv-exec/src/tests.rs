@@ -220,6 +220,11 @@ fn a_cancellation_with_a_reason_is_the_error_of_the_query() {
     q.mark_finished();
     assert!(!q.cancel_with(reason("after")));
     assert!(q.error().is_none());
+    // Its result may still be refused while the caller reads it: once.
+    assert!(q.fail_delivery(reason("cap")));
+    assert!(!q.fail_delivery(reason("again")), "the first reason wins");
+    assert!(q.error().unwrap().to_string().contains("cap"));
+    assert!(q.cancelled_at().is_some());
 }
 
 /// Block lanes cut the claim ordinals into consecutive runs, in lane order,
