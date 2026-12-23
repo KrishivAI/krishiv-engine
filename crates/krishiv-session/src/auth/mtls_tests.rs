@@ -788,4 +788,67 @@ mod tls {
             .with_no_client_auth();
         assert!(handshake(&server, Arc::new(old)).is_err());
     }
+
+    /// `SIGHUP` also replaces the CA that client certificates are checked against.
+    #[test]
+    fn client_ca_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = server_files(dir.path(), "server");
+        let ca = dir.path().join("clients.pem");
+        std::fs::copy(fixture("ca.pem"), &ca).unwrap();
+        let mut config = mtls("required", "san-uri").mtls;
+        config.client_ca = Some(ca.clone());
+        let server = ServerTls::new(&tls_config(&cert, &key), &config)
+            .unwrap()
+            .unwrap();
+        handshake(&server, client(Some("client"))).unwrap();
+        handshake(&server, client(Some("client_ca2"))).unwrap_err();
+
+        // Both CAs, as during a rotation; then only the new one.
+        let mut both = std::fs::read(fixture("ca.pem")).unwrap();
+        both.extend(std::fs::read(fixture("ca2.pem")).unwrap());
+        std::fs::write(&ca, both).unwrap();
+        server.reload().unwrap();
+        handshake(&server, client(Some("client"))).unwrap();
+        handshake(&server, client(Some("client_ca2"))).unwrap();
+        std::fs::copy(fixture("ca2.pem"), &ca).unwrap();
+        server.reload().unwrap();
+        handshake(&server, client(Some("client"))).unwrap_err();
+        handshake(&server, client(Some("client_ca2"))).unwrap();
+        // A required certificate stays required.
+        handshake(&server, client(None)).unwrap_err();
+
+        // A CA file that does not load changes nothing, the server's own certificate included.
+        let (_, served) = handshake(&server, client(Some("client_ca2"))).unwrap();
+        server_files(dir.path(), "server2");
+        std::fs::write(&ca, "not a certificate").unwrap();
+        let error = server.reload().unwrap_err().to_string();
+        assert!(error.contains("krishiv.auth.clientCa"), "{error}");
+        let (_, after) = handshake(&server, client(Some("client_ca2"))).unwrap();
+        assert_eq!(served, after);
+        handshake(&server, client(Some("client"))).unwrap_err();
+    }
+
+    /// A resumed session is not checked by the verifier, so a client of a removed CA that
+    /// connected before must not get back in with it.
+    #[test]
+    fn a_client_of_a_removed_ca_cannot_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = server_files(dir.path(), "server");
+        let ca = dir.path().join("clients.pem");
+        for mode in ["required", "optional"] {
+            std::fs::copy(fixture("ca.pem"), &ca).unwrap();
+            let mut config = mtls(mode, "san-uri").mtls;
+            config.client_ca = Some(ca.clone());
+            let server = ServerTls::new(&tls_config(&cert, &key), &config)
+                .unwrap()
+                .unwrap();
+            // One client configuration: it keeps the sessions it is offered.
+            let returning = client(Some("client"));
+            handshake(&server, Arc::clone(&returning)).unwrap();
+            std::fs::copy(fixture("ca2.pem"), &ca).unwrap();
+            server.reload().unwrap();
+            handshake(&server, returning).unwrap_err();
+        }
+    }
 }
