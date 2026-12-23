@@ -610,10 +610,8 @@ impl Session {
         }
         // No row is read: the query only binds the condition and loads the target.
         sql.push_str(" LIMIT 0");
-        let analysis = self
-            .with_locals(Vec::new())
-            .analyze_variable_query(&sql)
-            .await?;
+        // The commit goes through this load: open the table as a write target.
+        let analysis = self.for_rewrite().analyze_variable_query(&sql).await?;
         let root = analysis.analyzed.plan.root();
         let Some(target) = logical_scan(root) else {
             return Ok(None);

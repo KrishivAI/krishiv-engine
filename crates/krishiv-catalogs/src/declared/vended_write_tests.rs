@@ -439,6 +439,9 @@ fn dml_on_a_vended_table_writes_with_the_targets_write_key() {
         "INSERT INTO lake.db.t SELECT * FROM lake.db.t",
         "INSERT OVERWRITE lake.db.t SELECT * FROM other.db.t",
         "DELETE FROM lake.db.t WHERE id = 1",
+        // Both are taken whole from the metadata: no file is rewritten.
+        "DELETE FROM lake.db.t",
+        "DELETE FROM lake.db.t WHERE id > 0",
         "DELETE FROM lake.db.t WHERE id IN (SELECT id FROM other.db.t WHERE id = 1)",
         "UPDATE lake.db.t SET id = id + 10 WHERE id = 2",
     ] {
@@ -474,6 +477,7 @@ fn a_refused_write_key_fails_dml_before_any_file_is_read() {
     for sql in [
         "INSERT INTO lake.db.t SELECT * FROM lake.db.t",
         "DELETE FROM lake.db.t WHERE id = 1",
+        "DELETE FROM lake.db.t",
         "UPDATE lake.db.t SET id = 5 WHERE id = 2",
         "MERGE INTO lake.db.t t USING lake.db.t s ON t.id = s.id WHEN MATCHED THEN DELETE",
     ] {
