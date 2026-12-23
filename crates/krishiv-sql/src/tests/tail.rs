@@ -1368,7 +1368,7 @@ fn too_many_name_parts_quotes_each_part() {
 }
 
 /// `nesting_bound` counts brackets, `CASE ... END` and the angle brackets of `ARRAY`, `MAP` and `STRUCT` types
-/// (a `<` or `>` elsewhere is a comparison), plus one per lambda arrow.
+/// (a `<` or `>` elsewhere is a comparison), and lambda bodies.
 #[test]
 fn nesting_bound_counts_brackets_cases_angles_and_arrows() {
     let bound = |sql: &str| crate::parser::nesting_bound(sql, &crate::lexer::tokenize(sql));
@@ -1387,6 +1387,58 @@ fn nesting_bound_counts_brackets_cases_angles_and_arrows() {
         "a `<` after a plain word is a comparison"
     );
     assert_eq!(bound("x -> (x)"), 2);
+    // a lambda ends with its bracket, so lambdas side by side do not add up
+    assert_eq!(bound("f(x -> x) + f(x -> x) + f(x -> x)"), 2);
+}
+
+/// `end` is a name too: it closes a `CASE` only after an operand, so the bound is never below the real nesting.
+#[test]
+fn nesting_bound_takes_end_for_a_name_where_an_operand_starts() {
+    let bound = |sql: &str| crate::parser::nesting_bound(sql, &crate::lexer::tokenize(sql));
+    assert_eq!(bound(&"(end + ".repeat(20)), 20);
+    assert_eq!(bound(&"CASE WHEN end THEN ".repeat(20)), 20);
+    assert_eq!(bound(&"CASE WHEN a REGEXP end THEN ".repeat(20)), 20);
+    assert_eq!(bound(&"CASE WHEN t.end THEN ".repeat(20)), 20);
+    assert_eq!(bound(") ) ((1))"), 2, "a bracket too many closes nothing");
+    // a real `END` closes its `CASE`, whatever operand it follows
+    for last in [
+        "1",
+        "'a'",
+        "`a`",
+        "a",
+        "null",
+        "f(1)",
+        "a[1]",
+        "?",
+        "end",
+        "x::date",
+        "INTERVAL '1' day",
+    ] {
+        let sql = format!("CASE WHEN a THEN 1 ELSE {last} END + ").repeat(20);
+        assert!(bound(&sql) <= 2, "{last}: {}", bound(&sql));
+    }
+    // the `CASE` statements of a script
+    let sql = "CASE WHEN a THEN SELECT 1; END CASE; ".repeat(20);
+    assert_eq!(bound(&sql), 1);
+}
+
+/// Deep statements that use `end` as a name parse on a small stack too.
+#[test]
+fn deep_names_called_end_parse_on_a_small_stack() {
+    let parse = || {
+        for level in ["(end + ", "(SELECT end + "] {
+            let depth = 300;
+            let sql = format!("SELECT {}1{}", level.repeat(depth), ")".repeat(depth));
+            let parsed = parse_query(&sql, &defaults());
+            assert!(parsed.is_ok(), "{level}: {:?}", parsed.err());
+        }
+    };
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(parse)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 /// A column named `case` takes an alias before `FROM`, with or without `AS` (Spark 3.5.10 and 4.3.0, ANSI on and

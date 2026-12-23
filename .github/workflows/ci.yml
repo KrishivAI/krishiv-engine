@@ -1284,7 +1284,7 @@ jobs:
           run=true
           if [ "$EVENT" = "pull_request" ]; then
             if ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-              | grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-common/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
+              | grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-sql-wasm/|crates/krishiv-common/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
               run=false
             fi
           fi
@@ -1302,6 +1302,9 @@ jobs:
       - name: Miri (Arrow 58 to 60 bridge, krishiv-arrow-bridge)
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --locked
+      - name: Miri (the C ABI of the SQL parser module, krishiv-sql-wasm)
+        if: steps.gate.outputs.run == 'true'
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-sql-wasm --test exports --locked
       # Wheels are dist builds (release settings, no overflow checks): hostile producer
       # headers must be rejected before arrow-rs computes with them, not by a
       # debug-build overflow panic.
@@ -1310,6 +1313,53 @@ jobs:
         env:
           CARGO_PROFILE_DEV_OVERFLOW_CHECKS: "false"
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
+
+  # The SQL parser as a WebAssembly module (crates/krishiv-sql-wasm): it answers as the native parser does, imports
+  # nothing and stays within its size budget (`tests/module.mjs`). On a pull request only when the crate is in its
+  # test scope (it, the parser or a crate they depend on changed); nightly always; not in the merge queue.
+  sql-wasm:
+    needs: changes
+    if: >-
+      needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group' &&
+      (github.event_name != 'pull_request' || needs.changes.outputs.packages == '' ||
+      contains(format('{0} ', needs.changes.outputs.packages), '-p krishiv-sql-wasm '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "false"
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - name: WebAssembly target
+        run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: sql-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: $/.github/actions/setup-mold
+      - name: Build the module
+        run: cargo build -p krishiv-sql-wasm --target wasm32-unknown-unknown --profile dist --locked
+      - name: Answers of the native parser
+        run: cargo run -p krishiv-sql-wasm --example answers --release --locked > "$RUNNER_TEMP/answers.jsonl"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: The module's answers, imports and size
+        run: >-
+          node crates/krishiv-sql-wasm/tests/module.mjs
+          target/wasm32-unknown-unknown/dist/krishiv_sql_wasm.wasm "$RUNNER_TEMP/answers.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: krishiv-sql-wasm
+          path: target/wasm32-unknown-unknown/dist/krishiv_sql_wasm.wasm
 
   # krishiv-udf-sandbox's suite inside a default Docker container (crate CLAUDE.md, "Tests owned
   # by later PRs"): Docker's default seccomp profile decides whether Landlock and seccomp are
@@ -2062,6 +2112,7 @@ jobs:
       - miri-utf8-avx2
       - miri-kernels-tests
       - miri-bridges
+      - sql-wasm
       - wheels
       - wheels-targets
       - wheels-ok

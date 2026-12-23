@@ -9,6 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use krishiv_common::access_control::Privilege;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
@@ -473,67 +474,6 @@ impl fmt::Display for Securable {
                 quoted(std::slice::from_ref(column))
             ),
         }
-    }
-}
-
-/// A privilege.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub enum Privilege {
-    /// Read rows.
-    Select,
-    /// Insert, overwrite, update or delete rows; write files under a path.
-    Modify,
-    /// Create an object in a namespace or catalog, or files at a new path.
-    Create,
-    /// Drop (or replace) the object.
-    Drop,
-    /// Read other principals' rows in `system.*` tables (ADR 0046 §4: the
-    /// cluster-scope statements of the `ADMIN` class moved to [`Self::Manage`]).
-    Monitor,
-    /// Use a secret or connection without reading its value: the engine
-    /// resolves it on the principal's behalf (E12). On `System("udf")`: send code the server
-    /// runs (Python UDFs, data sources, artifacts; ADR 0046 §4).
-    Usage,
-    /// See that an object exists and its schema, without its rows (ADR 0046 §4, Unity
-    /// Catalog's `BROWSE`). `Select` implies it: [`super::authorize`] asks for `Select` when a
-    /// policy does not allow `Browse`, so providers that answer only `Select` keep working.
-    Browse,
-    /// Act on other principals' running work: cancel their queries, kill their sessions
-    /// (ADR 0046 §4; on `System("queries")` / `System("sessions")`).
-    Operate,
-    /// Change the server: cluster-scope statements, drain, config, resource groups (ADR 0046
-    /// §4; on `System("cluster")`).
-    Manage,
-    /// Assert another principal's identity (ADR 0046 §5; on `System("principals")`). Never part
-    /// of a role.
-    Impersonate,
-}
-
-impl Privilege {
-    /// Whether the privilege changes data or objects (`Modify`, `Create`,
-    /// `Drop`): a principal whose reads of the securable are filtered is
-    /// never granted one (see [`super::authorize`]).
-    #[must_use]
-    pub const fn changes(self) -> bool {
-        matches!(self, Self::Modify | Self::Create | Self::Drop)
-    }
-}
-
-impl fmt::Display for Privilege {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Select => "SELECT",
-            Self::Modify => "MODIFY",
-            Self::Create => "CREATE",
-            Self::Drop => "DROP",
-            Self::Monitor => "MONITOR",
-            Self::Usage => "USAGE",
-            Self::Browse => "BROWSE",
-            Self::Operate => "OPERATE",
-            Self::Manage => "MANAGE",
-            Self::Impersonate => "IMPERSONATE",
-        })
     }
 }
 

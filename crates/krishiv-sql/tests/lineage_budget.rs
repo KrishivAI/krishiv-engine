@@ -3,6 +3,7 @@
 //! the TPC-DS queries analyzed, then their lineage computed, each timed. A measurement, not a gate: run
 //! `cargo nextest run -p krishiv-sql --test lineage_budget --run-ignored only --no-capture` and read the
 //! printed ratio (timings on a shared machine are too noisy to assert).
+#![cfg(feature = "lower")]
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
 use std::path::PathBuf;

@@ -7,7 +7,7 @@
 //! every analyze golden against [`analyze_v1`].
 //!
 //! The closed vocabularies come from the enums that own them where this crate owns them ([`Transform`],
-//! [`FilterKind`], [`Privilege`], [`Securable`] kinds, by exhaustive matches); the statement classes and the
+//! [`FilterKind`], [`Securable`] kinds, by exhaustive matches) and from [`Privilege::ALL`]; the statement classes and the
 //! analysis-level warning codes are listed here and checked against the session's enums by its tests.
 //!
 //! Versioning: the published file lets v1 grow. No object closes its members (no `additionalProperties`),
@@ -57,18 +57,7 @@ pub const WARNING_CODES: [&str; 4] = [
 ];
 
 /// Every privilege, in declaration order.
-pub const PRIVILEGES: [Privilege; 10] = [
-    Privilege::Select,
-    Privilege::Modify,
-    Privilege::Create,
-    Privilege::Drop,
-    Privilege::Monitor,
-    Privilege::Usage,
-    Privilege::Browse,
-    Privilege::Operate,
-    Privilege::Manage,
-    Privilege::Impersonate,
-];
+pub const PRIVILEGES: [Privilege; 10] = Privilege::ALL;
 
 /// The securable kinds, as [`securable_kind`] names them.
 pub const SECURABLE_KINDS: [&str; 9] = [
@@ -421,21 +410,10 @@ fn privilege_names() -> Vec<&'static str> {
     PRIVILEGES.iter().map(|p| privilege_name(*p)).collect()
 }
 
-/// `Privilege`'s `Display`, as a `&'static str` (an exhaustive match).
+/// `Privilege`'s name, as its `Display` prints it.
 #[must_use]
 pub const fn privilege_name(privilege: Privilege) -> &'static str {
-    match privilege {
-        Privilege::Select => "SELECT",
-        Privilege::Modify => "MODIFY",
-        Privilege::Create => "CREATE",
-        Privilege::Drop => "DROP",
-        Privilege::Monitor => "MONITOR",
-        Privilege::Usage => "USAGE",
-        Privilege::Browse => "BROWSE",
-        Privilege::Operate => "OPERATE",
-        Privilege::Manage => "MANAGE",
-        Privilege::Impersonate => "IMPERSONATE",
-    }
+    privilege.as_str()
 }
 
 /// The schema file's text: a JSON Schema (draft 2020-12) of [`analyze_v1`], two-space indented, with a
@@ -616,26 +594,13 @@ mod tests {
     use super::*;
     use crate::analyzer::TableIdent;
 
-    /// The lists hold every variant: an exhaustive match per enum (a new variant does not compile until it
-    /// is listed).
+    /// The lists hold every variant: an exhaustive match per enum of this crate (a new variant does not
+    /// compile until it is listed); `krishiv-common` tests [`Privilege::ALL`].
     #[test]
     fn vocabularies_list_every_variant() {
         for p in PRIVILEGES {
             assert_eq!(privilege_name(p), p.to_string());
         }
-        let privilege_listed = |p: Privilege| match p {
-            Privilege::Select
-            | Privilege::Modify
-            | Privilege::Create
-            | Privilege::Drop
-            | Privilege::Monitor
-            | Privilege::Usage
-            | Privilege::Browse
-            | Privilege::Operate
-            | Privilege::Manage
-            | Privilege::Impersonate => PRIVILEGES.contains(&p),
-        };
-        assert!(PRIVILEGES.iter().all(|p| privilege_listed(*p)));
         let transform_listed = |t: Transform| match t {
             Transform::Literal
             | Transform::Identity

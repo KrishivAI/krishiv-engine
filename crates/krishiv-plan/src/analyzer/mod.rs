@@ -70,7 +70,6 @@
 //! catalog functions exist before P3).
 
 mod access;
-pub mod access_control;
 mod aggregate_text;
 mod analytics;
 mod bind;
@@ -181,16 +180,16 @@ pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
     CallTypes, Catalog, CatalogResolver, Constant, DenyAll, FileMetadata, FileSchemaResolver,
     FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType, Inputs,
-    MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
-    ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
-    TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
-    TableMeta,
+    MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, ResultType,
+    RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn, TableFunctionKind,
+    TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind, TableMeta,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
 pub use coerce::{cast_always_refused, cast_may_yield_null};
 pub use input_file::bind_input_files;
+pub use krishiv_common::access_control::{self, Privilege};
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
 pub use table_change::{
