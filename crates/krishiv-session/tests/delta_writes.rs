@@ -1144,7 +1144,8 @@ fn a_retried_merge_with_the_same_idempotency_key_applies_once() {
     )
     .unwrap();
     run(&s, "INSERT INTO k VALUES (1, 10)").unwrap();
-    let merge = "MERGE INTO k t USING (VALUES (1, 1), (2, 5), (2, 6)) src(id, v) ON t.id = src.id \
+    let merge = "MERGE INTO k t \
+                 USING (SELECT * FROM VALUES (1, 1), (2, 5), (2, 6) AS s(id, v)) src ON t.id = src.id \
                  WHEN MATCHED THEN UPDATE SET v = t.v + src.v \
                  WHEN NOT MATCHED THEN INSERT (id, v) VALUES (src.id, src.v)";
     let all = "SELECT id, v FROM k ORDER BY id, v";
@@ -1181,7 +1182,7 @@ fn a_retried_merge_with_the_same_idempotency_key_applies_once() {
         .unwrap();
     run(
         &s,
-        "MERGE INTO k t USING (VALUES (1, 1)) src(id, v) ON t.id = src.id \
+        "MERGE INTO k t USING (SELECT * FROM VALUES (1, 1) AS s(id, v)) src ON t.id = src.id \
          WHEN MATCHED THEN UPDATE SET v = t.v + src.v",
     )
     .unwrap();
