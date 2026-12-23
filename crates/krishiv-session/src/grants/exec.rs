@@ -76,34 +76,24 @@ impl Session {
         query: &str,
         redacted: &RedactedSql,
     ) -> Result<DataFrame, KrishivError> {
-        let profile = self.state.profile;
-        self.run_owned(statement, env, query, redacted)
-            .await
-            .map_err(|e| {
-                if profile < SparkProfile::V4_2 {
-                    e.without_search_path()
-                } else {
-                    e
-                }
+        // One future for both cases and the wording: another `async` layer here makes a caller's
+        // `tokio::spawn` of `sql` overflow the compiler's recursion limit.
+        let ran = if let Some(change) = self.owner_change(&statement, &env) {
+            let check = env.clone();
+            self.with_owner_change(change, &check, async move {
+                Box::pin(self.run_statement_here(statement, env, query, redacted)).await
             })
-    }
-
-    /// [`Self::run_statement`], with errors worded as the newest Spark words them.
-    async fn run_owned(
-        &self,
-        statement: Statement,
-        env: QueryEnv,
-        query: &str,
-        redacted: &RedactedSql,
-    ) -> Result<DataFrame, KrishivError> {
-        let Some(change) = self.owner_change(&statement, &env) else {
-            return Box::pin(self.run_statement_here(statement, env, query, redacted)).await;
-        };
-        let check = env.clone();
-        self.with_owner_change(change, &check, async move {
+            .await
+        } else {
             Box::pin(self.run_statement_here(statement, env, query, redacted)).await
+        };
+        ran.map_err(|e| {
+            if self.state.profile < SparkProfile::V4_2 {
+                e.without_search_path()
+            } else {
+                e
+            }
         })
-        .await
     }
 
     /// Runs `run`, a statement that makes `change`, and keeps the ownership records in step

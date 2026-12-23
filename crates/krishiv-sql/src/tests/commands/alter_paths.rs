@@ -239,3 +239,27 @@ fn alter_table_takes_hive_changes_lists_and_constraints() {
         );
     }
 }
+
+/// What `ALTER TABLE` parses and then refuses: a rename or `NOT NULL` through the Hive form, and an
+/// unenforced `CHECK` (goldens `alter-table-refusals`).
+#[test]
+fn alter_table_refuses_hive_renames_and_unenforced_checks() {
+    use krishiv_common::error::ErrorClass;
+    for (sql, class) in [
+        (
+            "ALTER TABLE t CHANGE COLUMN a new_a INT",
+            ErrorClass::LegacyErrorTemp0034,
+        ),
+        (
+            "ALTER TABLE t CHANGE COLUMN a a INT NOT NULL",
+            ErrorClass::LegacyErrorTemp0034,
+        ),
+        (
+            "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) NOT ENFORCED",
+            ErrorClass::UnsupportedConstraintCharacteristic,
+        ),
+    ] {
+        let e = parse_statement(sql, &v43()).expect_err(sql);
+        assert_eq!(e.error.error_class(), class, "{sql}");
+    }
+}
