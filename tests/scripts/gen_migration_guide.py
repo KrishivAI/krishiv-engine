@@ -107,7 +107,8 @@ def render() -> str:
         "",
         "Krishiv has three deployment modes: embedded (in your Python process, as above), single-node and distributed.",
         "Single-node, one `krishiv server` process that PySpark and other clients reach over Spark Connect, is in "
-        "development: 0.2 has the server's web UI and admin API, not Spark Connect. See [Deployment](deploy.md).",
+        "development: 0.2 has the server's web UI and admin API, not Spark Connect. "
+        "See [Deployment](../deploy/index.md).",
         "",
         "## Step 3: check the result",
         "",

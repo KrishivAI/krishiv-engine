@@ -78,9 +78,9 @@ Embedded use, where the Python or Rust code runs in your own process, is not aff
 
 ## The Spark Connect server
 
-It is part of 0.3 (see [Deployment](deploy.md)). The authentication and TLS settings on this page and in the deployment guide apply to it.
+It is part of 0.3 (see [Deployment](index.md)). The authentication and TLS settings on this page and in the deployment guide apply to it.
 
 ## What is not in this release
 
 - **OpenID Connect (OIDC) access tokens, up to 0.3.2.** Those builds refuse the `krishiv.auth.oidc.*` settings at
-  start-up: use static tokens there. Later builds accept them (see [Deployment](deploy.md)).
+  start-up: use static tokens there. Later builds accept them (see [Deployment](index.md)).

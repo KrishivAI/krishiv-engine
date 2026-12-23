@@ -21,7 +21,7 @@ jdbc:arrow-flight-sql://host:15002?useEncryption=true&user=<principal>&password=
 
 A bearer `token` and HTTP Basic authentication (`user` and `password`, where the password is a token) both work, with
 the same tokens and TLS settings as the rest of the server (see
-[Securing a single-node server](single-node-server-security.md)). `useEncryption=false` sends the token in plaintext: use it only against a local server you trust. With Basic
+[Securing a single-node server](../deploy/single-node-server-security.md)). `useEncryption=false` sends the token in plaintext: use it only against a local server you trust. With Basic
 authentication, `user` must be the principal the token is configured for; a valid token with another user is
 rejected.
 
@@ -46,7 +46,7 @@ To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-t
 ## What is supported
 
 - **Queries and updates**: statements, prepared statements with bound parameters, and updates (`INSERT`, `UPDATE`,
-  `DELETE`, DDL) through the same session machinery as Spark Connect, so the [access policy](access-control.md)
+  `DELETE`, DDL) through the same session machinery as Spark Connect, so the [access policy](../deploy/access-control.md)
   (token roles or an external policy service), resource groups and the query history apply.
 - **Metadata**: catalogs, schemas, tables (with schemas on request), table types, primary and foreign keys, SQL info,
   XDBC type info, and session options.

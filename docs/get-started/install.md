@@ -9,7 +9,7 @@ Pick the form that matches how you will use Krishiv.
 | You want | Install | Page |
 |---|---|---|
 | The engine inside your Python program | `pip install krishiv` | [Quickstart](quickstart.md) |
-| A server for PySpark, JDBC or ADBC clients | the Docker image or the `krishiv` binary (Spark Connect, Flight SQL, Delta, Iceberg REST, cloud stores) | [Deployment](../guides/deploy.md) |
+| A server for PySpark, JDBC or ADBC clients | the Docker image or the `krishiv` binary (Spark Connect, Flight SQL, Delta, Iceberg REST, cloud stores) | [Deployment](../deploy/index.md) |
 | The `krishiv sql` shell | the `krishiv` binary | [Run SQL from the command line](../guides/run-sql-from-the-command-line.md) |
 | Krishiv from Rust | `cargo add krishiv` | [Rust reference](../reference/rust/index.md) |
 
@@ -77,7 +77,7 @@ docker pull ghcr.io/krishivai/krishiv:0.3.0
 ```
 
 Images exist for `linux/amd64` and `linux/arm64`. A server on a non-loopback address needs authentication and TLS before
-it starts; see [Securing a single-node server](../guides/single-node-server-security.md).
+it starts; see [Securing a single-node server](../deploy/single-node-server-security.md).
 
 ## Command-line binaries
 

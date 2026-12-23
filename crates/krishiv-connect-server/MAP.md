@@ -67,7 +67,7 @@ Paths are relative to this crate.
   itself; `AuthLayer` stamps `x-krishiv-read-only: applied` (`read_only::APPLIED`) on every response to a request whose
   header was applied (stream, reply and refusal), the client's fail-closed confirmation (an engine without ON-E1 ignores
   the header); `tests/read_only.rs` (`a_read_only_response_confirms_the_header_was_applied`, and the Flight SQL one);
-  guide `docs/guides/access-control.md` "Read-only sessions".
+  guide `docs/deploy/access-control.md` "Read-only sessions".
   `src/auth/act_as.rs` (P3-T061 I2/I3, note amendment A12) trusted impersonation, per RPC in the layer: only
   `x-krishiv-act-as-user` (+ `-groups`, `-tenant`, URL-encoded) or `x-krishiv-act-as-token` asks, never
   `UserContext.user_id`; decided by `ServerAuth::impersonate` / `impersonate_signed` from the connection's own peer

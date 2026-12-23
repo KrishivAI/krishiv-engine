@@ -22,7 +22,7 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.memory` | the memory pool and its reservations |
 | `system.metrics` | the engine's metrics, as rows |
 | `system.caches` | cached relations and checkpoints of the session |
-| `system.resource_groups` | each resource group's limits and current load ([Resource groups](../guides/resource-groups.md)) |
+| `system.resource_groups` | each resource group's limits and current load ([Resource groups](../deploy/resource-groups.md)) |
 | `system.partition_advice` | the partition column the query history suggests for each table |
 | `system.capabilities` | what this build and server offer |
 
