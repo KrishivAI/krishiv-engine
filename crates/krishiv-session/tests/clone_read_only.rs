@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_cast::display::array_value_to_string;
+use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::PythonEvalType;
@@ -31,7 +32,12 @@ fn text(batches: &[RecordBatch]) -> String {
     for b in batches {
         for row in 0..b.num_rows() {
             for c in b.columns() {
-                out.push_str(&array_value_to_string(c, row).unwrap());
+                // The formatter knows no zone names (chrono-tz is banned): a time with a zone, such as
+                // `system.queries`' start, is only marked.
+                match c.data_type() {
+                    ArrowType::Timestamp(_, Some(_)) => out.push_str("<time>"),
+                    _ => out.push_str(&array_value_to_string(c, row).unwrap()),
+                }
                 out.push('|');
             }
             out.push('\n');
@@ -430,4 +436,121 @@ fn a_copy_of_a_copy_only_reads_and_a_closed_session_has_none() {
         s.clone_read_only().unwrap_err().error_class().name(),
         "INVALID_HANDLE.SESSION_CLOSED"
     );
+}
+
+/// The error `sql` fails with, class and text.
+fn failure(s: &Session, sql: &str) -> (String, String) {
+    match rows(s, sql) {
+        Ok(out) => panic!("{sql} ran:\n{out}"),
+        Err(e) => (e.error_class().name().to_owned(), e.to_string()),
+    }
+}
+
+/// The ways to ask for the query history: by name in any letter case, by a column, with no column at
+/// all, in a subquery, with `system` current, and through the views of [`history_views`].
+const HISTORY: [&str; 9] = [
+    "SELECT * FROM system.queries",
+    "SELECT CAST(query_text AS STRING) FROM SYSTEM.Queries",
+    "SELECT count(*) FROM system.queries",
+    "SELECT 1 FROM system.queries",
+    "TABLE system.queries",
+    "SELECT a FROM t WHERE a < (SELECT count(*) FROM system.queries)",
+    "WITH q AS (SELECT query_text FROM system.queries) SELECT * FROM q",
+    "SELECT * FROM temp_history",
+    "SELECT * FROM stored_history",
+];
+
+fn history_views(s: &Session) {
+    run(
+        s,
+        "CREATE TEMPORARY VIEW temp_history AS SELECT query_text AS x FROM system.queries",
+    );
+    run(
+        s,
+        "CREATE VIEW stored_history AS SELECT query_text AS x FROM system.queries",
+    );
+}
+
+#[test]
+fn the_copy_refuses_the_query_history_and_the_session_still_reads_it() {
+    let (_dir, s) = user();
+    history_views(&s);
+    run(&s, "SELECT 'secret-in-a-statement'");
+    let c = s.clone_read_only().unwrap();
+    for sql in HISTORY {
+        let (class, message) = failure(&c, sql);
+        assert_eq!(class, REFUSED, "{sql}: {message}");
+        assert!(message.contains("the query history"), "{sql}: {message}");
+        assert!(!message.contains("secret-in-a"), "{sql}: {message}");
+        run(&s, sql);
+    }
+    for view in ["system.queries", "temp_history", "stored_history"] {
+        let sql = format!("SELECT * FROM {view}");
+        let seen = rows(&s, &sql).unwrap();
+        assert!(seen.contains("secret-in-a-statement"), "{sql}:\n{seen}");
+    }
+    // The other system tables hold no statement text and stay readable.
+    for table in ["capabilities", "sessions", "memory", "operators", "metrics"] {
+        run(&c, &format!("SELECT * FROM system.{table}"));
+    }
+}
+
+#[test]
+fn explain_on_the_copy_shows_nothing_of_the_query_history() {
+    let (_dir, s) = user();
+    history_views(&s);
+    run(&s, "SELECT 'secret-in-a-statement'");
+    let c = s.clone_read_only().unwrap();
+    for mode in [
+        "",
+        "EXTENDED",
+        "FORMATTED",
+        "COST",
+        "CODEGEN",
+        "ANALYZE",
+        "FORMAT JSON",
+    ] {
+        for sql in HISTORY {
+            if mode == "ANALYZE" && sql.starts_with("TABLE ") {
+                continue; // Reads as the statement `ANALYZE TABLE`: a syntax error, no query to explain.
+            }
+            let sql = format!("EXPLAIN {mode} {sql}");
+            // Refused as an error, or as the answer's text; never a plan of the history.
+            let shown = match rows(&c, &sql) {
+                Ok(out) => out,
+                Err(e) => e.to_string(),
+            };
+            assert!(shown.contains("the query history"), "{sql}:\n{shown}");
+            assert!(!shown.contains("secret-in-a"), "{sql}:\n{shown}");
+        }
+    }
+}
+
+#[test]
+fn a_session_made_from_the_copy_refuses_the_history_too() {
+    let (_dir, s) = user();
+    let c = s.clone_read_only().unwrap();
+    let sql = "SELECT * FROM system.queries";
+    for made in [
+        c.clone_read_only().unwrap(),
+        c.clone_session().unwrap(),
+        c.new_session(),
+    ] {
+        let (class, message) = failure(&made, sql);
+        assert_eq!(class, REFUSED, "{message}");
+        assert!(message.contains("the query history"), "{message}");
+    }
+}
+
+/// A read-only session that is no copy (the MCP server's) shows its own history; a copy of it does not.
+#[test]
+fn a_read_only_session_reads_its_history_and_its_copy_does_not() {
+    let (_dir, s) = user();
+    let reader = s.new_read_only_session_with_profile(s.spark_profile());
+    run(&reader, "SELECT * FROM system.queries");
+    let c = reader.clone_read_only().unwrap();
+    assert_eq!(class(&c, "SELECT * FROM system.queries"), REFUSED);
+    assert_eq!(class(&c, "DROP TABLE sales.t"), REFUSED);
+    run(&c, "SELECT * FROM sales.t");
+    run(&reader, "SELECT * FROM system.queries");
 }

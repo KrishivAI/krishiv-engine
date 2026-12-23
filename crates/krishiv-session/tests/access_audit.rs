@@ -351,6 +351,69 @@ fn a_refusal_on_a_read_only_copy_is_audited_under_the_users_name() {
     );
 }
 
+/// What `EXPLAIN` refuses on a read-only copy leaves one record, as the same `SELECT` does: a path,
+/// a table with no grant, a table whose plan alone may be seen, and the query history (ADR 0071 point 3).
+#[test]
+fn a_refusal_inside_explain_on_a_read_only_copy_leaves_one_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let copy_of = |name: &str, policy: Arc<dyn krishiv_session::AccessPolicy>| {
+        let s = Session::builder()
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(policy)
+            .build()
+            .unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+        s.register_batches("t", schema, vec![]).unwrap();
+        s.clone_read_only().unwrap()
+    };
+    let path = "SELECT * FROM parquet.`/no/such/file.parquet`";
+    for (name, policy, query) in [
+        (
+            "ines",
+            Arc::new(krishiv_session::AllowAll) as Arc<dyn krishiv_session::AccessPolicy>,
+            path,
+        ),
+        ("noor", Arc::new(DenyAll), "SELECT a FROM t"),
+        ("wren", Arc::new(BrowseOnly), "SELECT a FROM t"),
+        (
+            "zita",
+            Arc::new(krishiv_session::AllowAll),
+            "SELECT query_text FROM system.queries",
+        ),
+    ] {
+        let copy = copy_of(name, policy);
+        let take = || {
+            let mut all = RECORDS.lock().unwrap();
+            let (own, rest) = std::mem::take(&mut *all)
+                .into_iter()
+                .partition(|r: &String| r.contains(&format!("principal={name} ")));
+            *all = rest;
+            own
+        };
+        for explain in [
+            "",
+            "EXPLAIN",
+            "EXPLAIN EXTENDED",
+            "EXPLAIN FORMATTED",
+            "EXPLAIN COST",
+            "EXPLAIN FORMAT JSON",
+        ] {
+            let sql = format!("{explain} {query}");
+            // Refused as an error or as the answer's text; the record is what is checked.
+            let _ = block_on(async { copy.sql(&sql).await?.collect().await });
+            let records = take();
+            assert_eq!(records.len(), 1, "{name}: {sql}: {records:?}");
+            assert!(
+                records[0].contains("statement_class=READ"),
+                "{name}: {sql}: {records:?}"
+            );
+        }
+        let allowed = block_on(async { copy.sql("EXPLAIN SELECT 1 AS a").await?.collect().await });
+        allowed.unwrap();
+        assert!(take().is_empty(), "{name}: an allowed explain leaves none");
+    }
+}
+
 /// A scalar UDF the read-only session must refuse to register.
 #[derive(Debug)]
 struct One;

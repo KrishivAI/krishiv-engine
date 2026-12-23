@@ -147,6 +147,9 @@ pub(crate) struct SessionState {
     pub(crate) mode: SessionMode,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// Whether `policy` also refuses the query history: a [`Session::clone_read_only`], and what is
+    /// made from it for the same principal.
+    pub(crate) hides_history: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -424,6 +427,7 @@ impl SessionBuilder {
             admission: self.admission,
             mode: SessionMode::Full,
             managed: None,
+            hides_history: false,
         };
         let session = Session::on_runtime(runtime, config, parts);
         if let Some(source) = self.source.as_deref() {
@@ -444,6 +448,7 @@ struct SessionParts {
     admission: Option<Arc<dyn AdmissionController>>,
     mode: SessionMode,
     managed: Option<Arc<crate::grants::ManagedDirs>>,
+    hides_history: bool,
 }
 
 impl Session {

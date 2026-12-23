@@ -192,6 +192,7 @@ impl Session {
                 policy: parts.policy,
                 mode: parts.mode,
                 managed: parts.managed,
+                hides_history: parts.hides_history,
                 grants: parts.grants,
                 functions,
                 base_functions,
@@ -281,6 +282,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
             managed: state.managed.clone(),
+            hides_history: state.hides_history,
         };
         // The runtime's starting configuration, validated when it was built
         // (for a private runtime, the builder's configuration).
@@ -318,6 +320,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::ReadOnly,
             managed: None,
+            hides_history: state.hides_history,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -411,6 +414,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::NoPaths,
             managed: Some(managed),
+            hides_history: state.hides_history,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -480,6 +484,8 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode,
             managed,
+            // `policy` is the caller's own, not this session's.
+            hides_history: false,
         };
         let config = runtime.current_config();
         Self::on_runtime(runtime, config, parts)
@@ -544,9 +550,9 @@ impl Session {
     /// with [`Self::register_batch_source`]. A copied view of an observed frame does not complete this
     /// session's [`Observation`](crate::Observation).
     ///
-    /// Two things a reader of the copy can learn beside the data: `system.queries` holds the statement
-    /// texts its principal may see, this session's included, and `input_file_name()` over a registered
-    /// view gives the full path of the file.
+    /// The query history, `system.queries`, is refused, by name and through a view: it holds the texts of
+    /// the statements this session ran. A caller that wants the copy's reader to have one passes that
+    /// text itself. `input_file_name()` over a registered view does give the full path of the file.
     ///
     /// Nor does the user token of the session's latest request ([`Self::set_inbound_credential`]): a
     /// `delegated` catalog refuses the copy until its caller sets one, as for [`Self::clone_session`].
@@ -584,10 +590,13 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
             managed: state.managed.clone(),
+            hides_history: state.hides_history,
         };
-        // A session that already only reads keeps its policy: wrapping it again adds nothing.
-        if read_only && !state.mode.reads_only() {
-            parts.policy = Arc::new(crate::ReadOnlyPolicy::for_session(parts.policy));
+        // A copy of such a copy keeps its policy: wrapping it again adds nothing. Another session that
+        // only reads (the MCP server's) shows its own history, so it is wrapped too.
+        if read_only && !(state.mode.reads_only() && state.hides_history) {
+            parts.policy = Arc::new(crate::ReadOnlyPolicy::for_copy(parts.policy));
+            parts.hides_history = true;
             parts.mode = SessionMode::ReadOnly;
             parts.managed = None;
         }
