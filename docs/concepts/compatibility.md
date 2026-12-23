@@ -33,9 +33,9 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 505 of 552 functions and 238 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
-| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 151 of 287 PySpark method names and 19 typed function builders. |
-| JavaScript and TypeScript | partial | Has 30 of 287 PySpark method names and 11 typed function builders; SQL text reaches every SQL function. |
+| Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods) | partial | Has 514 of 552 functions and 241 of 287 methods by name, checked against PySpark 4.3.0 in CI. |
+| Rust (typed builders; every SQL function is also reachable through SQL text) | partial | Has 212 of 287 PySpark method names and 513 of 552 typed function builders. |
+| JavaScript and TypeScript | partial | Has 30 of 287 PySpark method names and 501 of 552 typed function builders; SQL text reaches every SQL function. |
 
 ## Not covered
 
