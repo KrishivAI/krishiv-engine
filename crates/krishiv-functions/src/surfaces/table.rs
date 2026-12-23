@@ -140,6 +140,10 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
     Exclusion::all("__time_add_interval", "operator: `time + interval`"),
     Exclusion::all("__subtract_times", "operator: `time - time`"),
     Exclusion::all(
+        "__try_to_timestamp_ntz",
+        "the analyzer's `try_to_timestamp` under `TIMESTAMP_NTZ`",
+    ),
+    Exclusion::all(
         "__contains_lcase",
         "the analyzer's `contains` over `UTF8_LCASE` strings",
     ),
