@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
-use arrow_data::ArrayData;
 use arrow_ipc::writer::{
     DictionaryTracker, IpcDataGenerator, IpcWriteContext, IpcWriteOptions, StreamWriter,
     write_message,
@@ -156,8 +155,9 @@ impl SpillWriter {
     /// Appends one batch, weights included.
     ///
     /// The frame's memory (the copy of its view columns and its encoding
-    /// scratch) is asked for in one grant, so a writer holds all it needs or
-    /// nothing. A writer on a spill-scratch reservation
+    /// scratch, [`write_bytes`](Self::write_bytes)) is measured before the
+    /// copy is made and asked for in one grant, so a writer holds all it
+    /// needs or nothing. A writer on a spill-scratch reservation
     /// ([`Reservation::for_spill_scratch`]) refused it while other frame
     /// writes of its manager hold memory waits for one of them to end and
     /// asks again, for at most `krishiv.memory.spillWaitTimeout`: the pools'
@@ -187,14 +187,7 @@ impl SpillWriter {
         // header) counts a sliced list's whole child, which is not written.
         let written = u64::try_from(Self::frame_bytes(batch)).unwrap_or(u64::MAX);
         let compressed = self.scope.manager().codec() != SpillCodec::None;
-        // The scratch of a batch to compact is bounded before the copy is
-        // made, as `write_bytes` bounds it, and cut to the measure after.
-        let scratch = if copy == 0 {
-            scratch_bytes(batch, written, compressed)
-        } else {
-            compressed_scratch(batch, written, compressed, Largest::Frame)
-        };
-        let mut held = copy.saturating_add(scratch);
+        let held = copy.saturating_add(scratch_bytes(batch, written, compressed));
         let wait = self
             .reservation
             .is_spill_scratch()
@@ -219,17 +212,6 @@ impl SpillWriter {
             }
         };
         let batch = compacted.as_ref().unwrap_or(batch);
-        if copy > 0 {
-            let exact = copy.saturating_add(scratch_bytes(batch, written, compressed));
-            if exact < held {
-                self.reservation.shrink(held - exact);
-            } else if let Err(e) = self.reservation.try_grow(exact - held) {
-                self.reservation.shrink(held);
-                drop(frame);
-                return Err(e.into());
-            }
-            held = exact;
-        }
         let decoded = decoded_bytes(batch);
         let result = self.guarded(|w| w.write_inner(batch, decoded));
         drop(compacted);
@@ -267,16 +249,7 @@ impl SpillWriter {
     pub fn write_bytes(&self, batch: &Batch) -> usize {
         let compressed = self.scope.manager().codec() != SpillCodec::None;
         let frame = u64::try_from(Self::frame_bytes(batch)).unwrap_or(u64::MAX);
-        let copy = copy_bytes(batch);
-        // A batch `write` compacts is encoded as compacted: its view data in
-        // one new buffer, which may be larger than any buffer it shares now
-        // (at most the frame, the bound `scratch_bytes` takes then).
-        let scratch = if copy > 0 {
-            compressed_scratch(batch, frame, compressed, Largest::Frame)
-        } else {
-            scratch_bytes(batch, frame, compressed)
-        };
-        copy.saturating_add(scratch)
+        copy_bytes(batch).saturating_add(scratch_bytes(batch, frame, compressed))
     }
 
     /// Bytes `batch`'s rows take in a spill frame (weights included): view
@@ -637,20 +610,6 @@ fn weight_bytes(batch: &Batch) -> usize {
 /// of the batch (byte and list values, a dictionary's) writes its rows'
 /// share, not the whole buffer.
 fn scratch_bytes(batch: &Batch, decoded: u64, compressed: bool) -> usize {
-    compressed_scratch(batch, decoded, compressed, Largest::Measured)
-}
-
-/// How [`compressed_scratch`] takes the largest buffer.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Largest {
-    /// Measured on the batch as it is written, at most the frame.
-    Measured,
-    /// The frame's bytes: the batch is compacted before it is written.
-    Frame,
-}
-
-/// [`scratch_bytes`], the largest buffer taken as `largest` says.
-fn compressed_scratch(batch: &Batch, decoded: u64, compressed: bool, how: Largest) -> usize {
     let decoded = usize::try_from(decoded).unwrap_or(usize::MAX);
     if !compressed {
         return decoded.saturating_mul(2).saturating_add(BUF_BYTES);
@@ -658,18 +617,17 @@ fn compressed_scratch(batch: &Batch, decoded: u64, compressed: bool, how: Larges
     let mut buffers = 0_usize;
     let mut largest = 0_usize;
     for c in batch.data().columns() {
-        let data = c.to_data();
-        buffers = buffers.saturating_add(buffer_count(&data));
-        largest = largest.max(largest_buffer(&data));
+        // As `write` encodes it: a view column it compacts has its data in
+        // one new buffer, which may be larger than any buffer it shares now.
+        let (count, max) = compact::compacted_shape(c.as_ref());
+        buffers = buffers.saturating_add(count);
+        largest = largest.max(max);
     }
     if matches!(batch.weights(), Weights::Column(_)) {
         buffers = buffers.saturating_add(2);
         largest = largest.max(weight_bytes(batch));
     }
-    let largest = match how {
-        Largest::Measured => largest.min(decoded),
-        Largest::Frame => decoded,
-    };
+    let largest = largest.min(decoded);
     let body = decoded.saturating_add(buffers.saturating_mul(BODY_BYTES_PER_BUFFER));
     body.saturating_mul(2)
         .saturating_add(copy_bytes_bound(largest))
@@ -685,34 +643,10 @@ const fn copy_bytes_bound(len: usize) -> usize {
         .saturating_mul(2)
 }
 
-/// The length of the largest buffer of `data` (validity included) or of its
-/// children's.
-fn largest_buffer(data: &ArrayData) -> usize {
-    let own = data
-        .buffers()
-        .iter()
-        .map(arrow_buffer::Buffer::len)
-        .chain(data.nulls().map(|n| n.buffer().len()))
-        .max()
-        .unwrap_or(0);
-    data.child_data()
-        .iter()
-        .fold(own, |m, c| m.max(largest_buffer(c)))
-}
-
 /// Length prefix (8) plus the most padding to the 64-byte alignment (63).
 const BODY_BYTES_PER_BUFFER: usize = 8 + 63;
 /// Frame headers and end marks a codec adds to one compressed buffer.
 const CODEC_SLACK_BYTES: usize = 1 << 10;
-
-/// The IPC buffers `data` is written as: its validity slot, its buffers and
-/// its children's (a dictionary's values included).
-fn buffer_count(data: &ArrayData) -> usize {
-    let own = 1 + data.buffers().len();
-    data.child_data()
-        .iter()
-        .fold(own, |n: usize, c| n.saturating_add(buffer_count(c)))
-}
 
 /// Bytes compacting `batch`'s view columns copies (0: nothing to compact).
 fn copy_bytes(batch: &Batch) -> usize {
@@ -930,6 +864,10 @@ mod scratch_tests {
         Batch::with_weights(record, Weights::Const(1)).unwrap_or_else(|e| unreachable!("{e}"))
     }
 
+    fn largest_buffer(column: &ArrayRef) -> usize {
+        compact::compacted_shape(column.as_ref()).1
+    }
+
     fn strings() -> Batch {
         let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, true)]));
         let column: StringArray = (0..5_000)
@@ -1039,10 +977,7 @@ mod scratch_tests {
             ("utf8 slice", utf8_slice()),
             ("list slice", list_slice()),
         ];
-        assert_eq!(
-            largest_buffer(&shapes[4].1.data().column(0).to_data()),
-            800_000
-        );
+        assert_eq!(largest_buffer(shapes[4].1.data().column(0)), 800_000);
         for codec in [CompressionType::LZ4_FRAME, CompressionType::ZSTD] {
             let options = IpcWriteOptions::default().try_with_compression(Some(codec))?;
             for (name, batch) in &shapes {
@@ -1060,7 +995,7 @@ mod scratch_tests {
                     .data()
                     .columns()
                     .iter()
-                    .map(|c| largest_buffer(&c.to_data()))
+                    .map(largest_buffer)
                     .max()
                     .unwrap_or(0)
                     // A slice's encoder writes only its rows' share of a
@@ -1092,7 +1027,7 @@ mod scratch_tests {
             .data()
             .columns()
             .iter()
-            .map(|c| buffer_count(&c.to_data()))
+            .map(|c| compact::compacted_shape(c.as_ref()).0)
             .sum();
         let by_length = 2 * decoded
             + BUF_BYTES
@@ -1115,11 +1050,11 @@ mod scratch_tests {
     #[test]
     fn scratch_bound_covers_a_slice_of_its_size() {
         let (utf8, list) = (utf8_slice(), list_slice());
-        assert!(largest_buffer(&utf8.data().column(0).to_data()) >= 2_000_000);
+        assert!(largest_buffer(utf8.data().column(0)) >= 2_000_000);
         // The copy term of a slice is its encoded share, not the 2 MB
         // backing values buffer it shares with the batch.
         for slice in [&utf8, &list] {
-            let full = largest_buffer(&slice.data().column(0).to_data());
+            let full = largest_buffer(slice.data().column(0));
             assert!(scratch_bytes(slice, frame(slice), true) < copy_bytes_bound(full));
         }
         let eight = {
