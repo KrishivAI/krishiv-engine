@@ -5,7 +5,8 @@ description: "The Krishiv Platform's Iceberg REST catalog: warehouses, namespace
 # Iceberg REST catalog
 
 In 0.1 a client can create, load and commit to tables through this API. Two limits: no storage keys are handed to
-clients, so `config` in a `loadTable` answer is empty, and registering an existing table answers `501`.
+clients, so `config` in a `loadTable` answer is empty, and registering an existing table is refused
+with `400` `KRISHIV_REGISTER_NOT_ALLOWED`.
 
 The platform serves the [Apache Iceberg REST catalog protocol](https://iceberg.apache.org/spec/#iceberg-rest-catalog)
 under `/iceberg/v1/`. Its routes follow the Iceberg specification's paths, bodies and error model, not the
@@ -51,7 +52,7 @@ the error class `KRISHIV_WAREHOUSE_RENAMED`, and `details` gives the new warehou
 | `dropTable` | `DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}` | `MANAGE` on the table |
 | `renameTable` | `POST /v1/{prefix}/tables/rename` | `MANAGE` on the table and `CREATE TABLE` on the target namespace |
 | `createTable` | `POST /v1/{prefix}/namespaces/{namespace}/tables` | `CREATE TABLE` on the namespace |
-| `registerTable` | `POST /v1/{prefix}/namespaces/{namespace}/register` | `CREATE TABLE` on the namespace; answers `501` in 0.1 |
+| `registerTable` | `POST /v1/{prefix}/namespaces/{namespace}/register` | `CREATE TABLE` on the namespace; answers `400` `KRISHIV_REGISTER_NOT_ALLOWED` in 0.1 |
 | `loadTable` | `GET /v1/{prefix}/namespaces/{namespace}/tables/{table}` | `READ` on the table |
 | `updateTable` | `POST /v1/{prefix}/namespaces/{namespace}/tables/{table}` | `WRITE` on the table, or `CREATE TABLE` on the namespace when the commit creates the table |
 
