@@ -26,7 +26,7 @@
 //!   no groups (kind, tenant, name, `delegated_by`), so varying groups is no way around them. Past
 //!   either a call is `KRISHIV_CATALOG_LIMIT_EXCEEDED`. Only a request sent to the IdP counts.
 //! - **Audit.** Every exchange attempt writes one `krishiv::audit` record (an actor token that
-//!   cannot be fetched included): catalog, principal, `delegated_by`, outcome; never a token. A
+//!   cannot be fetched included): catalog, principal, `delegated_by`, `actor`, outcome; never a token. A
 //!   failed actor fetch is repeated from memory for 30 s, so no caller drives the server's client
 //!   grant at the IdP. The actor token is sent to the token endpoint only, never to the catalog.
 
@@ -108,6 +108,9 @@ pub struct RestCaller {
     pub authenticated_with: String,
     /// The end user's name, which `option.actAsUser` sends in `x-krishiv-act-as-user`.
     pub act_as_user: Option<String>,
+    /// The agent that runs the statement for the user (`Principal::actor`), for the audit record only:
+    /// no cache or limit counts by it.
+    pub actor: Option<String>,
 }
 
 impl RestCaller {
@@ -133,6 +136,7 @@ impl RestCaller {
             subject,
             authenticated_with: authenticated_with.into(),
             act_as_user: None,
+            actor: None,
         }
     }
 
@@ -140,6 +144,13 @@ impl RestCaller {
     #[must_use]
     pub fn with_act_as_user(mut self, name: impl Into<String>) -> Self {
         self.act_as_user = Some(name.into());
+        self
+    }
+
+    /// The same, with the agent that acts for the user in the audit record.
+    #[must_use]
+    pub fn with_actor(mut self, actor: Option<String>) -> Self {
+        self.actor = actor;
         self
     }
 }
@@ -376,6 +387,7 @@ impl Delegated {
                 catalog = self.catalog.as_str(),
                 principal = principal.as_str(),
                 delegated_by = caller.delegated_by.as_deref(),
+                actor = caller.actor.as_deref(),
                 outcome,
                 "catalog token exchange"
             );
