@@ -395,6 +395,22 @@ fn encode_and_decode() {
         .invoke(&[col(&strs(&[Some("a")])), col(&bad)], 1)
         .unwrap_err();
     assert_eq!(class(&err), ErrorClass::InvalidParameterValueCharset);
+    // A call of constants fails at bind, over no rows too (Spark folds it at analysis).
+    for f in ["encode", "decode"] {
+        let first: ArrayRef = if f == "encode" {
+            Arc::new(strs(&[Some("a")]))
+        } else {
+            Arc::new(bytes(&[Some(&[0x61][..])]))
+        };
+        let err = bind_scalar(
+            f,
+            &[BindArg::Literal(first), BindArg::Literal(Arc::clone(&bad))],
+            &BindOptions::new(),
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(class(&err), ErrorClass::InvalidParameterValueCharset);
+    }
     let ascii = strs(&[Some("us-ascii")]);
     let err = bind("decode", &[&bytes(&[Some(&[0x80][..])]), &ascii])
         .invoke(&[col(&bytes(&[Some(&[0x80][..])])), col(&ascii)], 1)

@@ -96,6 +96,18 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE" : {
+    "message" : [
+      "Cannot open a session on compute <computeId>: the platform's access check did not answer. Retry in a moment; if it keeps failing, tell the platform's operator."
+    ],
+    "sqlState" : "08004"
+  },
+  "KRISHIV_COMPUTE_RUN_REQUIRED" : {
+    "message" : [
+      "Cannot open a session on compute <computeId>: opening one needs the RUN privilege on it. Ask an administrator of the compute to grant RUN."
+    ],
+    "sqlState" : "42501"
+  },
   "KRISHIV_CONCURRENT_COMMIT" : {
     "message" : [
       "The write to <root> conflicts with a commit made after it started (log version <version>). Another writer changed the directory; retry the write."
@@ -405,6 +417,29 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
+    "message" : [
+      "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
+    ],
+    "subClass" : {
+      "JOIN_TYPE" : {
+        "message" : [
+          "a lookup join is an inner or left outer join, not <joinType>. Remove the hint, or change the join type."
+        ]
+      },
+      "NOT_BUILT" : {
+        "message" : [
+          "this build has no lookup join operator yet. Turn \"krishiv.experimental.streaming.lookupJoin.enabled\" off to run the join as a stream-static join."
+        ]
+      },
+      "NO_KEY_EQUALITY" : {
+        "message" : [
+          "the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint."
+        ]
+      }
+    },
+    "sqlState" : "0A000"
+  },
   "KRISHIV_MALFORMED_JSON" : {
     "message" : [
       "The JSON string <json> is malformed. Provide valid JSON."
@@ -423,6 +458,13 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR" : {
+    "message" : [
+      "The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
   "KRISHIV_MV_INCREMENTAL_REFRESH_FAILED" : {
     "message" : [
       "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but this refresh cannot run incrementally: <reason>. Run REFRESH MATERIALIZED VIEW <mvName> FULL to recompute it."
@@ -434,6 +476,13 @@
       "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_MV_TABLE_STATE_MISMATCH" : {
+    "message" : [
+      "The table of the materialized view <mvName> does not hold the rows its incremental state expects (<count> rows): <reason>. The refresh failed and its state is retired; the next refresh of <mvName> is a full refresh."
+    ],
+    "sqlState" : "XX000",
+    "audience" : "operator"
   },
   "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
     "message" : [
@@ -607,6 +656,12 @@
     ],
     "sqlState" : "42704"
   },
+  "KRISHIV_ROW_TOO_LARGE_TO_READ" : {
+    "message" : [
+      "Reading the <format> file <path> needs more than <limit> bytes decoded at once for one row, for one stripe's string dictionaries or for the file footer, which Krishiv does not decode. The file is corrupt or crafted, or holds values too large to read; Spark reads single values up to 2 GiB. Split large values into smaller rows; for dictionaries, write smaller stripes or turn dictionary encoding off."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Sampling fraction (<fraction>) must be on interval [0, 1] without replacement"
@@ -766,6 +821,39 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
+    "message" : [
+      "The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join:"
+    ],
+    "subClass" : {
+      "JOIN_TYPE" : {
+        "message" : [
+          "a temporal join is an inner or left outer join, not <joinType>."
+        ]
+      },
+      "NOT_BUILT" : {
+        "message" : [
+          "this build has no temporal join operator yet. Turn \"krishiv.experimental.streaming.temporalJoin.enabled\" off for Spark's time travel."
+        ]
+      },
+      "NOT_VERSIONED" : {
+        "message" : [
+          "<relation> is neither a changelog with a declared primary key nor an append stream with one."
+        ]
+      },
+      "NO_PRIMARY_KEY_EQUALITY" : {
+        "message" : [
+          "the join condition does not compare every column of the primary key <key> of <relation> for equality. Add the missing equalities."
+        ]
+      },
+      "NO_WATERMARK" : {
+        "message" : [
+          "the <side> side has no watermark. Declare one with WATERMARK or withWatermark."
+        ]
+      }
+    },
+    "sqlState" : "0A000"
+  },
   "KRISHIV_SUBSTITUTION_LIMIT" : {
     "message" : [
       "The <what> of a ${..} substitution exceeds <limit>."
@@ -775,6 +863,12 @@
   "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
     "message" : [
       "requirement failed: Circular reference in <text>: <reference>"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATISTICS_REQUIREMENT" : {
+    "message" : [
+      "requirement failed: <message>"
     ],
     "sqlState" : "22023"
   },
