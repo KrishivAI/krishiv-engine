@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The Vortex session every read starts from: the layouts, the encodings a
+//! The Vortex sessions of reads and writes: the layouts, the encodings a
 //! Vortex file may hold and the temporal extension types.
 //!
 //! The shared session has no runtime handle: reading the footer needs none.
@@ -10,6 +10,9 @@
 
 use std::sync::LazyLock;
 
+use vortex_edition::declarations::core::CORE_2026_08_3;
+use vortex_edition::{EDITION_DECLARATIONS, EditionId, EditionSession, EditionSessionExt};
+use vortex_error::VortexResult;
 use vortex_io::runtime::Handle;
 use vortex_io::session::{RuntimeSession, RuntimeSessionExt};
 use vortex_layout::session::LayoutSession;
@@ -33,4 +36,18 @@ pub(crate) fn read_session() -> VortexSession {
 /// A session of its own for one scan, whose tasks run on `handle`.
 pub(crate) fn scan_session(handle: Handle) -> VortexSession {
     new_session().with::<RuntimeSession>().with_handle(handle)
+}
+
+/// The edition of every file we write (D4): which encodings it may hold, so
+/// which Vortex releases read it. Changing it changes the on-disk format.
+pub(crate) const WRITTEN_EDITION: EditionId = CORE_2026_08_3;
+
+/// A session of its own for one written file, whose tasks run on `handle`.
+pub(crate) fn write_session(handle: Handle) -> VortexResult<VortexSession> {
+    let session = scan_session(handle).with::<EditionSession>();
+    for declaration in EDITION_DECLARATIONS {
+        session.register_edition(declaration)?;
+    }
+    session.enable_edition(WRITTEN_EDITION)?;
+    Ok(session)
 }

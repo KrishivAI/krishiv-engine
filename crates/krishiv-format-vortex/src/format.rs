@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`VortexFormat`]: the [`FileFormat`] of Vortex files, read only.
+//! [`VortexFormat`]: the [`FileFormat`] of Vortex files.
 
 use std::sync::{Arc, LazyLock};
 
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
-use krishiv_common::error::KrishivUnsupportedFeature;
 use krishiv_io::{
     ByteRange, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, FileRef, FormatError,
     FormatOptions, FormatResult, IoContext, MetadataNeeds, OptionSchema, OptionSpec, ScanRequest,
@@ -14,6 +13,7 @@ use krishiv_io::{
 
 use crate::metadata::{VortexMetadata, read_metadata};
 use crate::reader::VortexDecoder;
+use crate::writer::{VortexEncoder, check_types};
 
 static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchema {
     format: "vortex",
@@ -21,8 +21,8 @@ static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchema {
 });
 
 /// The Vortex file format: reads whole columns of a file's natural row
-/// splits. Filters stay with the engine and nothing is pruned yet; writing is
-/// refused.
+/// splits, and writes files of one frozen edition. Filters stay with the engine
+/// and nothing is pruned yet.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VortexFormat;
 
@@ -40,6 +40,7 @@ impl FileFormat for VortexFormat {
         c.self_describing = true;
         c.row_index = true;
         c.selection = true;
+        c.write = true;
         c
     }
 
@@ -105,26 +106,18 @@ impl FileFormat for VortexFormat {
     fn writer<'a>(
         &'a self,
         _io: &'a IoContext,
-        _schema: SchemaRef,
+        schema: SchemaRef,
         _o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
-        Box::pin(std::future::ready(Err(no_writer())))
+        let encoder = VortexEncoder::new(schema).map(|e| Box::new(e) as Box<dyn Encoder>);
+        Box::pin(std::future::ready(encoder))
     }
 
-    fn check_write(&self, _schema: &SchemaRef, _o: &FormatOptions) -> FormatResult<()> {
-        Err(no_writer())
+    fn check_write(&self, schema: &SchemaRef, _o: &FormatOptions) -> FormatResult<()> {
+        check_types(schema)
     }
 }
 
 fn not_vortex() -> FormatError {
     FormatError::Corrupt("not Vortex metadata".to_owned())
-}
-
-fn no_writer() -> FormatError {
-    FormatError::Other(
-        KrishivUnsupportedFeature {
-            feature: "writing the vortex format".to_owned(),
-        }
-        .into(),
-    )
 }

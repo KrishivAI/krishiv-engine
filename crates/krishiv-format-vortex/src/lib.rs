@@ -5,7 +5,7 @@
 //! `read_metadata` reads a file's footer through `krishiv_io::IoContext`;
 //! `VortexFormat` plans one scan unit per natural row split and decodes
 //! them sans-IO, Vortex's own async scan driven on the decoding thread.
-//! Filters, pruning, the writer and the registration as `format("vortex")`
+//! Its encoder drives Vortex's writer the same way. Filters, pruning and the registration as `format("vortex")`
 //! come with later bundles.
 //!
 //! Everything sits behind the crate's `vortex` feature, off by default (owner
@@ -35,6 +35,8 @@ mod reader;
 mod runtime;
 #[cfg(feature = "vortex")]
 mod session;
+#[cfg(feature = "vortex")]
+mod writer;
 
 #[cfg(feature = "vortex")]
 pub use format::VortexFormat;
@@ -49,3 +51,5 @@ mod reader_tests;
 mod scan_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod writer_tests;

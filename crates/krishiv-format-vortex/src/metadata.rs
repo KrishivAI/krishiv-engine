@@ -90,9 +90,7 @@ impl FileMetadata for VortexMetadata {
     }
 
     fn statistics(&self) -> FileStatistics {
-        let mut stats = FileStatistics::with_rows(Precision::Exact(self.rows));
-        stats.bytes = Precision::Exact(self.file_size);
-        stats
+        file_statistics(self.rows, self.file_size)
     }
 
     fn heap_size(&self) -> usize {
@@ -101,6 +99,13 @@ impl FileMetadata for VortexMetadata {
             + self.splits.capacity() * std::mem::size_of::<Range<u64>>()
             + self.encoded.capacity() * std::mem::size_of::<u64>()
     }
+}
+
+/// What is known of a file from its footer, for its reader and its writer.
+pub(crate) fn file_statistics(rows: u64, bytes: u64) -> FileStatistics {
+    let mut stats = FileStatistics::with_rows(Precision::Exact(rows));
+    stats.bytes = Precision::Exact(bytes);
+    stats
 }
 
 /// Reads `file`'s footer through `io`: one tail read of at least the largest
@@ -172,8 +177,7 @@ pub async fn read_metadata(io: &IoContext, file: &FileRef) -> FormatResult<Arc<V
             })
             .collect();
         let splits = natural_splits(&footer, file.size)?;
-        let exported = retyped(&schema, exported_type);
-        let schema = retyped(&exported, engine_type);
+        let (exported, schema) = read_types(&schema);
         Ok((Arc::new(schema), Arc::new(exported), encoded, splits))
     })?;
     drop(held);
@@ -215,6 +219,14 @@ fn natural_splits(footer: &Footer, size: u64) -> FormatResult<Vec<Range<u64>>> {
         return Err(bad(&"the row splits do not cover the file"));
     }
     Ok(splits)
+}
+
+/// For a file whose Vortex type is `schema` in Arrow: the types Vortex is asked
+/// to export, and the engine's.
+pub(crate) fn read_types(schema: &Schema) -> (Schema, Schema) {
+    let exported = retyped(schema, exported_type);
+    let engine = retyped(&exported, engine_type);
+    (exported, engine)
 }
 
 /// `schema` with `leaf` applied to every type that holds no other type.

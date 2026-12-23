@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The runtime a Vortex scan runs on: none of its own (D5). Vortex spawns
-//! its read driver and one task per split; [`Tasks`] queues them and
-//! [`Driven`] runs them inside the scan's own `step`, on the thread that
-//! called it, so a scan takes no thread and no memory outside its decoder.
+//! The runtime Vortex runs on: none of its own (D5, D7). What a scan or a write
+//! spawns, [`Tasks`] queues and a [`Runner`] runs inside the decoder's `step`
+//! or the encoder's `write`, on the thread that called it, so neither takes a
+//! thread, nor memory outside its decoder or encoder.
 //!
 //! `AsyncDecoder` takes a pending stream for one that waits for reads, so
 //! [`Driven`] returns pending only when that is so:
@@ -50,7 +50,7 @@ struct Queue {
     aborted: Vec<u64>,
 }
 
-/// The executor behind a scan's Vortex session: it queues, [`Driven`] runs.
+/// The executor behind a Vortex session: it queues, a [`Runner`] runs.
 pub(crate) struct Tasks {
     this: Weak<Self>,
     queue: Mutex<Queue>,
@@ -114,6 +114,10 @@ impl Tasks {
 
     fn next_waiting(&self) -> Option<(u64, Work)> {
         self.lock().waiting.pop_front()
+    }
+
+    fn queued(&self) -> usize {
+        self.lock().waiting.len()
     }
 
     fn take_aborted(&self) -> Vec<u64> {
@@ -182,62 +186,84 @@ impl Wake for Flag {
     }
 }
 
-/// A Vortex scan together with the tasks it spawns, for `AsyncDecoder`.
-/// Dropping it drops the scan, then every task.
-pub(crate) struct Driven<T> {
-    /// `None` once it ended, failed or panicked.
-    scan: Option<BoxStream<'static, FormatResult<T>>>,
+/// Which queued tasks start once nothing else can move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// The oldest one: a scan holds only what it waits for.
+    Oldest,
+    /// All of them: a write must run them all before it can take more rows.
+    All,
+}
+
+/// Why [`Runner::run`] came back.
+#[derive(Debug)]
+pub(crate) enum Ran<T> {
+    /// The future it was given finished.
+    Ready(T),
+    /// The caller waits for something from outside.
+    Waiting,
+    /// Nothing is left to run and nothing was woken.
+    Idle,
+}
+
+/// The started tasks of one scan or write, and the loop that runs them.
+pub(crate) struct Runner {
     /// Started tasks, oldest first.
     started: Vec<(u64, BoxFuture<'static, ()>)>,
     tasks: Arc<Tasks>,
-    waits: Arc<Waits>,
     flag: Arc<Flag>,
 }
 
-impl<T> Driven<T> {
-    pub(crate) fn new(
-        scan: BoxStream<'static, FormatResult<T>>,
-        tasks: Arc<Tasks>,
-        waits: Arc<Waits>,
-    ) -> Self {
+impl Runner {
+    pub(crate) fn new(tasks: Arc<Tasks>) -> Self {
         Self {
-            scan: Some(scan),
             started: Vec::new(),
             tasks,
-            waits,
             flag: Arc::default(),
         }
     }
 
-    /// Runs the scan until it yields, ends, or waits for reads.
-    fn run(&mut self) -> Poll<Option<FormatResult<T>>> {
+    /// Runs `poll` and every task until `poll` is ready or nothing can move.
+    /// No queued task starts while `waiting` holds.
+    pub(crate) fn run<T>(
+        &mut self,
+        start: Start,
+        waiting: impl Fn() -> bool,
+        mut poll: impl FnMut(&mut Context<'_>) -> Poll<T>,
+    ) -> Ran<T> {
         let waker = Waker::from(Arc::clone(&self.flag));
         let mut cx = Context::from_waker(&waker);
-        self.waits.wake_all();
         loop {
             self.flag.0.store(false, Ordering::Release);
-            let Some(scan) = self.scan.as_mut() else {
-                return Poll::Ready(None);
-            };
-            if let Poll::Ready(item) = scan.poll_next_unpin(&mut cx) {
-                return Poll::Ready(item);
+            if let Poll::Ready(value) = poll(&mut cx) {
+                return Ran::Ready(value);
             }
             if self.poll_started(&mut cx) || self.flag.0.load(Ordering::Acquire) {
                 continue;
             }
-            if self.waits.wanted() > 0 {
-                return Poll::Pending;
+            if waiting() {
+                return Ran::Waiting;
             }
-            match self.tasks.next_waiting() {
-                Some((id, Work::Future(task))) => self.started.push((id, task)),
-                Some((_, Work::Job(job))) => job(),
-                None => {
-                    self.tasks.stalls.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!("a Vortex scan stopped without waiting for a read");
-                    return Poll::Pending;
+            if !self.start_next() {
+                return Ran::Idle;
+            }
+            // Only the tasks queued by now: one may queue others.
+            if start == Start::All {
+                for _ in 0..self.tasks.queued() {
+                    self.start_next();
                 }
             }
         }
+    }
+
+    /// Starts the oldest queued task; `false` if there is none.
+    fn start_next(&mut self) -> bool {
+        match self.tasks.next_waiting() {
+            Some((id, Work::Future(task))) => self.started.push((id, task)),
+            Some((_, Work::Job(job))) => job(),
+            None => return false,
+        }
+        true
     }
 
     /// Polls every started task once; whether any finished.
@@ -251,6 +277,64 @@ impl<T> Driven<T> {
             .retain_mut(|(_, task)| task.poll_unpin(cx).is_pending());
         self.started.len() < before
     }
+
+    /// Counts a scan or write that can never finish.
+    pub(crate) fn stalled(&self) {
+        self.tasks.stalls.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Drops every task, started or queued.
+    pub(crate) fn clear(&mut self) {
+        self.started.clear();
+        // One at a time, outside the lock: a task's drop may abort others.
+        while self.tasks.next_waiting().is_some() {}
+    }
+}
+
+/// A Vortex scan together with the tasks it spawns, for `AsyncDecoder`.
+/// Dropping it drops the scan, then every task.
+pub(crate) struct Driven<T> {
+    /// `None` once it ended, failed or panicked.
+    scan: Option<BoxStream<'static, FormatResult<T>>>,
+    runner: Runner,
+    waits: Arc<Waits>,
+}
+
+impl<T> Driven<T> {
+    pub(crate) fn new(
+        scan: BoxStream<'static, FormatResult<T>>,
+        tasks: Arc<Tasks>,
+        waits: Arc<Waits>,
+    ) -> Self {
+        Self {
+            scan: Some(scan),
+            runner: Runner::new(tasks),
+            waits,
+        }
+    }
+
+    /// Runs the scan until it yields, ends, or waits for reads.
+    fn run(&mut self) -> Poll<Option<FormatResult<T>>> {
+        self.waits.wake_all();
+        let Some(scan) = self.scan.as_mut() else {
+            return Poll::Ready(None);
+        };
+        let waits = &self.waits;
+        let ran = self.runner.run(
+            Start::Oldest,
+            || waits.wanted() > 0,
+            |cx| scan.poll_next_unpin(cx),
+        );
+        match ran {
+            Ran::Ready(item) => Poll::Ready(item),
+            Ran::Waiting => Poll::Pending,
+            Ran::Idle => {
+                self.runner.stalled();
+                tracing::warn!("a Vortex scan stopped without waiting for a read");
+                Poll::Pending
+            }
+        }
+    }
 }
 
 impl<T> Stream for Driven<T> {
@@ -263,7 +347,7 @@ impl<T> Stream for Driven<T> {
             .unwrap_or_else(|e| Poll::Ready(Some(Err(e))));
         if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
             this.scan = None;
-            this.started.clear();
+            this.runner.clear();
         }
         polled
     }

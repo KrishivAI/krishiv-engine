@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The conformance suite over the Vortex reader.
+//! The conformance suite over the Vortex format.
 //!
-//! The suite writes its files through the format under test, and
-//! `VortexFormat` has no writer, so [`Written`] adds one for the tests: it
-//! holds the rows back and lets Vortex write them when the file ends. Every
-//! read goes to `VortexFormat` unchanged.
+//! The suite writes its files through the format under test. Some tests need
+//! blocks of a set number of rows, which `VortexFormat` has no option for:
+//! for those [`Written`] holds the rows back and lets Vortex write them when
+//! the file ends. Every other call goes to `VortexFormat` unchanged.
 #![cfg(feature = "vortex")]
 
 use std::sync::{Arc, LazyLock};
@@ -46,7 +46,8 @@ static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchema {
     }],
 });
 
-/// `VortexFormat` with a writer for the tests.
+/// `VortexFormat`, whose files have blocks of [`UNIT_ROWS`] rows when a test
+/// asks for them.
 #[derive(Debug, Clone, Copy)]
 struct Written;
 
@@ -60,9 +61,7 @@ impl FileFormat for Written {
     }
 
     fn capabilities(&self, o: &FormatOptions) -> Capabilities {
-        let mut c = VortexFormat.capabilities(o);
-        c.write = true;
-        c
+        VortexFormat.capabilities(o)
     }
 
     fn file_suffix(&self, o: &FormatOptions) -> String {
@@ -101,11 +100,14 @@ impl FileFormat for Written {
 
     fn writer<'a>(
         &'a self,
-        _io: &'a IoContext,
+        io: &'a IoContext,
         schema: SchemaRef,
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
         let unit_rows = o.int(UNIT_ROWS).and_then(|n| usize::try_from(n).ok());
+        if unit_rows.is_none() {
+            return VortexFormat.writer(io, schema, o);
+        }
         Box::pin(std::future::ready(Ok(Box::new(HeldRows {
             schema,
             unit_rows,
@@ -113,12 +115,12 @@ impl FileFormat for Written {
         }) as Box<dyn Encoder>)))
     }
 
-    fn check_write(&self, _schema: &SchemaRef, _o: &FormatOptions) -> FormatResult<()> {
-        Ok(())
+    fn check_write(&self, schema: &SchemaRef, o: &FormatOptions) -> FormatResult<()> {
+        VortexFormat.check_write(schema, o)
     }
 }
 
-/// The rows of a file Vortex writes at the end.
+/// The rows of a file with blocks of a set size, written at the end.
 struct HeldRows {
     schema: SchemaRef,
     unit_rows: Option<usize>,

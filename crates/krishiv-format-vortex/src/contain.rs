@@ -12,15 +12,21 @@ pub(crate) fn contain_as<T>(
     corrupt: fn(String) -> FormatError,
     f: impl FnOnce() -> FormatResult<T>,
 ) -> FormatResult<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|payload| {
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_default();
+    caught(f).unwrap_or_else(|message| {
         tracing::warn!(what, message, "Vortex panicked on corrupt data");
         Err(corrupt(format!(
             "Vortex {what} failed on corrupt data: {message}"
         )))
+    })
+}
+
+/// Runs `f`; the message of its panic, if it panicked.
+pub(crate) fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
+        payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default()
     })
 }

@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The encoder: batches in, the bytes of one Vortex file out.
+//!
+//! Vortex's writer is a future that takes chunks from a stream. The encoder
+//! hands it one chunk per [`Encoder::write`] and runs it, with every task it
+//! spawns, on the calling thread until nothing is left to run (D7): the
+//! compression of a batch is done when `write` returns, and between calls
+//! nothing runs. The bytes gather in memory until `take_bytes`.
+//!
+//! Vortex has no call to write out early, so [`Encoder::flush`] frees nothing;
+//! `buffered_bytes` counts all it holds, and the framework ends the file when
+//! that memory cannot be had.
+
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
+
+use arrow_array::RecordBatch;
+use arrow_schema::{Field, Schema, SchemaRef};
+use bytes::Bytes;
+use futures::future::BoxFuture;
+use futures::{FutureExt, stream};
+use krishiv_common::error::UnsupportedDataTypeForDatasource;
+use krishiv_io::{Encoder, FormatError, FormatResult, WrittenFile};
+use krishiv_types::DataType as SparkType;
+use vortex_array::ArrayRef;
+use vortex_array::stream::ArrayStreamAdapter;
+use vortex_arrow::ArrowSessionExt;
+use vortex_error::VortexResult;
+use vortex_file::{WriteOptionsSessionExt, WriteSummary};
+use vortex_io::{Backpressure, IoBuf, VortexWrite};
+use vortex_session::VortexSession;
+
+use crate::contain::caught;
+use crate::metadata::{file_statistics, read_types};
+use crate::runtime::{Ran, Runner, Start, Tasks};
+use crate::session::{read_session, write_session};
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn failed(reason: impl std::fmt::Display) -> FormatError {
+    FormatError::WriteFailed(format!("Vortex: {reason}"))
+}
+
+/// The chunk on its way to Vortex's writer: at most one.
+#[derive(Default)]
+struct Input {
+    chunk: Option<ArrayRef>,
+    ended: bool,
+    reader: Option<Waker>,
+}
+
+impl Input {
+    fn poll_next(&mut self, cx: &Context<'_>) -> Poll<Option<VortexResult<ArrayRef>>> {
+        if let Some(chunk) = self.chunk.take() {
+            return Poll::Ready(Some(Ok(chunk)));
+        }
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        self.reader = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+/// Bytes Vortex wrote and the framework has not taken.
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl VortexWrite for Sink {
+    async fn write_all<B: IoBuf>(&mut self, buffer: B) -> io::Result<B> {
+        locked(&self.0).extend_from_slice(buffer.as_slice());
+        Ok(buffer)
+    }
+
+    async fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Encodes one Vortex file on the thread that calls it.
+pub(crate) struct VortexEncoder {
+    schema: SchemaRef,
+    session: VortexSession,
+    input: Arc<Mutex<Input>>,
+    sink: Sink,
+    /// Vortex's count of the bytes it holds and has written.
+    counted: Backpressure,
+    /// Vortex's writer, until it ends or fails.
+    writer: Option<BoxFuture<'static, VortexResult<WriteSummary>>>,
+    runner: Runner,
+    /// Why the file cannot be written any more; every later call repeats it.
+    dead: Option<String>,
+}
+
+impl VortexEncoder {
+    pub(crate) fn new(schema: SchemaRef) -> FormatResult<Self> {
+        check_types(&schema)?;
+        let tasks = Tasks::new();
+        let session = write_session(tasks.handle()).map_err(failed)?;
+        let dtype = session.arrow().from_arrow_schema(&schema).map_err(failed)?;
+        let input = Arc::<Mutex<Input>>::default();
+        let sink = Sink::default();
+        let options = session.write_options();
+        let counted = options.backpressure();
+        let chunks = Arc::clone(&input);
+        let chunks = stream::poll_fn(move |cx| locked(&chunks).poll_next(cx));
+        let writer = options
+            .write(sink.clone(), ArrayStreamAdapter::new(dtype, chunks))
+            .boxed();
+        Ok(Self {
+            schema,
+            session,
+            input,
+            sink,
+            counted,
+            writer: Some(writer),
+            runner: Runner::new(tasks),
+            dead: None,
+        })
+    }
+
+    /// Runs the writer until nothing is left to run; its result if it ended.
+    fn run(&mut self) -> Result<Option<WriteSummary>, String> {
+        let Some(writer) = self.writer.as_mut() else {
+            return Err("the writer has already ended".to_owned());
+        };
+        let runner = &mut self.runner;
+        let ran = caught(|| runner.run(Start::All, || false, |cx| writer.poll_unpin(cx)))
+            .map_err(|panic| format!("the writer panicked: {panic}"))?;
+        match ran {
+            Ran::Ready(ended) => {
+                self.writer = None;
+                ended.map(Some).map_err(|e| e.to_string())
+            }
+            Ran::Waiting | Ran::Idle => Ok(None),
+        }
+    }
+
+    fn push(&mut self, batch: &RecordBatch) -> Result<(), String> {
+        let (session, schema) = (&self.session, &self.schema);
+        let chunk = caught(|| {
+            session
+                .arrow()
+                .from_arrow_record_batch(batch.clone(), schema)
+        })
+        .map_err(|panic| format!("converting a batch panicked: {panic}"))?
+        .map_err(|e| e.to_string())?;
+        let reader = {
+            let mut input = locked(&self.input);
+            input.chunk = Some(chunk);
+            input.reader.take()
+        };
+        if let Some(reader) = reader {
+            reader.wake();
+        }
+        if self.run()?.is_some() {
+            return Err("the writer ended before the file did".to_owned());
+        }
+        if locked(&self.input).chunk.is_some() {
+            self.runner.stalled();
+            return Err("the writer stopped taking rows".to_owned());
+        }
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<WriteSummary, String> {
+        let reader = {
+            let mut input = locked(&self.input);
+            input.ended = true;
+            input.reader.take()
+        };
+        if let Some(reader) = reader {
+            reader.wake();
+        }
+        self.run()?.ok_or_else(|| {
+            self.runner.stalled();
+            "the writer stopped before the file was complete".to_owned()
+        })
+    }
+
+    /// `result`; on a failure nothing of the writer is kept.
+    fn or_dead<T>(&mut self, result: Result<T, String>) -> FormatResult<T> {
+        result.map_err(|reason| {
+            self.writer = None;
+            self.runner.clear();
+            *locked(&self.input) = Input::default();
+            locked(&self.sink.0).clear();
+            self.dead = Some(reason.clone());
+            failed(reason)
+        })
+    }
+
+    fn alive(&self) -> FormatResult<()> {
+        self.dead.as_ref().map_or(Ok(()), |e| Err(failed(e)))
+    }
+}
+
+impl Encoder for VortexEncoder {
+    fn write(&mut self, batch: &RecordBatch) -> FormatResult<()> {
+        self.alive()?;
+        if batch.num_rows() == 0 {
+            return Ok(());
+        }
+        let pushed = self.push(batch);
+        self.or_dead(pushed)
+    }
+
+    fn take_bytes(&mut self) -> Option<Bytes> {
+        let bytes = std::mem::take(&mut *locked(&self.sink.0));
+        (!bytes.is_empty()).then(|| bytes.into())
+    }
+
+    fn finish(mut self: Box<Self>) -> FormatResult<WrittenFile> {
+        self.alive()?;
+        let ended = self.end();
+        let summary = self.or_dead(ended)?;
+        let tail = std::mem::take(&mut *locked(&self.sink.0));
+        let statistics = file_statistics(summary.footer().row_count(), summary.size());
+        Ok(WrittenFile::new(tail.into(), statistics))
+    }
+
+    fn buffered_bytes(&self) -> usize {
+        let held = self
+            .counted
+            .pending_bytes()
+            .saturating_add(self.counted.buffered_bytes());
+        usize::try_from(held)
+            .unwrap_or(usize::MAX)
+            .saturating_add(locked(&self.sink.0).capacity())
+    }
+
+    fn written_bytes(&self) -> u64 {
+        // Rows not yet compressed count at the ratio seen so far.
+        self.counted.estimated_size()
+    }
+}
+
+/// Every column of `schema` comes back from a Vortex file as the type it has.
+/// A Vortex type keeps no field metadata, so a VARIANT, say, would be read as
+/// a struct of two binaries.
+///
+/// # Errors
+/// `UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE` naming the first column that does not.
+pub(crate) fn check_types(schema: &Schema) -> FormatResult<()> {
+    let session = read_session();
+    schema
+        .fields()
+        .iter()
+        .find(|f| !comes_back(&session, f))
+        .map_or(Ok(()), |f| Err(unsupported_column(f)))
+}
+
+fn comes_back(session: &VortexSession, field: &Field) -> bool {
+    let Ok(ours) = SparkType::from_arrow_field(field) else {
+        return false;
+    };
+    let one = Schema::new(vec![field.clone()]);
+    let stored = caught(|| {
+        let arrow = session.arrow();
+        let dtype = arrow.from_arrow_schema(&one)?;
+        arrow.to_arrow_schema(&dtype)
+    });
+    let Ok(Ok(stored)) = stored else {
+        return false;
+    };
+    let (_, read) = read_types(&stored);
+    SparkType::from_arrow_field(read.field(0)).is_ok_and(|read| same(&ours, &read))
+}
+
+/// Whether two types hold the same values. A string's collation belongs to the
+/// table, not to the file, as in Parquet.
+fn same(a: &SparkType, b: &SparkType) -> bool {
+    use SparkType as T;
+    match (a, b) {
+        (T::String | T::CollatedString(_), T::String | T::CollatedString(_)) => true,
+        (T::Array(a), T::Array(b)) => same(a.element_type(), b.element_type()),
+        (T::Map(a), T::Map(b)) => {
+            same(a.key_type(), b.key_type()) && same(a.value_type(), b.value_type())
+        }
+        (T::Struct(a), T::Struct(b)) => {
+            let (a, b) = (a.fields(), b.fields());
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| a.name() == b.name() && same(a.data_type(), b.data_type()))
+        }
+        _ => a == b,
+    }
+}
+
+fn unsupported_column(f: &Field) -> FormatError {
+    let column_type =
+        SparkType::from_arrow_field(f).map_or_else(|_| f.data_type().to_string(), |t| t.sql());
+    FormatError::Other(
+        UnsupportedDataTypeForDatasource {
+            format: "Vortex".to_owned(),
+            column_name: format!("`{}`", f.name()),
+            column_type: format!("\"{column_type}\""),
+        }
+        .into(),
+    )
+}

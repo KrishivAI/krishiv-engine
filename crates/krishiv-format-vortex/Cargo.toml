@@ -19,7 +19,6 @@ workspace = true
 [features]
 # Off by default (owner 2026-12-17, option B): Linux builds of `vortex-io` compile `custom-labels` (C++17 compiler and
 # libclang). Default workspace builds, hooks and CI jobs leave Vortex out; CI's `vortex` job builds the feature.
-# `vortex-edition` serves only the tests, but dev-dependencies cannot be optional, so it sits here.
 vortex = [
   "dep:arrow-array",
   "dep:arrow-cast",

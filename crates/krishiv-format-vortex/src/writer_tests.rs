@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The encoder, over files read back with this crate's own reader.
+#![cfg(feature = "vortex")]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
+use arrow_array::{
+    ArrayRef, BinaryViewArray, BooleanArray, Date32Array, Decimal64Array, Decimal128Array,
+    Float64Array, Int32Array, Int64Array, RecordBatch, StringViewArray, TimestampMicrosecondArray,
+};
+use arrow_schema::{DataType, Field, IntervalUnit, Schema, SchemaRef};
+use krishiv_common::error::ErrorClass;
+use krishiv_io::{
+    Encoder, FileFormat, FileMetadata, FormatError, FormatOptions, FormatResult, WrittenFile,
+};
+use krishiv_types::DataType as SparkType;
+
+use crate::VortexFormat;
+use crate::reader_tests::Opened;
+use crate::tests::batch;
+use crate::writer::VortexEncoder;
+
+/// A finished file: its bytes, what `finish` returned and the most the
+/// encoder held.
+struct File {
+    bytes: Vec<u8>,
+    done: WrittenFile,
+    peak: usize,
+}
+
+fn encode(schema: &SchemaRef, batches: &[RecordBatch]) -> FormatResult<File> {
+    let mut e = VortexEncoder::new(Arc::clone(schema))?;
+    let (mut bytes, mut peak) = (Vec::new(), 0);
+    for b in batches {
+        e.write(b)?;
+        peak = peak.max(e.buffered_bytes());
+        if let Some(b) = e.take_bytes() {
+            bytes.extend_from_slice(&b);
+        }
+    }
+    let done = Box::new(e).finish()?;
+    bytes.extend_from_slice(&done.tail);
+    Ok(File { bytes, done, peak })
+}
+
+fn read(bytes: Vec<u8>, names: &[&str]) -> RecordBatch {
+    let f = Opened::new(bytes);
+    f.rows(&f.request(names))
+}
+
+fn nullable(columns: &[(&str, ArrayRef)]) -> RecordBatch {
+    let columns = columns.iter().map(|(n, a)| (*n, Arc::clone(a), true));
+    RecordBatch::try_from_iter_with_nullable(columns).unwrap()
+}
+
+#[test]
+fn batches_come_back_in_order_with_the_statistics_of_the_reader() {
+    let all = batch(100_000);
+    let parts: Vec<_> = (0..25).map(|i| all.slice(i * 4_000, 4_000)).collect();
+    let file = encode(&all.schema(), &parts).unwrap();
+    let opened = Opened::new(file.bytes.clone());
+    let stats = opened.meta.statistics();
+    assert_eq!(file.done.statistics.rows, stats.rows);
+    assert_eq!(file.done.statistics.bytes, stats.bytes);
+    let got = opened.rows(&opened.request(&["id", "name"]));
+    assert_eq!(got.num_rows(), all.num_rows());
+    let ids = got.column(0).as_primitive::<Int64Type>();
+    assert!(ids.values().iter().copied().eq(0..100_000));
+    let names = got.column(1).as_string_view().iter();
+    assert!(names.eq(all.column(1).as_string::<i32>().iter()));
+}
+
+#[test]
+fn the_engine_types_come_back_as_they_were() {
+    let input = nullable(&[
+        ("b", Arc::new(BooleanArray::from(vec![Some(true), None]))),
+        ("i", Arc::new(Int32Array::from(vec![Some(i32::MIN), None]))),
+        ("f", Arc::new(Float64Array::from(vec![Some(-0.0), None]))),
+        (
+            "small",
+            Arc::new(
+                Decimal64Array::from(vec![Some(-1), None])
+                    .with_precision_and_scale(10, 2)
+                    .unwrap(),
+            ),
+        ),
+        (
+            "wide",
+            Arc::new(
+                Decimal128Array::from(vec![Some(i128::from(i64::MAX) * 9), None])
+                    .with_precision_and_scale(38, 5)
+                    .unwrap(),
+            ),
+        ),
+        ("d", Arc::new(Date32Array::from(vec![Some(-719_162), None]))),
+        (
+            "ts",
+            Arc::new(TimestampMicrosecondArray::from(vec![Some(-1), None]).with_timezone("UTC")),
+        ),
+        (
+            "ntz",
+            Arc::new(TimestampMicrosecondArray::from(vec![Some(1), None])),
+        ),
+        ("s", Arc::new(StringViewArray::from(vec![Some("é"), None]))),
+        (
+            "x",
+            Arc::new(BinaryViewArray::from(vec![Some(&b"\0"[..]), None])),
+        ),
+    ]);
+    let schema = input.schema();
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    let file = encode(&schema, std::slice::from_ref(&input)).unwrap();
+    assert_eq!(read(file.bytes, &names).columns(), input.columns());
+}
+
+#[test]
+fn a_file_without_rows_keeps_its_schema() {
+    let none = batch(0);
+    let file = encode(&none.schema(), &[none.clone()]).unwrap();
+    let opened = Opened::new(file.bytes);
+    assert_eq!(opened.meta.rows(), 0);
+    assert_eq!(opened.meta.schema().fields().len(), 2);
+}
+
+/// What `write` compresses is done when it returns: every byte accepted is
+/// counted, and running the writer again finds nothing to do.
+#[test]
+fn between_calls_the_encoder_is_idle_and_accounts_for_its_rows() {
+    let rows = batch(200_000);
+    let mut e = VortexEncoder::new(rows.schema()).unwrap();
+    let mut before = 0;
+    for i in 0..10 {
+        e.write(&rows.slice(i * 20_000, 20_000)).unwrap();
+        let counted = (e.buffered_bytes(), e.written_bytes());
+        assert!(counted.0 > 0 && counted.1 >= before, "{counted:?}");
+        before = counted.1;
+        // No rows, no work.
+        e.write(&rows.slice(0, 0)).unwrap();
+        assert_eq!((e.buffered_bytes(), e.written_bytes()), counted);
+    }
+}
+
+/// A column of few values stays in one dictionary, whose values Vortex writes
+/// last; everything after them in the file would wait in memory (design note
+/// §6a). The other column makes the file large.
+#[test]
+fn a_dictionary_column_does_not_hold_the_file_in_memory() {
+    const ROWS: usize = 65_536;
+    const BATCHES: u64 = 64;
+    let mut state = 1_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.cast_signed()
+    };
+    let batches: Vec<_> = (0..BATCHES)
+        .map(|_| {
+            let noise: Vec<i64> = (0..ROWS).map(|_| random()).collect();
+            let few = (0..ROWS).map(|i| Some(["red", "green", "blue"][i * 7 % 3]));
+            nullable(&[
+                ("few", Arc::new(few.collect::<StringViewArray>())),
+                ("noise", Arc::new(Int64Array::from(noise))),
+            ])
+        })
+        .collect();
+    let file = encode(&batches[0].schema(), &batches).unwrap();
+    let size = file.bytes.len();
+    assert!(size > 30 << 20, "{size}");
+    assert!(file.peak < size / 2, "held {} of {size}", file.peak);
+}
+
+#[test]
+fn types_a_file_would_not_give_back_are_refused_when_the_write_is_planned() {
+    let variant = SparkType::Variant.to_arrow_field("v", true);
+    let interval = Field::new("v", DataType::Interval(IntervalUnit::MonthDayNano), true);
+    let nested = Field::new("v", DataType::Struct(vec![variant.clone()].into()), true);
+    let options = FormatOptions::default();
+    for field in [variant, interval, nested] {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            field.clone(),
+        ]));
+        let Err(FormatError::Other(e)) = VortexFormat.check_write(&schema, &options) else {
+            panic!("{field:?} is accepted");
+        };
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedDataTypeForDatasource
+        );
+        assert!(e.to_string().contains("`v`"), "{e}");
+    }
+}
+
+/// Field metadata (a comment) is the table's, not the file's.
+#[test]
+fn a_comment_does_not_make_a_column_unwritable() {
+    let comment = HashMap::from([("comment".to_owned(), "the key".to_owned())]);
+    let field = Field::new("id", DataType::Int64, true).with_metadata(comment);
+    let schema = Arc::new(Schema::new(vec![field]));
+    VortexFormat
+        .check_write(&schema, &FormatOptions::default())
+        .unwrap();
+}
+
+#[test]
+fn after_a_failed_write_every_call_repeats_the_error_and_nothing_is_held() {
+    let rows = batch(50_000);
+    let mut e = VortexEncoder::new(rows.schema()).unwrap();
+    e.write(&rows).unwrap();
+    // A batch of another shape: the framework never sends one.
+    let other = nullable(&[("id", Arc::new(Int64Array::from(vec![1])))]);
+    let first = e.write(&other).unwrap_err().to_string();
+    assert_eq!(e.write(&rows).unwrap_err().to_string(), first);
+    assert!(e.take_bytes().is_none());
+    let held = e.buffered_bytes();
+    assert!(held < 1 << 20, "{held}");
+    assert_eq!(Box::new(e).finish().unwrap_err().to_string(), first);
+}
