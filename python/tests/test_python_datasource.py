@@ -609,6 +609,15 @@ def test_pushfilters_receives_the_serializable_conjuncts(pushdown: SparkSession)
     assert Recording.calls == ["reader", "pushFilters"]
 
 
+def test_every_filtered_action_plans_its_own_read(pushdown: SparkSession) -> None:
+    # Classic Spark plans again for `count` then `show`, but reuses the plan when `collect()` is repeated on one
+    # DataFrame (call_counts["collect_collect|filter x=1"] in python-datasource-pushdown/classic.json).
+    df = pushdown.read.format("recording").load().filter("x = 2")
+    assert [r.x for r in df.collect()] == [2]
+    assert [r.x for r in df.collect()] == [2]
+    assert Recording.calls == ["reader", "pushFilters"] * 2
+
+
 def test_no_filter_never_calls_pushfilters(pushdown: SparkSession) -> None:
     assert pushdown.read.format("recording").load().count() == 4
     assert Recording.calls == ["reader"]

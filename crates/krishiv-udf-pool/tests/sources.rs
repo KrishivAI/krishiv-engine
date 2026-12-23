@@ -210,6 +210,14 @@ fn a_source_reads_its_partitions_with_its_options() {
         })
         .collect();
     assert_eq!(strings, ["0", "1", "2", "last", "0", "1", "2", "last"]);
+    // An ended stream stays ended and says so.
+    let mut stream = planned.open(0, limits()).expect("open");
+    assert!(format!("{stream:?}").contains("ended: false"));
+    while let Some(batch) = block_on(stream.next()) {
+        batch.expect("batch");
+    }
+    assert!(block_on(stream.next()).is_none());
+    assert!(format!("{stream:?}").contains("ended: true"));
 }
 
 #[test]

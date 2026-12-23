@@ -276,6 +276,16 @@ async fn read_errors_and_wrong_columns_fail_the_query() {
     }
 }
 
+/// A row selection that keeps every row: a scan without files refuses even that.
+#[derive(Debug)]
+struct EveryRow;
+
+impl krishiv_exec::FileSelections for EveryRow {
+    fn selection(&self, _file: &krishiv_io::FileRef) -> Option<krishiv_io::RowSelection> {
+        None
+    }
+}
+
 #[test]
 fn a_scan_refuses_what_it_cannot_honour() {
     let read = table_reads(1, 1);
@@ -288,12 +298,54 @@ fn a_scan_refuses_what_it_cannot_honour() {
         ..ScanPushdowns::default()
     };
     assert!(base.build(metadata).is_err());
+    let selection = ScanPushdowns {
+        selection: Some(Arc::new(EveryRow)),
+        ..ScanPushdowns::default()
+    };
+    let error = base.output_schema(&selection).unwrap_err();
+    assert!(error.to_string().contains("row selection"), "{error}");
+    assert!(base.build(selection).is_err());
     let unknown = ScanPushdowns {
         projection: Some(vec![ColumnPath::new("nope")]),
         ..ScanPushdowns::default()
     };
     assert!(base.build(unknown).is_err());
     assert!(format!("{base:?}").contains("TestScan"));
+}
+
+#[test]
+fn every_filter_is_taken_whole() {
+    let base = scan(&table_reads(1, 1));
+    assert_eq!(base.table_schema(), schema());
+    assert_eq!(
+        base.filter_pushdown(&PushedFilter::opaque(mod_pred(2, 0))),
+        krishiv_exec::FilterPushdown::Exact
+    );
+}
+
+/// The second filter is not asked about a piece the first one emptied.
+#[tokio::test(start_paused = true)]
+async fn a_piece_without_rows_ends_its_filters() {
+    let read = table_reads(2, 10);
+    let pushed = ScanPushdowns {
+        filters: vec![
+            PushedFilter::opaque(mod_pred(1000, 15)),
+            PushedFilter::opaque(Arc::new(FnPredicate(|b: &RecordBatch| {
+                assert!(b.num_rows() > 0, "a filter ran over no rows");
+                Ok(BooleanArray::from(vec![true; b.num_rows()]))
+            }))),
+        ],
+        ..ScanPushdowns::default()
+    };
+    let root = root();
+    let out = run(
+        &deterministic(),
+        node(scan(&read).build(pushed).unwrap()),
+        &query(&root, ExecConfig::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(a_values(&out), [15]);
 }
 
 #[tokio::test(start_paused = true)]

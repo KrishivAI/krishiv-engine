@@ -108,11 +108,16 @@ given. `write` must return a `WriterCommitMessage` (or a subclass); anything els
   `LIMIT` of at most 10,000 rows (with its `OFFSET`) directly over the source, with no filter, reads the partitions one
   after another and never opens the ones it does not need. Any other `LIMIT` (a larger one, or one over a filter, sort,
   join or aggregate) opens several partitions at once, where Spark starts with one.
-- The reader and its partitions must pickle, as in Spark.
+- The reader and its partitions must pickle with the standard `pickle` module.
+  Functions, classes and modules are kept by reference, so partitions share class attributes and closures; in Spark
+  every partition is read in a worker process. Do not use them to pass state between partitions.
   A partition that cannot be pickled is a `PYTHON_DATA_SOURCE_ERROR` here; Spark raises a `NegativeArraySizeException`.
 - Filter pushdown is off by default, as in Spark 4.3 (`spark.sql.python.filterPushdown.enabled`). A reader that
   overrides `pushFilters` then fails with `DATA_SOURCE_PUSHDOWN_DISABLED`. With the key on, `pushFilters` gets the
   filters and Krishiv applies the ones it hands back.
+- `partitions()` runs once per `load`, at the first action, as in Spark. Later actions read the same list, so a source
+  that lists files sees new ones after a new `load`. An action with pushed filters calls `partitions()` again; Spark
+  does too, except when `collect()` is repeated on the same DataFrame.
 - Unused columns are not pruned: `read` gives every column of the schema, as in Spark.
 - One `DataSource` object is created per `load` and reused by every action on that DataFrame.
   - In Spark, the object is pickled once `load` has its schema and that copy is unpickled for every planning, so state

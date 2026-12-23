@@ -23,7 +23,8 @@ pub type PartitionBatches = Box<dyn Iterator<Item = Result<RecordBatch, KrishivE
 
 /// A source read partition by partition.
 pub trait PartitionedSource: Send + Sync {
-    /// Plans one scan, listing its partitions; called once per scan. It may run user code and
+    /// Plans one scan, listing its partitions; called once per registered source
+    /// (a filtered read has its own plan), and again only after a failure. It may run user code and
     /// block.
     ///
     /// # Errors

@@ -549,6 +549,11 @@ mod partitioned {
             [11, 20, 21]
         );
         assert_eq!(count(&session, "SELECT count(*) FROM numbers"), 6);
+        assert_eq!(
+            plans.load(Ordering::SeqCst),
+            1,
+            "every query of one source shares its plan"
+        );
     }
 
     #[test]

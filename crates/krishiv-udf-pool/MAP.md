@@ -55,7 +55,9 @@ Paths are relative to this crate.
   worker makes the next only when that one was taken. A read stalled for `GRACE` while others wait for the pool
   (`CallThreads::contended`) writes its batches to an unlinked temporary file instead, so reads that nobody takes
   from never hold every worker (a merge or a join that drains one partition first would hang). Spilled batches are
-  read back in `poll_next`, on the consumer's thread
+  read back in `poll_next`, on the consumer's thread, and their disk is given back by whole file-system blocks from
+  where the last hole ended (`Spill::given_back`: a punch frees no part of a block, so small batches add up first);
+  the file is created outside the state lock
 - Spark 4.1+'s result-schema check of the map kinds under
   `spark.sql.execution.arrow.pyspark.validateSchema.enabled` lives in `krishiv-exec`
   `src/python_relation/schema_check.rs` (`ARROW_TYPE_MISMATCH`, compatible nullability), shared by both runtimes
