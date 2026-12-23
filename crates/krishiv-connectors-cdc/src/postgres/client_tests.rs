@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the client does with a server that refuses, misbehaves or attacks. `tests/live.rs` has the real one.
 
+use std::hash::{BuildHasher, Hasher, RandomState};
+
 use sha2::{Digest, Sha256};
 use tokio::io::{DuplexStream, duplex};
 
@@ -127,12 +129,19 @@ async fn heard(server: &mut DuplexStream, tagged: bool) -> String {
     String::from_utf8_lossy(&body).into_owned()
 }
 
-/// A SCRAM server whose password is `password`; the client's is "secret". `after` follows its proof.
-async fn scram(password: &[u8], after: &[u8]) -> Result<Client<DuplexStream>, ClientError> {
+/// A new value on each call, so that no password stands in the source.
+fn random() -> String {
+    format!("{:016x}", RandomState::new().build_hasher().finish())
+}
+
+/// A SCRAM server that knows the client's password, or has another one. `after` follows its proof.
+async fn scram(knows: bool, after: &[u8]) -> Result<Client<DuplexStream>, ClientError> {
     let (ours, mut server) = duplex(1 << 16);
+    let password = random();
+    let theirs = if knows { password.clone() } else { random() };
     let who = SignIn {
         user: "u",
-        password: b"secret",
+        password: password.as_bytes(),
         database: "d",
         application_name: "krishiv",
     };
@@ -149,7 +158,7 @@ async fn scram(password: &[u8], after: &[u8]) -> Result<Client<DuplexStream>, Cl
         let answer = heard(&mut server, true).await;
         let last = answer.split_once(",p=").unwrap().0;
         // RFC 5802, with one iteration.
-        let salted = hmac(password, b"salt\0\0\0\x01");
+        let salted = hmac(theirs.as_bytes(), b"salt\0\0\0\x01");
         let signed = format!("{first},{challenge},{last}");
         let proof = hmac(&hmac(&salted, b"Server Key"), signed.as_bytes());
         let proof = auth(12, format!("v={}", base64(&proof)).as_bytes());
@@ -169,13 +178,13 @@ async fn a_server_that_proves_it_knows_the_password_is_taken() {
         message(b'Z', b"I"),
     ]
     .concat();
-    scram(b"secret", &ready).await.unwrap();
+    scram(true, &ready).await.unwrap();
     assert!(matches!(
-        scram(b"guess", &ready).await,
+        scram(false, &ready).await,
         Err(ClientError::Scram(_))
     ));
     assert!(matches!(
-        scram(b"secret", &auth(0, b"more")).await,
+        scram(true, &auth(0, b"more")).await,
         Err(ClientError::Protocol(ProtocolError::TrailingBytes(4)))
     ));
 }
