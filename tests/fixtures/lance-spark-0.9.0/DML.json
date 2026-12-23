@@ -1,0 +1,5874 @@
+{
+ "delete, no stable row ids": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "create"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 1,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "s1"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_n WHERE id = 99"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 2,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_n WHERE id IN (SELECT 2)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_n WHERE s LIKE '%3' OR k IS NULL"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_n"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "step": "INSERT INTO lance.db.delete_n VALUES (7,'x',null)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 7,
+     "k": null,
+     "s": "x"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_n ORDER BY id, s"
+  }
+ ],
+ "delete, stable row ids": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "create"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 1,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "s1"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_s WHERE id = 99"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 2,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_s WHERE id IN (SELECT 2)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_s WHERE s LIKE '%3' OR k IS NULL"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "DELETE FROM lance.db.delete_s"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "step": "INSERT INTO lance.db.delete_s VALUES (7,'x',null)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 7,
+     "_row_last_updated_at_version": 7,
+     "_rowaddr": 4294967296,
+     "_rowid": 6,
+     "id": 7,
+     "k": null,
+     "s": "x"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.delete_s ORDER BY id, s"
+  }
+ ],
+ "merge, no stable row ids": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "create"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 1,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "s1"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "MERGE INTO lance.db.merge_n t USING (SELECT * FROM VALUES (1,'m',1),(9,'n',1) v(id,s,k)) v ON t.id = v.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967297,
+     "_rowid": 4294967297,
+     "id": 9,
+     "k": 1,
+     "s": "n"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "MERGE INTO lance.db.merge_n t USING (SELECT 2 id) v ON t.id = v.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED BY SOURCE AND t.id > 4 THEN UPDATE SET s = 'nms'"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934592,
+     "_rowid": 8589934592,
+     "id": 5,
+     "k": 1,
+     "s": "nms"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934593,
+     "_rowid": 8589934593,
+     "id": 9,
+     "k": 1,
+     "s": "nms"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_n ORDER BY id, s"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "MERGE_CARDINALITY_VIOLATION",
+    "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+    "sqlstate": "23K01",
+    "type": "SparkRuntimeException"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "MERGE INTO lance.db.merge_n t USING (SELECT * FROM VALUES (3,'a'),(3,'b') v(id,s)) v ON t.id = v.id WHEN MATCHED THEN UPDATE SET s = v.s"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934592,
+     "_rowid": 8589934592,
+     "id": 5,
+     "k": 1,
+     "s": "nms"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934593,
+     "_rowid": 8589934593,
+     "id": 9,
+     "k": 1,
+     "s": "nms"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "MERGE INTO lance.db.merge_n t USING (SELECT 50 id) v ON t.id = v.id WHEN MATCHED THEN DELETE"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934592,
+     "_rowid": 8589934592,
+     "id": 5,
+     "k": 1,
+     "s": "nms"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934593,
+     "_rowid": 8589934593,
+     "id": 9,
+     "k": 1,
+     "s": "nms"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 4,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "MERGE WITH SCHEMA EVOLUTION INTO lance.db.merge_n t USING (SELECT 3 id, 'e' s, 0 k, 1 extra) v ON t.id = v.id WHEN MATCHED THEN UPDATE SET *"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901888,
+     "_rowid": 12884901888,
+     "id": 3,
+     "k": 0,
+     "s": "e"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934592,
+     "_rowid": 8589934592,
+     "id": 5,
+     "k": 1,
+     "s": "nms"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934593,
+     "_rowid": 8589934593,
+     "id": 9,
+     "k": 1,
+     "s": "nms"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_n ORDER BY id, s"
+  }
+ ],
+ "merge, stable row ids": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "create"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 1,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "s1"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "MERGE INTO lance.db.merge_s t USING (SELECT * FROM VALUES (1,'m',1),(9,'n',1) v(id,s,k)) v ON t.id = v.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 4294967296,
+     "_rowid": 6,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 4294967297,
+     "_rowid": 7,
+     "id": 9,
+     "k": 1,
+     "s": "n"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "MERGE INTO lance.db.merge_s t USING (SELECT 2 id) v ON t.id = v.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED BY SOURCE AND t.id > 4 THEN UPDATE SET s = 'nms'"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 4294967296,
+     "_rowid": 6,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 8589934592,
+     "_rowid": 8,
+     "id": 5,
+     "k": 1,
+     "s": "nms"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 8589934593,
+     "_rowid": 9,
+     "id": 9,
+     "k": 1,
+     "s": "nms"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_s ORDER BY id, s"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "MERGE_CARDINALITY_VIOLATION",
+    "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+    "sqlstate": "23K01",
+    "type": "SparkRuntimeException"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "MERGE INTO lance.db.merge_s t USING (SELECT * FROM VALUES (3,'a'),(3,'b') v(id,s)) v ON t.id = v.id WHEN MATCHED THEN UPDATE SET s = v.s"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 4294967296,
+     "_rowid": 6,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 8589934592,
+     "_rowid": 8,
+     "id": 5,
+     "k": 1,
+     "s": "nms"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 8589934593,
+     "_rowid": 9,
+     "id": 9,
+     "k": 1,
+     "s": "nms"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 3,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "MERGE INTO lance.db.merge_s t USING (SELECT 50 id) v ON t.id = v.id WHEN MATCHED THEN DELETE"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 4294967296,
+     "_rowid": 6,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 8589934592,
+     "_rowid": 8,
+     "id": 5,
+     "k": 1,
+     "s": "nms"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 8589934593,
+     "_rowid": 9,
+     "id": 9,
+     "k": 1,
+     "s": "nms"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 4,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "MERGE WITH SCHEMA EVOLUTION INTO lance.db.merge_s t USING (SELECT 3 id, 'e' s, 0 k, 1 extra) v ON t.id = v.id WHEN MATCHED THEN UPDATE SET *"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 4294967296,
+     "_rowid": 6,
+     "id": 1,
+     "k": 1,
+     "s": "m"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901888,
+     "_rowid": 10,
+     "id": 3,
+     "k": 0,
+     "s": "e"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 8589934592,
+     "_rowid": 8,
+     "id": 5,
+     "k": 1,
+     "s": "nms"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 8589934593,
+     "_rowid": 9,
+     "id": 9,
+     "k": 1,
+     "s": "nms"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.merge_s ORDER BY id, s"
+  }
+ ],
+ "metadata columns, no stable row ids": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "create"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 1,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "s1"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.meta_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.meta_n VALUES (6, 's6', 0)"
+  },
+  {
+   "rows": [
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_n WHERE _rowid = 3 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_n WHERE _rowid IN (0, 6, 99) ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 5
+    },
+    {
+     "id": 6
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_n WHERE _rowid > 4 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Invalid user input: Schema error: No field named _fragid. Did you mean '_rowid'?., /workspace/rust/lance/src/dataset/scanner.rs:839:33",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT id FROM lance.db.meta_n WHERE _fragid = 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 6
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_n WHERE _rowaddr = 4294967296 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 0
+    },
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    },
+    {
+     "id": 4
+    },
+    {
+     "id": 5
+    },
+    {
+     "id": 6
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_n WHERE _row_created_at_version = 1 ORDER BY id"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_n WHERE _row_last_updated_at_version > 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "INCOMPATIBLE_DATA_FOR_TABLE.EXTRA_COLUMNS",
+    "message": "[INCOMPATIBLE_DATA_FOR_TABLE.EXTRA_COLUMNS] Cannot write incompatible data for the table `lance`.`db`.`meta_n`: Cannot write extra columns `_rowid`. SQLSTATE: KD000",
+    "sqlstate": "KD000",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.meta_n (id, _rowid) VALUES (1, 1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Invalid user input: The column _rowid is a reserved name and cannot be used in a Lance dataset, /workspace/rust/lance/src/dataset/write/insert.rs:385:28",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "folder without versions": [
+     ".lance-reserved"
+    ]
+   },
+   "step": "CREATE TABLE lance.db.clash_n (_rowid INT) USING lance"
+  }
+ ],
+ "metadata columns, stable row ids": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "create"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 1,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "s1"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.meta_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.meta_s VALUES (6, 's6', 0)"
+  },
+  {
+   "rows": [
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_s WHERE _rowid = 3 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 0
+    },
+    {
+     "id": 6
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_s WHERE _rowid IN (0, 6, 99) ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 5
+    },
+    {
+     "id": 6
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_s WHERE _rowid > 4 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Invalid user input: Schema error: No field named _fragid. Did you mean '_rowid'?., /workspace/rust/lance/src/dataset/scanner.rs:839:33",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT id FROM lance.db.meta_s WHERE _fragid = 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 6
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_s WHERE _rowaddr = 4294967296 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 0
+    },
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    },
+    {
+     "id": 4
+    },
+    {
+     "id": 5
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_s WHERE _row_created_at_version = 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 6
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.meta_s WHERE _row_last_updated_at_version > 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "INCOMPATIBLE_DATA_FOR_TABLE.EXTRA_COLUMNS",
+    "message": "[INCOMPATIBLE_DATA_FOR_TABLE.EXTRA_COLUMNS] Cannot write incompatible data for the table `lance`.`db`.`meta_s`: Cannot write extra columns `_rowid`. SQLSTATE: KD000",
+    "sqlstate": "KD000",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.meta_s (id, _rowid) VALUES (1, 1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Invalid user input: The column _rowid is a reserved name and cannot be used in a Lance dataset, /workspace/rust/lance/src/dataset/write/insert.rs:385:28",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "folder without versions": [
+     ".lance-reserved"
+    ]
+   },
+   "step": "CREATE TABLE lance.db.clash_s (_rowid INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  }
+ ],
+ "update, no stable row ids": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "create"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 1,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "s1"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "UPDATE lance.db.update_n SET s = 'u' WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "UPDATE lance.db.update_n SET s = 'u' WHERE id = 99"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "UPDATE lance.db.update_n SET s = s"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934592,
+     "_rowid": 8589934592,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934597,
+     "_rowid": 8589934597,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934593,
+     "_rowid": 8589934593,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934594,
+     "_rowid": 8589934594,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934595,
+     "_rowid": 8589934595,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934596,
+     "_rowid": 8589934596,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_n ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 2,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "UPDATE lance.db.update_n SET id = id + 1 WHERE k = 0"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901888,
+     "_rowid": 12884901888,
+     "id": 1,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934597,
+     "_rowid": 8589934597,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901889,
+     "_rowid": 12884901889,
+     "id": 3,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934594,
+     "_rowid": 8589934594,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901890,
+     "_rowid": 12884901890,
+     "id": 5,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934596,
+     "_rowid": 8589934596,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_n ORDER BY id, s"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+    "message": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`id`, `k`, `s`]. SQLSTATE: 42703; line 1 pos 29;",
+    "sqlstate": "42703",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 4,
+    "deletions": 2,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "UPDATE lance.db.update_n SET nope = 1"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901888,
+     "_rowid": 12884901888,
+     "id": 1,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934597,
+     "_rowid": 8589934597,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901889,
+     "_rowid": 12884901889,
+     "id": 3,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934594,
+     "_rowid": 8589934594,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901890,
+     "_rowid": 12884901890,
+     "id": 5,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934596,
+     "_rowid": 8589934596,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_n ORDER BY id, s"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+    "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table ``: Cannot safely cast `id` \"STRING\" to \"INT\". SQLSTATE: KD000",
+    "sqlstate": "KD000",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 4,
+    "deletions": 2,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "UPDATE lance.db.update_n SET id = 'x'"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901888,
+     "_rowid": 12884901888,
+     "id": 1,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934597,
+     "_rowid": 8589934597,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901889,
+     "_rowid": 12884901889,
+     "id": 3,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934594,
+     "_rowid": 8589934594,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901890,
+     "_rowid": 12884901890,
+     "id": 5,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934596,
+     "_rowid": 8589934596,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_n ORDER BY id, s"
+  }
+ ],
+ "update, stable row ids": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "create"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 1,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "s1"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "UPDATE lance.db.update_s SET s = 'u' WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 4294967296,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "UPDATE lance.db.update_s SET s = 'u' WHERE id = 99"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 4294967296,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 3,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 5,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "UPDATE lance.db.update_s SET s = s"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934592,
+     "_rowid": 0,
+     "id": 0,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934597,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934593,
+     "_rowid": 2,
+     "id": 2,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934594,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934595,
+     "_rowid": 4,
+     "id": 4,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934596,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_s ORDER BY id, s"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 2,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "UPDATE lance.db.update_s SET id = id + 1 WHERE k = 0"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901888,
+     "_rowid": 0,
+     "id": 1,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934597,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901889,
+     "_rowid": 2,
+     "id": 3,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934594,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901890,
+     "_rowid": 4,
+     "id": 5,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934596,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_s ORDER BY id, s"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+    "message": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`id`, `k`, `s`]. SQLSTATE: 42703; line 1 pos 29;",
+    "sqlstate": "42703",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 4,
+    "deletions": 2,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "UPDATE lance.db.update_s SET nope = 1"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901888,
+     "_rowid": 0,
+     "id": 1,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934597,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901889,
+     "_rowid": 2,
+     "id": 3,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934594,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901890,
+     "_rowid": 4,
+     "id": 5,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934596,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_s ORDER BY id, s"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+    "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table ``: Cannot safely cast `id` \"STRING\" to \"INT\". SQLSTATE: KD000",
+    "sqlstate": "KD000",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 4,
+    "deletions": 2,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "UPDATE lance.db.update_s SET id = 'x'"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901888,
+     "_rowid": 0,
+     "id": 1,
+     "k": 0,
+     "s": "s0"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934597,
+     "_rowid": 1,
+     "id": 1,
+     "k": 1,
+     "s": "u"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901889,
+     "_rowid": 2,
+     "id": 3,
+     "k": 0,
+     "s": "s2"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934594,
+     "_rowid": 3,
+     "id": 3,
+     "k": 1,
+     "s": "s3"
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901890,
+     "_rowid": 4,
+     "id": 5,
+     "k": 0,
+     "s": "s4"
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934596,
+     "_rowid": 5,
+     "id": 5,
+     "k": 1,
+     "s": "s5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "k",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.update_s ORDER BY id, s"
+  }
+ ]
+}
