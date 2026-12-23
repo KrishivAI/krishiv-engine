@@ -10,6 +10,7 @@ use krishiv_plan::{AttrId, LogicalPlan};
 use krishiv_types::DataType;
 
 use super::build::{Planned, Planner};
+use super::explain::ExplainNode;
 use crate::aggregate::{AggregateInput, aggregate_estimate};
 use crate::context::ExecConfig;
 use crate::error::Result;
@@ -417,11 +418,98 @@ impl Planner<'_> {
     }
 }
 
+/// The pool grants memory in steps of this size, so each consumer costs at
+/// least one (design 4.3).
+const QUANTUM: u64 = 1 << 20;
+
+/// What a subtree holds: its largest sum while running, and what stays
+/// reserved while it emits rows. Pairs of `(peak, min)` bytes.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    peak: (u64, u64),
+    live: (u64, u64),
+}
+
+fn add(a: (u64, u64), b: (u64, u64)) -> (u64, u64) {
+    (a.0.saturating_add(b.0), a.1.saturating_add(b.1))
+}
+
+fn larger(a: (u64, u64), b: (u64, u64)) -> (u64, u64) {
+    (a.0.max(b.0), a.1.max(b.1))
+}
+
+/// The operator part of the query total (design 4.3) of the plan printed as
+/// `root`: the largest sum over operators that hold memory at the same time.
+/// A hash or nested-loop join builds before it probes, a blocking operator
+/// releases its input once it has read it, and the other inputs of a node run
+/// together. Scan decoding and read-ahead are not in it. `None` when no node
+/// has an estimate.
+#[must_use]
+pub fn operator_total(root: &ExplainNode, target: MemoryTarget) -> Option<MemoryEstimate> {
+    let mut basis = None;
+    let mut lower_bound = false;
+    let held = held_by(root, target, &mut basis, &mut lower_bound);
+    basis.map(|basis| MemoryEstimate::new(held.peak, basis, lower_bound))
+}
+
+fn held_by(
+    node: &ExplainNode,
+    target: MemoryTarget,
+    basis: &mut Option<MemoryBasis>,
+    lower_bound: &mut bool,
+) -> Held {
+    let inputs: Vec<Held> = node
+        .children
+        .iter()
+        .map(|c| held_by(c, target, basis, lower_bound))
+        .collect();
+    let together = inputs.iter().fold(Held::default(), |a, b| Held {
+        peak: add(a.peak, b.peak),
+        live: add(a.live, b.live),
+    });
+    let Some(own) = node.facts.as_ref().and_then(|f| f.memory) else {
+        return together;
+    };
+    *lower_bound |= own.lower_bound;
+    if *basis != Some(MemoryBasis::Default) {
+        *basis = Some(own.basis);
+    }
+    // A hash table is one consumer; every other operator has one a driver.
+    let builds = matches!(node.name.as_str(), "HashJoin" | "NestedLoopJoin");
+    let consumers = if builds { 1 } else { target.drivers as u64 };
+    let round = |bytes: u64| {
+        bytes
+            .max(consumers.saturating_mul(QUANTUM))
+            .checked_next_multiple_of(QUANTUM)
+            .unwrap_or(u64::MAX)
+    };
+    let own = (round(own.peak_bytes), round(own.min_bytes));
+    match inputs.as_slice() {
+        [probe, build] if builds => Held {
+            peak: larger(
+                build.peak,
+                larger(add(build.live, own), add(probe.peak, own)),
+            ),
+            live: add(probe.live, own),
+        },
+        // A sort-merge join streams its sorted inputs.
+        _ if node.name.contains("Join") => Held {
+            peak: larger(together.peak, add(together.live, own)),
+            live: add(together.live, own),
+        },
+        _ => Held {
+            peak: larger(together.peak, add(together.live, own)),
+            live: own,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MemoryBasis, MemoryEstimate};
+    use super::{MemoryBasis, MemoryEstimate, MemoryTarget, operator_total};
     use crate::join::hash_build_estimate;
     use crate::operators::sort_estimate;
+    use crate::planner::explain::{ExplainNode, NodeFacts};
 
     #[test]
     fn min_is_capped_at_peak() {
@@ -470,5 +558,65 @@ mod tests {
         let (peak, min) = hash_build_estimate(u64::MAX, 8, 40, true);
         assert_eq!(peak, u64::MAX);
         assert!(min <= peak);
+    }
+
+    fn node(name: &str, peak: Option<u64>, children: Vec<ExplainNode>) -> ExplainNode {
+        let n = ExplainNode::new(name, "", children);
+        match peak {
+            Some(mib) => n.with_facts(NodeFacts {
+                memory: Some(MemoryEstimate::new(
+                    (mib << 20, mib << 19),
+                    MemoryBasis::Statistics,
+                    false,
+                )),
+                ..NodeFacts::default()
+            }),
+            None => n,
+        }
+    }
+
+    fn total_mib(root: &ExplainNode) -> u64 {
+        operator_total(root, MemoryTarget::new(1, None))
+            .unwrap()
+            .peak_bytes
+            >> 20
+    }
+
+    #[test]
+    fn a_blocking_operator_releases_its_input_when_it_emits() {
+        // Sort over aggregate over scan: the sort builds while the aggregate is still held.
+        let agg = node("HashAggregate", Some(10), vec![node("Scan", None, vec![])]);
+        let sort = node("Sort", Some(3), vec![agg]);
+        assert_eq!(total_mib(&sort), 13);
+        // A second sort above holds only the first sort, not the aggregate.
+        assert_eq!(total_mib(&node("Sort", Some(3), vec![sort])), 13);
+    }
+
+    #[test]
+    fn a_join_builds_before_it_probes() {
+        // The build side's aggregate is gone when the probe side's runs.
+        let probe = node("HashAggregate", Some(20), vec![node("Scan", None, vec![])]);
+        let build = node("HashAggregate", Some(30), vec![node("Scan", None, vec![])]);
+        let join = node("HashJoin", Some(5), vec![probe, build]);
+        // max(build 30, build 30 + table 5, probe 20 + table 5)
+        assert_eq!(total_mib(&join), 35);
+    }
+
+    #[test]
+    fn concurrent_inputs_add_up() {
+        let side = || node("HashAggregate", Some(4), vec![node("Scan", None, vec![])]);
+        assert_eq!(total_mib(&node("Union", None, vec![side(), side()])), 8);
+    }
+
+    #[test]
+    fn each_consumer_costs_a_quantum_per_driver_and_the_basis_is_the_worst() {
+        let small = ExplainNode::new("Sort", "", vec![]).with_facts(NodeFacts {
+            memory: Some(MemoryEstimate::new((100, 100), MemoryBasis::Default, true)),
+            ..NodeFacts::default()
+        });
+        let e = operator_total(&small, MemoryTarget::new(12, None)).unwrap();
+        assert_eq!((e.peak_bytes, e.min_bytes), (12 << 20, 12 << 20));
+        assert_eq!((e.basis, e.lower_bound), (MemoryBasis::Default, true));
+        assert!(operator_total(&node("Scan", None, vec![]), MemoryTarget::new(1, None)).is_none());
     }
 }

@@ -72,7 +72,7 @@ pub(crate) use build::concat_schemas;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
-pub use memory::{MemoryBasis, MemoryEstimate, MemoryTarget};
+pub use memory::{MemoryBasis, MemoryEstimate, MemoryTarget, operator_total};
 pub use ndv_sample::{SampleOptions, SampleOutcome, SampleResult};
 pub use row_level::{
     CardinalityRule, DELETE_WHERE_OPTION, MERGE_ON_READ_OPTION, REWRITE_GROUP_OPTION,

@@ -12,7 +12,10 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::planner::{ExplainNode, PhysicalPlan, ProviderStatistics, TableProviderResolver};
+use krishiv_exec::planner::{
+    ExplainNode, MemoryBasis, MemoryTarget, PhysicalPlan, ProviderStatistics,
+    TableProviderResolver, operator_total,
+};
 use krishiv_optimizer::PlanStats;
 use krishiv_plan::analyzer::AnalyzedPlan;
 use krishiv_plan::{LogicalPlan, Plan};
@@ -273,6 +276,12 @@ pub struct Estimate {
     pub scan_bytes: Option<u64>,
     /// The estimated rows of the result; `None` when unknown.
     pub rows: Option<u64>,
+    /// The estimated peak memory of the operators if nothing spills, in bytes, for this process's compute threads
+    /// (scan decoding and read-ahead are not in it); `None` when no operator has an estimate or a table below one
+    /// has no statistics.
+    pub peak_memory_bytes: Option<u64>,
+    /// What those operators need to finish by spilling, in bytes; `None` as [`Self::peak_memory_bytes`].
+    pub min_memory_bytes: Option<u64>,
     /// The physical plan outline, one line per node (engine-generated text, no cell content).
     pub plan: Vec<String>,
 }
@@ -416,15 +425,15 @@ pub(crate) fn estimate_of(
         .has_statistics(root)
         .then(|| estimates.rows(root))
         .map(f64_to_u64);
-    let plan = physical
-        .explain_all()
-        .to_string()
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let tree = physical.explain_all();
+    let memory = operator_total(&tree, MemoryTarget::this_process())
+        .filter(|m| m.basis == MemoryBasis::Statistics);
+    let plan = tree.to_string().lines().map(str::to_owned).collect();
     Estimate {
         scan_bytes: scan_bytes.map(f64_to_u64),
         rows,
+        peak_memory_bytes: memory.map(|m| m.peak_bytes),
+        min_memory_bytes: memory.map(|m| m.min_bytes),
         plan,
     }
 }
