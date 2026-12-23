@@ -11,6 +11,13 @@ use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan};
 use super::QueryCatalog;
 use crate::store::CatalogStore as _;
 
+/// Whether the analyzed `plan`, its subqueries and views included, scans more than once.
+pub(crate) fn scans_more_than_once(plan: &LogicalPlan) -> bool {
+    let mut scans = Vec::new();
+    collect_scans(plan, &mut scans);
+    scans.len() > 1
+}
+
 /// Whether the analyzed `plan` reads the permanent table `namespace.name` (directly, or through a view or a
 /// subquery): `INSERT OVERWRITE` of a table that is also read would delete what it reads.
 pub(crate) fn reads_stored_table(

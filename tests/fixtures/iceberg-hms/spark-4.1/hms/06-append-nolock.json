@@ -1,0 +1,41 @@
+{
+ "owner": "krishiv",
+ "parameters": {
+  "DO_NOT_UPDATE_STATS": "true",
+  "EXTERNAL": "TRUE",
+  "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"int\"}]}",
+  "current-snapshot-id": "3833129600276206625",
+  "current-snapshot-summary": "{\"spark.app.id\":\"local-1796871844241\",\"manifests-created\":\"1\",\"manifests-kept\":\"0\",\"manifests-replaced\":\"0\",\"added-data-files\":\"1\",\"added-records\":\"1\",\"added-files-size\":\"395\",\"changed-partition-count\":\"1\",\"total-records\":\"1\",\"total-files-size\":\"395\",\"total-data-files\":\"1\",\"total-delete-files\":\"0\",\"total-position-deletes\":\"0\",\"total-equality-deletes\":\"0\",\"engine-version\":\"4.1.4\",\"app-id\":\"local-1796871844241\",\"engine-name\":\"spark\",\"iceberg-version\":\"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)\",\"app-name\":\"if2-oracle\"}",
+  "current-snapshot-timestamp-ms": "1796871888458",
+  "engine.hive.lock-enabled": "false",
+  "metadata_location": "file:/warehouse/db1.db/u/metadata/00001-502adab9-c90e-43a8-8676-5b9303fd2d9b.metadata.json",
+  "numFiles": "1",
+  "numRows": "1",
+  "owner": "krishiv",
+  "previous_metadata_location": "file:/warehouse/db1.db/u/metadata/00000-c1f81774-c999-4eaf-a075-855444952f39.metadata.json",
+  "snapshot-count": "1",
+  "table_type": "ICEBERG",
+  "totalSize": "395",
+  "transient_lastDdlTime": "1796871886",
+  "uuid": "5d5872e1-6b96-4625-ba9c-1b33b08b36c9",
+  "write.parquet.compression-codec": "zstd"
+ },
+ "partitionKeys": [],
+ "sd": {
+  "cols": [
+   [
+    "id",
+    "int",
+    null
+   ]
+  ],
+  "compressed": false,
+  "inputFormat": "org.apache.hadoop.mapred.FileInputFormat",
+  "location": "file:/warehouse/db1.db/u",
+  "numBuckets": 0,
+  "outputFormat": "org.apache.hadoop.mapred.FileOutputFormat",
+  "serdeLib": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+  "serdeParams": {}
+ },
+ "tableType": "EXTERNAL_TABLE"
+}

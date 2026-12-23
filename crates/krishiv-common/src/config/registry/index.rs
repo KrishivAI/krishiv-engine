@@ -230,6 +230,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.optimizer.joinEnumerator", &JOIN_ENUMERATOR),
     ("krishiv.optimizer.joinPruneFirst", &JOIN_PRUNE_FIRST),
     (
+        "krishiv.platform.accessCheck.url",
+        &PLATFORM_ACCESS_CHECK_URL,
+    ),
+    (
         "krishiv.server.readiness.timeout",
         &SERVER_READINESS_TIMEOUT,
     ),
@@ -239,6 +243,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxResultBytes",
         &STATEMENT_MAX_RESULT_BYTES,
+    ),
+    (
+        "krishiv.stream.minEpochsToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
     ),
     (
         "krishiv.ui.embed.hideAttribution",
@@ -300,6 +308,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &MEMORY_RESERVATION_QUANTUM,
     ),
     ("krishiv.optimizer.latePayloadJoin", &LATE_PAYLOAD_JOIN),
+    ("krishiv.optimizer.metadataAnswers", &METADATA_ANSWERS),
     (
         "krishiv.python.worker.executables",
         &PYTHON_WORKER_EXECUTABLES,
@@ -458,6 +467,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ),
     ("krishiv.optimizer.semiAntiJoinOrder", &SEMI_ANTI_JOIN_ORDER),
     (
+        "krishiv.platform.accessCheck.caFile",
+        &PLATFORM_ACCESS_CHECK_CA_FILE,
+    ),
+    (
         "krishiv.python.worker.maxPerSession",
         &PYTHON_WORKER_MAX_PER_SESSION,
     ),
@@ -488,6 +501,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.streamIdleTimeout",
         &STATEMENT_STREAM_IDLE_TIMEOUT,
+    ),
+    (
+        "krishiv.stream.recovery.verifyState",
+        &STREAM_RECOVERY_VERIFY_STATE,
     ),
     (
         "spark.sql.pyspark.plotting.max_rows",
@@ -548,6 +565,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxActivePerCaller",
         &STATEMENT_MAX_ACTIVE_PER_CALLER,
+    ),
+    (
+        "krishiv.stream.recovery.closeTimeout",
+        &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    ),
+    (
+        "krishiv.stream.recovery.maxAncestors",
+        &STREAM_RECOVERY_MAX_ANCESTORS,
     ),
     (
         "krishiv.workload.resourceGroups.file",
@@ -654,6 +679,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &ROLLUP_FINALIZE_PER_SET,
     ),
     (
+        "krishiv.platform.accessCheck.tokenFile",
+        &PLATFORM_ACCESS_CHECK_TOKEN_FILE,
+    ),
+    (
         "krishiv.runtimeFilter.adaptive.minRows",
         &RUNTIME_FILTER_ADAPTIVE_MIN_ROWS,
     ),
@@ -688,6 +717,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.sources.bucketing.maxBuckets",
         &BUCKETING_MAX_BUCKETS,
+    ),
+    (
+        "spark.sql.streaming.minBatchesToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
     ),
     (
         "spark.sql.variant.inferShreddingSchema",
@@ -760,6 +793,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.timeTravel.atSyntax.enabled",
         &TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    ),
+    (
+        "krishiv.stream.recovery.maxFailedStarts",
+        &STREAM_RECOVERY_MAX_FAILED_STARTS,
     ),
     (
         "spark.sql.avro.datetimeRebaseModeInRead",
@@ -922,6 +959,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
     ),
     (
+        "krishiv.stream.recovery.onCorruptCheckpoint",
+        &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
+    ),
+    (
         "spark.sql.execution.pythonUDF.arrow.enabled",
         &PYTHON_UDF_ARROW_ENABLED,
     ),
@@ -1046,6 +1087,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
     ),
     (
+        "krishiv.experimental.streaming.lookupJoin.enabled",
+        &EXPERIMENTAL_LOOKUP_JOIN,
+    ),
+    (
         "krishiv.io.parquet.variant.writeShredding.enabled",
         &IO_PARQUET_VARIANT_SHRED,
     ),
@@ -1068,6 +1113,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.pyspark.inferNestedDictAsStruct.enabled",
         &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
+    ),
+    (
+        "krishiv.experimental.streaming.temporalJoin.enabled",
+        &EXPERIMENTAL_TEMPORAL_JOIN,
     ),
     (
         "krishiv.io.parquet.variant.shredding.maxSchemaDepth",
