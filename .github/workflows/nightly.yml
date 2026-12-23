@@ -257,7 +257,8 @@ jobs:
           export KRISHIV_BIN
           (cd python && maturin develop && pytest tests -q)
           # The SQLAlchemy dialect, embedded and against the server binary above.
-          uv pip install ./integrations/krishiv-sqlalchemy "sqlalchemy>=2.0.57,<2.2"
+          uv pip install "sqlalchemy>=2.0.57,<2.2"
+          uv pip install --no-deps ./integrations/krishiv-sqlalchemy
           (cd integrations/krishiv-sqlalchemy && pytest tests -q -p no:cacheprovider)
           mkdir -p target/coverage
           cargo llvm-cov report --lcov --output-path target/coverage/python-lcov.info

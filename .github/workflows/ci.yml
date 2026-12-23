@@ -1557,8 +1557,9 @@ jobs:
       - name: integrations/krishiv-sqlalchemy (tests, compliance suite, built wheel)
         if: matrix.coverage
         run: |
-          uv pip install --python "$RUNNER_TEMP/venv/bin/python" ./integrations/krishiv-sqlalchemy \
-            "sqlalchemy>=2.0.57,<2.2" pandas
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" "sqlalchemy>=2.0.57,<2.2" pandas
+          # --no-deps: the wheel under test stands in for the pinned `krishiv` release.
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" --no-deps ./integrations/krishiv-sqlalchemy
           cd integrations/krishiv-sqlalchemy
           "$RUNNER_TEMP/venv/bin/pytest" tests -q -p no:cacheprovider
           PYTHONPATH=tests/suite "$RUNNER_TEMP/venv/bin/pytest" tests/suite/test_suite.py -q -p no:cacheprovider \
