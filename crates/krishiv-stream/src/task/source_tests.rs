@@ -872,6 +872,37 @@ async fn a_slow_open_does_not_hold_up_the_open_units_and_the_next_barrier_waits_
     assert_eq!(input.released_through(), Some(EpochId(1)));
 }
 
+/// A `next` dropped while a unit's reader opens (an edge that loses a race) loses no unit: the
+/// next call opens the same unit again, and the epoch's cut still holds it.
+#[tokio::test(start_paused = true)]
+async fn a_next_dropped_while_a_reader_opens_loses_no_unit() {
+    let (a, b) = (unit("a", 0, 2, UNIT_END), unit("b", 0, 3, UNIT_END));
+    let (mut input, source) = input([
+        start_epoch(1, vec![a.clone(), b.clone()]),
+        SourceControl::End,
+    ]);
+    *source.slow.lock().unwrap() = Some(("a".into(), Duration::from_millis(200)));
+    let (_, frame) = input.next().await.unwrap().unwrap();
+    assert_eq!(name(&frame), "start1");
+
+    let dropped = tokio::time::timeout(Duration::from_millis(10), input.next()).await;
+    assert!(dropped.is_err(), "the reader of `a` was still opening");
+    assert_eq!(*source.opened.lock().unwrap(), [("a".to_owned(), 0)]);
+
+    let (frames, cuts) = drain(&mut input).await.unwrap();
+    assert_eq!(frames, ["data[0, 1]", "data[0, 1, 2]", "barrier1", "end"]);
+    let read: Vec<_> = cuts[0].positions.iter().map(|(s, _, _)| s).collect();
+    assert_eq!(read, [&a.0, &b.0]);
+    assert_eq!(
+        *source.opened.lock().unwrap(),
+        [
+            ("a".to_owned(), 0),
+            ("a".to_owned(), 0),
+            ("b".to_owned(), 0)
+        ]
+    );
+}
+
 /// Nothing is read before the first `EpochStart`, and a task without units still starts and
 /// ends each epoch.
 #[tokio::test(start_paused = true)]
