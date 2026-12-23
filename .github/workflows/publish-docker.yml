@@ -240,6 +240,7 @@ jobs:
           [[ "$GITHUB_REF" == refs/tags/v* ]] || { echo "::error::only a v* tag publishes the image"; exit 1; }
           version="${REF_NAME#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::$REF_NAME is not vMAJOR.MINOR.PATCH[-pre]"; exit 1; }
+          [[ "$version" != *-debug ]] || { echo "::error::$REF_NAME: a prerelease ending in -debug would take the debug tags"; exit 1; }
           tags="$IMAGE:$version"
           if [[ "$version" != *-* ]]; then
             tags="$tags $IMAGE:${version%.*} $IMAGE:latest"
@@ -266,6 +267,12 @@ jobs:
           docker buildx imagetools inspect "$first"
           digest="$(docker buildx imagetools inspect "$first" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Attest build provenance of the manifest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/krishivai/krishiv
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
       - name: Merge the debug variant's platform images into one manifest list
         id: manifest-debug
         working-directory: ${{ runner.temp }}/digests-debug
@@ -282,12 +289,6 @@ jobs:
           docker buildx imagetools inspect "$first"
           digest="$(docker buildx imagetools inspect "$first" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Attest build provenance of the manifest
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/krishivai/krishiv
-          subject-digest: ${{ steps.manifest.outputs.digest }}
-          push-to-registry: true
       - name: Attest build provenance of the debug manifest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
