@@ -97,13 +97,11 @@ fn real_time_refuses_a_duration_that_is_not_positive_with_sparks_text() {
             .map(|_| ())
             .map_err(|e| e.to_string());
         let text = e.err().unwrap_or_default();
-        assert!(
-            text.contains("requirement failed: the batch duration should not be negative"),
-            "{bad}: {text}"
-        );
-        assert!(
-            text.contains("KRISHIV_STREAM_REAL_TIME_BATCH_DURATION"),
-            "{text}"
+        assert_eq!(
+            text,
+            "[KRISHIV_STREAM_REAL_TIME_BATCH_DURATION] requirement failed: the batch duration \
+             should not be negative SQLSTATE: 22023",
+            "{bad}"
         );
     }
     assert_eq!(
@@ -153,6 +151,24 @@ fn start_refuses_a_real_time_duration_below_the_minimum() {
     assert!(StreamTrigger::Once.check_at_start(&none).is_ok());
 }
 
+/// Spark's `timeConf` takes a negative minimum (`JavaUtils.timeStringAs`; the conf has no check), so
+/// every positive duration passes; it is not the default of 5000 ms.
+#[test]
+fn a_negative_minimum_batch_duration_refuses_nothing() {
+    let one = StreamTrigger::RealTime {
+        batch_duration_ms: 1,
+    };
+    let minimum = |v: &str| {
+        BTreeMap::from([(
+            "spark.sql.streaming.realTimeMode.minBatchDuration".to_owned(),
+            v.to_owned(),
+        )])
+    };
+    assert!(one.check_at_start(&minimum("-1ms")).is_ok());
+    assert!(one.check_at_start(&minimum("2ms")).is_err());
+    assert!(one.check_at_start(&minimum("junk")).is_err());
+}
+
 #[test]
 fn spark_time_reads_sparks_units() {
     assert_eq!(spark_time("5000"), Some(Duration::from_millis(5000)));
@@ -160,7 +176,16 @@ fn spark_time_reads_sparks_units() {
     assert_eq!(spark_time(" 5s "), Some(Duration::from_secs(5)));
     assert_eq!(spark_time("2min"), Some(Duration::from_secs(120)));
     assert_eq!(spark_time("1h"), Some(Duration::from_secs(3600)));
-    assert_eq!(spark_time("250us"), Some(Duration::from_micros(250)));
+    // Whole milliseconds, truncated.
+    assert_eq!(spark_time("250us"), Some(Duration::ZERO));
+    assert_eq!(spark_time("1000us"), Some(Duration::from_millis(1)));
+    assert_eq!(spark_time("1500us"), Some(Duration::from_millis(1)));
+    assert_eq!(spark_time_ms("-1500us"), Some(-1));
+    assert_eq!(spark_time_ms("-2s"), Some(-2_000));
+    assert_eq!(spark_time("-1ms"), None);
+    assert_eq!(spark_time("-"), None);
+    assert_eq!(spark_time("--1"), None);
+    assert_eq!(spark_time("+1"), None);
     assert_eq!(spark_time("five"), None);
     assert_eq!(spark_time("5 weeks"), None);
     assert_eq!(spark_time("5 s"), None);

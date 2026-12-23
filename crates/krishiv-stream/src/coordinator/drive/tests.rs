@@ -23,11 +23,13 @@ struct Env {
     progress: Mutex<Vec<Progress>>,
     warns: Mutex<Vec<String>>,
     infos: Mutex<Vec<String>>,
+    /// Milliseconds the clock moves on after each reading.
+    creep_ms: i64,
 }
 
 impl DriverEnv for Env {
     fn now_ms(&self) -> i64 {
-        self.now.load(Ordering::SeqCst)
+        self.now.fetch_add(self.creep_ms, Ordering::SeqCst)
     }
 
     fn sleep_until(&self, at_ms: i64) -> BoxFuture<'_, ()> {
@@ -218,6 +220,18 @@ fn t1_epochs_start_on_the_wall_clock_grid() {
     assert_eq!(end, Some(DriveEnd::Cancelled));
     assert_eq!(script.starts_ms, [3_000, 10_000, 20_000]);
     assert!(env.warns().is_empty());
+}
+
+/// A clock that crosses a grid point while the epoch starts gives no grid interval two epochs: the
+/// epoch's start and its place on the grid are one reading.
+#[test]
+fn a_grid_point_crossed_as_an_epoch_starts_gets_one_epoch() {
+    let mut env = Env::at(9_999);
+    env.creep_ms = 1;
+    let mut script = Script::new(&env, vec![Step::Ran(0); 3]);
+    run(every(10_000), DriverConf::default(), &[], &mut script, &env);
+    let slots: Vec<i64> = script.starts_ms.iter().map(|ms| ms / 10_000).collect();
+    assert_eq!(slots, [0, 1, 2], "{:?}", script.starts_ms);
 }
 
 /// T2 (GOLD-S `11.warn`): a 25 s epoch with x = 10 s starts the next at once, warns once with

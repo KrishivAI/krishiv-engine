@@ -607,3 +607,38 @@ fn available_now_reads_the_files_listed_at_the_start_by_the_limit() -> TestResul
     assert_ne!(next, offsets);
     Ok(())
 }
+
+/// The cuts of an `AvailableNow` run come from the files listed at its start, as Spark's
+/// `allFilesForTriggerAvailableNow`: a file deleted meanwhile is still cut, so its read decides (a
+/// real store fails it), and is not dropped without a word.
+#[test]
+fn available_now_still_cuts_a_listed_file_that_vanished() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    for i in 0..3 {
+        store.put(&format!("in/f{i}.json"), 100, 1000 + i, i);
+    }
+    let source = source(&store, &[])?;
+    let split = SplitId::new("0");
+    let mut offsets = Offsets::from([(
+        split.clone(),
+        now(source.initial_offset(split.clone(), true))?,
+    )]);
+    let targets = now(source.prepare_available_now(&offsets))?;
+    now(store.delete("in/f1.json"))?;
+    let mut batches = Vec::new();
+    while batches.len() <= 3 {
+        let end = now(source.latest_offset_until(&offsets, &ReadLimit::MaxFiles(1), &targets))?;
+        if end == offsets {
+            break;
+        }
+        let units = now(source.read_units(
+            split.clone(),
+            offsets[&split].clone(),
+            Some(end[&split].clone()),
+        ))?;
+        batches.push(units.len());
+        offsets = end;
+    }
+    assert_eq!(batches, [1, 1, 1]);
+    Ok(())
+}

@@ -64,14 +64,15 @@ impl StreamTrigger {
 }
 
 /// `spark.sql.streaming.realTimeMode.minBatchDuration`'s default (Spark 4.2.0: `5000ms`).
-const MIN_BATCH_DURATION_MS: u64 = 5_000;
+const MIN_BATCH_DURATION_MS: i64 = 5_000;
 
 impl StreamTrigger {
     /// The trigger checks `start()` makes, synchronously, before every other check (S4 §1):
     /// `RealTime(d)` with `d` below `spark.sql.streaming.realTimeMode.minBatchDuration` is
     /// `INVALID_STREAMING_REAL_TIME_MODE_TRIGGER_INTERVAL`; equal to the minimum is accepted
     /// (GOLD-S `1.realTime_4999ms_at_start`). A value of the key that does not parse as a time
-    /// keeps the default: Spark refuses it when it is set, before any query starts.
+    /// keeps the default: Spark refuses it when it is set, before any query starts. A negative one
+    /// is a value like any other in Spark, and no duration is below it.
     ///
     /// # Errors
     /// `INVALID_STREAMING_REAL_TIME_MODE_TRIGGER_INTERVAL` as above.
@@ -81,11 +82,9 @@ impl StreamTrigger {
         };
         let min_ms = settings
             .get("spark.sql.streaming.realTimeMode.minBatchDuration")
-            .and_then(|v| spark_time(v))
-            .map_or(MIN_BATCH_DURATION_MS, |d| {
-                u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-            });
-        if batch_duration_ms < min_ms {
+            .and_then(|v| spark_time_ms(v))
+            .unwrap_or(MIN_BATCH_DURATION_MS);
+        if i64::try_from(batch_duration_ms).is_ok_and(|d| d < min_ms) {
             return Err(InvalidStreamingRealTimeModeTriggerInterval {
                 interval: batch_duration_ms.to_string(),
                 min_batch_duration: min_ms.to_string(),
@@ -96,25 +95,36 @@ impl StreamTrigger {
     }
 }
 
-/// A Spark `timeConf` value in milliseconds units (`JavaUtils.timeStringAs`): a whole number with
-/// an optional unit `us`, `ms`, `s`, `m`/`min`, `h` or `d`; no unit is milliseconds. `None` when
-/// it does not parse.
+/// A Spark `timeConf` value in milliseconds units ([`spark_time_ms`]) that is not negative. `None`
+/// when it does not parse or is negative.
 #[must_use]
 pub fn spark_time(value: &str) -> Option<Duration> {
+    let ms = u64::try_from(spark_time_ms(value)?).ok()?;
+    Some(Duration::from_millis(ms))
+}
+
+/// A Spark `timeConf` value in whole milliseconds (`JavaUtils.timeStringAs`, Spark 4.2.0): a whole
+/// number, negative or not, with an optional unit `us`, `ms`, `s`, `m`/`min`, `h` or `d`; no unit
+/// is milliseconds. As Java's `TimeUnit.convert`, microseconds truncate towards zero (`250us` is 0)
+/// and a value past the range is its end. `None` when it does not parse.
+fn spark_time_ms(value: &str) -> Option<i64> {
     let v = value.trim().to_ascii_lowercase();
-    let digits = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
-    let (n, unit) = v.split_at(digits);
-    let n: u64 = n.parse().ok()?;
-    let d = match unit {
-        "us" => Duration::from_micros(n),
-        "" | "ms" => Duration::from_millis(n),
-        "s" => Duration::from_secs(n),
-        "m" | "min" => Duration::from_secs(n.checked_mul(60)?),
-        "h" => Duration::from_secs(n.checked_mul(3_600)?),
-        "d" => Duration::from_secs(n.checked_mul(86_400)?),
+    let unsigned = v.strip_prefix('-').unwrap_or(&v);
+    let digits = unsigned
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(unsigned.len());
+    let (n, unit) = v.split_at(v.len() - unsigned.len() + digits);
+    let n: i64 = n.parse().ok()?;
+    let ms = match unit {
+        "us" => n / 1_000,
+        "" | "ms" => n,
+        "s" => n.saturating_mul(1_000),
+        "m" | "min" => n.saturating_mul(60_000),
+        "h" => n.saturating_mul(3_600_000),
+        "d" => n.saturating_mul(86_400_000),
         _ => return None,
     };
-    Some(d)
+    Some(ms)
 }
 
 /// Which kind of triggered run (S4 §3).

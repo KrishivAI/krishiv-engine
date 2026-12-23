@@ -354,9 +354,9 @@ async fn epoch_batched(
         last_ms: None,
     };
     loop {
-        let trigger_ms = env.now_ms();
-        let next_ms = next_batch_time(trigger_ms, interval_ms);
-        let (outcome, _) = one_epoch(runner, env).await?;
+        // One clock reading is both the epoch's start and its place on the grid: with two, a grid
+        // point between them would give that point two epochs.
+        let (outcome, trigger_ms) = one_epoch(runner, env).await?;
         match outcome {
             EpochOutcome::Cancelled => return Ok(DriveEnd::Cancelled),
             EpochOutcome::Ran(_) => idle.executed(env.now_ms()),
@@ -381,6 +381,7 @@ async fn epoch_batched(
             if elapsed > interval_ms {
                 env.warn(&falling_behind(interval_ms, elapsed));
             }
+            let next_ms = next_batch_time(trigger_ms, interval_ms);
             if runner.idle(env.sleep_until(next_ms)).await?.is_none() {
                 return Ok(DriveEnd::Cancelled);
             }
