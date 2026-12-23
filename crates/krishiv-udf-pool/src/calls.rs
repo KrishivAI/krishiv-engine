@@ -266,11 +266,27 @@ impl CallThreads {
         self.push(queue, owner, job, true)
     }
 
-    /// Whether anything waits for the pool: a call for a thread, or an operator for its slots. A read whose
-    /// consumer stalls then gives way (`source_read.rs`).
-    pub(crate) fn contended(&self) -> bool {
+    /// Whether something waits for the pool that a running call of `owner` may hold back: a call for a thread, or
+    /// an operator for its slots. One that only its own owner's or tenant's share keeps waiting counts for that
+    /// owner and tenant alone. A read whose consumer stalls then gives way (`source_read.rs`).
+    pub(crate) fn contended(&self, owner: &Owner) -> bool {
         let queue = self.shared.lock();
-        !queue.calls.is_empty() || !queue.waiting_slots.is_empty()
+        let ours = |o: &Owner| o == owner || o.same_group(owner);
+        queue
+            .calls
+            .iter()
+            .any(|c| ours(&c.owner) || self.shared.may_run(&queue, &c.owner))
+            || queue
+                .waiting_slots
+                .iter()
+                .any(|w| ours(&w.owner) || self.slot_room(&queue, &w.owner, w.n))
+    }
+
+    /// Whether `owner` may hold `n` more slots under its own and its tenant's share.
+    fn slot_room(&self, queue: &Queue, owner: &Owner, n: usize) -> bool {
+        queue.slots.get(owner).copied().unwrap_or(0) + n <= self.slot_limit()
+            && (owner.group().is_none()
+                || group_total(&queue.slots_by_group, owner) + n <= self.tenant_slot_limit())
     }
 
     fn push(
@@ -473,18 +489,10 @@ impl CallThreads {
         ahead: usize,
         arrived: u64,
     ) -> bool {
-        let limit = self.slot_limit();
-        let tenant_limit = self.tenant_slot_limit();
-        let held_by = |o: &Owner| queue.slots.get(o).copied().unwrap_or(0);
-        let tenant_room = |o: &Owner, n: usize| {
-            o.group().is_none() || group_total(&queue.slots_by_group, o) + n <= tenant_limit
-        };
         // A waiter ahead holds this request back if it is the same owner's, or if its owner has room (it waits
         // for room in all, which this request would take).
         let held_back = queue.waiting_slots.iter().take(ahead).any(|w| {
-            &w.owner == owner
-                || w.owner.same_group(owner)
-                || (held_by(&w.owner) + w.n <= limit && tenant_room(&w.owner, w.n))
+            &w.owner == owner || w.owner.same_group(owner) || self.slot_room(queue, &w.owner, w.n)
         });
         // With one thread, no task is granted while another owner's call that arrived before the request waits
         // for that thread: arrival order across both kinds, so neither a stream of one owner's tasks (review
@@ -496,8 +504,7 @@ impl CallThreads {
                 .any(|c| &c.owner != owner && c.seq < arrived);
         !held_back
             && !thread_wanted
-            && held_by(owner) + n <= limit
-            && tenant_room(owner, n)
+            && self.slot_room(queue, owner, n)
             && queue.slots_total + n <= self.total_limit()
     }
 
@@ -652,7 +659,7 @@ mod tests {
     #[test]
     fn a_waiting_call_is_contention_and_a_running_one_is_not() {
         let calls = CallThreads::new(1, 1, Duration::from_secs(60));
-        assert!(!calls.contended());
+        assert!(!calls.contended(&owner("a")));
         let (go, wait) = mpsc::channel::<()>();
         let (started, running) = mpsc::channel();
         calls
@@ -665,7 +672,7 @@ mod tests {
             )
             .expect("submitted");
         running.recv().expect("it runs");
-        assert!(!calls.contended(), "nobody waits");
+        assert!(!calls.contended(&owner("a")), "nobody waits");
         let (done, finished) = mpsc::channel();
         calls
             .submit(
@@ -675,10 +682,43 @@ mod tests {
                 }),
             )
             .expect("submitted");
-        assert!(calls.contended());
+        assert!(calls.contended(&owner("a")));
         go.send(()).expect("the first call ends");
         finished.recv().expect("the second runs");
-        assert!(!calls.contended());
+        assert!(!calls.contended(&owner("a")));
+    }
+
+    #[test]
+    fn a_call_its_own_share_holds_back_is_contention_for_that_owner_only() {
+        let calls = CallThreads::new(4, 1, Duration::from_secs(60));
+        let (go, wait) = mpsc::channel::<()>();
+        let (started, running) = mpsc::channel();
+        calls
+            .submit(
+                owner("a"),
+                Box::new(move || {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                }),
+            )
+            .expect("submitted");
+        running.recv().expect("it runs");
+        let (done, finished) = mpsc::channel();
+        calls
+            .submit(
+                owner("a"),
+                Box::new(move || {
+                    let _ = done.send(());
+                }),
+            )
+            .expect("submitted");
+        assert!(calls.contended(&owner("a")));
+        assert!(
+            !calls.contended(&owner("b")),
+            "threads are free, so ending a read of b helps nobody"
+        );
+        go.send(()).expect("the first call ends");
+        finished.recv().expect("the second runs");
     }
 
     #[test]

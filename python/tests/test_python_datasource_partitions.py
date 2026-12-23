@@ -22,6 +22,7 @@ from krishiv.sql.datasource import DataSource, DataSourceReader, InputPartition
 pa = pytest.importorskip("pyarrow")
 
 GOLDEN = Path(__file__).parents[2] / "tests/fixtures/spark-4.2.0/python-datasource-partitions/classic.json"
+PUSHDOWN_GOLDEN = Path(__file__).parents[2] / "tests/fixtures/spark-4.3.0/python-datasource-pushdown/classic.json"
 
 
 @pytest.fixture(scope="module")
@@ -278,8 +279,21 @@ def test_partitions_without_rows(spark: SparkSession, golden: dict[str, Any]) ->
 
 
 def test_a_union_with_itself_reads_twice(spark: SparkSession, golden: dict[str, Any]) -> None:
-    df, _ = make(spark, n=2, body=lambda _r, k: iter([(k, 0)]))
+    df, log = make(spark, n=2, body=lambda _r, k: iter([(k, 0)]))
     assert rows(df.union(df)) == expected(golden, "union_self")
+    planned = [name for name, _ in log.events if name in ("reader", "partitions")]
+    assert planned == ["reader", "partitions"]
+    assert len(log.reads()) == 4
+
+
+def test_later_actions_read_the_partitions_of_the_first(spark: SparkSession) -> None:
+    recorded = json.loads(PUSHDOWN_GOLDEN.read_text())["call_counts"]["explain_count_show|no filter"]["counts"]
+    df, log = make(spark, n=3)
+    for action in ("explain", "count", "show"):
+        log.events.clear()
+        getattr(df, action)()
+        counts = {name: sum(e == name for e, _ in log.events) for name in ("reader", "partitions", "read")}
+        assert counts == {name: recorded[action][name] for name in counts}, action
 
 
 def test_arrow_batches_of_any_size(spark: SparkSession, golden: dict[str, Any]) -> None:

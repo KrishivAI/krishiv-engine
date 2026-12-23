@@ -172,7 +172,7 @@ pub struct SourceReadLimits {
     /// Where batches go that wait for their consumer while other calls wait for the pool. Name a directory on a
     /// disk: on a `tmpfs` (often `/tmp`) they would take memory that no reservation counts.
     pub spill_dir: PathBuf,
-    /// The most bytes one partition may hold there.
+    /// The most bytes one partition may hold there, give or take a block of the file system.
     pub max_spill_bytes: u64,
 }
 
@@ -361,12 +361,15 @@ impl SourceRead {
                     |worker| {
                         worker.start_source_read(&host.registered, &planned, &request)?;
                         while let Some(batch) = worker.source_batch(max)? {
-                            let refused =
-                                match sender.put(batch, || host.pool.calls().contended(), &spill) {
-                                    Ok(true) => None,
-                                    Ok(false) => Some(OperationCanceled {}.into()),
-                                    Err(e) => Some(e),
-                                };
+                            let refused = match sender.put(
+                                batch,
+                                || host.pool.calls().contended(&host.owner),
+                                &spill,
+                            ) {
+                                Ok(true) => None,
+                                Ok(false) => Some(OperationCanceled {}.into()),
+                                Err(e) => Some(e),
+                            };
                             if let Some(e) = refused {
                                 // It waits for a `next` that never comes.
                                 worker.abandon();

@@ -93,8 +93,10 @@ pub trait SourcePlanner: Send + Sync {
 }
 
 /// A table whose rows come from a callback, asked afresh for every scan of a query (not
-/// once per registration): the Python Data Source API's reader lists its partitions and reads
-/// them when the scan runs (planning and `EXPLAIN` read nothing), as Spark's `PythonScanBuilder` does (design P3-T040 §3.3).
+/// once per registration), when the scan runs: planning and `EXPLAIN` read nothing (design
+/// P3-T040 §3.3). A partitioned source lists its partitions once per table and every scan without
+/// pushed filters reads them, as Spark keeps a Python source's read info per `load`; a scan with
+/// pushed filters is planned on its own.
 #[derive(Clone)]
 pub(crate) struct SourceTable {
     label: String,
@@ -110,7 +112,12 @@ pub(crate) struct SourceTable {
     declared: SchemaRef,
     /// Plans the read once per physical plan, when the source takes filters.
     planner: Option<Arc<dyn SourcePlanner>>,
+    /// The partitions of `source` once a scan listed them, shared by every clone of this table.
+    planned: PlanSlot,
 }
+
+/// Where a partitioned source keeps its plan; `None` until the first scan.
+type PlanSlot = Arc<std::sync::Mutex<Option<Arc<dyn PlannedPartitions>>>>;
 
 /// A scan's bytes in the session's pool, released when the scan and every scan derived from it
 /// are gone.
@@ -133,6 +140,30 @@ impl std::fmt::Debug for SourceTable {
 }
 
 impl SourceTable {
+    /// The partitions of `source`, listed once for this table: every scan of it, in one query or in
+    /// several, reads the same ones, as Spark's `PythonDataSourceV2` keeps its read info (goldens
+    /// `union_self` and `state` of `python-datasource-partitions`, `explain_count_show` without a
+    /// filter of `python-datasource-pushdown`). A failed plan is not kept.
+    ///
+    /// The source's own code runs under the lock: a second scan waits for the first plan, also when
+    /// the first query is cancelled, and a `partitions()` that scans its own table never returns.
+    fn plan(
+        &self,
+        source: &dyn PartitionedSource,
+    ) -> krishiv_exec::Result<Arc<dyn PlannedPartitions>> {
+        // The slot is written only after a plan succeeded, so a panic in one leaves it empty and usable.
+        let mut slot = self
+            .planned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(planned) = slot.as_ref() {
+            return Ok(Arc::clone(planned));
+        }
+        let planned = source.plan()?;
+        *slot = Some(Arc::clone(&planned));
+        Ok(planned)
+    }
+
     /// The schema of the table's columns, as the engine carries them.
     pub(crate) fn schema(&self) -> &SchemaRef {
         &self.schema
@@ -191,7 +222,6 @@ impl TableProvider for SourceTable {
         Ok(Arc::new(LazySourceScan {
             table: self.clone(),
             read: std::sync::Mutex::new(None),
-            planned: std::sync::Mutex::new(None),
         }))
     }
 }
@@ -202,28 +232,9 @@ impl TableProvider for SourceTable {
 struct LazySourceScan {
     table: SourceTable,
     read: std::sync::Mutex<Option<Arc<MemoryScan>>>,
-    planned: std::sync::Mutex<Option<Arc<dyn PlannedPartitions>>>,
 }
 
 impl LazySourceScan {
-    /// The partitions of `source`, planned once: a second build of this scan must read the partitions of
-    /// the first, and a reader's `partitions()` may answer differently each time.
-    fn plan(
-        &self,
-        source: &dyn PartitionedSource,
-    ) -> krishiv_exec::Result<Arc<dyn PlannedPartitions>> {
-        let mut slot = self
-            .planned
-            .lock()
-            .map_err(|_| internal("a poisoned Python source plan".to_owned()))?;
-        if let Some(planned) = slot.as_ref() {
-            return Ok(Arc::clone(planned));
-        }
-        let planned = source.plan()?;
-        *slot = Some(Arc::clone(&planned));
-        Ok(planned)
-    }
-
     fn read(&self) -> krishiv_exec::Result<Arc<MemoryScan>> {
         let mut slot = self
             .read
@@ -263,8 +274,9 @@ impl BoundScan for BoundSource {
         let table = self.table.clone();
         Box::pin(async move {
             if let SourceRead::Partitions(source) = &table.source {
-                let source = Arc::clone(source);
-                let planned = crate::python_source_call(move || source.plan()).await?;
+                let (source, planning) = (Arc::clone(source), table.clone());
+                let planned =
+                    crate::python_source_call(move || planning.plan(source.as_ref())).await?;
                 return Ok(
                     Arc::new(partitioned_source::scan(table, planned)) as Arc<dyn ScanPushdown>
                 );
@@ -328,6 +340,8 @@ impl ScanPushdown for LazySourceScan {
                 pushed[*i] = taken;
             }
             table.source = planned.read;
+            // Another read than the one without filters, so its partitions are its own.
+            table.planned = PlanSlot::default();
         }
         Ok(ScanDecision {
             pushed,
@@ -341,7 +355,7 @@ impl ScanPushdown for LazySourceScan {
 
     fn build(&self, pushdowns: ScanPushdowns) -> krishiv_exec::Result<Arc<dyn Source>> {
         if let SourceRead::Partitions(source) = &self.table.source {
-            let planned = self.plan(source.as_ref())?;
+            let planned = self.table.plan(source.as_ref())?;
             return partitioned_source::scan(self.table.clone(), planned).build(pushdowns);
         }
         self.read()?.build(pushdowns)
@@ -377,8 +391,9 @@ impl ScanPushdown for LazySourceScan {
 
 impl Session {
     /// Registers the temporary table `name` of `schema` whose rows `source` returns each time a
-    /// scan of it runs. The schema is fixed here (the analysis); the rows are not (a
-    /// source that lists files sees new ones on the next action).
+    /// scan of it runs. The schema is fixed here (the analysis); the rows are not. A
+    /// partitioned source is asked for its partitions once, by the first scan, so one that lists
+    /// files sees new ones only after it is registered again; any other source is asked each time.
     ///
     /// `label` names the source in errors. Each scan's batches are counted in the session's memory
     /// pool (until that scan's sources are dropped) and capped at 1 GiB.
@@ -455,6 +470,7 @@ impl Session {
                 memory: Arc::clone(&self.state.memory),
                 declared,
                 planner,
+                planned: PlanSlot::default(),
             }),
         })
     }
@@ -490,6 +506,7 @@ mod tests {
             memory: Arc::clone(&session.state.memory),
             declared: Arc::clone(&schema),
             planner: None,
+            planned: PlanSlot::default(),
         };
         let planning = table.scan().unwrap();
         planning.table_schema();
@@ -536,12 +553,63 @@ mod tests {
             memory: Arc::clone(&session.state.memory),
             declared: schema,
             planner: None,
+            planned: PlanSlot::default(),
         };
         let scan = table.scan().unwrap();
         assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 0);
         scan.build(ScanPushdowns::default()).unwrap();
         scan.build(ScanPushdowns::default()).unwrap();
         assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A source over `source`, with nothing planned yet.
+    fn partitioned_table(source: Arc<dyn PartitionedSource>) -> SourceTable {
+        let session = Session::builder().build().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("k", ArrowType::Int32, true)]));
+        SourceTable {
+            label: "demo".to_owned(),
+            schema: Arc::clone(&schema),
+            source: SourceRead::Partitions(source),
+            max_bytes: MAX_SOURCE_BYTES,
+            memory: Arc::clone(&session.state.memory),
+            declared: schema,
+            planner: None,
+            planned: PlanSlot::default(),
+        }
+    }
+
+    #[test]
+    fn every_scan_of_a_table_shares_one_plan() {
+        let plans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let table = partitioned_table(Arc::new(CountedPlans(Arc::clone(&plans))));
+        for table in [table.clone(), table.clone(), table] {
+            let scan = table.scan().unwrap();
+            scan.build(ScanPushdowns::default()).unwrap();
+        }
+        assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A source whose first plan fails.
+    struct FailsOnce(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl PartitionedSource for FailsOnce {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            match self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err(internal("the first listing fails".to_owned())),
+                _ => Ok(Arc::new(NoPartitions)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_plan_is_not_kept() {
+        let plans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let table = partitioned_table(Arc::new(FailsOnce(Arc::clone(&plans))));
+        let build = || table.scan().unwrap().build(ScanPushdowns::default());
+        assert!(build().is_err());
+        build().unwrap();
+        build().unwrap();
+        assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -565,6 +633,7 @@ mod tests {
             memory: Arc::clone(&session.state.memory),
             declared: Arc::clone(&schema),
             planner: None,
+            planned: PlanSlot::default(),
         };
         let error = table
             .scan()

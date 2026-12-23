@@ -6,11 +6,12 @@
 //! the memory of a batch or two: the one handed over and the one the worker makes next. Batches are decoded where
 //! they are taken, on the consumer's thread.
 //!
-//! **A reader that stalls must not hold the pool.** A consumer may stop taking batches for as long as another call
-//! of the same query runs (a `mapInPandas` over the source, a merge of two sources), and that call may need the
-//! thread or the worker this read holds. So when a batch waited for [`GRACE`] and other calls wait for the pool
-//! (`CallThreads::contended`), the batches go to an unlinked temporary file for as long as they do. The read keeps its
-//! thread and worker while it does so, and frees them at the partition's end. What waits on disk is bounded by
+//! **A reader that stalls must not hold the pool.** A consumer may stop taking batches for as long as another call of
+//! the same query runs (a `mapInPandas` over the source, a merge of two sources), and that call may need the thread
+//! or the worker this read holds. So when a batch waited for [`GRACE`] and calls wait that this read may hold back
+//! (`CallThreads::contended`), the batches go to an unlinked temporary file for as long as they do. The read keeps
+//! its thread and worker while it does so, and frees them at the partition's end. A call that already has a thread
+//! and waits only for a worker is not among the calls that `contended` counts. What waits on disk is bounded by
 //! [`SourceReadLimits::max_spill_bytes`]; past it the read fails (`KRISHIV_PYTHON_DATA_SOURCE_LIMIT`). So a caller
 //! opens a partition when it is about to read it, not every partition at once.
 //!
@@ -20,8 +21,8 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -107,8 +108,26 @@ struct Spill {
     pending: VecDeque<u64>,
     read_at: u64,
     write_at: u64,
-    /// The bytes the file still occupies: written, and not given back after they were read.
-    held: u64,
+    /// The end of the batches whose place on disk was given back. A file system frees whole blocks, so up to one
+    /// block before it is still occupied.
+    given_back: u64,
+    /// The size of the file system's blocks.
+    block: u64,
+}
+
+impl Spill {
+    fn create(dir: &Path) -> io::Result<Self> {
+        let file = tempfile::tempfile_in(dir)?;
+        let block = file.metadata()?.blksize().max(1);
+        Ok(Self {
+            file: Arc::new(file),
+            pending: VecDeque::new(),
+            read_at: 0,
+            write_at: 0,
+            given_back: 0,
+            block,
+        })
+    }
 }
 
 /// Where a read puts the batches its consumer does not take in time.
@@ -201,24 +220,25 @@ impl BatchSender {
     /// length is published.
     fn spill(&self, batch: &Buffer, spill: &SpillTo) -> Result<bool, KrishivError> {
         let len = batch.len() as u64;
+        // Created without the lock, which the consumer's executor thread takes.
+        let first = self.shared.lock().spill.is_none();
+        let created = if first {
+            Some(Spill::create(&spill.dir).map_err(|e| spill_failed(&e))?)
+        } else {
+            None
+        };
         let (file, at) = {
             let mut state = self.shared.lock();
             if state.gone {
                 return Ok(false);
             }
-            let open = match &mut state.spill {
-                Some(open) => open,
-                none => none.insert(Spill {
-                    file: Arc::new(
-                        tempfile::tempfile_in(&spill.dir).map_err(|e| spill_failed(&e))?,
-                    ),
-                    pending: VecDeque::new(),
-                    read_at: 0,
-                    write_at: 0,
-                    held: 0,
-                }),
+            if created.is_some() {
+                state.spill = created;
+            }
+            let Some(open) = &mut state.spill else {
+                return Err(internal("a Python data source's spill file is missing"));
             };
-            let held = open.held.saturating_add(len);
+            let held = (open.write_at - open.given_back).saturating_add(len);
             if held > spill.limit {
                 return Err(KrishivPythonDataSourceLimit {
                     source: spill.source.clone(),
@@ -234,7 +254,6 @@ impl BatchSender {
         self.shared.update(|state| {
             if let Some(open) = &mut state.spill {
                 open.write_at += len;
-                open.held += len;
                 open.pending.push_back(len);
             }
         });
@@ -300,13 +319,20 @@ impl PartitionRead {
     /// Reads a spilled batch back and gives its place on disk back.
     fn unspill(&self, file: &File, at: u64, len: u64) -> Result<Buffer, KrishivError> {
         let bytes = read_at(file, at, len).map_err(|e| spill_failed(&e))?;
+        let done = at + len;
+        let Some((from, to)) = self.shared.lock().spill.as_ref().map(|open| {
+            let floor = |at: u64| at - at % open.block;
+            (floor(open.given_back), floor(done))
+        }) else {
+            return Ok(bytes);
+        };
+        // A hole frees only the whole blocks in it, so it starts where the last one ended, not at this batch: small
+        // batches would free nothing. Where the file system makes no holes, the bytes count against the limit.
         let punch = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
-        // Where the file system cannot, the bytes stay on disk and count against the limit.
-        if len > 0 && rustix::fs::fallocate(file, punch, at, len).is_ok() {
-            let mut state = self.shared.lock();
-            if let Some(open) = &mut state.spill {
-                open.held = open.held.saturating_sub(len);
-            }
+        if (to == from || rustix::fs::fallocate(file, punch, from, to - from).is_ok())
+            && let Some(open) = &mut self.shared.lock().spill
+        {
+            open.given_back = done;
         }
         Ok(bytes)
     }
@@ -469,6 +495,38 @@ mod tests {
         sender.finish(Ok(()));
         assert_eq!(next(&mut read).unwrap().unwrap(), 5);
         assert_eq!(next(&mut read).unwrap().unwrap(), 6);
+        assert!(next(&mut read).is_none());
+    }
+
+    #[test]
+    fn small_batches_give_their_disk_back() {
+        let (sender, mut read) = pair();
+        let one = encoded(0).len() as u64;
+        // Smaller than a block each, and far more in all than the limit.
+        let limit = spill_to(one * 40);
+        let mut taken = 0;
+        for i in 0..1_000 {
+            assert!(sender.put(encoded(i), || true, &limit).unwrap());
+            if i - taken > 20 {
+                assert_eq!(next(&mut read).unwrap().unwrap(), taken);
+                taken += 1;
+            }
+        }
+        let (file, block, written) = {
+            let state = sender.shared.lock();
+            let open = state.spill.as_ref().unwrap();
+            (Arc::clone(&open.file), open.block, open.write_at)
+        };
+        assert!(one < block && written > limit.limit * 10);
+        let on_disk = file.metadata().unwrap().blocks() * 512;
+        assert!(
+            on_disk <= limit.limit + 2 * block,
+            "{on_disk} bytes are still on disk"
+        );
+        sender.finish(Ok(()));
+        for i in taken..1_000 {
+            assert_eq!(next(&mut read).unwrap().unwrap(), i);
+        }
         assert!(next(&mut read).is_none());
     }
 
