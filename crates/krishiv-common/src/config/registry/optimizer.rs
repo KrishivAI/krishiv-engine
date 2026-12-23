@@ -2,6 +2,8 @@
 //! The config entries of the subquery shared-scan rules (P3 W1), the group-key code (P2b D2) and the
 //! payload joins (P2b S5, A5).
 
+use std::borrow::Cow;
+
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Whether a correlated aggregate subquery over the outer block's own join runs as a window.
@@ -230,6 +232,25 @@ pub static PAYLOAD_ABOVE_AGGREGATE: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.2.0",
+    spark_alias: None,
+};
+
+/// Whether `count`, `min` and `max` over a whole table are answered from its metadata
+/// (`krishiv.optimizer.metadataAnswers`, design 0.4 F5-MD).
+pub static METADATA_ANSWERS: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.metadataAnswers",
+    value_type: ValueType::Enum(&["off", "spark", "all"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("spark"))),
+    doc: "Whether a query such as `SELECT count(*) FROM t`, without GROUP BY, is answered from the \
+          table's metadata instead of a scan. `off`: always scan. `spark`: answer what Spark \
+          with the same table format answers too. `all`: also other shapes the metadata can \
+          answer, so a missing or damaged data file that Spark would report may go unnoticed. \
+          The rows are the same for every value. It covers Parquet, Delta and Iceberg tables; \
+          the queries answered per format and value are in the guide \
+          (docs/guides/metadata-answers.md).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

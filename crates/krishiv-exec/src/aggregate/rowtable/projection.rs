@@ -55,7 +55,7 @@ impl RowTable {
             {
                 largest
                     .entry(i)
-                    .or_insert_with(|| largest_sketch_bytes(c.as_ref()));
+                    .or_insert_with(|| a.largest_held(c, states));
             }
         }
         let kept = self.kept_parts(new, cols, fold, row_part);

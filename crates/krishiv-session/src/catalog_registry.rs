@@ -76,6 +76,9 @@ pub struct IdentityKey {
     /// `Principal::name` (already part of `principal_id`): the end user a catalog with
     /// `option.actAsUser` names; `None` for the server identity.
     pub name: Option<String>,
+    /// `Principal::actor`: the agent that runs the statement for the principal. For audit records;
+    /// a cache keyed by an identity leaves it out.
+    pub actor: Option<String>,
 }
 
 impl IdentityKey {
@@ -89,6 +92,7 @@ impl IdentityKey {
             delegated_by: None,
             limit_key: None,
             name: None,
+            actor: None,
         }
     }
 
@@ -108,6 +112,7 @@ impl IdentityKey {
             delegated_by: principal.delegated_by.clone(),
             limit_key: Some(format!("{} by {by}", bare.id())),
             name: Some(principal.name.clone()),
+            actor: principal.actor.clone(),
         }
     }
 }
@@ -421,6 +426,22 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
                 .await?
                 .map(|meta| LoadedDeclared::new(meta, None)))
         })
+    }
+
+    /// [`Self::load_declared`] inside a query, with what the query's scans read with (`None` outside
+    /// one: a listing, a `spark.catalog` lookup). A catalog whose table schema lives in a file the
+    /// catalog only names (an Iceberg table of a metastore) reads it here with `inputs`, so the
+    /// analyzer gets the file's columns. The default ignores `inputs`.
+    fn load_declared_with<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        version: Option<TableVersion>,
+        form: NameForm,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
+        let _ = inputs;
+        self.load_declared(caller, id, version, form)
     }
 
     /// The procedure `name` (lower-case) of the catalog's `system` namespace for `caller`
@@ -878,6 +899,23 @@ pub(crate) struct QueryInputs {
     pub(crate) inputs: ScanInputs,
     /// Server mode: catalog-supplied locations are confined (ADR 0046 §3a).
     pub(crate) confine: bool,
+    /// The query's tables are opened as write targets ([`DeclaredTable::open_for_write`]).
+    pub(crate) write: bool,
+}
+
+impl QueryInputs {
+    /// The inputs a read of the declared table `name` gets: in server mode with its path
+    /// placement confined by the server's roots and prefixes.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for a confinement setting that does not parse.
+    pub(crate) fn scan_inputs(&self, name: &[String]) -> Result<ScanInputs, KrishivError> {
+        if self.confine {
+            crate::catalog::confined_inputs(self.inputs.clone(), name)
+        } else {
+            Ok(self.inputs.clone())
+        }
+    }
 }
 
 impl fmt::Debug for DeclaredLoads {
@@ -963,7 +1001,19 @@ impl Catalog for DeclaredCatalog {
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             let catalog = self.0.catalog()?;
-            let Some(loaded) = catalog.load_declared(&self.1, id, version, form).await? else {
+            let inputs = match self.2.inputs() {
+                Some(query) => {
+                    let mut name = vec![self.0.decl.name.clone()];
+                    name.extend(id.namespace.iter().cloned());
+                    name.push(id.name.clone());
+                    Some(query.scan_inputs(&name)?)
+                }
+                None => None,
+            };
+            let Some(loaded) = catalog
+                .load_declared_with(&self.1, id, version, form, inputs)
+                .await?
+            else {
                 return Ok(None);
             };
             if let Some(table) = loaded.table {
@@ -1456,9 +1506,13 @@ impl DeclaredView {
     }
 
     /// This view for one query reading with `inputs`.
-    pub(crate) fn for_query(mut self, inputs: ScanInputs) -> Self {
+    pub(crate) fn for_query(mut self, inputs: ScanInputs, write: bool) -> Self {
         let confine = self.registry.mode() == DeclMode::Server;
-        self.loads = Arc::new(DeclaredLoads::new(QueryInputs { inputs, confine }));
+        self.loads = Arc::new(DeclaredLoads::new(QueryInputs {
+            inputs,
+            confine,
+            write,
+        }));
         self
     }
 

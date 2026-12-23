@@ -12,8 +12,8 @@
 //! certificates need TLS), uid 0 is refused without `--allow-root`, and
 //! core dumps are turned off unless `krishiv.server.allowCoreDumps`. With
 //! `krishiv.server.tls.certFile`/`keyFile` both listeners speak TLS; on
-//! SIGHUP (Unix) the certificate and key are read again, and a failed read
-//! keeps the old ones serving. On SIGTERM or SIGINT the server drains
+//! SIGHUP (Unix) the certificate, key and client CA file are read again, and a
+//! failed read keeps the old ones serving. On SIGTERM or SIGINT the server drains
 //! (`/readyz` 503, new RPCs `UNAVAILABLE`), gives running queries
 //! `krishiv.server.shutdownTimeout`, closes every session, and returns; the
 //! engine runtime is dropped before `main` exits, which removes the spill
@@ -22,7 +22,7 @@
 //! Declared catalogs (design P3-T067 §2.2, §2.3): the `krishiv.catalog.<name>.*` and
 //! `spark.sql.catalog.*` settings are read here, never stored as engine configuration, and handed
 //! to the runtime in server mode with the factories this build carries (`iceberg-rest` with the
-//! `catalog-iceberg-rest` feature, `sql` with `catalog-sql`, `unity` with `catalog-unity`). The runtime parses and checks them before either listener
+//! `catalog-iceberg-rest` feature, `sql` with `catalog-sql`, `unity` with `catalog-unity`, `hive` with `catalog-hive`, `glue` with `catalog-glue`). The runtime parses and checks them before either listener
 //! binds (types without a factory, literal secrets, endpoint addresses the egress rule refuses,
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
@@ -343,6 +343,7 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
         }
         engine.push((k.to_owned(), v.clone()));
     }
+    check_confirmed_programs(&auth, &config)?;
     Ok(Settings {
         config,
         auth,
@@ -450,6 +451,55 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     result
 }
 
+/// Asks the platform before every new Connect, Flight SQL and statement-API session when
+/// `krishiv.platform.accessCheck.url` is set (MCP-E3 PR 1, SES-E1a: a compute the platform runs).
+///
+/// # Errors
+/// As [`open_gate`].
+fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionManager, String> {
+    Ok(match open_gate(config)? {
+        Some(gate) => manager.with_open_gate(gate),
+        None => manager,
+    })
+}
+
+/// A program of `krishiv.auth.program.confirmedRoles` may open a session only on the platform's word
+/// (MCP-E3), so naming one without the access check stops the start.
+///
+/// # Errors
+/// Confirmed roles are set and `krishiv.platform.accessCheck.url` is not.
+fn check_confirmed_programs(auth: &AuthConfig, config: &Config) -> Result<(), String> {
+    let url = &krishiv_common::config::PLATFORM_ACCESS_CHECK_URL;
+    let checked = config
+        .get(url)
+        .and_then(ConfigValue::as_str)
+        .is_some_and(|u| !u.is_empty());
+    if checked || auth.mtls.program.confirmed.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "krishiv.auth.program.confirmedRoles needs {}: the platform confirms each session such a program opens",
+        url.key
+    ))
+}
+
+/// The platform's session-open check, when `krishiv.platform.accessCheck.url` is set.
+///
+/// # Errors
+/// A bad URL, a missing token file or compute id, an unreadable CA file: the server does not start.
+fn open_gate(
+    config: &Config,
+) -> Result<Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>, String> {
+    use krishiv_server::access_check::{AccessCheckConfig, HttpAccessCheck};
+    let Some(settings) = AccessCheckConfig::from_config(config).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let check = HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?;
+    Ok(Some(Arc::new(
+        krishiv_connect_server::auth::SessionOpenGate::new(Arc::new(check), settings.compute_id),
+    )))
+}
+
 /// Keeps persisted Python UDFs in the SQLite catalog named by `krishiv.connect.pythonFunctions.catalog` (P3-T072c).
 ///
 /// # Errors
@@ -494,6 +544,10 @@ fn catalog_setup() -> CatalogSetup {
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::IcebergSqlFactory));
     #[cfg(feature = "catalog-unity")]
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::UnityFactory));
+    #[cfg(feature = "catalog-hive")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::HiveFactory));
+    #[cfg(feature = "catalog-glue")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::GlueFactory));
     setup
 }
 
@@ -687,6 +741,7 @@ async fn run_listeners(
         (manager.with_udf_host(Arc::new(pool)), udf_workers)
     };
     let manager = with_function_catalog(manager, config)?;
+    let manager = with_open_gate(manager, config)?;
     let manager = Arc::new(manager);
     let connect_listener = TcpListener::bind(connect_addr)
         .await
@@ -1086,7 +1141,23 @@ fn admin_router(
                 Ok(session)
             }));
         }
-        let source = source.with_template_sessions(templates);
+        let mut source = source.with_template_sessions(templates);
+        // MCP-E3: the editor's sessions ask the platform as Connect's do (a gate of its own: its own 30 s cache).
+        if let Some(gate) = open_gate(config)? {
+            source = source.with_session_admission(Arc::new(move |caller, session_id| {
+                let gate = Arc::clone(&gate);
+                let caller = caller.clone();
+                let session_id = session_id.to_owned();
+                Box::pin(async move {
+                    // The editor builds its session from the caller, not from the answer, so a
+                    // confirmed program (whose identity is the answer) gets none here.
+                    if caller.program.is_some() {
+                        return Err(gate.refuse_program(&caller, &session_id));
+                    }
+                    gate.admit(&caller, &session_id).await.map(|_| ())
+                })
+            }));
+        }
         // The `Host` allowlist (DNS rebinding, T-W5): on a loopback address the loopback names and
         // `krishiv.ui.allowedHosts`; on another address only when names are configured. The environment variable
         // `KRISHIV_UI_ALLOWED_HOSTS` adds names to either.
@@ -1230,9 +1301,9 @@ fn statement_origins(config: &Config) -> Result<Option<(PathBuf, AllowedOrigins)
     Ok(Some((path, origins)))
 }
 
-/// On every SIGHUP (Unix; elsewhere it waits forever), reads the TLS certificate and key again, and the statement
-/// API's origins file. New handshakes get the new material and new requests the new list; a failed read is logged
-/// and the old material or list serves on.
+/// On every SIGHUP (Unix; elsewhere it waits forever), reads the TLS certificate, key and client CA again, and the
+/// statement API's origins file. New handshakes get the new material and new requests the new list; a failed read is
+/// logged and the old material or list serves on.
 #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
 async fn reload_on_hangup(
     tls: Option<ServerTls>,
@@ -1247,10 +1318,10 @@ async fn reload_on_hangup(
         while hangups.recv().await.is_some() {
             if let Some(tls) = tls.clone() {
                 match tokio::task::spawn_blocking(move || tls.reload()).await {
-                    Ok(Ok(())) => eprintln!("krishiv server: TLS certificate reloaded"),
+                    Ok(Ok(())) => eprintln!("krishiv server: TLS files reloaded"),
                     Ok(Err(e)) => {
                         eprintln!(
-                            "krishiv server: TLS reload failed, the old certificate serves on: {e}"
+                            "krishiv server: TLS reload failed, the old files stay in use: {e}"
                         );
                     }
                     Err(e) => eprintln!("krishiv server: TLS reload did not finish: {e}"),
@@ -1523,6 +1594,36 @@ mod tests {
         );
     }
 
+    /// MCP-E3 F5: a program the platform must confirm cannot be configured without the platform's
+    /// check; a trusted one can.
+    #[test]
+    fn confirmed_programs_need_the_access_check() {
+        let with = |extra: &[(&str, &str)]| {
+            let conf: Vec<_> = [
+                ("krishiv.auth.clientCertificates", "optional"),
+                ("krishiv.auth.clientCa", "file:/etc/krishiv/ca.pem"),
+            ]
+            .iter()
+            .chain(extra)
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+            load_settings(&conf).map(|_| ())
+        };
+        let confirmed = (
+            "krishiv.auth.program.confirmedRoles",
+            "krishiv-dataplane/platform-mcp",
+        );
+        let url = (
+            "krishiv.platform.accessCheck.url",
+            "https://platform.example/access:check",
+        );
+        let refused = with(&[confirmed]).unwrap_err();
+        assert!(refused.contains(confirmed.0), "{refused}");
+        assert!(refused.contains(url.0), "{refused}");
+        with(&[confirmed, url]).unwrap();
+        with(&[("krishiv.auth.program.trustedRoles", "platformd/statements")]).unwrap();
+    }
+
     /// The statement API's origins file is read at start: unset is none, a bad or missing file stops the start (HQ-E3).
     #[test]
     fn the_statement_origins_file_is_read_at_start() {
@@ -1646,6 +1747,59 @@ mod tests {
         })
         .unwrap();
         assert!(!Arc::ptr_eq(&first, &theirs));
+    }
+
+    /// MCP-E3: `krishiv.platform.accessCheck.url` puts the gate on the session manager (a create
+    /// that skipped it is refused, so it is observable without a platform); a bad setting stops the
+    /// start; unset, sessions open as before.
+    #[test]
+    fn the_access_check_url_gates_new_sessions() {
+        let caller = krishiv_session::auth::Authenticated::new(
+            krishiv_common::principal::Principal::new(
+                "u",
+                krishiv_common::principal::PrincipalKind::User,
+            ),
+            Some(krishiv_session::auth::Role::Admin),
+            krishiv_session::auth::Method::Token,
+        );
+        let id = "00112233-4455-6677-8899-aabbccddeeff";
+        let manager =
+            || SessionManager::from_base(Session::new().unwrap(), SessionLimits::default());
+        let open = with_open_gate(manager(), &config(&[])).unwrap();
+        open.get_or_create(&caller, id, None, "u").unwrap();
+        let gated = with_open_gate(
+            manager(),
+            &config(&[
+                (
+                    "krishiv.platform.accessCheck.url",
+                    "http://127.0.0.1:9/access:check",
+                ),
+                (
+                    "krishiv.platform.accessCheck.tokenFile",
+                    "/nonexistent/token",
+                ),
+                ("krishiv.compute.id", "cmp-1"),
+            ]),
+        )
+        .unwrap();
+        let e = gated.get_or_create(&caller, id, None, "u").unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivComputeAccessCheckUnavailable
+        );
+        let e = with_open_gate(
+            manager(),
+            &config(&[
+                (
+                    "krishiv.platform.accessCheck.url",
+                    "http://10.1.2.3/access:check",
+                ),
+                ("krishiv.platform.accessCheck.tokenFile", "/t"),
+                ("krishiv.compute.id", "cmp-1"),
+            ]),
+        )
+        .unwrap_err();
+        assert!(e.contains("krishiv.platform.accessCheck.url"), "{e}");
     }
 
     /// Design P3-T066 §5.1: a drain refuses new queries at once, gives a stuck one the grace

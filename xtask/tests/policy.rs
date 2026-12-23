@@ -729,17 +729,14 @@ fn ci_policy_wiring() {
         !types_line.contains("labeled"),
         "ci.yml must not trigger on label changes"
     );
-    assert!(!ci.contains("cargo xtask pr-size"));
     assert!(!ci.contains("  policy:\n"));
     let policy = read(".github/workflows/pr-policy.yml");
     for needle in [
         "  policy:\n",
-        "cargo xtask pr-size",
         "cargo xtask dco",
         "cargo xtask workflow-lint",
         "cargo xtask spdx",
         "cargo xtask source-guard",
-        "size-approved",
         "labeled, unlabeled",
         "group: pr-policy-",
     ] {
@@ -786,7 +783,6 @@ fn ci_policy_wiring() {
     assert!(!main_measure.contains("pull_request"));
     // Labels do not start ci.yml; only the gates read them, live from the API
     // (a re-run from pr-policy.yml `regate` must not see a stale payload).
-    assert!(!ci.contains("approval-label.sh size-approved"));
     assert!(
         !ci.contains("pull_request.labels"),
         "ci.yml reads labels live"
@@ -1034,14 +1030,11 @@ fn approval_labels_survive_pushes_within_the_recorded_margin() {
     );
     let policy = read(".github/workflows/pr-policy.yml") + &read(".github/workflows/ci.yml");
     for needle in [
-        "cargo xtask pr-size-value --base",
-        "VALUES_FILE: ${{ runner.temp }}/size.values",
         ".github/scripts/approval-values.sh budgets",
         ".github/scripts/approval-values.sh wheels",
         "VALUES_FILE: ${{ runner.temp }}/budgets.values",
         "VALUES_FILE: ${{ runner.temp }}/wheels.values",
         "METRIC_FILTER: '^unsafe:'",
-        "APPROVAL_SCOPE: size",
         "APPROVAL_SCOPE: budgets",
         "APPROVAL_SCOPE: unsafe",
         "APPROVAL_SCOPE: wheels",
@@ -1059,21 +1052,8 @@ fn approval_labels_survive_pushes_within_the_recorded_margin() {
         unsafe_step.contains("STRICT: \"true\""),
         "unsafe-reviewed must be strict"
     );
-    // The size command prints one value and never fails on the cap.
-    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .args(["pr-size-value", "--base", "HEAD", "--head", "HEAD"])
-        .current_dir(root())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "counted_lines 0"
-    );
+    // The size gate is gone for good.
+    assert!(!policy.contains("pr-size") && !policy.contains("size-approved"));
 }
 
 #[test]

@@ -275,3 +275,122 @@ fn a_session_limit_bounds_the_footer_reads() {
         .unwrap();
     assert_eq!(sums.value(0), 6);
 }
+
+/// Checks every collected value against the fixture, in any order: a row
+/// is `repeat(cast(id AS STRING), 200)` as bytes, and each id below `rows`
+/// comes back exactly once. Returns the row count, or the first wrong value,
+/// duplicate or missing id.
+fn ids_seen_once(batches: &[RecordBatch], rows: usize) -> Result<usize, String> {
+    use arrow_array::Array;
+    use arrow_array::cast::AsArray;
+    let mut seen = vec![false; rows];
+    let mut n = 0_usize;
+    for b in batches {
+        let col = b.column(0);
+        let value = |i: usize| -> &[u8] {
+            match col.data_type() {
+                DataType::Binary => col.as_binary::<i32>().value(i),
+                DataType::LargeBinary => col.as_binary::<i64>().value(i),
+                DataType::BinaryView => col.as_binary_view().value(i),
+                other => panic!("unexpected column type {other}"),
+            }
+        };
+        for i in 0..col.len() {
+            if col.is_null(i) {
+                return Err(format!("row {n} is null"));
+            }
+            let v = value(i);
+            let id_len = v.len() / 200;
+            let id_bytes = &v[..id_len];
+            if id_len == 0 || v.len() % 200 != 0 || v != id_bytes.repeat(200).as_slice() {
+                return Err(format!(
+                    "row {n}: {} bytes, not an id repeated 200 times",
+                    v.len()
+                ));
+            }
+            let id: usize = std::str::from_utf8(id_bytes)
+                .ok()
+                .and_then(|t| t.parse().ok())
+                .ok_or_else(|| format!("row {n}: {id_bytes:?} is not an id"))?;
+            match seen.get_mut(id) {
+                Some(s) if !*s => *s = true,
+                Some(_) => return Err(format!("id {id} came back twice")),
+                None => return Err(format!("id {id} is outside 0..{rows}")),
+            }
+            n += 1;
+        }
+    }
+    match seen.iter().position(|s| !s) {
+        Some(id) => Err(format!("id {id} is missing")),
+        None => Ok(n),
+    }
+}
+
+/// A collected result larger than the query's memory limit comes back
+/// whole instead of hanging (MEM-HANG, 2026-12-18): a driver ahead of the
+/// result's order waits for its turn while its scan holds a decode share,
+/// and the driver whose turn it is waits in the scan gate for that share.
+/// The waiting driver's share is parked and the turn holder passes it, so
+/// the wait ends; no other driver passes it, so the gate's bytes stay
+/// bounded (reviews of 99b75f33b and 1f31ca8de: a turn kept past its
+/// morsel, or held before a driver's first claim, let each driver pass
+/// once, 65.9 MB unreserved at 12 drivers and 147.4 MB at 24). The whole
+/// table, about 480 MB of rows under a 32 MB limit, read by 12 and by 24
+/// ordered drivers: the scans' over-commit stays under a quarter of the
+/// limit and the reserved peak within the limit. Bounded: a hang fails
+/// within two minutes.
+fn collect_the_whole_table(drivers: usize) {
+    let top = tempfile::tempdir().unwrap();
+    let dir = top.path().join("p").display().to_string();
+    let rows = 400_000_usize;
+    {
+        let s = Session::builder().build().unwrap();
+        let create = format!(
+            "CREATE TABLE t USING parquet LOCATION '{dir}' AS \
+             SELECT id, repeat(cast(id AS STRING), 200) s FROM range(0, 400000)"
+        );
+        block_on(async { s.sql(&create).await?.collect().await }).unwrap();
+    }
+    // The drivers whatever the host has.
+    let executor = krishiv_exec::TokioExecutor::new(&krishiv_exec::ExecutorConfig {
+        compute_threads: drivers,
+        io_threads: 2,
+        blocking_threads: 4,
+        io_blocking_threads: 2,
+        release_when_idle: true,
+    })
+    .unwrap();
+    let limit = 32_u64 << 20;
+    let rt = EngineRuntime::builder()
+        .executor(executor)
+        .config("krishiv.memory.limit", "32MB")
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(rt).build().unwrap();
+    let q = format!("SELECT cast(s AS BINARY) c FROM parquet.`{dir}` WHERE id < {rows}");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = block_on(async { s.sql(&q).await?.collect_with_profile().await });
+        let _ = tx.send(
+            r.map(|(b, p)| (ids_seen_once(&b, rows), p.metrics.memory))
+                .map_err(|e| e.to_string()),
+        );
+    });
+    let (got, memory) = rx
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the query hung")
+        .unwrap();
+    assert_eq!(got, Ok(rows));
+    assert!(memory.peak_reserved <= limit, "{memory:?}");
+    assert!(memory.scan_unreserved_peak <= limit / 4, "{memory:?}");
+}
+
+#[test]
+fn a_collected_result_larger_than_the_limit_does_not_hang() {
+    collect_the_whole_table(12);
+}
+
+#[test]
+fn a_collected_result_read_by_24_drivers_stays_bounded() {
+    collect_the_whole_table(24);
+}

@@ -73,10 +73,17 @@ pub struct WinningCommit {
     pub protocol: Option<ProtocolAction>,
     /// Whether it has a `metaData` action.
     pub metadata_changed: bool,
+    /// Its first `metaData` action as written (the MV table check classifies it).
+    pub metadata: Option<Map<String, Value>>,
+    /// Whether it changes data: an add or remove whose `dataChange` is not `false`, or a `cdc`
+    /// action (a compaction's actions carry `dataChange = false`).
+    pub data_change: bool,
     /// The domains of its `domainMetadata` actions.
     pub domains: Vec<String>,
     /// The app ids of its `txn` actions.
     pub app_ids: Vec<String>,
+    /// Its `txn` actions: app id and version.
+    pub txns: Vec<(String, Option<i64>)>,
 }
 
 impl WinningCommit {
@@ -157,30 +164,45 @@ pub fn read_from(
     max: usize,
     table: &str,
 ) -> Result<Vec<WinningCommit>, KrishivError> {
-    use delta_kernel::StorageHandler as _;
-    let storage = engine.storage();
     let mut out = Vec::new();
     let mut version = from;
     while out.len() < max {
-        let url = commit_url(engine.table_root(), version)?;
-        let meta = match storage.head(&url) {
-            Ok(meta) => meta,
-            Err(e) if matches!(e.without_backtrace(), KernelError::FileNotFound(_)) => break,
-            Err(e) => return Err(from_kernel(&e, table)),
+        let Some(commit) = read_one(engine, version, table)? else {
+            break;
         };
-        check_size(engine.limits(), url.as_str(), meta.size)?;
-        let slice: FileSlice = (url.clone(), None);
-        let bytes = storage
-            .read_files(vec![slice])
-            .map_err(|e| from_kernel(&e, table))?
-            .next()
-            .ok_or_else(|| internal("a commit file read returned nothing"))?
-            .map_err(|e| from_kernel(&e, table))?;
-        check_size(engine.limits(), url.as_str(), bytes.len() as u64)?;
-        out.push(parse(engine, version, &bytes, url.as_str())?);
+        out.push(commit);
         version += 1;
     }
     Ok(out)
+}
+
+/// The commit of `version`, or `None` when it has no commit file. Runs on the log pool.
+///
+/// # Errors
+/// A store failure, a commit over the size or depth limit, or a line that is not JSON.
+pub fn read_one(
+    engine: &DeltaEngine,
+    version: u64,
+    table: &str,
+) -> Result<Option<WinningCommit>, KrishivError> {
+    use delta_kernel::StorageHandler as _;
+    let storage = engine.storage();
+    let url = commit_url(engine.table_root(), version)?;
+    let meta = match storage.head(&url) {
+        Ok(meta) => meta,
+        Err(e) if matches!(e.without_backtrace(), KernelError::FileNotFound(_)) => return Ok(None),
+        Err(e) => return Err(from_kernel(&e, table)),
+    };
+    check_size(engine.limits(), url.as_str(), meta.size)?;
+    let slice: FileSlice = (url.clone(), None);
+    let bytes = storage
+        .read_files(vec![slice])
+        .map_err(|e| from_kernel(&e, table))?
+        .next()
+        .ok_or_else(|| internal("a commit file read returned nothing"))?
+        .map_err(|e| from_kernel(&e, table))?;
+    check_size(engine.limits(), url.as_str(), bytes.len() as u64)?;
+    parse(engine, version, &bytes, url.as_str()).map(Some)
 }
 
 /// The actions of the commit file `bytes` of `version`.
@@ -211,15 +233,27 @@ pub fn parse(
                         commit.commit_info.get_or_insert(info);
                     }
                 }
-                "add" => commit.adds.push(file_action(&body, source)?),
-                "remove" => commit.removes.push(file_action(&body, source)?),
+                "add" => {
+                    commit.data_change |= changes_data(&body);
+                    commit.adds.push(file_action(&body, source)?);
+                }
+                "remove" => {
+                    commit.data_change |= changes_data(&body);
+                    commit.removes.push(file_action(&body, source)?);
+                }
+                "cdc" => commit.data_change = true,
                 "protocol" => {
                     // The first, as Delta's `collectFirst`.
                     if commit.protocol.is_none() {
                         commit.protocol = Some(protocol(&body, source)?);
                     }
                 }
-                "metaData" => commit.metadata_changed = true,
+                "metaData" => {
+                    commit.metadata_changed = true;
+                    if let Value::Object(m) = body {
+                        commit.metadata.get_or_insert(m);
+                    }
+                }
                 "domainMetadata" => {
                     if let Some(d) = body.get("domain").and_then(Value::as_str) {
                         commit.domains.push(d.to_owned());
@@ -228,6 +262,8 @@ pub fn parse(
                 "txn" => {
                     if let Some(id) = body.get("appId").and_then(Value::as_str) {
                         commit.app_ids.push(id.to_owned());
+                        let txn_version = body.get("version").and_then(Value::as_i64);
+                        commit.txns.push((id.to_owned(), txn_version));
                     }
                 }
                 _ => {}
@@ -235,6 +271,12 @@ pub fn parse(
         }
     }
     Ok(commit)
+}
+
+/// An add or remove changes data unless its `dataChange` is `false` (Delta requires the field;
+/// a missing one is read as a change).
+fn changes_data(body: &Value) -> bool {
+    body.get("dataChange").and_then(Value::as_bool) != Some(false)
 }
 
 fn file_action(body: &Value, source: &str) -> Result<FileAction, KrishivError> {
