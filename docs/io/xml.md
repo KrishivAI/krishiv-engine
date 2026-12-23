@@ -8,6 +8,7 @@ description: "Read and write XML files, one row per rowTag element."
 
 `spark.read.format("xml")` (also `CREATE TABLE … USING xml`) gives one row per `rowTag` element; `df.write.format("xml")` writes one element per row under a root element. `rowTag` is required, on a read and on a write (`XML_ROW_TAG_MISSING`); it is trimmed, and must not be empty or hold angle brackets. `rootTag` (default `ROWS`) may carry attributes, `rootTag="books foo='bar'"`.
 
+<!-- no-run: needs the reader's own books.xml -->
 ```python
 books = spark.read.format("xml").option("rowTag", "book").load("books.xml")
 books.write.format("xml").option("rowTag", "book").option("rootTag", "catalog").save("out/")

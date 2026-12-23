@@ -1855,6 +1855,7 @@ Krishiv raises.
 | [`KRISHIV_ROLE_ALREADY_EXISTS`](krishiv.md#krishiv_role_already_exists) | `42710` |
 | [`KRISHIV_ROLE_CYCLE`](krishiv.md#krishiv_role_cycle) | `42P17` |
 | [`KRISHIV_ROLE_NOT_FOUND`](krishiv.md#krishiv_role_not_found) | `42704` |
+| [`KRISHIV_ROW_TOO_LARGE_TO_READ`](krishiv.md#krishiv_row_too_large_to_read) | `54000` |
 | [`KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE`](krishiv.md#krishiv_sample_fraction_out_of_range) | `22023` |
 | [`KRISHIV_SERVER_DRAINING`](krishiv.md#krishiv_server_draining) | `08004` |
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
