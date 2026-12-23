@@ -4,7 +4,8 @@
 A topic generator defines `CASES`: case id -> function `(env) -> observed value`, and calls `main(topic, CASES)`.
 Every case runs on a real local-mode Spark in its own temp directory. An exception that escapes a case is recorded
 as an error observation (class, condition, SQLSTATE, parameters, first message line), with the temp directory and
-query and run ids replaced by placeholders so the files are deterministic.
+query and run ids, and the paths and line numbers of Python traceback frames, replaced by placeholders so the files are
+deterministic and name no host path.
 """
 
 from __future__ import annotations
@@ -22,11 +23,15 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 FORMAT_VERSION = 1
 SCHEMA = "v BIGINT"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+FRAME = re.compile(r'File "(?:[^"\n]*/)?([^"/\n]+)", line \d+')
+# Python 3.11+ underlines the failing part of a frame's source line; the goldens do not depend on the Python version.
+CARETS = re.compile(r'(File "[^"\n]+", line <n>[^\n]*\n[^\n]*)\n[ ~^]*\^[ ~^]*(?=\n|$)')
 
 
 def scrub(value, work: str):
     if isinstance(value, str):
-        return UUID.sub("<uuid>", value.replace(work, "<dir>"))
+        value = UUID.sub("<uuid>", value.replace(work, "<dir>"))
+        return CARETS.sub(r"\1", FRAME.sub(r'File "\1", line <n>', value))
     if isinstance(value, dict):
         return {k: scrub(v, work) for k, v in sorted(value.items())}
     return value
