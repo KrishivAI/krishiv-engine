@@ -113,6 +113,7 @@ jobs:
           cargo xtask docs-examples --check
           cargo xtask docs-python --check
           cargo xtask docs-errors --check
+          cargo xtask docs-mv-reasons --check
           cargo xtask docs-config "$RUNNER_TEMP/configuration.md"
           diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"
       - name: Disk left
