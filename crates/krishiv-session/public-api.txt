@@ -817,6 +817,7 @@ pub fn krishiv_session::auth::basic_header(&str) -> krishiv_session::auth::Basic
 pub fn krishiv_session::auth::bearer_token(&str) -> core::option::Option<&str>
 pub fn krishiv_session::auth::check_listener(core::net::socket_addr::SocketAddr, &krishiv_session::auth::AuthConfig, &krishiv_session::auth::TlsConfig) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::auth::is_auth_key(&str) -> bool
+pub fn krishiv_session::auth::is_name(&str) -> bool
 pub mod krishiv_session::catalog_decl
 pub enum krishiv_session::catalog_decl::CatalogAuth
 pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials
@@ -1010,6 +1011,7 @@ pub fn krishiv_session::catalog_registry::CatalogSetup::setting(self, impl core:
 impl core::fmt::Debug for krishiv_session::catalog_registry::CatalogSetup
 pub fn krishiv_session::catalog_registry::CatalogSetup::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::IdentityKey
+pub krishiv_session::catalog_registry::IdentityKey::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::catalog: alloc::string::String
 pub krishiv_session::catalog_registry::IdentityKey::delegated_by: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::limit_key: core::option::Option<alloc::string::String>
@@ -1243,6 +1245,7 @@ impl core::fmt::Debug for krishiv_session::events::QueryEvent
 pub fn krishiv_session::events::QueryEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::events::QueryEvent
 #[non_exhaustive] pub struct krishiv_session::events::QueryRef
+pub krishiv_session::events::QueryRef::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::events::QueryRef::attempt: core::option::Option<u32>
 pub krishiv_session::events::QueryRef::compute_id: alloc::string::String
 pub krishiv_session::events::QueryRef::delegated_by: core::option::Option<alloc::string::String>
@@ -1275,6 +1278,7 @@ pub fn krishiv_session::events::SchemaVersion::fmt(&self, &mut core::fmt::Format
 impl core::marker::Copy for krishiv_session::events::SchemaVersion
 impl core::marker::StructuralPartialEq for krishiv_session::events::SchemaVersion
 #[non_exhaustive] pub struct krishiv_session::events::UsageRecord
+pub krishiv_session::events::UsageRecord::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::events::UsageRecord::bytes_scanned: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::bytes_written: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::compute_id: alloc::string::String
@@ -3511,6 +3515,7 @@ pub fn krishiv_session::SessionFunctions::resolve_udf(&self, &str, u32) -> core:
 pub fn krishiv_session::SessionFunctions::spark_deterministic(&self, &str) -> core::option::Option<bool>
 pub fn krishiv_session::SessionFunctions::version(&self) -> u64
 pub struct krishiv_session::SessionInfo
+pub krishiv_session::SessionInfo::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::client_type: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::close_reason: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::closed_ms: core::option::Option<i64>
