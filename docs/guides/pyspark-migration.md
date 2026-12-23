@@ -11,7 +11,7 @@ DataFrames and `pyspark.sql.functions`-style functions behave as in Spark. This 
 The tables below are generated from the compatibility data, so they cannot drift from it.
 
 Krishiv needs Python 3.11 or newer, the floor of the Spark 4.3 Python client; the examples here run on 3.11 to 3.14.
-Remove every `import pyspark` and `from pyspark...` import: the examples import `krishiv` and `krishiv.sql` instead. An error that names `pyspark` means the code still imports PySpark; the error comes from that package, not from Krishiv.
+A job that moves to the embedded `krishiv` API removes every `import pyspark` and `from pyspark...` import: its examples import `krishiv` and `krishiv.sql` instead. A Spark Connect client (`krishiv.start_local()`, see the embedded Connect guide) keeps its `pyspark-client` imports. An error that names `pyspark` in an embedded job means the code still imports PySpark; the error comes from that package, not from Krishiv.
 
 ## Step 1: install and switch the session
 
