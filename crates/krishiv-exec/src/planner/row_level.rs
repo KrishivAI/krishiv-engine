@@ -533,6 +533,17 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         .into())
     }
 
+    /// Whether the statement's snapshot already records the write key `key`
+    /// (`krishiv.write.idempotencyKey`), so a retry can stop before it reads its source. The
+    /// commit checks the key again, for a write that lands in between.
+    ///
+    /// # Errors
+    /// Errors reading the table's log.
+    fn has_idempotency_key<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>> {
+        let _ = key;
+        Box::pin(std::future::ready(Ok(false)))
+    }
+
     /// The statement's result rows from its counts; `None` gives an empty result, as Spark does
     /// for a v2 table.
     fn output(&self, counts: &RowLevelCounts) -> Option<RecordBatch> {

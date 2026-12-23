@@ -485,12 +485,7 @@ impl IcebergWriteSink {
         // E34: the statement committed before (a retry opens the table anew, so its base has the
         // earlier snapshot): this attempt's files are orphans and nothing is committed.
         if let Some(key) = &self.idempotency_key
-            && t.base.snapshots().any(|s| {
-                s.summary()
-                    .additional_properties
-                    .get(super::append::IDEMPOTENCY_KEY_PROP)
-                    .is_some_and(|v| v == key)
-            })
+            && super::append::records_idempotency_key(&t.base, key)
         {
             written.delete().await;
             return Ok(());

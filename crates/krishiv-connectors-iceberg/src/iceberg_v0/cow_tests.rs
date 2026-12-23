@@ -484,7 +484,14 @@ fn a_retry_with_the_same_idempotency_key_commits_no_snapshot() {
     append(&env, &catalog, range(0, 10));
     let first = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     assert!(first.table.capabilities().idempotent_commit);
+    let recorded = |t: &Dml<'_>, key: &str| {
+        futures::executor::block_on(t.table.has_idempotency_key(key)).unwrap()
+    };
+    assert!(!recorded(&first, "job-1"));
     first.with_key("job-1").delete("id < 3").unwrap();
+    let reopened = Dml::open(&env, &catalog, RowLevelOperation::Merge);
+    assert!(recorded(&reopened, "job-1"));
+    assert!(!recorded(&reopened, "job-2"));
     let snapshots = catalog.metadata().snapshots().count();
     let mut files = super::mor_tests::files_ending(&env, "");
     files.sort();
