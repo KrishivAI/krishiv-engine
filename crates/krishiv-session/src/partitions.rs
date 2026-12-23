@@ -58,7 +58,7 @@ pub(crate) fn internal(message: String) -> KrishivError {
 }
 
 /// Spark's `quoteIdentifier`.
-fn quote_identifier(name: &str) -> String {
+pub(crate) fn quote_identifier(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 

@@ -84,8 +84,19 @@ impl Session {
         config: Config,
         parts: SessionParts,
     ) -> Self {
+        let store = Arc::clone(&runtime.catalog_store);
+        Self::on_store(runtime, store, config, parts)
+    }
+
+    /// [`Self::on_runtime`] over the catalog entries of `store`.
+    fn on_store(
+        runtime: Arc<EngineRuntime>,
+        store: Arc<crate::store::InMemoryCatalogStore>,
+        config: Config,
+        parts: SessionParts,
+    ) -> Self {
         let catalog = SessionCatalog::over(
-            Arc::clone(&runtime.catalog_store),
+            store,
             Arc::clone(&runtime.warehouse),
             runtime
                 .global_views
@@ -483,6 +494,36 @@ impl Session {
         };
         let config = runtime.current_config();
         Self::on_runtime(runtime, config, parts)
+    }
+
+    /// A clean session of `principal` over the catalog entries of `store`, not the runtime's: what a
+    /// pipeline deploy analyses its members in (M4 design §3.2). It holds the runtime's configuration and
+    /// nothing of this session: no temporary view, variable, session function or changed key. A path this
+    /// session may not read stays denied in it.
+    #[expect(
+        dead_code,
+        reason = "the deploy command (M4 commit 4) is the first caller"
+    )]
+    pub(crate) fn deploy_session(
+        &self,
+        store: Arc<crate::store::InMemoryCatalogStore>,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+    ) -> Self {
+        let state = &self.state;
+        let runtime = Arc::clone(&state.runtime);
+        let parts = SessionParts {
+            profile: state.profile,
+            principal: Arc::new(principal),
+            policy,
+            grants: None,
+            functions: state.base_functions.clone(),
+            admission: Some(Arc::clone(&state.admission)),
+            mode: state.mode,
+            managed: state.managed.clone(),
+        };
+        let config = runtime.current_config();
+        inherit_denials(self, Self::on_store(runtime, store, config, parts))
     }
 
     /// A new session on the same runtime that starts as a copy of this one

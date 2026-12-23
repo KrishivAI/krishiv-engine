@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Declarative pipelines: the deploy and run entry points every surface shares.
 //!
-//! The types and signatures are fixed here so that the surfaces can be built on
-//! them; [`Pipelines::deploy`] and [`Pipelines::run`] do not work yet and return
-//! `KRISHIV_UNSUPPORTED_FEATURE`, writing nothing.
+//! [`Pipelines::deploy`] records a graph as the next version of a pipeline;
+//! [`Pipelines::run`] refreshes its members.
 //!
 //! Every type is `#[non_exhaustive]`, because parts of the design are still to come: flow
 //! `AUTO CDC` details, the `incremental` option of a member, the cause of a change and whether
@@ -11,8 +10,8 @@
 //! a `storage` of its own for a named pipeline. Build a request with its `new` or `default` and
 //! set the fields.
 //!
-//! The `caller` of a request must be the session's own principal: `deploy` and `run` will refuse
-//! any other, so that building a request never names somebody else.
+//! The caller of a deploy or a run is always the session's own principal, so a request never names
+//! somebody else.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,7 +19,52 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::{Principal, Session};
+use crate::Session;
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the deploy command (M4 commit 4) is the first caller"
+    )
+)]
+mod conf;
+#[expect(
+    dead_code,
+    reason = "the deploy command (M4 commit 4) is the first caller"
+)]
+mod diff;
+#[expect(
+    dead_code,
+    reason = "the deploy command (M4 commit 4) is the first caller"
+)]
+mod plans;
+#[expect(
+    dead_code,
+    reason = "the deploy command (M4 commit 4) is the first caller"
+)]
+mod policy;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the deploy command (M4 commit 4) is the first caller"
+    )
+)]
+mod record;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the deploy command (M4 commit 4) is the first caller"
+    )
+)]
+mod storage;
+#[expect(
+    dead_code,
+    reason = "the deploy command (M4 commit 4) is the first caller"
+)]
+pub(crate) mod store;
 
 /// The parts of a dataset's name, catalog first.
 pub type DatasetName = Vec<String>;
@@ -315,19 +359,12 @@ pub struct DeployRequest {
     pub force: bool,
     /// Adopt a storage location that already holds Krishiv content.
     pub adopt: bool,
-    /// Who asks.
-    pub caller: Principal,
 }
 
 impl DeployRequest {
     /// A deploy of `graph`: not a dry run, with no decisions, `force` or `adopt`.
     #[must_use]
-    pub fn new(
-        key: PipelineKey,
-        surface: Surface,
-        graph: PipelineGraph,
-        caller: Principal,
-    ) -> Self {
+    pub fn new(key: PipelineKey, surface: Surface, graph: PipelineGraph) -> Self {
         Self {
             key,
             display_name: None,
@@ -338,7 +375,6 @@ impl DeployRequest {
             dry_run: false,
             force: false,
             adopt: false,
-            caller,
         }
     }
 }
@@ -409,6 +445,18 @@ pub struct DeployPlan {
     pub members: Vec<MemberPlan>,
 }
 
+/// What started a run. It is recorded only: a run always executes as the pipeline's owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunTrigger {
+    /// The pipeline's schedule.
+    Schedule,
+    /// A person or a program asked for it.
+    Manual,
+    /// A Spark Declarative Pipelines client.
+    Sdp,
+}
+
 /// A request to run a deployed pipeline.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -422,20 +470,20 @@ pub struct RunRequest {
     pub full_refresh_selection: Vec<DatasetName>,
     /// Fully refresh every member.
     pub full_refresh_all: bool,
-    /// Who asks. The run itself executes as the pipeline's owner.
-    pub caller: Principal,
+    /// What started the run. Recorded with it; the run itself executes as the pipeline's owner.
+    pub trigger: RunTrigger,
 }
 
 impl RunRequest {
     /// A run of every member.
     #[must_use]
-    pub fn new(key: PipelineKey, caller: Principal) -> Self {
+    pub fn new(key: PipelineKey, trigger: RunTrigger) -> Self {
         Self {
             key,
             refresh_selection: Vec::new(),
             full_refresh_selection: Vec::new(),
             full_refresh_all: false,
-            caller,
+            trigger,
         }
     }
 }
@@ -479,7 +527,10 @@ pub struct PipelineRun {
 /// The pipelines of a session. Build it with [`Session::pipelines`].
 #[derive(Debug)]
 pub struct Pipelines<'s> {
-    #[expect(dead_code, reason = "read once deploy and run are implemented")]
+    #[expect(
+        dead_code,
+        reason = "the deploy command (M4 commit 4) is the first reader"
+    )]
     session: &'s Session,
 }
 
@@ -527,8 +578,6 @@ fn unsupported(feature: &str) -> KrishivError {
 
 #[cfg(test)]
 mod tests {
-    use krishiv_common::principal::PrincipalKind;
-
     use super::*;
 
     #[test]
@@ -558,7 +607,6 @@ mod tests {
             PipelineGraph {
                 members: vec![member],
             },
-            Principal::new("ann", PrincipalKind::User),
         );
         request.analysis = analysis;
         let text = format!("{request:?}");
