@@ -292,3 +292,48 @@ fn a_read_through_a_definer_view_names_the_view_only() {
     // A view is read whole.
     assert!(view.columns.is_empty(), "{view:#?}");
 }
+
+#[test]
+fn a_read_through_a_view_names_the_view_and_its_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sink) = runtime(dir.path());
+    let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+    run(&s, "CREATE TABLE t (a INT, b INT) USING parquet");
+    run(&s, "INSERT INTO t SELECT 1, 2");
+    run(&s, "CREATE VIEW v SQL SECURITY INVOKER AS SELECT a FROM t");
+    run(&s, "SELECT a FROM v");
+    let ends = sink.finished("READ", 1);
+    let read = ends
+        .iter()
+        .rfind(|f| f.statement_class.as_deref() == Some("READ"))
+        .unwrap_or_else(|| panic!("{ends:#?}"));
+    let mut kinds: Vec<_> = read.reads.iter().map(|r| r.kind.as_str()).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["table", "view"], "{read:#?}");
+    for r in &read.reads {
+        let name = if r.kind == "view" { "`v`" } else { "`t`" };
+        assert!(r.name.ends_with(name), "{read:#?}");
+        assert_eq!(r.privilege, "SELECT");
+    }
+}
+
+#[test]
+fn a_count_of_all_rows_names_no_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, sink) = runtime(dir.path());
+    let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+    run(&s, "CREATE TABLE t (a INT, b INT) USING parquet");
+    run(&s, "INSERT INTO t SELECT 1, 2");
+    run(&s, "SELECT count(*) FROM t");
+    let ends = sink.finished("READ", 1);
+    let read = ends
+        .iter()
+        .rfind(|f| f.statement_class.as_deref() == Some("READ"))
+        .unwrap_or_else(|| panic!("{ends:#?}"));
+    let [table] = &read.reads[..] else {
+        panic!("{read:#?}");
+    };
+    assert_eq!(table.kind, "table");
+    assert!(table.name.ends_with("`t`"), "{table:#?}");
+    assert!(table.columns.is_empty(), "{table:#?}");
+}

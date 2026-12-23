@@ -30,8 +30,8 @@ minor 2: `reads`, `writes` and the audit kinds).
 `namespace`, `function`, ...; `name` is quoted as a denial names it (a path with its credentials redacted);
 `columns` are the columns a read referenced (empty for a write, for a view and for a read of whole rows, such as `count(*)`). `reads` are the `SELECT` checks of the analysis the
 query runs (a frame derived from another, or analyzed again, lists its own reads, never its source's; an answer from the result cache lists the same reads as a run). A read through a view lists the view and the tables under
-it. A `SQL SECURITY DEFINER` view is listed alone: its tables were checked for its owner and not for the principal of
-the query, so the event does not name them. `writes` are the write, create and drop checks of its SQL statement or table writer (a DataFrame write by path
+it. A `SQL SECURITY DEFINER` view is listed without its tables: they were checked for its owner and not for the principal
+of the query. A table that the query also reads directly is still listed. `writes` are the write, create and drop checks of its SQL statement or table writer (a DataFrame write by path
 lists none yet; a temporary view of the session is no catalog object and is never listed). Both are empty for a query refused before it was admitted.
 
 ## Audit events (minor 2)
