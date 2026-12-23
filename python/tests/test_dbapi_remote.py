@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import subprocess
+import threading
 from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
@@ -55,12 +56,16 @@ class _Server:
         self._child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.address = ""
         assert self._child.stdout is not None
+        # A server that never prints its ready line would block the read: kill it, so the loop ends.
+        watchdog = threading.Timer(120, self._child.kill)
+        watchdog.start()
         for line in self._child.stdout:
             if line.startswith("krishiv server: Spark Connect on sc://"):
                 self.address = line.strip().removeprefix("krishiv server: Spark Connect on sc://")
                 self.address = self.address.split(";")[0].rstrip("/")
             if line.strip() == "krishiv server: Arrow Flight SQL on the same port":
                 break
+        watchdog.cancel()
         assert self.address, "the server did not start with Flight SQL"
         self.port = int(self.address.rsplit(":", 1)[1])
 
@@ -191,3 +196,14 @@ def test_executemany_binds_lists_of_differing_types(server: _Server) -> None:
         assert sorted(_all(c, "SELECT a FROM dbapi_mixed"), key=str) == [("1",), ("a",), ("true",), (None,)]
         with pytest.raises(dbapi.ProgrammingError, match="differ in length"):
             cursor.executemany("SELECT ?", [(), (1,)])
+
+
+def test_int_parameters_and_check_session(server: _Server) -> None:
+    with _connect(server) as c:
+        assert c.own_session
+        assert _all(c, "SELECT id FROM range(5) ORDER BY id LIMIT ?", (2,)) == [(0,), (1,)]
+        c.check_session()
+        # A lost session has no marker view; check_session looks at once, unlike a statement.
+        c.cursor().execute(f"DROP VIEW {c._backend._marker}")
+        with pytest.raises(dbapi.OperationalError):
+            c.check_session()

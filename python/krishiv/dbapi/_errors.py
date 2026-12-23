@@ -84,6 +84,13 @@ def build(message: str, error_class: str | None, sqlstate: str | None) -> Databa
     return kind(message, error_class, sqlstate)
 
 
+def part_way(error: DatabaseError, note: str, some_ran: bool) -> DatabaseError:
+    """``error`` of an ``executemany``, saying how far it got. Not an ``OperationalError`` once statements
+    may have run: callers retry those, which would run them twice."""
+    kind = DatabaseError if some_ran and isinstance(error, OperationalError) else type(error)
+    return kind(f"{error} ({note})", error.error_class, error.sqlstate)
+
+
 def from_engine(error: BaseException) -> Error | None:
     """The PEP 249 form of an embedded engine error, or ``None`` when it is not one."""
     from krishiv.errors import PySparkException

@@ -13,6 +13,7 @@ import pytest
 
 import krishiv.dbapi as dbapi
 from krishiv.dbapi import _connection
+from krishiv.dbapi._errors import part_way
 
 pytest.importorskip("pyarrow")
 
@@ -127,6 +128,7 @@ def test_row_counts_and_commands_run_once(tmp_path: Any) -> None:
 @pytest.mark.parametrize(
     ("statement", "word"),
     [("/* a **/ -- b\n (delete FROM t)", "delete"), ("/**//* * */update t", "update"), ("/*" + "*" * 50_000, None)],
+    ids=["nested-stars", "adjacent", "unclosed-long"],
 )
 def test_first_word_is_past_comments(statement: str, word: str | None) -> None:
     found = _connection._FIRST_WORD.match(statement)
@@ -143,7 +145,7 @@ def test_cancel_ends_only_that_cursors_statement(connection: Any) -> None:
         except dbapi.Error as e:
             raised.append(e)
 
-    worker = threading.Thread(target=run)
+    worker = threading.Thread(target=run, daemon=True)
     worker.start()
     for _ in range(600):
         slow.cancel()
@@ -196,3 +198,50 @@ def test_executemany_of_differing_lengths_keeps_the_last_result(connection: Any)
     with pytest.raises(dbapi.ProgrammingError, match="differ in length"):
         cursor.executemany("SELECT ?", [(1,), (1, 2)])
     assert cursor.fetchall() == [(1,)]
+
+
+def test_an_int_parameter_that_fits_binds_as_int(connection: Any) -> None:
+    assert _all(connection, "SELECT id FROM range(5) ORDER BY id LIMIT ?", (2,)) == [(0,), (1,)]
+    assert _all(connection, "SELECT typeof(?), typeof(?), typeof(?)", (1, 2**31, None))[0][:2] == ("int", "bigint")
+    assert _all(connection, "SELECT date_add(DATE'2024-01-01', ?)", (1,)) == [(dt.date(2024, 1, 2),)]
+
+
+def test_pep_249_value_constructors(connection: Any) -> None:
+    day, moment = dbapi.Date(2024, 2, 29), dbapi.Timestamp(2024, 1, 2, 3, 4, 5)
+    ((got_day, got_moment, got_bytes),) = _all(connection, "SELECT ?, ?, ?", (day, moment, dbapi.Binary(b"\x00")))
+    assert (got_day, got_moment.replace(tzinfo=None), got_bytes) == (day, moment, b"\x00")
+    assert dbapi.DateFromTicks(0) == dt.date.fromtimestamp(0)
+    assert dbapi.TimestampFromTicks(0) == dt.datetime.fromtimestamp(0)
+
+
+def test_own_session_and_check_session(connection: Any) -> None:
+    assert not connection.own_session
+    connection.check_session()
+    with dbapi.connect(schema="default") as named:
+        assert named.own_session
+    connection.close()
+    with pytest.raises(dbapi.InterfaceError):
+        connection.check_session()
+
+
+def test_a_reader_ends_with_its_result() -> None:
+    with dbapi.connect() as connection, connection.cursor() as cursor:
+        reader = cursor.execute("SELECT 1 AS a").fetch_record_batch()
+        cursor.execute("SELECT 'x' AS b")
+        with pytest.raises(dbapi.InterfaceError, match="result of this reader is gone"):
+            reader.read_all()
+        assert cursor.fetchall() == [("x",)]
+
+
+def test_a_url_that_cannot_be_split_is_an_interface_error() -> None:
+    with pytest.raises(dbapi.InterfaceError, match="cannot be parsed"):
+        dbapi.connect("krishiv://[::1")
+
+
+def test_a_part_run_executemany_is_not_retryable() -> None:
+    lost = dbapi.OperationalError("gone", "X", "08000")
+    assert type(part_way(lost, "1 of 2 ran", True)) is dbapi.DatabaseError
+    assert type(part_way(lost, "0 of 2 ran", False)) is dbapi.OperationalError
+    wrong = dbapi.ProgrammingError("bad", "Y", "42000")
+    again = part_way(wrong, "1 of 2 ran", True)
+    assert (type(again), str(again), again.sqlstate) == (dbapi.ProgrammingError, "bad (1 of 2 ran)", "42000")

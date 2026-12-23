@@ -43,6 +43,18 @@ class Connection:
         if not value:
             raise NotSupportedError("Krishiv has no transactions: a connection is always in autocommit")
 
+    @property
+    def own_session(self) -> bool:
+        """Whether ``USE`` and ``SET`` on this connection are its own: false only for ``krishiv:///``
+        alone, whose session is the process's."""
+        return self._backend.own_session
+
+    def check_session(self) -> None:
+        """For a connection pool: fails, and closes the connection, when the server no longer has this
+        connection's session. An embedded connection has none to lose."""
+        self._check()
+        self._backend.check_session(now=True)
+
     def cursor(self) -> Cursor:
         self._check()
         cursor = Cursor(self)
@@ -89,6 +101,8 @@ class Cursor:
     def _reset(self) -> None:
         self.description: list[tuple[Any, ...]] | None = None
         self.rowcount = -1
+        #: Replaced with the result, so a reader of an earlier one can tell.
+        self._result = object()
         self._schema: Any = None
         self._batches: Iterator[Any] = iter(())
         # The batch being read, its rows as tuples once one was asked for, and how many are consumed.
@@ -165,8 +179,12 @@ class Cursor:
         while (row := self.fetchone()) is not None:
             yield row
 
-    def _remaining(self) -> Iterator[Any]:
-        while (batch := self._current()) is not None:
+    def _remaining(self, result: object) -> Iterator[Any]:
+        while True:
+            if result is not self._result:
+                raise InterfaceError("the result of this reader is gone: its cursor was closed or ran again")
+            if (batch := self._current()) is None:
+                return
             rest = batch.slice(self._used)
             self._used = batch.num_rows
             yield rest
@@ -175,13 +193,13 @@ class Cursor:
         """The rows not yet fetched, as a ``pyarrow.RecordBatchReader``."""
         self._check_result()
         pa = _values.require_pyarrow()
-        return pa.RecordBatchReader.from_batches(self._schema, self._remaining())
+        return pa.RecordBatchReader.from_batches(self._schema, self._remaining(self._result))
 
     def fetch_arrow_table(self) -> Any:
         """The rows not yet fetched, as a ``pyarrow.Table``."""
         self._check_result()
         pa = _values.require_pyarrow()
-        return pa.Table.from_batches(list(self._remaining()), schema=self._schema)
+        return pa.Table.from_batches(list(self._remaining(self._result)), schema=self._schema)
 
     def cancel(self) -> None:
         """Cancels this cursor's running statement; may be called from another thread."""

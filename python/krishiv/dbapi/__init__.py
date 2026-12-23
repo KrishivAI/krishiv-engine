@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 from collections.abc import Mapping
 from typing import Any
@@ -35,6 +36,13 @@ apilevel = "2.0"
 #: Threads may share the module, not connections.
 threadsafety = 1
 paramstyle = "qmark"
+
+#: The PEP 249 constructors of parameter values. There is no ``Time``: the driver binds no TIME.
+Date = datetime.date
+Timestamp = datetime.datetime
+DateFromTicks = datetime.date.fromtimestamp
+TimestampFromTicks = datetime.datetime.fromtimestamp
+Binary = bytes
 
 _OPTIONS = ("catalog", "schema", "allow_plaintext_token")
 
@@ -108,10 +116,13 @@ __all__ = [
     "NUMBER",
     "ROWID",
     "STRING",
+    "Binary",
     "Connection",
     "Cursor",
     "DataError",
     "DatabaseError",
+    "Date",
+    "DateFromTicks",
     "Error",
     "IntegrityError",
     "InterfaceError",
@@ -119,6 +130,8 @@ __all__ = [
     "NotSupportedError",
     "OperationalError",
     "ProgrammingError",
+    "Timestamp",
+    "TimestampFromTicks",
     "Warning",
     "apilevel",
     "connect",

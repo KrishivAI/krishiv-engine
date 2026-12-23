@@ -115,6 +115,15 @@ def check_parameters(parameters: Any) -> tuple[Any, ...]:
     return values
 
 
+def _integer_type(column: Sequence[Any], pa: Any) -> Any:
+    """``INT`` for a column of Python ints that all fit one, as PySpark types them; Arrow would say
+    ``BIGINT``, which ``LIMIT`` and functions such as ``date_add`` refuse. ``None`` leaves the type to Arrow."""
+    numbers = [v for v in column if v is not None]
+    if numbers and all(type(v) is int and -(2**31) <= v < 2**31 for v in numbers):
+        return pa.int32()
+    return None
+
+
 def parameter_batch(rows_of_values: Sequence[tuple[Any, ...]]) -> Any:
     """An Arrow batch with a column per marker and a row per parameter list (each with at least one value)."""
     pa = require_pyarrow()
@@ -124,7 +133,7 @@ def parameter_batch(rows_of_values: Sequence[tuple[Any, ...]]) -> Any:
     arrays = []
     for position, column in enumerate(zip(*rows_of_values, strict=True), 1):
         try:
-            arrays.append(pa.array(list(column)))
+            arrays.append(pa.array(list(column), type=_integer_type(column, pa)))
         except OverflowError as e:
             raise DataError(f"parameter {position} is out of range: {e}") from e
         except (pa.ArrowException, TypeError, ValueError) as e:
