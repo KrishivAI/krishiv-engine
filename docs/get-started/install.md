@@ -67,7 +67,7 @@ The `pandas<3` pin keeps the client from warning about an unsupported pandas; th
 
 ## Docker
 
-<!-- DOCKER-IMAGE: link the Docker guide here once `run-krishiv-in-docker.md` is on main. -->
+The Docker guide is [Run Krishiv in Docker](../deploy/run-krishiv-in-docker.md).
 
 The official image runs `krishiv server`: Spark Connect and Arrow Flight SQL on port `15002`, the admin API and web console
 on `8080`. It runs as a non-root user and has a health check.
