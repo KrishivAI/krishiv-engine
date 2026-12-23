@@ -455,6 +455,79 @@ pub struct SetConfigDefaultsResponse {
     #[prost(int32, tag = "2")]
     pub unset_count: i32,
 }
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RevokeCredentialsRequest {
+    /// Token ids (the `jti` claim). An entry stays for the longest time a token can be valid.
+    #[prost(string, repeated, tag = "1")]
+    pub token_ids: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Principals: their signed tokens issued up to now, and their static tokens, client certificates and
+    /// act-as assertions, which carry no issue time, until the entry ends or is lifted.
+    #[prost(string, repeated, tag = "2")]
+    pub principals: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// When the entries of `principals` end for credentials without an issue time. Unset: no end.
+    #[prost(message, optional, tag = "3")]
+    pub until: ::core::option::Option<::prost_types::Timestamp>,
+    /// Also ends the open sessions of `principals` and their queries, as `KillSession` does. Refused
+    /// without `principals`: a session does not record the token that opened it.
+    #[prost(bool, tag = "4")]
+    pub end_live_work: bool,
+    #[prost(string, tag = "5")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RevokeCredentialsResponse {
+    /// The token ids and principals named, whether or not they were revoked before.
+    #[prost(int32, tag = "1")]
+    pub revoked_count: i32,
+    #[prost(int64, tag = "2")]
+    pub sessions_ended: i64,
+    #[prost(int64, tag = "3")]
+    pub queries_cancelled: i64,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LiftRevocationRequest {
+    #[prost(string, repeated, tag = "1")]
+    pub token_ids: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "2")]
+    pub principals: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, tag = "3")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LiftRevocationResponse {
+    /// The entries that were on the list.
+    #[prost(int32, tag = "1")]
+    pub lifted_count: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListRevocationsRequest {
+    #[prost(int32, tag = "1")]
+    pub page_size: i32,
+    #[prost(string, tag = "2")]
+    pub page_token: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListRevocationsResponse {
+    /// Token ids first, then principals, each by name.
+    #[prost(message, repeated, tag = "1")]
+    pub revocations: ::prost::alloc::vec::Vec<Revocation>,
+    #[prost(string, tag = "2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
+/// One entry of the revocation list.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Revocation {
+    /// `token_id` or `principal`.
+    #[prost(string, tag = "1")]
+    pub kind: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "3")]
+    pub revoked: ::core::option::Option<::prost_types::Timestamp>,
+    /// When the entry ends; unset when it stays until it is lifted.
+    #[prost(message, optional, tag = "4")]
+    pub until: ::core::option::Option<::prost_types::Timestamp>,
+}
 /// Generated server implementations.
 pub mod admin_service_server {
     #![allow(
@@ -616,6 +689,32 @@ pub mod admin_service_server {
             request: tonic::Request<super::SetConfigDefaultsRequest>,
         ) -> std::result::Result<
             tonic::Response<super::SetConfigDefaultsResponse>,
+            tonic::Status,
+        >;
+        /// Refuses token ids and principals from now on, on every surface of this server. It does not reach
+        /// other servers: call each. Needs `Manage` on the cluster; the caller's own principal is refused.
+        async fn revoke_credentials(
+            &self,
+            request: tonic::Request<super::RevokeCredentialsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RevokeCredentialsResponse>,
+            tonic::Status,
+        >;
+        /// Takes token ids and principals off the revocation list. A static token that leaked must leave the
+        /// configuration first: lifting its principal accepts it again. Needs `Manage` on the cluster.
+        async fn lift_revocation(
+            &self,
+            request: tonic::Request<super::LiftRevocationRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::LiftRevocationResponse>,
+            tonic::Status,
+        >;
+        /// The revocation list: ids, names and times, never a token. Needs `Monitor`.
+        async fn list_revocations(
+            &self,
+            request: tonic::Request<super::ListRevocationsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListRevocationsResponse>,
             tonic::Status,
         >;
     }
@@ -1517,6 +1616,142 @@ pub mod admin_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SetConfigDefaultsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/RevokeCredentials" => {
+                    #[allow(non_camel_case_types)]
+                    struct RevokeCredentialsSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::RevokeCredentialsRequest>
+                    for RevokeCredentialsSvc<T> {
+                        type Response = super::RevokeCredentialsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RevokeCredentialsRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::revoke_credentials(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RevokeCredentialsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/LiftRevocation" => {
+                    #[allow(non_camel_case_types)]
+                    struct LiftRevocationSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::LiftRevocationRequest>
+                    for LiftRevocationSvc<T> {
+                        type Response = super::LiftRevocationResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::LiftRevocationRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::lift_revocation(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = LiftRevocationSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/ListRevocations" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListRevocationsSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::ListRevocationsRequest>
+                    for ListRevocationsSvc<T> {
+                        type Response = super::ListRevocationsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListRevocationsRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::list_revocations(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListRevocationsSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

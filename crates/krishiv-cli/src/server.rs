@@ -1170,6 +1170,7 @@ fn admin_router(
     mut templates: Vec<String>,
 ) -> Result<axum::Router, String> {
     let authenticated = auth.is_some();
+    let revocable = auth.clone();
     let denials = auth.as_ref().map(|a| a.denials());
     let metrics_on = flag(config, &METRICS_ENABLED, false);
     // With authentication configured every scrape authenticates (ADR 0046 §3c: a viewer
@@ -1198,13 +1199,15 @@ fn admin_router(
     );
     // `krishiv.admin.v1`: gRPC and REST on the admin listener, behind the same guard.
     let alias_guard = Arc::clone(&guard);
+    let mut admin = krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
+        .with_denials(admin_denials)
+        .with_startup_auth(startup_auth)
+        .with_ops(Arc::clone(ops));
+    if let Some(auth) = revocable {
+        admin = admin.with_auth(auth);
+    }
     let admin_v1 = krishiv_server::admin_v1::router(
-        Arc::new(
-            krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
-                .with_denials(admin_denials)
-                .with_startup_auth(startup_auth)
-                .with_ops(Arc::clone(ops)),
-        ),
+        Arc::new(admin),
         Arc::clone(&guard),
         krishiv_server::admin_v1::AdminConfig::for_listener(bound.ip(), allowed_hosts(config)),
     );

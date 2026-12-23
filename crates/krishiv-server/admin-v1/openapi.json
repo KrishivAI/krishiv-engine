@@ -301,6 +301,34 @@
         },
         "type": "object"
       },
+      "LiftRevocationRequest": {
+        "properties": {
+          "principals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "tokenIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "LiftRevocationResponse": {
+        "properties": {
+          "liftedCount": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "ListQueriesRequest": {
         "properties": {
           "pageSize": {
@@ -362,6 +390,31 @@
           },
           "nextPageToken": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListRevocationsRequest": {
+        "properties": {
+          "pageSize": {
+            "type": "integer"
+          },
+          "pageToken": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListRevocationsResponse": {
+        "properties": {
+          "nextPageToken": {
+            "type": "string"
+          },
+          "revocations": {
+            "items": {
+              "$ref": "#/components/schemas/Revocation"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -590,6 +643,68 @@
         },
         "type": "object"
       },
+      "Revocation": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RevokeCredentialsRequest": {
+        "properties": {
+          "endLiveWork": {
+            "type": "boolean"
+          },
+          "principals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "tokenIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RevokeCredentialsResponse": {
+        "properties": {
+          "queriesCancelled": {
+            "format": "int64",
+            "type": "string"
+          },
+          "revokedCount": {
+            "type": "integer"
+          },
+          "sessionsEnded": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Session": {
         "properties": {
           "clientType": {
@@ -699,7 +814,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "4"
+    "version": "5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1287,6 +1402,126 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ValidateResourceGroupConfigResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/revocations": {
+      "get": {
+        "operationId": "ListRevocations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListRevocationsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      },
+      "post": {
+        "operationId": "RevokeCredentials",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeCredentialsRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeCredentialsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/revocations:lift": {
+      "post": {
+        "operationId": "LiftRevocation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiftRevocationRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiftRevocationResponse"
                 }
               }
             },

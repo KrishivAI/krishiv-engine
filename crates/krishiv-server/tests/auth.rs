@@ -53,6 +53,11 @@ fn secret(dir: &std::path::Path, name: &str, value: &str) -> String {
 /// The admin router of `krishiv server` with auth on: a viewer and an operator token, and a
 /// throttle that blocks a peer after two failures.
 async fn start() -> SocketAddr {
+    start_revocable().await.0
+}
+
+/// [`start`], with the server's own authentication, to revoke through.
+async fn start_revocable() -> (SocketAddr, Arc<ServerAuth>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let (v, o, r, a) = (
         secret(dir.path(), "v", VIEWER),
@@ -78,8 +83,8 @@ async fn start() -> SocketAddr {
         ("krishiv.auth.failureThrottle.maxFailures", "2"),
     ];
     let config = AuthConfig::from_settings(settings).expect("auth config");
-    let auth = ServerAuth::new(&config).expect("server auth");
-    let guard: Arc<dyn Guard> = Arc::new(SessionGuard::new(Arc::new(auth)));
+    let auth = Arc::new(ServerAuth::new(&config).expect("server auth"));
+    let guard: Arc<dyn Guard> = Arc::new(SessionGuard::new(Arc::clone(&auth) as _));
     let metrics = metrics_route_guarded(
         true,
         Arc::new(MetricsSnapshot::default),
@@ -97,7 +102,7 @@ async fn start() -> SocketAddr {
         limits.max_connections,
         std::future::pending(),
     ));
-    addr
+    (addr, auth)
 }
 
 /// The raw response to `method path` with `token` as a bearer header (if any).
@@ -256,4 +261,26 @@ async fn failures_are_401_then_the_peer_is_throttled() {
         "503"
     );
     assert_eq!(status(&call(addr, "GET", "/healthz", None).await), "200");
+}
+
+/// A revoked principal's token is refused on the HTTP routes. Its refusals are no failed guesses: the
+/// peer, past the throttle's two failures, is not blocked, and another token still works from it.
+#[tokio::test]
+async fn a_revoked_principal_is_refused_without_blocking_its_peer() {
+    let (addr, auth) = start_revocable().await;
+    let ann = [krishiv_session::auth::Revoke::Principal("ann")];
+    let path = "/api/internal/queries";
+    let r = call(addr, "GET", path, Some(OPERATOR)).await;
+    assert!(status(&r).contains("200"), "{r}");
+    auth.revoke(&ann, None).expect("revoke");
+    for _ in 0..4 {
+        let r = call(addr, "GET", path, Some(OPERATOR)).await;
+        assert!(status(&r).contains("401"), "{r}");
+        assert!(!r.contains("revoked"), "{r}");
+    }
+    let r = call(addr, "GET", path, Some(RESERVED)).await;
+    assert!(status(&r).contains("200"), "{r}");
+    assert_eq!(auth.lift(&ann).expect("lift"), 1);
+    let r = call(addr, "GET", path, Some(OPERATOR)).await;
+    assert!(status(&r).contains("200"), "{r}");
 }

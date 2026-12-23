@@ -55,7 +55,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document
 - `src/auth/` server authentication: `Role`, `Credentials` / `Authenticated` / `AuthFailure`, `basic.rs` `basic_header`
-- `src/auth/mcp*.rs` tokens for `/mcp` only: the `McpAuth` facade, token rules, the local ES256 issuer, the revocation list
+- `src/auth/mcp*.rs` tokens for `/mcp` only: the `McpAuth` facade, token rules, the local ES256 issuer
+- `src/auth/revocations.rs` the process's one list of revoked token ids and principals, for every surface
 - `src/session/builtins_only.rs` a session that refuses user functions and Python data sources before their code runs
 - `src/grants/` the `grants` provider: `Grants` and `GrantsPolicy`
 - Read-only sessions: `Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile` wrap the policy (`access.rs`, `tests/read_only_use.rs`, `tests/access_audit.rs`)

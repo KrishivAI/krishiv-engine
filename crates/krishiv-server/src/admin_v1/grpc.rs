@@ -20,10 +20,12 @@ use super::{
     GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest,
     GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
     GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
-    ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListSessionsRequest, ListSessionsResponse, ReloadResourceGroupConfigRequest,
-    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResumeServingRequest, ResumeServingResponse,
+    LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest, ListQueriesResponse,
+    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
+    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
+    ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
     SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
     ValidateResourceGroupConfigResponse,
 };
@@ -195,6 +197,27 @@ impl AdminService for Service {
         request: tonic::Request<SetConfigDefaultsRequest>,
     ) -> Result<tonic::Response<SetConfigDefaultsResponse>, Status> {
         self.run("SetConfigDefaults", request).await
+    }
+
+    async fn revoke_credentials(
+        &self,
+        request: tonic::Request<RevokeCredentialsRequest>,
+    ) -> Result<tonic::Response<RevokeCredentialsResponse>, Status> {
+        self.run("RevokeCredentials", request).await
+    }
+
+    async fn lift_revocation(
+        &self,
+        request: tonic::Request<LiftRevocationRequest>,
+    ) -> Result<tonic::Response<LiftRevocationResponse>, Status> {
+        self.run("LiftRevocation", request).await
+    }
+
+    async fn list_revocations(
+        &self,
+        request: tonic::Request<ListRevocationsRequest>,
+    ) -> Result<tonic::Response<ListRevocationsResponse>, Status> {
+        self.run("ListRevocations", request).await
     }
 }
 

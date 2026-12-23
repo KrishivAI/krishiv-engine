@@ -459,6 +459,46 @@
         }
       }
     },
+    "LiftRevocationRequest": {
+      "fields": {
+        "principals": {
+          "jsonName": "principals",
+          "label": "repeated",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "token_ids": {
+          "jsonName": "tokenIds",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "LiftRevocationResponse": {
+      "fields": {
+        "lifted_count": {
+          "jsonName": "liftedCount",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        }
+      }
+    },
     "ListQueriesRequest": {
       "fields": {
         "page_size": {
@@ -568,6 +608,46 @@
           "oneof": null,
           "optional": false,
           "type": "string"
+        }
+      }
+    },
+    "ListRevocationsRequest": {
+      "fields": {
+        "page_size": {
+          "jsonName": "pageSize",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "page_token": {
+          "jsonName": "pageToken",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "ListRevocationsResponse": {
+      "fields": {
+        "next_page_token": {
+          "jsonName": "nextPageToken",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "revocations": {
+          "jsonName": "revocations",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Revocation"
         }
       }
     },
@@ -1036,6 +1116,114 @@
         }
       }
     },
+    "Revocation": {
+      "fields": {
+        "kind": {
+          "jsonName": "kind",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "name": {
+          "jsonName": "name",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "revoked": {
+          "jsonName": "revoked",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        },
+        "until": {
+          "jsonName": "until",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        }
+      }
+    },
+    "RevokeCredentialsRequest": {
+      "fields": {
+        "end_live_work": {
+          "jsonName": "endLiveWork",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "principals": {
+          "jsonName": "principals",
+          "label": "repeated",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "token_ids": {
+          "jsonName": "tokenIds",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "until": {
+          "jsonName": "until",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        }
+      }
+    },
+    "RevokeCredentialsResponse": {
+      "fields": {
+        "queries_cancelled": {
+          "jsonName": "queriesCancelled",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "revoked_count": {
+          "jsonName": "revokedCount",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "sessions_ended": {
+          "jsonName": "sessionsEnded",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        }
+      }
+    },
     "Session": {
       "fields": {
         "client_type": {
@@ -1378,6 +1566,17 @@
       "response": "KillSessionResponse",
       "serverStreaming": false
     },
+    "LiftRevocation": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/revocations:lift"
+      },
+      "privilege": "authenticated",
+      "request": "LiftRevocationRequest",
+      "response": "LiftRevocationResponse",
+      "serverStreaming": false
+    },
     "ListQueries": {
       "clientStreaming": false,
       "http": {
@@ -1398,6 +1597,17 @@
       "privilege": "authenticated",
       "request": "ListResourceGroupsRequest",
       "response": "ListResourceGroupsResponse",
+      "serverStreaming": false
+    },
+    "ListRevocations": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/revocations"
+      },
+      "privilege": "authenticated",
+      "request": "ListRevocationsRequest",
+      "response": "ListRevocationsResponse",
       "serverStreaming": false
     },
     "ListSessions": {
@@ -1444,6 +1654,17 @@
       "response": "ResumeServingResponse",
       "serverStreaming": false
     },
+    "RevokeCredentials": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/revocations"
+      },
+      "privilege": "authenticated",
+      "request": "RevokeCredentialsRequest",
+      "response": "RevokeCredentialsResponse",
+      "serverStreaming": false
+    },
     "SetConfigDefaults": {
       "clientStreaming": false,
       "http": {
@@ -1468,5 +1689,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 4
+  "revision": 5
 }

@@ -27,9 +27,9 @@ use krishiv_common::error::KrishivError;
 
 use super::mcp::{MAX_LIFETIME_SECS, McpCaller, McpIssuer, McpRefusal, McpTokens, McpVerified};
 use super::mcp_issuer::{McpSigner, MintError, MintedToken};
-use super::mcp_revoke::{McpRevocations, Revoke, RevokeError};
 use super::oidc::unix_now;
 use super::program::ProgramClass;
+use super::revocations::{Revocations, Revoke, RevokeError};
 use super::secret_ref::invalid;
 use super::{AuthConfig, MtlsConfig, Role, ServerAuth};
 
@@ -195,7 +195,8 @@ pub struct McpAuth {
     mtls: MtlsConfig,
     tokens: McpTokens,
     signer: Option<McpSigner>,
-    revocations: McpRevocations,
+    /// The server's own list: a revocation here refuses the principal on every listener.
+    revocations: Arc<Revocations>,
 }
 
 /// Names no key and no caller.
@@ -250,7 +251,12 @@ impl McpAuth {
             oidc,
             signer.as_ref().map(McpSigner::verifier),
         )?;
-        let revocations = McpRevocations::open(&config.revocation_file, skew_secs, unix_now())?;
+        let revocations = Arc::clone(server.revocation_list());
+        revocations.open_file(
+            "krishiv.mcp.revocation.file",
+            &config.revocation_file,
+            unix_now(),
+        )?;
         tracing::info!(
             target: "krishiv::auth",
             issuers = %issuers.join(", "),
@@ -435,12 +441,13 @@ impl McpAuth {
     ///
     /// # Errors
     ///
-    /// [`RevokeError::Name`] when no token can match, so nothing was revoked. [`RevokeError::NotSaved`] when the
+    /// [`RevokeError::Name`] when no token can match and [`RevokeError::Full`] when the list has no room: nothing was
+    /// revoked. [`RevokeError::NotSaved`] when the
     /// revocation is active and the file could not be written, so it will not survive a restart.
     pub fn revoke(&self, admin: &str, what: Revoke<'_>) -> Result<(), RevokeError> {
         let now = unix_now();
         let result = self.revocations.revoke(what, now);
-        if !matches!(result, Err(RevokeError::Name(_))) {
+        if !matches!(result, Err(RevokeError::Name(_) | RevokeError::Full)) {
             let (jti, principal) = match what {
                 Revoke::Token(jti) => (Some(jti), None),
                 Revoke::Principal(principal) => (None, Some(principal)),

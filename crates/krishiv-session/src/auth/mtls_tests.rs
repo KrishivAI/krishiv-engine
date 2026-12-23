@@ -10,7 +10,7 @@ use krishiv_common::principal::PrincipalKind;
 
 use super::der::{CertNames, DerError};
 use super::{
-    AuthConfig, AuthFailure, Credentials, Method, PrincipalFrom, Role, ServerAuth, Surface,
+    AuthConfig, AuthFailure, Credentials, Method, PrincipalFrom, Revoke, Role, ServerAuth, Surface,
     TlsConfig, check_listener,
 };
 
@@ -851,4 +851,88 @@ mod tls {
             handshake(&server, returning).unwrap_err();
         }
     }
+}
+
+/// A static token and a client certificate have no issue time, so the principal's entry refuses
+/// both on every listener until it is lifted, and nobody else's; a lift accepts them again.
+#[test]
+fn a_revoked_principal_loses_its_static_token_and_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = ServerAuth::new(&revocable(dir.path(), &[]).unwrap()).unwrap();
+    let other = "u".repeat(40);
+    let all = [
+        Surface::Connect,
+        Surface::FlightSql,
+        Surface::Statement,
+        Surface::Admin,
+        Surface::Ui,
+    ];
+    let run = |surface: Surface, bearer: Option<&str>, leaf: Option<&'static [u8]>| {
+        let mut cred = Credentials::new(peer(), surface);
+        cred.bearer = bearer;
+        cred.peer_leaf = leaf;
+        auth.authenticate_at(&cred, Instant::now())
+            .map(|a| a.method)
+    };
+    for s in all {
+        assert_eq!(run(s, Some(TOKEN), None), Ok(Method::Token));
+        assert_eq!(run(s, None, Some(CLIENT)), Ok(Method::Mtls));
+    }
+    auth.revoke(&[Revoke::Principal(ETL)], None).unwrap();
+    for s in all {
+        // More often than the throttle allows failures: a revoked credential is no guess.
+        for _ in 0..4 {
+            assert_eq!(run(s, Some(TOKEN), None), Err(AuthFailure::Invalid));
+            assert_eq!(run(s, None, Some(CLIENT)), Err(AuthFailure::Invalid));
+        }
+        assert_eq!(run(s, Some(&other), None), Ok(Method::Token));
+    }
+    assert_eq!(auth.lift(&[Revoke::Principal(ETL)]), Ok(1));
+    for s in all {
+        assert_eq!(run(s, Some(TOKEN), None), Ok(Method::Token));
+        assert_eq!(run(s, None, Some(CLIENT)), Ok(Method::Mtls));
+    }
+}
+
+/// With `krishiv.auth.revocation.file` a restarted server still refuses the static token.
+#[test]
+fn a_revoked_static_token_stays_refused_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("revoked").display().to_string();
+    let c = revocable(dir.path(), &[("krishiv.auth.revocation.file", &file)]).unwrap();
+    let run = |auth: &ServerAuth| {
+        let mut cred = Credentials::new(peer(), Surface::Connect);
+        cred.bearer = Some(TOKEN);
+        auth.authenticate_at(&cred, Instant::now())
+            .map(|a| a.method)
+    };
+    let first = ServerAuth::new(&c).unwrap();
+    assert_eq!(run(&first), Ok(Method::Token));
+    first.revoke(&[Revoke::Principal(ETL)], None).unwrap();
+    drop(first);
+    let second = ServerAuth::new(&c).unwrap();
+    assert_eq!(run(&second), Err(AuthFailure::Invalid));
+    assert_eq!(second.lift(&[Revoke::Principal(ETL)]), Ok(1));
+    drop(second);
+    assert_eq!(run(&ServerAuth::new(&c).unwrap()), Ok(Method::Token));
+}
+
+/// A static token and a client certificate of one principal, another principal's token, and a
+/// throttle that stops after two failures.
+fn revocable(dir: &std::path::Path, extra: &[(&str, &str)]) -> Result<AuthConfig, KrishivError> {
+    let ca = format!("file:{}", fixture("ca.pem"));
+    let (t, u) = (secret_file(dir), secret_file_named(dir, "u", 'u'));
+    let mut pairs = vec![
+        ("krishiv.auth.clientCertificates", "optional"),
+        ("krishiv.auth.clientCa", ca.as_str()),
+        ("krishiv.auth.failureThrottle.maxFailures", "2"),
+        ("krishiv.auth.tokens.t.secret", t.as_str()),
+        ("krishiv.auth.tokens.t.principal", ETL),
+        ("krishiv.auth.tokens.t.role", "admin"),
+        ("krishiv.auth.tokens.u.secret", u.as_str()),
+        ("krishiv.auth.tokens.u.principal", "someone-else"),
+        ("krishiv.auth.tokens.u.role", "viewer"),
+    ];
+    pairs.extend_from_slice(extra);
+    config(&pairs)
 }

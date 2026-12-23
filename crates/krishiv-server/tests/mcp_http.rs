@@ -626,7 +626,11 @@ async fn each_call_mint_and_revoke_leaves_one_record_in(log: Log) {
     }
     let denied = log.records("MCP token action denied");
     assert_eq!(denied.len(), 2, "{denied:?}");
-    for want in ["principal=", "KRISHIV_INSUFFICIENT_PERMISSIONS"] {
+    for want in [
+        "principal=",
+        "role=\"operator\"",
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+    ] {
         assert!(denied.iter().all(|r| r.contains(want)), "{denied:?}");
     }
 }
