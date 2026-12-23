@@ -52,6 +52,7 @@ Most MCP clients take a command and its arguments. Use absolute paths, since the
 
 Then ask the agent something like "what did each customer spend?". It will call `run_query` with a statement such as
 
+<!-- no-run: needs the reader's own orders table -->
 ```sql
 SELECT customer, sum(amount) AS total FROM orders GROUP BY customer ORDER BY customer
 ```
