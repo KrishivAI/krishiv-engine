@@ -10,6 +10,8 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use arrow_array::cast::AsArray;
@@ -17,7 +19,7 @@ use arrow_array::types::{Int32Type, Int64Type, TimestampMicrosecondType};
 use arrow_array::{Array, RecordBatch};
 use krafka::admin::{DeleteRecordsOptions, TopicPartition};
 use krafka::error::ErrorCode;
-use krafka::testing::{ApiKey, Control, FakeBroker, Fault};
+use krafka::testing::{ApiKey, Control, FakeBroker, Fault, FaultHandle};
 use krafka::{Kafka, Record};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_kafka::KafkaSource;
@@ -915,14 +917,33 @@ async fn a_partition_without_initial_offsets_is_data_loss() {
 /// so fetches fail meanwhile: none may see the log cut but not refilled.
 ///
 /// A fetch answered `FencedLeaderEpoch` makes the client check its position against the epoch of
-/// the records it read. The answer, that this epoch ends at 2, does not depend on the epoch in the
-/// client's metadata or on the refill, so it does not matter whether the client handles the failed
-/// fetch before or after the cut.
+/// the records it read. A real broker also reports the cut on the fetch itself; the fake one does
+/// not, so a client that checked before the cut and has new metadata since would never see it.
+/// Fetches therefore stay fenced until the client has checked its position after the refill.
 async fn cut_and_refill(broker: &FakeBroker, reader: &mut Box<dyn SplitReader>, written: usize) {
-    let fetches = stop_fetches(broker, reader, ErrorCode::FencedLeaderEpoch).await;
+    const CUTTING: u8 = 0;
+    const REFILLED: u8 = 1;
+    const CHECKED: u8 = 2;
+    let stage = Arc::new(AtomicU8::new(CUTTING));
+    let checks = Arc::clone(&stage);
+    broker.inject(
+        Fault::new(ApiKey::OffsetForLeaderEpoch).then_with(move |_| {
+            let _ = checks.compare_exchange(REFILLED, CHECKED, Ordering::SeqCst, Ordering::SeqCst);
+            Control::Pass
+        }),
+    );
+    let now = Arc::clone(&stage);
+    let fetches = broker.inject(Fault::new(ApiKey::Fetch).then_with(move |_| {
+        if now.load(Ordering::SeqCst) == CHECKED {
+            Control::Pass
+        } else {
+            Control::Error(ErrorCode::FencedLeaderEpoch)
+        }
+    }));
+    wait_for_hit(&fetches, reader).await;
     broker.truncate("t", 0, 2).expect("truncated");
     fill(broker, "t", 0, written).await;
-    fetches.remove();
+    stage.store(REFILLED, Ordering::SeqCst);
 }
 
 /// Answers fetches with `error`, which the client retries, so the polls return nothing. Returns
@@ -931,8 +952,13 @@ async fn stop_fetches(
     broker: &FakeBroker,
     reader: &mut Box<dyn SplitReader>,
     error: ErrorCode,
-) -> krafka::testing::FaultHandle {
+) -> FaultHandle {
     let fetches = broker.inject(Fault::new(ApiKey::Fetch).then(Control::Error(error)));
+    wait_for_hit(&fetches, reader).await;
+    fetches
+}
+
+async fn wait_for_hit(fetches: &FaultHandle, reader: &mut Box<dyn SplitReader>) {
     tokio::time::timeout(Duration::from_secs(20), async {
         while fetches.hits() == 0 {
             reader.next().await.expect("waits for records");
@@ -940,7 +966,6 @@ async fn stop_fetches(
     })
     .await
     .expect("the reader fetches");
-    fetches
 }
 
 #[tokio::test(flavor = "multi_thread")]
