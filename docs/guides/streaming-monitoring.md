@@ -67,6 +67,23 @@ In each case the usual fix is to keep less: map state, an aggregate or a sketch 
 Turn the endpoint on with `krishiv.metrics.enabled`. With authentication configured, Prometheus sends the token of a
 principal that has the viewer role; see [securing a single-node server](single-node-server-security.md).
 
+## Embed one stream's page
+
+A console of your own can show one stream's page in a frame. Its server, with its own credential, asks Krishiv for a
+signed link:
+
+```text
+GET /api/internal/streams/{id or name}/embed-link?ttl=300
+{"url": "/streams/<id>?embed=1&exp=...&sig=...", "expires_at": 1798000000, "stream": "<id>"}
+```
+
+Load `url`, on the Krishiv server's address, in the frame. `krishiv.ui.allowedOrigins` must name your console's origin.
+The link is read-only, opens this stream and nothing else, and lasts at most `krishiv.ui.embed.linkTtl`.
+
+The view does not renew itself: when the link ends, it keeps the last values greyed and says so. To renew it, ask for a
+new link **with the `stream` id of the first answer, not with the name**. A name can belong to another stream by then,
+and a link asked by name would open that one. A stream restarted under a new id needs a new link by its new id.
+
 ## Dashboard and alerts
 
 Two files in the repository read these gauges:
