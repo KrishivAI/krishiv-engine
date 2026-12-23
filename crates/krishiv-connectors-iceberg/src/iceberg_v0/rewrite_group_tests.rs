@@ -10,7 +10,7 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use iceberg::spec::{
     DataContentType, DataFile, DataFileBuilder, DataFileFormat, Literal, ManifestStatus, Operation,
-    Struct, TableMetadata, Transform, UnboundPartitionSpec,
+    SnapshotReference, SnapshotRetention, Struct, TableMetadata, Transform, UnboundPartitionSpec,
 };
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::Sink;
@@ -21,7 +21,8 @@ use krishiv_exec::planner::{
 
 use super::append_tests::MAX;
 use super::cow_tests::{
-    Dml, add_deletes, append, create, dvs_in_one_puffin, live, position_delete, summary,
+    Dml, add_deletes, append, create, dvs_in_one_puffin, live, position_delete,
+    position_delete_scoped, summary,
 };
 use super::maintenance_tests::{edit, make_current, walk_local};
 use super::merge::read_copies;
@@ -895,4 +896,95 @@ fn a_replaced_table_keeps_its_dangling_deletes() {
         assert_eq!(catalog.metadata().snapshots().count(), snapshots);
         assert_eq!(live(&env, &catalog.metadata()), before);
     });
+}
+
+/// Before the next commit request reaches the catalog, another writer's commit does: the table is `state`.
+fn overtaken_by(catalog: &Arc<Catalog>, state: (TableMetadata, String)) {
+    let inner = Arc::downgrade(catalog);
+    let state = std::sync::Mutex::new(Some(state));
+    *catalog.observe.lock().unwrap() = Some(Box::new(move || {
+        if let (Some(catalog), Some(state)) = (inner.upgrade(), state.lock().unwrap().take()) {
+            catalog.restore(state);
+        }
+    }));
+}
+
+/// A rollback that lands during the removal brings back the file the equality delete applies to: the delete stays, or
+/// its row would come back.
+#[test]
+fn a_rollback_during_the_removal_keeps_the_delete() {
+    let env = env();
+    rewrite_below_an_equality_delete(&env, &with_deletes_only("true"), |catalog, batch| {
+        let planned = catalog.metadata().current_snapshot_id().unwrap();
+        env.rt.block_on(batch.commit(&[0])).unwrap();
+        let committed = catalog.state();
+        let rolled_back = edit(committed.0.clone(), |b| {
+            b.set_ref(
+                "main",
+                SnapshotReference::new(
+                    planned,
+                    SnapshotRetention::Branch {
+                        min_snapshots_to_keep: None,
+                        max_snapshot_age_ms: None,
+                        max_ref_age_ms: None,
+                    },
+                ),
+            )
+            .unwrap()
+        });
+        make_current(catalog, rolled_back, "rolled-back");
+        let rolled_back = catalog.state();
+        catalog.restore(committed);
+        overtaken_by(catalog, rolled_back);
+        let removed = env.rt.block_on(batch.remove_dangling_deletes()).unwrap();
+        assert_eq!(removed, 0);
+        assert_eq!(catalog.metadata().current_snapshot_id(), Some(planned));
+        assert_eq!(live(&env, &catalog.metadata()).1, ["eq.parquet"]);
+        assert_eq!(read_back(&env, catalog), expected([1, 4, 6, 9, 12, 15]));
+    });
+}
+
+/// A removal overtaken by an append does not fail: it is planned again, and the deletes still go. (That it is not
+/// rebased is what `a_rollback_during_the_removal_keeps_the_delete` shows.)
+#[test]
+fn an_append_during_the_removal_plans_it_again() {
+    let env = env();
+    rewrite_below_an_equality_delete(&env, &with_deletes_only("true"), |catalog, batch| {
+        env.rt.block_on(batch.commit(&[0])).unwrap();
+        let committed = catalog.state();
+        append(&env, catalog, rows(&[Some(18)]));
+        let appended = catalog.state();
+        catalog.restore(committed);
+        overtaken_by(catalog, appended);
+        let removed = env.rt.block_on(batch.remove_dangling_deletes()).unwrap();
+        assert_eq!(removed, 1);
+        assert!(live(&env, &catalog.metadata()).1.is_empty());
+        assert_eq!(read_back(&env, catalog), expected([1, 4, 6, 9, 12, 15, 18]));
+    });
+}
+
+/// In an unpartitioned v2 table, the position delete of one live file and the equality delete of every file stay; the
+/// position delete of a file that is gone goes.
+#[test]
+fn live_v2_deletes_of_an_unpartitioned_table_are_not_dangling() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, rows(&[Some(1), Some(2)]));
+    add_deletes(&env, &catalog, |files| {
+        vec![
+            position_delete_scoped(&env, "pos.parquet", &files[0], 0, true),
+            position_delete_scoped(&env, "gone.parquet", &env.at("gone-data.parquet"), 0, true),
+            equality_delete(&env, "eq.parquet", 2),
+        ]
+    });
+    append(&env, &catalog, rows(&[Some(3)]));
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
+    let batch = dml.table.rewrite_batch(&one_file_per_commit()).unwrap();
+    let removed = env.rt.block_on(batch.remove_dangling_deletes()).unwrap();
+    assert_eq!(removed, 1);
+    let mut left = live(&env, &catalog.metadata()).1;
+    left.sort();
+    assert_eq!(left, ["eq.parquet", "pos.parquet"]);
+    assert_eq!(read_back(&env, &catalog), expected([3]));
 }

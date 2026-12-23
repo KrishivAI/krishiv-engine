@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
 use iceberg::spec::TableMetadata;
-use krishiv_common::error::{InternalError, KrishivError, KrishivIcebergCommitConflict};
+use krishiv_common::error::{
+    ErrorClass, InternalError, KrishivError, KrishivIcebergCommitConflict,
+};
 use krishiv_exec::planner::{
     PartialProgress, RewriteBatch, RewriteCadence, RewriteCommit, RowLevelWrite,
 };
@@ -20,7 +22,7 @@ use krishiv_exec::{Result, Sink};
 use krishiv_io::PushdownExpr;
 
 use super::append::WriteIds;
-use super::commit::CommitClock;
+use super::commit::{CommitClock, REMOVED};
 use super::filter::{Compaction, DeleteKey, Removals};
 use super::maintenance::rewrite_options::RewriteOptions;
 use super::row_level::{IcebergRowLevel, compaction_of, overwrite_of};
@@ -34,6 +36,10 @@ use crate::plan::entry::{DataFileEntry, ManifestFilter};
 use crate::plan::metrics::WriterMetrics;
 use crate::plan::prune::PruneOptions;
 use crate::plan::snapshot::VersionSpec;
+
+/// How often the dangling deletes are derived before a table that keeps moving is a conflict: Iceberg's default
+/// `commit.retry.num-retries` (4) and the first attempt.
+const REMOVAL_ATTEMPTS: usize = 5;
 
 /// A group between the start of its query and its commit.
 struct Staged {
@@ -175,7 +181,8 @@ impl IcebergRewriteBatch {
         // After the first attempt the table has moved (by this rewrite itself, usually): start from its current state
         // and check everything since the snapshot the groups were read at.
         let fresh = if self.attempted.swap(true, Ordering::AcqRel) {
-            match self.target.committer.load(true).await {
+            let now = self.target.committer.load(true).await;
+            match now.and_then(|m| self.same_table(&m, REMOVED).map(|()| m)) {
                 Ok(m) => Some(m),
                 Err(e) => {
                     written.delete().await;
@@ -185,8 +192,6 @@ impl IcebergRewriteBatch {
         } else {
             None
         };
-        // A replaced or upgraded table is refused by the commit loop, which compares it with the original base.
-        let fresh = fresh.filter(|m| self.same_table(m).is_ok());
         if fresh.is_some() {
             overwrite.validation.start = Some(self.target.base.current_snapshot_id());
         }
@@ -240,8 +245,9 @@ impl IcebergRewriteBatch {
         }
     }
 
-    /// Refuses `now` when it is not the table the call planned: replaced, or upgraded meanwhile.
-    fn same_table(&self, now: &TableMetadata) -> Result<()> {
+    /// Refuses `now` when it is not the table the call planned: replaced, or upgraded meanwhile. `files` says what
+    /// became of the files of the refused commit.
+    fn same_table(&self, now: &TableMetadata, files: &str) -> Result<()> {
         let base = &self.target.base;
         let (check, message) = if now.uuid() != base.uuid() {
             (
@@ -272,19 +278,39 @@ impl IcebergRewriteBatch {
                 .map_or_else(|| "none".to_owned(), |id| id.to_string()),
             check: check.to_owned(),
             message,
-            files: "no file was written".to_owned(),
+            files: files.to_owned(),
         }
         .into())
     }
 
     /// Removes the delete files of the current snapshot that apply to none of its data files.
+    ///
+    /// A delete that applies to nothing now may apply again after another writer's commit (a rollback, or files added
+    /// with an older sequence number), so a table that moves meanwhile is planned again, never rebased on.
     async fn remove_dangling(&self) -> Result<usize> {
-        let metadata = self.target.committer.load(true).await?;
-        self.same_table(&metadata)?;
+        let mut attempt = 1;
+        loop {
+            let metadata = self.target.committer.load(true).await?;
+            self.same_table(&metadata, "no file was written")?;
+            match self.remove_dangling_from(&metadata).await {
+                Err(e)
+                    if attempt < REMOVAL_ATTEMPTS
+                        && e.error_class() == ErrorClass::KrishivIcebergCommitConflict =>
+                {
+                    attempt += 1;
+                }
+                answer => return answer,
+            }
+        }
+    }
+
+    async fn remove_dangling_from(&self, metadata: &TableMetadata) -> Result<usize> {
         if metadata.current_snapshot().is_none() {
             return Ok(0);
         }
-        let dangling = self.dangling(&metadata).await?;
+        let dangling = self.dangling(metadata).await?;
+        // The commit also drops the deletes older than every live data file. They apply to nothing, so they are among
+        // these: the head is pinned to the snapshot planned here.
         let removed = dangling.len();
         if removed == 0 {
             return Ok(0);
@@ -298,13 +324,13 @@ impl IcebergRewriteBatch {
                 ..Removals::default()
             },
             validation: Validation {
-                max_intervening: self.target.max_intervening,
+                pinned_head: true,
                 ..Validation::none()
             },
             lineage: self.level.lineage(),
         };
         let written = Written::new(self.target.file_io.clone(), &self.target.registered);
-        self.commit(&metadata, Vec::new(), written, &overwrite, None)
+        self.commit(metadata, Vec::new(), written, &overwrite, None)
             .await?;
         Ok(removed)
     }

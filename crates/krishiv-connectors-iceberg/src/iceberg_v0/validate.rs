@@ -250,6 +250,9 @@ pub(crate) struct Validation {
     /// rows of the same files. The commit loop's caller then checks again and resolves on the
     /// new head. An append resolves nothing and leaves it off.
     pub(crate) own_conflicts: bool,
+    /// What the write removes was derived from its base snapshot and may be wrong for any other (the dangling deletes
+    /// of a rewrite): a rebase onto another head is a conflict, and the caller derives it again.
+    pub(crate) pinned_head: bool,
 }
 
 impl Default for Validation {
@@ -280,6 +283,7 @@ impl Validation {
             staged_schema_id: None,
             own_mark: None,
             own_conflicts: false,
+            pinned_head: false,
         }
     }
 

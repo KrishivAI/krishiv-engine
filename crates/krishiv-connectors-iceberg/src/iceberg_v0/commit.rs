@@ -125,6 +125,9 @@ pub(crate) const CHECK_PARTIAL: &str = "files matched in part";
 /// The check of a write validated from a snapshot of its ref whose ref is gone from the table: a
 /// retry would create the ref again, from another lineage.
 pub(crate) const CHECK_REF_DROPPED: &str = "ref dropped";
+/// The check of a write that is only right for the snapshot it was derived from
+/// ([`Validation::pinned_head`]).
+pub(crate) const CHECK_HEAD_MOVED: &str = "current snapshot";
 
 /// Java's `TableProperties.COMMIT_NUM_RETRIES`.
 const COMMIT_NUM_RETRIES: &str = "commit.retry.num-retries";
@@ -871,6 +874,14 @@ impl Loop<'_> {
                 format!(
                     "the table's format version changed from {} to {} after the write started.",
                     from as u8, to as u8
+                ),
+            ))
+        } else if self.validation.pinned_head && self.head(m).flatten() != self.s0 {
+            Some((
+                CHECK_HEAD_MOVED,
+                format!(
+                    "the ref {} moved after the files to remove were chosen.",
+                    self.ids.branch
                 ),
             ))
         } else {
