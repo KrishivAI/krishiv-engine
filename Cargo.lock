@@ -4044,6 +4044,7 @@ dependencies = [
  "arrow-schema 60.2.0",
  "bytes",
  "krishiv-io",
+ "krishiv-memory",
  "object_store",
  "tokio",
  "tracing",

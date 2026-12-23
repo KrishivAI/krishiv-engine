@@ -8,6 +8,7 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_io::{FileMetadata, FileRef, FormatError, IoConfig, IoContext, IoScheduler, StoreId};
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -142,6 +143,30 @@ fn a_file_that_is_not_vortex_is_a_corrupt_footer() {
 /// Every 7th truncation of a real file is a corrupt footer, and every single
 /// bit flipped in its last 64 bytes (the postscript and the end marker) ends
 /// in a corrupt footer or a footer; never a panic out of `read_metadata`.
+#[test]
+fn every_footer_read_is_reserved_from_the_query_pool() {
+    let env = Env::new();
+    // Enough long column names that the footer outgrows the first tail read.
+    let fields: Vec<_> = (0..3000)
+        .map(|i| Field::new(format!("column_{i:0>40}"), DataType::Int64, false))
+        .collect();
+    let values: ArrayRef = Arc::new(Int64Array::from_iter_values(0..1));
+    let columns = vec![values; fields.len()];
+    let wide = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    let file = env.put("wide.vortex", vortex_file(&wide));
+    let pool = TreePool::new(&MemoryConfig::default()).child("query", None);
+    let io = env.io.clone().with_memory(Arc::clone(&pool));
+    let meta = env.rt.block_on(read_metadata(&io, &file)).unwrap();
+    let footer_bytes = meta.heap_size() - std::mem::size_of::<crate::VortexMetadata>();
+    assert!(footer_bytes > (64 << 10) + 8, "one read was enough");
+    assert!(
+        pool.peak_reserved() >= footer_bytes,
+        "reserved {} of {footer_bytes} footer bytes",
+        pool.peak_reserved()
+    );
+    assert_eq!(pool.reserved(), 0);
+}
+
 #[test]
 fn truncated_and_bit_flipped_footers_fail_typed() {
     let env = Env::new();

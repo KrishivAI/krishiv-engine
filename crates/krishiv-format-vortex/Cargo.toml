@@ -51,5 +51,6 @@ vortex-temporal = { workspace = true, optional = true }
 
 [dev-dependencies]
 arrow-array.workspace = true
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 object_store.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
