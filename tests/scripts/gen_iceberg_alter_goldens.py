@@ -374,11 +374,19 @@ def error_of(e: Any) -> dict:
     return out
 
 
+def metadata_version(path: str) -> int:
+    """The number `n` in the name of a metadata file, `.../v<n>.metadata.json`."""
+    found = re.search(r"/v(\d+)\.", path)
+    if found is None:
+        raise ValueError(f"no metadata version in {path}")
+    return int(found.group(1))
+
+
 def metadata() -> tuple[int, dict | None]:
     files = glob.glob(f"{WH}/db/t/metadata/v*.metadata.json")
     if not files:
         return 0, None
-    newest = max(files, key=lambda p: int(re.search(r"/v(\d+)\.", p).group(1)))
+    newest = max(files, key=metadata_version)
     with open(newest) as f:
         m = json.load(f)
     keep = (
@@ -396,7 +404,7 @@ def metadata() -> tuple[int, dict | None]:
     state["properties"] = dict(sorted(m.get("properties", {}).items()))
     state["properties"].pop("owner", None)
     state["snapshots"] = len(m.get("snapshots", []))
-    return int(re.search(r"/v(\d+)\.", newest).group(1)), state
+    return metadata_version(newest), state
 
 
 def run(case: str, setup: list[str], statements: list[str]) -> dict:
