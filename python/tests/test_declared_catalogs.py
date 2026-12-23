@@ -200,17 +200,21 @@ def test_the_wheel_builds_declared_hive_catalogs() -> None:
         s.stop()
 
 
-def test_the_wheel_builds_declared_glue_catalogs(monkeypatch: pytest.MonkeyPatch) -> None:
-    # As above for `catalog-glue`; the keys are declared so that no credential service is asked for any.
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"option.accessKeyId": "AKIDEXAMPLE", "option.secretAccessKey": "env:KRISHIV_TEST_GLUE_KEY"},
+        {},
+    ],
+    ids=["declared-keys", "process-credentials"],
+)
+def test_the_wheel_builds_declared_glue_catalogs(monkeypatch: pytest.MonkeyPatch, keys: dict[str, str]) -> None:
+    # As above for `catalog-glue`. Without declared keys the process's AWS credentials are used, and none are
+    # looked for before the first request, which this test never makes.
     monkeypatch.setenv("KRISHIV_TEST_GLUE_KEY", "not-a-real-key")
     b = SparkSession.builder
-    for k, v in {
-        "type": "glue",
-        "storage": "allowed-prefixes",
-        "option.region": "eu-west-1",
-        "option.accessKeyId": "AKIDEXAMPLE",
-        "option.secretAccessKey": "env:KRISHIV_TEST_GLUE_KEY",
-    }.items():
+    options = {"type": "glue", "storage": "allowed-prefixes", "option.region": "eu-west-1", **keys}
+    for k, v in options.items():
         b = b.config(f"krishiv.catalog.lake.{k}", v)
     s = b.create()
     try:
