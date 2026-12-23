@@ -154,7 +154,7 @@ impl Resolver<'_> {
         // catalog's identifier folds them: the scan keeps the spelling written.
         if cs
             && let (Some(part), Some(written)) = (parts.last_mut(), name.last())
-            && part.eq_ignore_ascii_case(written)
+            && *part == written.to_lowercase()
         {
             part.clone_from(written);
         }

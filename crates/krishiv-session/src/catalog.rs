@@ -1302,7 +1302,8 @@ impl Catalog for QueryCatalog {
                 .insert(key_of(&id.name, form.case_sensitive).into_owned(), table);
             // The name in a plan is what tells two tables apart (for their scans and for the
             // relation cache), so a temporary table may not share a stored table's.
-            let shadows = self.session.store.table(NAMESPACE, &name).is_some();
+            let stored = key_of(&id.name, form.case_sensitive);
+            let shadows = self.session.store.table(NAMESPACE, &stored).is_some();
             let namespace = if marked || shadows {
                 krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
             } else {
@@ -1762,6 +1763,20 @@ impl Pinner<'_> {
             // A `system` table is the engine's, whatever the session names
             // its own tables: it is read as it is when the view is queried.
             if crate::system::is_system_table(name) {
+                return Ok(Arc::clone(plan));
+            }
+            // Only a scan of a temporary table is pinned. `default.t` beside a temporary `t`
+            // is the stored table: a temporary table of a stored name is analyzed under the
+            // shadowing namespace.
+            if let [.., namespace, _] = name.as_slice()
+                && namespace != krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+                && (namespace != NAMESPACE
+                    || self
+                        .catalog
+                        .store
+                        .table(NAMESPACE, &key_of(last, self.case_sensitive))
+                        .is_some())
+            {
                 return Ok(Arc::clone(plan));
             }
             let key = key_of(last, self.case_sensitive).into_owned();
