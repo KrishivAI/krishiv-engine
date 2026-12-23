@@ -63,6 +63,7 @@ also reads the struct itself; one inside an array or map is read whole. This app
 and to tables and views over them. `EXPLAIN` shows the fields a scan reads, for example
 `VariantRequests: [v: $.a bigint, try $.b string]`.
 
+<!-- no-run: needs the reader's own events table -->
 ```sql
 SELECT variant_get(v, '$.user.id', 'bigint') AS id
 FROM events
