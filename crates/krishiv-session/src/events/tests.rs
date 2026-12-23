@@ -64,6 +64,7 @@ fn finished(seq: u64) -> EngineEvent {
             error_class: None,
             statement_class: Some("READ".into()),
             result_cache_hit: false,
+            plan_shape: None,
         })),
         seq,
     )
@@ -265,7 +266,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 1);
+        assert_eq!(doc["minor"], 2);
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["tags"]["k"], "v");
         assert!(doc["kind"].is_string() && doc["seq"].is_u64());

@@ -676,6 +676,8 @@ pub(crate) struct QueryRow {
     /// query's analysis and planning, not the command's own parse; two actions running at once on
     /// one DataFrame share its clock, so one row may take the other's physical planning.
     pub(crate) planning_ns: Option<i64>,
+    /// The shape fingerprint of the plan it ran (the finished event's `plan_shape`); no column.
+    pub(crate) plan_shape: Option<u128>,
     pub(crate) peak_memory_bytes: Option<i64>,
     pub(crate) error_class: Option<String>,
     /// The failure's message, cut and masked like the text.
@@ -993,6 +995,7 @@ impl QueryLog {
             ended_ms: None,
             wall_ns: None,
             planning_ns: None,
+            plan_shape: None,
             peak_memory_bytes: None,
             error_class: None,
             error_message: None,
@@ -1146,10 +1149,12 @@ impl QueryLog {
         });
     }
 
-    /// Stamps live row `id` with the time its query spent planning (`system.queries.planning_ns`).
-    pub(crate) fn set_planning_ns(&self, id: &str, ns: i64) {
+    /// Stamps live row `id` with the time its query spent planning (`system.queries.planning_ns`)
+    /// and the shape of the plan it runs.
+    pub(crate) fn set_planning(&self, id: &str, ns: i64, shape: Option<u128>) {
         self.history.update(&self.session_id, id, |row| {
             row.planning_ns = Some(ns);
+            row.plan_shape = shape;
         });
     }
 

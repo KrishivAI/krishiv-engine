@@ -202,6 +202,11 @@ impl Session {
     ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
+        // Of the plan as analyzed: before the cache or the file-metadata binding rewrite it.
+        if !inspected && !env.command_rows {
+            env.planning
+                .set_shape(krishiv_plan::plan_shape_hash(&analyzed.plan));
+        }
         // A metric-view read no aggregate rewrote, or a `measure(..)` left over, is analyzable but
         // never plannable (design note `P3-metric-views.md` §4).
         krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;

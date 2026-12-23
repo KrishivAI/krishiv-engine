@@ -62,7 +62,8 @@ the admin port.
 These settings belong to the single-node server. The Spark Connect listener has its own settings; see the [configuration reference](../reference/config/index.md).
 
 Without authentication settings the server binds loopback only, and the admin port (`/metrics`, the web UI) prints a
-random token at start. To serve another address, configure at least one method with `--conf` (these settings are
+random token at start. A build without the web UI prints it too, to fetch `/metrics`; it opens the whole admin
+API, not only `/metrics`, so keep standard output out of logs that others read, or configure tokens. To serve another address, configure at least one method with `--conf` (these settings are
 read by the server itself and never become session configuration):
 
 - **Tokens:** `krishiv.auth.tokens.<name>.secret` (an `env:` or `file:` reference; a file readable by group or others

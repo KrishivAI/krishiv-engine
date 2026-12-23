@@ -59,10 +59,12 @@ snapshot to the collector on an interval. The module exposes OpenTelemetry types
 
 ## Trace ids on errors
 
-When a `krishiv server` request carries a valid W3C `traceparent` and fails, the answer names the trace: the
+When a Spark Connect or Flight SQL request to `krishiv server` carries a valid W3C `traceparent` and fails, the
+answer names the trace: the
 `x-krishiv-trace-id` header (or trailer, next to `grpc-status`) holds the 32-hex trace id, and a Spark Connect
 error also has it as `traceId` in its `ErrorInfo` metadata. Quote it to find the request in your traces. A request
-without `traceparent` is answered as before; the server does not make up an id.
+without `traceparent` is answered as before; the server does not make up an id. Errors of the SQL statement API
+and the admin API do not carry it yet.
 
 ## Metrics
 

@@ -939,6 +939,7 @@ impl DataFrame {
         if let Some(statement) = cached.as_ref().map(|a| &a.env).or(self.statement.as_ref()) {
             env.copy_text_from(statement);
             env.statement_class = statement.statement_class;
+            env.command_rows = statement.command_rows;
             env.row = Arc::clone(&statement.row);
             env.sample_salt = statement.sample_salt;
         }
@@ -1087,6 +1088,7 @@ impl DataFrame {
         &self,
         text: &krishiv_common::redact::RedactedSql,
         class: &'static str,
+        command_rows: bool,
     ) {
         let mut cached = self.analysis.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(a) = cached.as_ref()
@@ -1095,6 +1097,7 @@ impl DataFrame {
             let mut env = QueryEnv::clone(&a.env);
             env.set_text(text);
             env.statement_class = Some(class);
+            env.command_rows = command_rows;
             *cached = Some(Arc::new(Analysis {
                 env: Arc::new(env),
                 analyzed: Arc::clone(&a.analyzed),
