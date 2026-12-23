@@ -7,6 +7,7 @@
 #![cfg(test)]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Decimal128Type, Int64Type, TimestampMicrosecondType};
@@ -14,7 +15,8 @@ use arrow_array::{Array, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_session::Session;
+use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
+use krishiv_session::{AccessDecision, AccessPolicy, Principal, Privilege, Securable, Session};
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {
@@ -709,4 +711,86 @@ fn the_declared_schema_compares_exact_names_nullability_and_typed_partitions() {
     .unwrap();
     // The fixture's two rows (ids 1 and 2), read through the typed registration.
     assert_eq!(query(&s, "SELECT count(*) FROM c3"), [[Value::from(2)]]);
+}
+
+/// Denies what the function picks and allows the rest.
+struct Denies(fn(&Securable, Privilege) -> bool);
+
+impl AccessPolicy for Denies {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let decision = if (self.0)(securable, privilege) {
+            AccessDecision::Deny {
+                reason: "denied by the test".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+fn session_with(policy: Denies) -> Session {
+    Session::builder()
+        .access_policy(Arc::new(policy))
+        .build()
+        .unwrap()
+}
+
+const MODES: [&str; 4] = ["append", "overwrite", "ignore", "errorifexists"];
+
+/// Every save mode needs the path's privileges, with or without a table there.
+#[test]
+fn every_save_mode_needs_the_path_privileges() {
+    let there = Table::copy("session-appends");
+    let nothing = tempfile::tempdir().unwrap();
+    let missing = nothing.path().join("t").to_string_lossy().into_owned();
+    let s = session_with(Denies(|securable, _| {
+        matches!(securable, Securable::Path(_))
+    }));
+    let df = block_on(s.sql("SELECT 1 AS a")).unwrap();
+    for mode in MODES {
+        let denial = |path: &str| {
+            let w = df.write().format("delta").mode(mode);
+            let e = block_on(w.save(path)).unwrap_err();
+            assert_eq!(
+                e.error_class().name(),
+                "KRISHIV_INSUFFICIENT_PERMISSIONS",
+                "{mode}"
+            );
+            e.to_string().replace(path, "<path>")
+        };
+        assert_eq!(denial(&there.path()), denial(&missing), "{mode}");
+    }
+    assert!(!Path::new(&missing).exists());
+}
+
+/// A store endpoint in a save's options needs `Manage`, as in a file write's.
+#[test]
+fn an_endpoint_save_option_needs_manage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("t");
+    let path = out.to_str().unwrap();
+    let s = session_with(Denies(|_, privilege| privilege == Privilege::Manage));
+    let df = block_on(s.sql("SELECT 1 AS a")).unwrap();
+    for mode in MODES {
+        let w = df.write().format("delta").mode(mode);
+        let w = w.option("fs.s3a.endpoint", "http://10.0.0.1:9000");
+        let e = block_on(w.save(path)).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{mode}"
+        );
+        assert!(!out.exists(), "{mode}: nothing is written");
+    }
+    block_on(df.write().format("delta").save(path)).unwrap();
 }

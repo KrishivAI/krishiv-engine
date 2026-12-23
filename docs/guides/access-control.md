@@ -152,6 +152,10 @@ issue `GRANT`: the policy that decides the session's system objects must also al
 `SHOW GRANTS` (a Krishiv extension, 7 columns) lists grants; `SHOW GRANTS ON TABLE t` narrows it to one object. Without the `Monitor` privilege both return only the caller's own
 effective grants, so an empty result is not an audit that nobody else has access. A listing of tables, views or functions shows only the ones the caller may see.
 
+A `GRANT`, `REVOKE` or role statement that changes something writes one `krishiv::audit` log record: who ran it, the
+object or role, the privileges, the grantees and the policy epoch after the change. A statement that changes nothing
+writes none.
+
 ### Views and functions
 
 A view runs with its **invoker's** rights by default. `SQL SECURITY DEFINER` makes it run with its definer's rights, so
