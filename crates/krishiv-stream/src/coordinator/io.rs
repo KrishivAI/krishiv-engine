@@ -47,6 +47,9 @@ pub enum CoordinatorEvent {
         /// Why.
         error: KrishivError,
     },
+    /// The query stops: the epochs in flight finish, the durable checkpoints no sink commit covers
+    /// yet are committed, then the loop ends.
+    Stop,
     /// The query is cancelled.
     Cancel,
 }

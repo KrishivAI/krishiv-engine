@@ -13,7 +13,7 @@ use krishiv_types::stream::{
 };
 use tokio::sync::mpsc;
 
-use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, Resume};
+use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, PreviousGeneration, Resume};
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
 use crate::coordinator::cut::{NoDataRule, OperatorNoData};
@@ -373,7 +373,7 @@ fn config(writer: WriterId) -> LoopConfig {
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
-        previous_tasks: Vec::new(),
+        previous: None,
         cancel_grace_period: Duration::from_secs(30),
     }
 }
@@ -485,6 +485,58 @@ async fn markers_are_written_only_for_epochs_that_close_a_commit_group() {
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
     assert!(store.get(&marker_path(EpochId(0))).is_none());
     assert!(store.get(&marker_path(EpochId(1))).is_some());
+}
+
+/// A stop read during an epoch lets it finish; `stop` then commits the open group once, with its
+/// marker, and every later call is refused.
+#[tokio::test]
+async fn a_stop_commits_the_open_group_with_its_marker() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut cfg = config(WriterId([7; 16]));
+    cfg.commit_every = 3;
+    let mut run = new_loop_with(&io, &store, cfg);
+    next_epoch(&mut run, &io, 0).await;
+    assert!(!run.stop_requested());
+    assert!(io.tx.send(CoordinatorEvent::Stop).is_ok());
+    next_epoch(&mut run, &io, 1).await;
+    assert!(run.stop_requested());
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
+    assert_eq!(run.stop().await.ok(), Some(EpochOutcome::Stopped));
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+    assert!(store.get(&marker_path(EpochId(0))).is_none());
+    assert!(store.get(&marker_path(EpochId(1))).is_some());
+    assert!(run.run_epoch(30, &[]).await.is_err());
+    assert!(run.stop().await.is_err());
+}
+
+/// A stop with no open group commits nothing.
+#[tokio::test]
+async fn a_stop_without_an_open_group_commits_nothing() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    next_epoch(&mut run, &io, 0).await;
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+    assert_eq!(run.stop().await.ok(), Some(EpochOutcome::Stopped));
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+}
+
+/// A failed marker write fails the stop.
+#[tokio::test]
+async fn a_stop_whose_marker_is_another_writers_fails() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let theirs = store
+        .put_if_absent(&marker_path(EpochId(0)), b"not ours")
+        .await;
+    assert!(theirs.is_ok());
+    let mut cfg = config(WriterId([7; 16]));
+    cfg.commit_every = 2;
+    let mut run = new_loop_with(&io, &store, cfg);
+    next_epoch(&mut run, &io, 0).await;
+    assert!(run.stop().await.is_err());
+    assert!(run.run_epoch(10, &[]).await.is_err());
 }
 
 #[tokio::test]
@@ -688,6 +740,10 @@ async fn a_call_still_running_after_its_grace_fails_the_query_and_is_kept_until_
     assert_eq!(hook_log(&io), vec!["call 0", "cancel 0"]);
     assert!(store.get(&Manifest::path(EpochId(0))).is_none());
 
+    // A dropped wait keeps the call.
+    let dropped = tokio::time::timeout(Duration::from_secs(1), run.wait_straggler()).await;
+    assert!(dropped.is_err());
+    assert!(!run.retryable());
     if let Some(hook) = io.hook.as_ref() {
         hook.released.notify_one();
     }
@@ -750,7 +806,10 @@ fn closed(task: TaskId, generation: u32) -> CoordinatorEvent {
 
 fn after_failure(previous_tasks: Vec<TaskId>) -> LoopConfig {
     LoopConfig {
-        previous_tasks,
+        previous: Some(PreviousGeneration {
+            generation: GEN - 1,
+            tasks: previous_tasks,
+        }),
         ..config(WriterId([7; 16]))
     }
 }
@@ -813,6 +872,28 @@ async fn a_task_that_never_closes_holds_the_manifest_until_the_timeout_then_it_g
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_close_of_a_later_generation_does_not_end_the_wait() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop_with(&io, &store, after_failure(vec![task(0)]));
+    let _sent = io.tx.send(closed(task(0), GEN + 5));
+    let started = tokio::time::Instant::now();
+
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    assert_eq!(
+        run.close_outcome(),
+        CloseOutcome {
+            tried: true,
+            all_closed: Some(false)
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_query_waits_for_no_close() {
     let io = FakeIo::new(5);
     let store = MemoryCheckpointStore::new();
@@ -838,12 +919,14 @@ async fn a_cancel_during_the_close_wait_sends_no_manifest_and_is_not_tried() {
     let io = FakeIo::new(5);
     let store = MemoryCheckpointStore::new();
     let mut run = new_loop_with(&io, &store, after_failure(vec![task(0)]));
-    let _sent = io.tx.send(CoordinatorEvent::Cancel);
+    let started = tokio::time::Instant::now();
 
-    assert_eq!(
-        run.run_epoch(10, &[]).await.ok(),
-        Some(EpochOutcome::Cancelled)
-    );
+    let (outcome, ()) = tokio::join!(run.run_epoch(10, &[]), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let _sent = io.tx.send(CoordinatorEvent::Cancel);
+    });
+    assert_eq!(outcome.ok(), Some(EpochOutcome::Cancelled));
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
     assert!(!run.close_outcome().tried);
     assert!(store.get(&Manifest::path(EpochId(0))).is_none());
 }

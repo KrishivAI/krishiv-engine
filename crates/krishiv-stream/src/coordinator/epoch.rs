@@ -585,6 +585,12 @@ impl EpochTracker {
     /// manifest, `None` for none) are dropped and reopened by the caller, ended tasks whose `Ended`
     /// ack no durable manifest holds will run again and are dropped, and later acks must carry
     /// `generation`.
+    ///
+    /// The caller says that the manifest of `durable_through` is in the store, whether or not
+    /// this tracker saw it land (the write may have been answered after the loop failed). So the
+    /// checkpoint epochs kept up to it that were not `Durable` yet become it, an epoch without a
+    /// checkpoint becomes `Aligned`, and the ended tasks they hold are marked as held; otherwise
+    /// the next `durable` would wait for one that is never reported.
     pub fn restart(&mut self, generation: u32, durable_through: Option<EpochId>) {
         self.generation = generation;
         match durable_through {
@@ -596,7 +602,24 @@ impl EpochTracker {
                     // Kept nothing (a new process, or all forgotten): the next epoch is d + 1.
                     self.forgotten_through = Some(d);
                 }
+                for entry in self.epochs.values_mut() {
+                    let reached = if entry.checkpoint {
+                        EpochPhase::Durable
+                    } else {
+                        EpochPhase::Aligned
+                    };
+                    entry.phase = entry.phase.max(reached);
+                }
                 self.ended.retain(|_, t| t.ack.epoch <= d);
+                for task in self.ended.values_mut() {
+                    if task.prepared_in.is_none() {
+                        task.prepared_in = self
+                            .epochs
+                            .range(task.ack.epoch..)
+                            .find(|(_, e)| e.checkpoint)
+                            .map(|(&epoch, _)| epoch);
+                    }
+                }
             }
             None => {
                 self.epochs.clear();
