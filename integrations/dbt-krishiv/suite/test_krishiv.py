@@ -90,3 +90,35 @@ class TestSecondRunInACatalog:
         for name in ("events", "history"):
             table = f"`dbt-lake`.{project.test_schema}.{name}"
             assert project.run_sql(f"select count(*) from {table}", fetch="one")[0] == 2
+
+
+PYTHON_TABLE = """
+def model(dbt, spark):
+    dbt.config(materialized="table", file_format="iceberg")
+    return spark.sql("select 1 as id")
+"""
+
+PYTHON_INCREMENTAL = """
+def model(dbt, spark):
+    dbt.config(materialized="incremental", incremental_strategy="append", file_format="iceberg")
+    return spark.sql("select 1 as id")
+"""
+
+
+class TestSecondRunOfPythonModelsInACatalog:
+    """Both kinds of Python model run a second time, when their table exists: a table is replaced, a model appends."""
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        return {**dbt_profile_target, "catalog": "dbt-lake"}
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"replaced.py": PYTHON_TABLE, "appended.py": PYTHON_INCREMENTAL}
+
+    def test_the_second_run(self, project):
+        for _ in (1, 2):
+            run_dbt(["run"])
+        for name, rows in (("replaced", 1), ("appended", 2)):
+            table = f"`dbt-lake`.{project.test_schema}.{name}"
+            assert project.run_sql(f"select count(*) from {table}", fetch="one")[0] == rows
