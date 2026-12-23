@@ -85,6 +85,7 @@ async fn run(
         tracing::warn!(
             target: "krishiv::audit",
             principal = ?admin.principal,
+            role = admin.role.as_deref().unwrap_or("none"),
             surface = "admin",
             action = name,
             error_class = "KRISHIV_INSUFFICIENT_PERMISSIONS",

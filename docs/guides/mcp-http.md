@@ -119,8 +119,10 @@ After `--principal`, a new token for the same principal works only once the allo
 Until then `mcp-token` refuses to mint one, with `KRISHIV_ADMIN_PRECONDITION_FAILED` and the time to wait.
 
 The server keeps a revoked `jti` for the longest time a token can live, plus twice the allowance for clock differences.
-The built-in issuer never dates a token ahead. If your identity provider does, by more than the allowance, revoke the
-principal and not only the `jti`.
+The built-in issuer never dates a token ahead. If your identity provider dates one ahead by more than the allowance, no
+revocation made before the token's `iat` is sure to cover it: a `jti` entry can end before the token does, and a
+`--principal` entry covers only tokens issued up to then. Run `--principal` once that `iat` has passed, or stop the
+account at the provider.
 
 If the command fails because the file could not be written, the revocation is active but a restart would lose it. Fix
 the file and run the command again.
