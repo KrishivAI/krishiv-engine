@@ -69,7 +69,7 @@ Remote mode talks [Arrow Flight SQL](../guides/flight-sql.md) to a Krishiv serve
 ```bash
 export KRISHIV_SERVER_TOKEN="$(openssl rand -hex 24)"
 docker run -d --name krishiv -p 127.0.0.1:15002:15002 -e KRISHIV_AUTH_TOKEN="$KRISHIV_SERVER_TOKEN" \
-  ghcr.io/krishivai/krishiv:0.3.0
+  ghcr.io/krishivai/krishiv:0.3.2
 ```
 
 Only the connection differs from the embedded example:

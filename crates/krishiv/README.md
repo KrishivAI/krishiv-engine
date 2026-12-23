@@ -56,8 +56,8 @@ method and numbers at <https://krishiv.ai/benchmarks>.
 
 ## Status
 
-Alpha. The embedded batch core works; streaming, incremental views, Spark Connect and distributed execution are
-still being built. There is no stable API yet. Python users: `pip install krishiv`.
+Alpha. The embedded batch core and the single-node server (Spark Connect) work; streaming, incremental views and
+distributed execution are still being built. There is no stable API yet. Python users: `pip install krishiv`.
 
 ## Links
 

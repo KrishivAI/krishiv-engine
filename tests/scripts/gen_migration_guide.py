@@ -81,7 +81,7 @@ def render() -> str:
         "## Step 2: find the functions your code calls",
         "",
         "Search your project for the function names in the tables below. The `krishiv check-compat` scanner that "
-        "automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).",
+        "automates this (see [check-compat](check-compat.md)).",
         "",
         f"## Spark functions Krishiv does not run yet ({len(missing)})",
         "",

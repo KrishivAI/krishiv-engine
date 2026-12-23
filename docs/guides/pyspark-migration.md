@@ -33,7 +33,7 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 ## Step 2: find the functions your code calls
 
-Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).
+Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this (see [check-compat](check-compat.md)).
 
 ## Spark functions Krishiv does not run yet (8)
 
