@@ -190,11 +190,16 @@ quick-xml = { version = "0.41", default-features = false }
 jiff = { version = "1.1.1", default-features = false }
 # Vortex (ADR draft "vortex-format-dependency"): four crates at one exact pin, never the `vortex` facade
 # or `vortex-datafusion`; only `krishiv-format-vortex` depends on them.
+# `vortex-array` and `vortex-error` name the buffer handle, the execution context and the error the reader implements
+# Vortex's traits with.
 # `vortex-buffer`, `vortex-session`, `vortex-temporal` (and `vortex-edition` for writing) hold the session, buffer
 # and type names the four read and write through (none is re-exported); all are in the closure of `vortex-file`.
+vortex-array = { version = "=0.97.0", default-features = false }
 vortex-arrow = { version = "=0.97.0", default-features = false }
 vortex-buffer = { version = "=0.97.0", default-features = false }
 vortex-edition = { version = "=0.97.0", default-features = false }
+vortex-error = { version = "=0.97.0", default-features = false }
+vortex-expr = { version = "=0.97.0", default-features = false }
 vortex-file = { version = "=0.97.0", default-features = false }
 vortex-io = { version = "=0.97.0", default-features = false }
 vortex-layout = { version = "=0.97.0", default-features = false }

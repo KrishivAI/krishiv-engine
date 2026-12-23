@@ -2,10 +2,11 @@
 //! The Vortex file format (ADR draft "vortex-format-dependency", design note
 //! `design/0.4-vortex-V1.md` in krishiv-internal).
 //!
-//! Bundle V1 holds only `read_metadata`: a Vortex file's footer read through
-//! `krishiv_io::IoContext`, its schema as Arrow and its row count. The reader,
-//! the writer and the registration as `format("vortex")` come with bundles V2
-//! and V5.
+//! `read_metadata` reads a file's footer through `krishiv_io::IoContext`;
+//! [`VortexFormat`] plans one scan unit per natural row split and decodes
+//! them sans-IO, Vortex's own async scan driven on the decoding thread.
+//! Filters, pruning, the writer and the registration as `format("vortex")`
+//! come with later bundles.
 //!
 //! Everything sits behind the crate's `vortex` feature, off by default (owner
 //! 2026-12-17, option B): on Linux, Vortex's `vortex-io` builds `custom-labels`,
@@ -19,12 +20,32 @@
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "vortex")]
+mod contain;
+#[cfg(feature = "vortex")]
+mod error;
+#[cfg(feature = "vortex")]
+mod format;
+#[cfg(feature = "vortex")]
 mod metadata;
+#[cfg(feature = "vortex")]
+mod read_at;
+#[cfg(feature = "vortex")]
+mod reader;
+#[cfg(feature = "vortex")]
+mod runtime;
 #[cfg(feature = "vortex")]
 mod session;
 
 #[cfg(feature = "vortex")]
+pub use format::VortexFormat;
+#[cfg(feature = "vortex")]
 pub use metadata::{VortexMetadata, read_metadata};
 
+#[cfg(test)]
+mod golden_tests;
+#[cfg(test)]
+mod reader_tests;
+#[cfg(test)]
+mod scan_tests;
 #[cfg(test)]
 mod tests;

@@ -2,9 +2,9 @@
 //! Tests for the workflow, SPDX and banned-identifier lints.
 
 use xtask::lint::{
-    banned_idents_in, confined_idents_in, global_tz_lookups_in, has_spdx_header, plan_handles_in,
-    unjustified_admin_arms, unsafe_allowed_in, unsafe_lines, unsafe_sites_per_crate,
-    workflow_violations,
+    banned_idents_in, banned_vortex_in, confined_idents_in, global_tz_lookups_in, has_spdx_header,
+    plan_handles_in, unjustified_admin_arms, unsafe_allowed_in, unsafe_lines,
+    unsafe_sites_per_crate, workflow_violations,
 };
 
 #[test]
@@ -503,4 +503,24 @@ fn classify(s: &S) -> StatementClass {
     assert_eq!(unjustified_admin_arms(text), [11, 13, 15]);
     // `=> Admin` counts only where the file names the class.
     assert!(unjustified_admin_arms("match a { X => Admin }").is_empty());
+}
+
+#[test]
+fn vortex_calls_with_a_runtime_or_store_of_their_own_are_banned() {
+    for (call, line) in [
+        ("with_tokio", "let s = vortex_io::session().with_tokio();"),
+        (
+            "vortex_io::object_store",
+            "use vortex_io::object_store::ObjectStoreReadAt;",
+        ),
+        (
+            "disable_editions",
+            "vortex_file::register(&s).disable_editions();",
+        ),
+        ("allow_unknown", "vortex_session().allow_unknown();"),
+    ] {
+        let text = format!("fn f() {{\n    {line}\n}}\n");
+        assert_eq!(banned_vortex_in(&text), vec![(2, call)]);
+    }
+    assert!(banned_vortex_in("runtime.with_tokio();\n").is_empty());
 }

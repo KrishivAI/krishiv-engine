@@ -24,14 +24,14 @@ use crate::read_metadata;
 
 const STORE: &str = "mem";
 
-struct Env {
-    rt: tokio::runtime::Runtime,
-    io: IoContext,
+pub(crate) struct Env {
+    pub(crate) rt: tokio::runtime::Runtime,
+    pub(crate) io: IoContext,
     store: Arc<InMemory>,
 }
 
 impl Env {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -49,7 +49,7 @@ impl Env {
         }
     }
 
-    fn put(&self, name: &str, bytes: Vec<u8>) -> FileRef {
+    pub(crate) fn put(&self, name: &str, bytes: Vec<u8>) -> FileRef {
         self.rt.block_on(async {
             let path = Path::from(name);
             object_store::ObjectStoreExt::put(self.store.as_ref(), &path, bytes.into())
@@ -62,12 +62,12 @@ impl Env {
         })
     }
 
-    fn read(&self, file: &FileRef) -> Result<Arc<crate::VortexMetadata>, FormatError> {
+    pub(crate) fn read(&self, file: &FileRef) -> Result<Arc<crate::VortexMetadata>, FormatError> {
         self.rt.block_on(read_metadata(&self.io, file))
     }
 }
 
-fn batch(rows: i64) -> RecordBatch {
+pub(crate) fn batch(rows: i64) -> RecordBatch {
     let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(0..rows));
     let names: ArrayRef = Arc::new(StringArray::from_iter(
         (0..rows).map(|i| (i % 3 != 0).then(|| format!("name {i}"))),
@@ -80,7 +80,7 @@ fn batch(rows: i64) -> RecordBatch {
 }
 
 /// A file Vortex writes from `batch` at the edition the note proposes.
-fn vortex_file(batch: &RecordBatch) -> Vec<u8> {
+pub(crate) fn vortex_file(batch: &RecordBatch) -> Vec<u8> {
     let rt = CurrentThreadRuntime::new();
     let session = VortexSession::empty()
         .with::<vortex_edition::EditionSession>()
@@ -160,7 +160,8 @@ fn truncated_and_bit_flipped_footers_fail_typed() {
             flipped[byte] ^= 1 << bit;
             let file = env.put("flip.vortex", flipped);
             match env.read(&file) {
-                Ok(_) | Err(FormatError::CorruptFooter(_)) => {}
+                // `Failed`: the flip renamed an encoding in the footer.
+                Ok(_) | Err(FormatError::CorruptFooter(_) | FormatError::Failed(_)) => {}
                 Err(e) => panic!("bit {bit} of byte {byte}: {e:?}"),
             }
         }

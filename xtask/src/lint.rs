@@ -9,6 +9,16 @@ pub const SPDX_TAG: &str = "SPDX-License-Identifier: Apache-2.0";
 /// crate's `object_store` feature is banned, so these adapters cannot exist).
 pub const BANNED_IDENTS: &[&str] = &["ParquetObjectReader", "ParquetObjectWriter"];
 
+/// Vortex calls that must not appear in the source (design `0.4-vortex-V1.md`
+/// D5, D6): a runtime of Vortex's own, its own object store adapters, files
+/// outside the pinned edition, and unknown encodings read as opaque data.
+pub const BANNED_VORTEX: &[&str] = &[
+    "vortex_io::object_store",
+    "with_tokio",
+    "disable_editions",
+    "allow_unknown",
+];
+
 fn code_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().filter(|l| !l.trim_start().starts_with('#'))
 }
@@ -395,6 +405,24 @@ pub fn banned_idents_in(text: &str) -> Vec<(usize, &'static str)> {
         for ident in BANNED_IDENTS {
             if line.contains(ident) {
                 out.push((n + 1, *ident));
+            }
+        }
+    }
+    out
+}
+
+/// Banned Vortex calls in a file that names a Vortex crate, as
+/// `(line number, call)`. Other crates may have a `with_tokio` of their own.
+#[must_use]
+pub fn banned_vortex_in(text: &str) -> Vec<(usize, &'static str)> {
+    if !text.contains("vortex") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        for call in BANNED_VORTEX {
+            if line.contains(call) {
+                out.push((n + 1, *call));
             }
         }
     }

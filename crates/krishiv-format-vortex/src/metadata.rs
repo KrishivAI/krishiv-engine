@@ -8,16 +8,24 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
 use bytes::Bytes;
+use futures::FutureExt as _;
 use krishiv_io::{
     FileMetadata, FileRef, FileStatistics, FormatError, FormatResult, IoContext, Precision,
+    PushReadAt,
 };
+use krishiv_types::arrow::DECIMAL64_MAX_PRECISION;
+use vortex_array::dtype::FieldPath;
 use vortex_arrow::ArrowSessionExt;
 use vortex_buffer::ByteBuffer;
-use vortex_file::{DeserializeStep, EOF_SIZE, Footer, MAX_POSTSCRIPT_SIZE};
+use vortex_file::{DeserializeStep, EOF_SIZE, Footer, MAX_POSTSCRIPT_SIZE, OpenOptionsSessionExt};
 
-use crate::session::read_session;
+use crate::contain::contain_as;
+use crate::error::vortex_error;
+use crate::read_at::ScanReadAt;
+use crate::runtime::Tasks;
+use crate::session::{read_session, scan_session};
 
 /// At most this many extra reads for one footer: the deserializer asks for
 /// the postscript's segments once, then the footer's own, so more than a few
@@ -27,13 +35,20 @@ const MAX_FOOTER_READS: usize = 8;
 /// A Vortex file's metadata: its schema as Arrow and its row count. The
 /// footer itself stays inside the crate (no Vortex type is public).
 pub struct VortexMetadata {
-    schema: SchemaRef,
-    rows: u64,
-    file_size: u64,
-    /// Kept for the reader (bundle V2), which opens the file with it instead
-    /// of reading the footer again.
-    #[expect(dead_code, reason = "the reader of bundle V2 opens the file with it")]
-    footer: Footer,
+    /// The columns in the engine's types ([`engine_type`]).
+    pub(crate) schema: SchemaRef,
+    /// The same columns in the types Vortex is asked to export
+    /// ([`exported_type`]); the decoder casts those that differ.
+    pub(crate) exported: SchemaRef,
+    pub(crate) rows: u64,
+    pub(crate) file_size: u64,
+    /// The decoder opens the file with it instead of reading it again.
+    pub(crate) footer: Footer,
+    /// The file's natural row splits, in order and covering every row: each
+    /// is one scan unit.
+    pub(crate) splits: Vec<Range<u64>>,
+    /// Encoded bytes of each column of `schema`, for decode estimates.
+    pub(crate) encoded: Vec<u64>,
     /// Bytes of the footer as read, the closest bound of its heap size that
     /// Vortex lets us see.
     footer_bytes: usize,
@@ -55,6 +70,18 @@ impl VortexMetadata {
     pub fn rows(&self) -> u64 {
         self.rows
     }
+
+    /// Where `row` lies in the file if every row took the same bytes. Vortex
+    /// may store a column's chunks anywhere, so a row split has no byte range
+    /// of its own; this gives each a place, in order and without gaps, by
+    /// which exactly one file split owns it.
+    pub(crate) fn offset_of(&self, row: u64) -> u64 {
+        if self.rows == 0 {
+            return 0;
+        }
+        let at = u128::from(self.file_size) * u128::from(row) / u128::from(self.rows);
+        u64::try_from(at).unwrap_or(self.file_size)
+    }
 }
 
 impl FileMetadata for VortexMetadata {
@@ -69,7 +96,10 @@ impl FileMetadata for VortexMetadata {
     }
 
     fn heap_size(&self) -> usize {
-        self.footer_bytes + std::mem::size_of::<Self>()
+        self.footer_bytes
+            + std::mem::size_of::<Self>()
+            + self.splits.capacity() * std::mem::size_of::<Range<u64>>()
+            + self.encoded.capacity() * std::mem::size_of::<u64>()
     }
 }
 
@@ -96,7 +126,7 @@ pub async fn read_metadata(io: &IoContext, file: &FileRef) -> FormatResult<Arc<V
         let step = contain("footer", || {
             deserializer
                 .deserialize()
-                .map_err(|e| FormatError::CorruptFooter(format!("Vortex footer: {e}")))
+                .map_err(|e| vortex_error("Vortex footer", FormatError::CorruptFooter, &e))
         })?;
         match step {
             DeserializeStep::Done(footer) => break footer,
@@ -123,22 +153,117 @@ pub async fn read_metadata(io: &IoContext, file: &FileRef) -> FormatResult<Arc<V
             }
         }
     };
-    let (schema, rows) = contain("footer", || {
+    let (schema, exported, encoded, splits) = contain("footer", || {
         segments_within(&footer, file.size)?;
         let schema = session
             .arrow()
             .to_arrow_schema(footer.dtype())
-            .map_err(|e| FormatError::CorruptFooter(format!("Vortex schema: {e}")))?;
-        Ok((Arc::new(schema), footer.row_count()))
+            .map_err(|e| vortex_error("Vortex schema", FormatError::CorruptFooter, &e))?;
+        let sizes = footer
+            .compressed_field_sizes()
+            .map_err(|e| vortex_error("Vortex layout", FormatError::CorruptFooter, &e))?;
+        let encoded: Vec<u64> = schema
+            .fields()
+            .iter()
+            .map(|f| {
+                sizes
+                    .get(&FieldPath::from_name(f.name().as_str()))
+                    .unwrap_or(0)
+            })
+            .collect();
+        let splits = natural_splits(&footer, file.size)?;
+        let exported = retyped(&schema, exported_type);
+        let schema = retyped(&exported, engine_type);
+        Ok((Arc::new(schema), Arc::new(exported), encoded, splits))
     })?;
     drop(held);
     Ok(Arc::new(VortexMetadata {
         schema,
-        rows,
+        exported,
+        rows: footer.row_count(),
         file_size: file.size,
         footer,
+        splits,
+        encoded,
         footer_bytes,
     }))
+}
+
+/// The row ranges Vortex would split a scan of every column into. The layout
+/// tree is in the footer, so nothing is read.
+fn natural_splits(footer: &Footer, size: u64) -> FormatResult<Vec<Range<u64>>> {
+    let bad = |e: &dyn fmt::Display| vortex_error("Vortex layout", FormatError::CorruptFooter, e);
+    let tasks = Tasks::new();
+    let file = scan_session(tasks.handle())
+        .open_options()
+        .with_footer(footer.clone())
+        .with_file_size(size)
+        .without_segment_cache()
+        .open_read(ScanReadAt::new(PushReadAt::new(size)))
+        .now_or_never()
+        .ok_or_else(|| bad(&"opening the file with its footer waited for a read"))?
+        .map_err(|e| bad(&e))?;
+    let splits = file.splits().map_err(|e| bad(&e))?;
+    let mut next = 0;
+    for split in &splits {
+        if split.start != next || split.end <= split.start {
+            return Err(bad(&"the row splits are not in order"));
+        }
+        next = split.end;
+    }
+    if next != footer.row_count() {
+        return Err(bad(&"the row splits do not cover the file"));
+    }
+    Ok(splits)
+}
+
+/// `schema` with `leaf` applied to every type that holds no other type.
+fn retyped(schema: &Schema, leaf: fn(&DataType) -> DataType) -> Schema {
+    let fields: Fields = schema
+        .fields()
+        .iter()
+        .map(|f| retyped_field(f, leaf))
+        .collect();
+    Schema::new_with_metadata(fields, schema.metadata().clone())
+}
+
+fn retyped_field(field: &Field, leaf: fn(&DataType) -> DataType) -> Arc<Field> {
+    let dt = match field.data_type() {
+        DataType::Struct(fields) => {
+            DataType::Struct(fields.iter().map(|f| retyped_field(f, leaf)).collect())
+        }
+        DataType::List(f) => DataType::List(retyped_field(f, leaf)),
+        DataType::LargeList(f) => DataType::LargeList(retyped_field(f, leaf)),
+        DataType::FixedSizeList(f, n) => DataType::FixedSizeList(retyped_field(f, leaf), *n),
+        DataType::Map(f, sorted) => DataType::Map(retyped_field(f, leaf), *sorted),
+        other => leaf(other),
+    };
+    Arc::new(field.clone().with_data_type(dt))
+}
+
+/// The type Vortex is asked to export for its own: it differs only for
+/// decimals that fit 64 bits. Strings and binaries are views already.
+fn exported_type(dt: &DataType) -> DataType {
+    match dt {
+        DataType::Decimal128(p, s) if *p <= DECIMAL64_MAX_PRECISION => DataType::Decimal64(*p, *s),
+        other => other.clone(),
+    }
+}
+
+/// The engine's carrier of an exported type. Spark has no unsigned integers
+/// and no timestamps coarser than a microsecond: they widen as the Parquet
+/// reader widens them. Vortex's export does not convert either.
+fn engine_type(dt: &DataType) -> DataType {
+    match dt {
+        DataType::UInt8 => DataType::Int16,
+        DataType::UInt16 => DataType::Int32,
+        DataType::UInt32 => DataType::Int64,
+        DataType::UInt64 => DataType::Decimal128(20, 0),
+        DataType::Timestamp(TimeUnit::Second | TimeUnit::Millisecond, tz) => {
+            DataType::Timestamp(TimeUnit::Microsecond, tz.clone())
+        }
+        other => other.clone(),
+    }
 }
 
 /// Every segment the footer declares, data and metadata, lies inside the
@@ -180,20 +305,7 @@ async fn fetch(io: &IoContext, file: &FileRef, range: Range<u64>) -> FormatResul
         .ok_or_else(|| FormatError::CorruptFooter("the store returned no bytes".to_owned()))
 }
 
-/// Runs `f`, turning a panic of Vortex on corrupt bytes into
-/// [`FormatError::CorruptFooter`] (`what` says which step). The caller drops
-/// the state the panic interrupted. As `krishiv-io`'s Parquet `contain`; it
-/// relies on `panic = "unwind"`.
+/// [`contain_as`] for the steps over the footer.
 fn contain<T>(what: &str, f: impl FnOnce() -> FormatResult<T>) -> FormatResult<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|payload| {
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_default();
-        tracing::warn!(what, message, "Vortex panicked on corrupt data");
-        Err(FormatError::CorruptFooter(format!(
-            "Vortex {what} failed on corrupt data: {message}"
-        )))
-    })
+    contain_as(what, FormatError::CorruptFooter, f)
 }

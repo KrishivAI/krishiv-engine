@@ -1,17 +1,28 @@
 # krishiv-format-vortex
 
 **Layer:** L2 (beside `krishiv-io`; may depend only on crates in L2 or lower; `cargo xtask layering`).
-**Real code since:** bundle V1 (0.4), `read_metadata` only.
+**Real code since:** bundle V1 (0.4), the footer; V2.0, the reader (`VortexFormat`).
 
 ## Purpose
-The Vortex file format. V1 reads a file's footer through `krishiv_io::IoContext`: its schema as Arrow and its row count.
-The reader (V2), the writer (V5) and the registration as `format("vortex")` come later. Decisions: the V1 design note
+The Vortex file format. `read_metadata` reads a file's footer through `krishiv_io::IoContext`; `VortexFormat` implements
+`FileFormat` over it: schema, planning by natural split, and a sans-IO decoder with projection, row selections and the
+row index. Not there yet: filter pushdown, pruning, statistics, dictionary export, the writer (V5; writes are refused)
+and the registration as `format("vortex")`. The scan's predicate and limit are applied by the engine above. Decisions: the V1 design note
 `design/0.4-vortex-V1.md` and the ADR draft `adr/drafts/0000-vortex-format-dependency.md` in krishiv-internal.
 
 ## Layout
-`lib.rs` module doc, re-exports · `session.rs` the shared read session (layouts, the encodings of a Vortex file, temporal
-types; no runtime handle) · `metadata.rs` `read_metadata`, `VortexMetadata`, `contain` (a Vortex panic on corrupt bytes
-becomes `FormatError::CorruptFooter`) · `tests.rs` files written by Vortex at the pin, read through a real `IoContext`.
+`lib.rs` module doc, re-exports · `session.rs` the shared footer session, and `scan_session` (a new session per decoder:
+clones of a `VortexSession` share one registry, so a runtime handle set on a clone reaches every user of it) ·
+`metadata.rs` `read_metadata`, `VortexMetadata` (footer, natural splits, encoded bytes per split, and two schemas:
+`exported`, what Vortex exports, a decimal of precision 18 or less as `Decimal64`; and the engine's, where unsigned
+integers widen and second and millisecond timestamps are microseconds, cast by the decoder, overflow an error) ·
+`error.rs` `vortex_error`: an encoding the registry does not know is `KRISHIV_UNSUPPORTED_FEATURE` naming it, any other
+Vortex error is corruption · `format.rs` `VortexFormat` (one unit per natural split, since
+Vortex decodes the whole chunk a split overlaps; a file split owns the units whose midpoint it holds) · `reader.rs`
+`VortexDecoder` (one scan per unit, a batch per step) · `read_at.rs` Vortex's read trait over `krishiv_io`'s
+`PushReadAt` · `runtime.rs` the executor Vortex spawns on: tasks run only inside a decoder step · `contain.rs` a Vortex
+panic on corrupt bytes becomes a typed error · `tests.rs`, `reader_tests.rs`, `scan_tests.rs` (gate, held
+bytes, damaged data) files written by Vortex at the pin.
 
 ## Rules
 - **Everything is behind the crate's `vortex` feature, off by default** (owner 2026-12-17, option B): on Linux,
@@ -23,9 +34,15 @@ becomes `FormatError::CorruptFooter`) · `tests.rs` files written by Vortex at t
 - No `vortex_*` type in a public signature (D13): Vortex breaks its API at nearly every release. Checked: `public-api.txt` is the snapshot, and the nightly `public-api` job fails on a diff or on any `vortex_` item in it; update the snapshot with `cargo +nightly-2026-08-12 public-api -ss -p krishiv-format-vortex --features vortex`.
 - Every call into Vortex over a file's bytes runs inside `contain`, and the interrupted state is dropped (note §7).
 - Vortex never gets a runtime of its own: never `with_tokio()`, and `vortex-io`'s `tokio` feature stays off (D5).
-- Every byte goes through `IoContext` (D6); no `object_store` feature of any Vortex crate.
+- Every byte goes through `IoContext` (D6); no `object_store` feature of any Vortex crate. `cargo xtask source-guard`
+  refuses `with_tokio`, `vortex_io::object_store`, `disable_editions` and `allow_unknown` in files that name Vortex.
 - `#![forbid(unsafe_code)]`.
 
 ## Testing
 `cargo nextest run -p krishiv-format-vortex --features vortex` (needs g++ and libclang, `cargo xtask doctor`). Tests write their files with Vortex itself at the pinned edition
 (`core2026.08.3`) on Vortex's `CurrentThreadRuntime`.
+Files Spark wrote: `tests/fixtures/vortex-spark-0.97.0/spark-{4.2.0,4.3.0}/` (one file per type and `spark.json`, from
+`tests/scripts/gen_vortex_spark.py`), checked by `src/golden_tests.rs`. vortex-spark refuses intervals, TIME, VOID
+and VARIANT.
+`tests/conformance.rs` runs the testkit's `FileFormat` suite over `VortexFormat` with a writer for the tests (files are
+written by Vortex at `finish`). The suite asks for pruned units once `capabilities` declares `statistics`.
