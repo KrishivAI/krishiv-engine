@@ -31,7 +31,7 @@ use krishiv_common::error::CodecNotAvailableWithAvailableCodecsSuggestion;
 use self::decode::{AvroDecoder, Parsed, parse_header, parse_long};
 use self::intervals::typed_fields;
 use self::options::{AvroOptions, OPTIONS, Rebase};
-use self::schema::{fields_of_record, schema_kind};
+use self::schema::{fields_of_record, refuse_recursive, schema_kind};
 use crate::error::{FormatError, FormatResult, unsupported};
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, ScanUnit, Splittable,
@@ -248,7 +248,11 @@ async fn read_meta(io: &IoContext, file: &FileRef, o: &AvroOptions) -> FormatRes
         )));
     }
     let (reader, arrow) = match &o.avro_schema {
-        Some(json) => reader_of(json)?,
+        // The records are decoded by the file's schema whatever `avroSchema` selects.
+        Some(json) => {
+            refuse_recursive(&writer)?;
+            reader_of(json)?
+        }
         None => {
             let fields = typed_fields(fields_of_record(&writer)?, &writer, schema_json)?;
             (writer.clone(), Arc::new(arrow_schema::Schema::new(fields)))

@@ -27,6 +27,7 @@
 
 use std::sync::Arc;
 
+use apache_avro::schema::{Name, NamespaceRef};
 use apache_avro::{Schema as AvroSchema, types::Value as AvroValue};
 use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema as ArrowSchema, TimeUnit};
 use krishiv_types::DataType as SparkType;
@@ -219,6 +220,46 @@ pub(crate) fn fields_of_record(schema: &AvroSchema) -> FormatResult<Vec<Field>> 
             "the Avro top-level type {kind} (only records are supported)",
             kind = schema_kind(other)
         ))),
+    }
+}
+
+/// Refuses a schema that contains itself. A reused named type that is not recursive passes.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` naming the recursive record.
+pub(crate) fn refuse_recursive(schema: &AvroSchema) -> FormatResult<()> {
+    fn find(
+        schema: &AvroSchema,
+        namespace: NamespaceRef<'_>,
+        open: &mut Vec<Name>,
+    ) -> Option<Name> {
+        match schema {
+            AvroSchema::Record(r) => {
+                let name = r.name.fully_qualified_name(namespace).into_owned();
+                open.push(name.clone());
+                let found = r
+                    .fields
+                    .iter()
+                    .find_map(|f| find(&f.schema, name.namespace(), open));
+                open.pop();
+                found
+            }
+            AvroSchema::Array(a) => find(&a.items, namespace, open),
+            AvroSchema::Map(m) => find(&m.types, namespace, open),
+            AvroSchema::Union(u) => u.variants().iter().find_map(|v| find(v, namespace, open)),
+            AvroSchema::Ref { name } => {
+                let name = name.fully_qualified_name(namespace).into_owned();
+                open.contains(&name).then_some(name)
+            }
+            _ => None,
+        }
+    }
+    match find(schema, None, &mut Vec::new()) {
+        Some(name) => Err(unsupported(format!(
+            "the recursive Avro schema {} (recursive types are not supported)",
+            name.fullname(None)
+        ))),
+        None => Ok(()),
     }
 }
 

@@ -14,6 +14,8 @@ df = spark.read.format("avro").load("events.avro")
 df.write.format("avro").mode("overwrite").save("out/")
 ```
 
+A file whose schema is recursive (a record that contains itself) cannot be read, with `avroSchema` or without it. Spark reads such a file when `avroSchema` leaves the recursive field out.
+
 ## Options
 
 Every option is read from `spark.read.option(key, value)` or `df.write.option(key, value)`, matched without regard to case. An unknown option is accepted with a warning that names the closest known one; with `krishiv.io.strictOptions=true` it is an error. Where a session setting is named, the option falls back to it when it is not given. A read-only or write-only option says so in its meaning.
