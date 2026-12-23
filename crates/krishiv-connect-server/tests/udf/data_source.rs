@@ -396,6 +396,31 @@ async fn sql_reads_a_data_source_frame_it_is_given() {
     assert_eq!(json_rows(&rows).1, [r#"["v1"]"#]);
 }
 
+/// SQL cannot name a registered source: a documented gap, Spark creates the table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_table_cannot_use_a_registered_source() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    register_ok(&run, &py, "reg_sql", &plain("v1")).await;
+    let create = pb::SqlCommand {
+        input: Some(sql_relation("CREATE TABLE reg_sql_t USING reg_sql")),
+        ..Default::default()
+    };
+    let plan = pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(CommandType::SqlCommand(Box::new(create))),
+        }))),
+    };
+    let refused = execute(&run.channel, plan, ADMIN)
+        .await
+        .expect_err("not supported");
+    assert_eq!(
+        error_class(&refused),
+        "DATA_SOURCE_NOT_FOUND",
+        "{refused:?}"
+    );
+}
+
 /// `df.createOrReplaceTempView(..)`: the view reads its source after the frame that made it is gone, and
 /// after another registration took the source's name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
