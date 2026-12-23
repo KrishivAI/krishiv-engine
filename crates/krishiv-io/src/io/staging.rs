@@ -114,13 +114,14 @@ mod tests {
     #[test]
     fn every_data_file_name_a_write_gives_is_a_part_name() {
         for suffix in ["", ".snappy.parquet", ".csv"] {
-            for name in [
+            let names = [
                 spark_file_name(0, JOB, 0, suffix),
                 spark_file_name(12_345, JOB, 7, suffix),
                 spark_bucketed_file_name(3, JOB, 3, 0, suffix),
                 spark_partitioned_file_name(1, JOB, 2, suffix),
-            ] {
-                assert!(is_part_name(&name), "{name}");
+            ];
+            for (i, name) in names.iter().enumerate() {
+                assert!(is_part_name(name), "name {i} with suffix {suffix:?}");
             }
         }
     }
