@@ -76,6 +76,9 @@ pub struct IdentityKey {
     /// `Principal::name` (already part of `principal_id`): the end user a catalog with
     /// `option.actAsUser` names; `None` for the server identity.
     pub name: Option<String>,
+    /// `Principal::actor`: the agent that runs the statement for the principal. For audit records;
+    /// a cache keyed by an identity leaves it out.
+    pub actor: Option<String>,
 }
 
 impl IdentityKey {
@@ -89,6 +92,7 @@ impl IdentityKey {
             delegated_by: None,
             limit_key: None,
             name: None,
+            actor: None,
         }
     }
 
@@ -108,6 +112,7 @@ impl IdentityKey {
             delegated_by: principal.delegated_by.clone(),
             limit_key: Some(format!("{} by {by}", bare.id())),
             name: Some(principal.name.clone()),
+            actor: principal.actor.clone(),
         }
     }
 }
@@ -894,6 +899,8 @@ pub(crate) struct QueryInputs {
     pub(crate) inputs: ScanInputs,
     /// Server mode: catalog-supplied locations are confined (ADR 0046 §3a).
     pub(crate) confine: bool,
+    /// The query's tables are opened as write targets ([`DeclaredTable::open_for_write`]).
+    pub(crate) write: bool,
 }
 
 impl QueryInputs {
@@ -1499,9 +1506,13 @@ impl DeclaredView {
     }
 
     /// This view for one query reading with `inputs`.
-    pub(crate) fn for_query(mut self, inputs: ScanInputs) -> Self {
+    pub(crate) fn for_query(mut self, inputs: ScanInputs, write: bool) -> Self {
         let confine = self.registry.mode() == DeclMode::Server;
-        self.loads = Arc::new(DeclaredLoads::new(QueryInputs { inputs, confine }));
+        self.loads = Arc::new(DeclaredLoads::new(QueryInputs {
+            inputs,
+            confine,
+            write,
+        }));
         self
     }
 

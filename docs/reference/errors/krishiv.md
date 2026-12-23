@@ -128,6 +128,22 @@ SQLSTATE `54000`.
 One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files.
 ~~~
 
+## KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE
+
+SQLSTATE `08004`.
+
+~~~text
+Cannot open a session on compute <computeId>: the platform's access check did not answer. Retry in a moment; if it keeps failing, tell the platform's operator.
+~~~
+
+## KRISHIV_COMPUTE_RUN_REQUIRED
+
+SQLSTATE `42501`.
+
+~~~text
+Cannot open a session on compute <computeId>: opening one needs the RUN privilege on it. Ask an administrator of the compute to grant RUN.
+~~~
+
 ## KRISHIV_CONCURRENT_COMMIT
 
 SQLSTATE `40001`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -833,6 +849,14 @@ SQLSTATE `42704`.
 
 ~~~text
 The role <role> does not exist. Create it with CREATE ROLE first.
+~~~
+
+## KRISHIV_ROW_TOO_LARGE_TO_READ
+
+SQLSTATE `54000`.
+
+~~~text
+Reading the <format> file <path> needs more than <limit> bytes decoded at once for one row, for one stripe's string dictionaries or for the file footer, which Krishiv does not decode. The file is corrupt or crafted, or holds values too large to read; Spark reads single values up to 2 GiB. Split large values into smaller rows; for dictionaries, write smaller stripes or turn dictionary encoding off.
 ~~~
 
 ## KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE

@@ -119,7 +119,12 @@ impl QueryCatalog {
                 name,
             ));
         }
-        let provider = run_on(&self.scans.runtime, table.open(inputs)).await?;
+        let opened = if query.write {
+            table.open_for_write(inputs)
+        } else {
+            table.open(inputs)
+        };
+        let provider = run_on(&self.scans.runtime, opened).await?;
         loads.put_opened(key, provider);
         Ok(())
     }
