@@ -132,6 +132,7 @@ pub(super) const NAMES: &[&str] = &[
     "try_to_timestamp",
     "to_timestamp_ltz",
     "to_timestamp_ntz",
+    "__try_to_timestamp_ntz",
     "unix_timestamp",
     "to_unix_timestamp",
     "from_unixtime",
@@ -1700,17 +1701,22 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 Ok(out)
             })
         }
-        ("to_timestamp_ntz", [t]) if is_date_or_timestamp_or_string(t) => {
-            let is_try = false;
+        ("to_timestamp_ntz" | "__try_to_timestamp_ntz", [t])
+            if is_date_or_timestamp_or_string(t) =>
+        {
+            let is_try = listed == "__try_to_timestamp_ntz";
             let mode = cast_mode(opts, is_try);
             Binding::new(ntz_type(), move |x: &Inputs<'_>| {
                 cast_one_arg(x, &ntz_type(), &o, mode)
             })
         }
-        ("to_timestamp_ntz", [t, s]) if is_string(s) && is_date_or_timestamp_or_string(t) => {
+        ("to_timestamp_ntz" | "__try_to_timestamp_ntz", [t, s])
+            if is_string(s) && is_date_or_timestamp_or_string(t) =>
+        {
+            let is_try = listed == "__try_to_timestamp_ntz";
             let first = t.clone();
             if !is_string(&first) {
-                let mode = cast_mode(opts, false);
+                let mode = cast_mode(opts, is_try);
                 return Some((
                     listed,
                     Ok(Binding::new(ntz_type(), move |x: &Inputs<'_>| {
@@ -1733,7 +1739,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 Ok(p) => p,
                 Err(e) => return Some((listed, Err(e))),
             };
-            let policy = parse_policy(opts, false, "try_to_timestamp");
+            let policy = parse_policy(opts, is_try, "try_to_timestamp");
             Binding::new(ntz_type(), move |x: &Inputs<'_>| {
                 let strings = x.strings(0)?;
                 match &pat {
