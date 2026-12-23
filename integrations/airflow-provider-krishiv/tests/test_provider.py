@@ -9,7 +9,7 @@ import pytest
 from airflow.sdk import Connection
 
 from krishiv_airflow import get_provider_info
-from krishiv_airflow.hooks import KrishivHook, _quote
+from krishiv_airflow.hooks import KrishivHook, _Cursor, _quote
 from krishiv_airflow.target import Target
 
 
@@ -91,6 +91,22 @@ def test_the_operators_database_wins(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_spark_address_takes_a_token_without_tls_only_by_the_name_localhost() -> None:
-    assert "token=t" in Target(token="t").spark_connect_url
+    assert Target(token="t").spark_connect_url == "sc://localhost:15002/;use_ssl=false;token=t"
     with pytest.raises(ValueError, match="only to `localhost`"):
         _ = Target(host="127.0.0.1", token="t").spark_connect_url
+
+
+def test_fetchmany_of_no_rows_returns_none_of_them() -> None:
+    class Raw:
+        description = (("id",),)
+
+        def execute(self, sql: str, parameters: object = None) -> None:
+            pass
+
+        def fetch_arrow_table(self) -> pa.Table:
+            return pa.table({"id": [1, 2]})
+
+    cursor = _Cursor(Raw())
+    cursor.execute("SELECT id")
+    assert cursor.fetchmany(0) == []
+    assert cursor.fetchmany() == [(1,)]

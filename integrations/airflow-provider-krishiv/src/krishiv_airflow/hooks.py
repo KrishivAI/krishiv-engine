@@ -34,7 +34,7 @@ class _Cursor:
         return next(self._rows, None)
 
     def fetchmany(self, size: int | None = None) -> list[tuple[Any, ...]]:
-        return [row for _, row in zip(range(size or self.arraysize), self._rows, strict=False)]
+        return [row for _, row in zip(range(self.arraysize if size is None else size), self._rows, strict=False)]
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         return list(self._rows)

@@ -28,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-pyspark = ["pandas>=2.2,<3", "pyspark-client>=4.0,<4.3"]
+pyspark = ["pandas>=2.2,<3", "pyspark-client>=4.1,<4.3"]
 
 [project.urls]
 Homepage = "https://krishiv.ai"

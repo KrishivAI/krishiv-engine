@@ -112,7 +112,7 @@ requires-dist = [
     { name = "apache-airflow-providers-common-sql", specifier = ">=3.2" },
     { name = "pandas", marker = "extra == 'pyspark'", specifier = ">=2.2,<3" },
     { name = "pyarrow", specifier = ">=17" },
-    { name = "pyspark-client", marker = "extra == 'pyspark'", specifier = ">=4.0,<4.3" },
+    { name = "pyspark-client", marker = "extra == 'pyspark'", specifier = ">=4.1,<4.3" },
 ]
 provides-extras = ["pyspark"]
 
