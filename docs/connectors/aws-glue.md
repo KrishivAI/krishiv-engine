@@ -23,4 +23,5 @@ There is no default AWS credential chain: a declaration without `accessKeyId` an
 
 Tables read as on the [Hive metastore](hive-metastore.md): Iceberg (`table_type=ICEBERG`) from its `metadata_location` with the metadata file's
 columns (the columns Glue keeps of earlier schemas, `iceberg.field.current = false`, are not the table's), Delta with its log's columns, and unpartitioned
-Parquet; CSV, partitioned Parquet, views, a table whose schema Spark keeps in its table properties and anything else are refused, naming the table.
+Parquet; CSV, partitioned Parquet, views, a table whose schema Spark keeps in its table properties, Lance tables
+(`table_type=lance`) and anything else are refused, naming the table.

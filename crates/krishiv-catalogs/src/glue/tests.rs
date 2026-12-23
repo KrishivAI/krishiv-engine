@@ -398,6 +398,30 @@ fn formats_and_providers_krishiv_does_not_read_are_table_operation_refusals() {
     }
 }
 
+/// The marker wins over the provider, the schema properties and the serde (`table` declares a Parquet serde).
+#[test]
+fn a_table_marked_as_lance_is_refused_by_name() {
+    for params in [
+        r#""table_type": "lance", "managed_by": "storage""#,
+        r#""TABLE_TYPE": "LANCE""#,
+        r#""table_type": "lance", "spark.sql.sources.provider": "parquet""#,
+        r#""table_type": "lance", "spark.sql.sources.schema.numParts": "1""#,
+    ] {
+        let body = table(params, "s3://b/t", "x");
+        let server = serve(move |_| Reply::Json(200, body.clone()));
+        let e = load(&catalog_of(&server)).unwrap_err();
+        assert_eq!(
+            class(&e),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{params}"
+        );
+        assert!(e.to_string().contains("AWS Glue Lance table"), "{e}");
+    }
+    let body = table(r#""owner": "lance""#, "s3://b/t", "x");
+    let server = serve(move |_| Reply::Json(200, body.clone()));
+    assert!(load(&catalog_of(&server)).unwrap().is_some());
+}
+
 #[test]
 fn views_are_refused_before_the_location_check() {
     let body = table(

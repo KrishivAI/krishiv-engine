@@ -8,10 +8,10 @@
 //!
 //! What a table exposes: the format comes from `Parameters` (`table_type=ICEBERG` with its `metadata_location`;
 //! `spark.sql.sources.provider` of `delta`, `parquet` or `csv`), else from the Hive input format or serde
-//! (Parquet, OpenCSV); anything else, and every view, is `UNSUPPORTED_FEATURE.TABLE_OPERATION`. The location (the
-//! Iceberg metadata file for an Iceberg table) is checked by [`check_location`]; a refusal is a catalog fault naming no
-//! location. Columns come from the storage descriptor's Hive type strings, partition keys last. Each call runs on the
-//! blocking pool.
+//! (Parquet, OpenCSV); anything else, a table marked `table_type=lance` and every view, is
+//! `UNSUPPORTED_FEATURE.TABLE_OPERATION`. The location (the Iceberg metadata file for an Iceberg table) is checked by
+//! [`check_location`]; a refusal is a catalog fault naming no location. Columns come from the storage descriptor's
+//! Hive type strings, partition keys last. Each call runs on the blocking pool.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -292,7 +292,12 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v.to_ascii_lowercase())
     };
-    if param("table_type").as_deref() == Some("iceberg") {
+    let marker = param("table_type");
+    // Before the provider and the serde: those describe the placeholder a Lance table is registered with.
+    if marker.as_deref() == Some("lance") {
+        return Err(refused("reading an AWS Glue Lance table".to_owned()));
+    }
+    if marker.as_deref() == Some("iceberg") {
         // The current metadata file is the entry point; the connector reads the table from it.
         let Some(location) = raw.parameters.iter().find_map(|(k, v)| {
             k.eq_ignore_ascii_case("metadata_location")

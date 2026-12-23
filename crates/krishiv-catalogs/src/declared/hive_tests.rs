@@ -219,6 +219,28 @@ fn an_iceberg_table_without_a_metadata_location_is_refused() {
     );
 }
 
+/// The marker wins over the serde: the files here are readable Parquet, registered with a Parquet serde.
+#[test]
+fn a_table_marked_as_lance_is_refused_by_name() {
+    for marker in ["lance", "LANCE"] {
+        let dir = tempfile::tempdir().unwrap();
+        write_rows(dir.path());
+        let mut t = hive_table(
+            dir.path(),
+            "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+        );
+        t.params.push(("table_type", marker.to_owned()));
+        let (address, _server) = metastore(1, t);
+        let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivCatalogTableUnsupported,
+            "{e}"
+        );
+        assert!(e.to_string().contains("Hive metastore Lance table"), "{e}");
+    }
+}
+
 /// Two rows of Parquet under `dir`.
 fn write_rows(dir: &Path) {
     let s = Session::builder().build().unwrap();

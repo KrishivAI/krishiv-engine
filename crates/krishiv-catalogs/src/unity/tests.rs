@@ -279,6 +279,26 @@ fn formats_other_than_delta_parquet_and_csv_are_table_operation_refusals() {
     assert_eq!(class(&e), ErrorClass::UnsupportedFeatureTableOperation);
 }
 
+/// The marker wins over the format, a readable one included.
+#[test]
+fn a_table_marked_as_lance_is_refused_by_name() {
+    for (format, marker) in [("TEXT", "lance"), ("DELTA", "LANCE"), ("ICEBERG", "Lance")] {
+        let body = table(format, "s3://b/t").replace(
+            r#""properties": {"#,
+            &format!(r#""properties": {{"table_type": "{marker}", "#),
+        );
+        assert!(body.contains(marker), "{body}");
+        let server = serve(move |_| Reply::Json(200, body.clone()));
+        let e = load(&catalog_of(&server)).unwrap_err();
+        assert_eq!(
+            class(&e),
+            ErrorClass::KrishivCatalogTableUnsupported,
+            "{format}"
+        );
+        assert!(e.to_string().contains("a Lance table"), "{e}");
+    }
+}
+
 #[test]
 fn a_location_the_rules_refuse_is_a_catalog_fault_that_never_names_it() {
     for location in [
