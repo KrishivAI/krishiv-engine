@@ -186,7 +186,7 @@ fn one(error: &KrishivError, i: usize) -> fed::Error {
             .iter()
             .map(|c| (*c).to_owned())
             .collect(),
-        message: e.to_string(),
+        message: crate::status::client_message(e),
         stack_trace: Vec::new(),
         cause_idx,
         spark_throwable: Some(fed::SparkThrowable {
