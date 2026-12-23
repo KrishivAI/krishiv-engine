@@ -120,7 +120,12 @@ fn merge_with(
 }
 
 fn result_row(rl: &Arc<dyn RowLevelTable>) -> Vec<i64> {
-    let b = rl.output(&RowLevelCounts::default()).unwrap();
+    result_row_of(rl, &RowLevelCounts::default())
+}
+
+/// The result row of a rewrite the executor counted as `counts`.
+fn result_row_of(rl: &Arc<dyn RowLevelTable>, counts: &RowLevelCounts) -> Vec<i64> {
+    let b = rl.output(counts).unwrap();
     let names: Vec<String> = b
         .schema()
         .fields()
@@ -248,7 +253,14 @@ fn a_keyed_merge_deduplicated_at_its_commit_claims_no_rows() {
     };
     assert_eq!(result_row(&attempt("merge-key-1")), [2, 1, 0, 1]);
     let version = env.latest();
-    assert_eq!(result_row(&attempt("merge-key-2")), [0, 0, 0, 0]);
+    // The counts of the attempt itself: the row must not fall back to them.
+    let mut counted = RowLevelCounts::affected(2);
+    counted.updated = 1;
+    counted.inserted = 1;
+    assert_eq!(
+        result_row_of(&attempt("merge-key-2"), &counted),
+        [0, 0, 0, 0]
+    );
     assert_eq!(env.latest(), version, "the retry committed nothing");
 }
 
