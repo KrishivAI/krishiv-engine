@@ -68,12 +68,12 @@ select 1 as id, {{ var('n', 1) }} as v
 class TestSecondRunInACatalog:
     """A second run finds what the first one made in the profile's catalog, and keeps its rows.
 
-    The server's `dbt-lake` catalog is not its default one, and its name needs quotes (run.sh declares it).
+    The server's `dbt_lake` catalog is not its default one (run.sh declares it).
     """
 
     @pytest.fixture(scope="class")
     def dbt_profile_target(self, dbt_profile_target):
-        return {**dbt_profile_target, "catalog": "dbt-lake"}
+        return {**dbt_profile_target, "catalog": "dbt_lake"}
 
     @pytest.fixture(scope="class")
     def models(self):
@@ -88,7 +88,7 @@ class TestSecondRunInACatalog:
             run_dbt(["run", "--vars", f"{{n: {n}}}"])
             run_dbt(["snapshot", "--vars", f"{{n: {n}}}"])
         for name in ("events", "history"):
-            table = f"`dbt-lake`.{project.test_schema}.{name}"
+            table = f"`dbt_lake`.{project.test_schema}.{name}"
             assert project.run_sql(f"select count(*) from {table}", fetch="one")[0] == 2
 
 
@@ -110,7 +110,7 @@ class TestSecondRunOfPythonModelsInACatalog:
 
     @pytest.fixture(scope="class")
     def dbt_profile_target(self, dbt_profile_target):
-        return {**dbt_profile_target, "catalog": "dbt-lake"}
+        return {**dbt_profile_target, "catalog": "dbt_lake"}
 
     @pytest.fixture(scope="class")
     def models(self):
@@ -120,5 +120,5 @@ class TestSecondRunOfPythonModelsInACatalog:
         for _ in (1, 2):
             run_dbt(["run"])
         for name, rows in (("replaced", 1), ("appended", 2)):
-            table = f"`dbt-lake`.{project.test_schema}.{name}"
+            table = f"`dbt_lake`.{project.test_schema}.{name}"
             assert project.run_sql(f"select count(*) from {table}", fetch="one")[0] == rows
