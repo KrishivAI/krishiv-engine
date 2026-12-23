@@ -185,6 +185,12 @@ CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
 
+`rewrite_data_files` replaces every file it compacts in one commit, so a call that fails changes nothing. For a large
+table, set `partial-progress.enabled` to `true` in `options`: the call then commits as it goes, in at most
+`partial-progress.max-commits` commits (default 10), and keeps what it committed when a later group fails. It fails at
+the end when more than `partial-progress.max-failed-commits` commits are missing. `remove-dangling-deletes` set to
+`true` also drops delete files that no longer apply to any data file.
+
 Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with

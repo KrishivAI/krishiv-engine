@@ -105,6 +105,9 @@ pub trait RewriteBatch: Send + Sync + fmt::Debug {
 /// [`PartialProgress::max_failed_commits`] are missing. Whatever fails, no group query is left
 /// running and no uncommitted group staged when this returns.
 ///
+/// The group queries are polled by this one future: up to `max_concurrent` are open at a time,
+/// whatever the session's task slots, and they stand still while a commit runs.
+///
 /// # Errors
 /// The first failure of a group or a commit without partial progress; a cancellation;
 /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for too many missing commits; a failed removal of
@@ -218,6 +221,8 @@ impl Call<'_> {
         match self.batch.commit(&groups).await {
             Ok(commit) => self.committed(&groups, commit),
             Err(e) if is_cancelled(&e) => return Err(e),
+            // An unknown outcome is a failed commit too, as in Iceberg's `BaseCommitService`: the
+            // batch kept its files, and it counts against `max-failed-commits`.
             Err(e) => {
                 tracing::warn!(
                     groups = groups.len(),

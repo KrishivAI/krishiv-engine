@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
 use iceberg::spec::TableMetadata;
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{InternalError, KrishivError, KrishivIcebergCommitConflict};
 use krishiv_exec::planner::{
     PartialProgress, RewriteBatch, RewriteCadence, RewriteCommit, RowLevelWrite,
 };
@@ -24,7 +24,7 @@ use super::commit::CommitClock;
 use super::filter::{Compaction, DeleteKey, Removals};
 use super::maintenance::rewrite_options::RewriteOptions;
 use super::row_level::{IcebergRowLevel, compaction_of, overwrite_of};
-use super::scan::{PlanEnv, plan_files, schema_fields, table_snapshot};
+use super::scan::{PlanEnv, plan, schema_fields, table_snapshot};
 use super::sink::{
     Overwrite, StageSlot, WriteTarget, Written, commit_overwrite, io_clock, random_uuid,
 };
@@ -186,10 +186,7 @@ impl IcebergRewriteBatch {
             None
         };
         // A replaced or upgraded table is refused by the commit loop, which compares it with the original base.
-        let fresh = fresh.filter(|m| {
-            m.uuid() == self.target.base.uuid()
-                && m.format_version() == self.target.base.format_version()
-        });
+        let fresh = fresh.filter(|m| self.same_table(m).is_ok());
         if fresh.is_some() {
             overwrite.validation.start = Some(self.target.base.current_snapshot_id());
         }
@@ -243,9 +240,47 @@ impl IcebergRewriteBatch {
         }
     }
 
+    /// Refuses `now` when it is not the table the call planned: replaced, or upgraded meanwhile.
+    fn same_table(&self, now: &TableMetadata) -> Result<()> {
+        let base = &self.target.base;
+        let (check, message) = if now.uuid() != base.uuid() {
+            (
+                "table UUID",
+                format!(
+                    "the table was replaced: its UUID is {}, not {}.",
+                    now.uuid(),
+                    base.uuid()
+                ),
+            )
+        } else if now.format_version() != base.format_version() {
+            (
+                "format version",
+                format!(
+                    "the table's format version changed from {} to {} after the write started.",
+                    base.format_version() as u8,
+                    now.format_version() as u8
+                ),
+            )
+        } else {
+            return Ok(());
+        };
+        Err(KrishivIcebergCommitConflict {
+            table: self.target.committer.name(),
+            snapshot_id: "none".to_owned(),
+            conflicting_snapshot_id: now
+                .current_snapshot_id()
+                .map_or_else(|| "none".to_owned(), |id| id.to_string()),
+            check: check.to_owned(),
+            message,
+            files: "no file was written".to_owned(),
+        }
+        .into())
+    }
+
     /// Removes the delete files of the current snapshot that apply to none of its data files.
     async fn remove_dangling(&self) -> Result<usize> {
         let metadata = self.target.committer.load(true).await?;
+        self.same_table(&metadata)?;
         if metadata.current_snapshot().is_none() {
             return Ok(0);
         }
@@ -289,7 +324,8 @@ impl IcebergRewriteBatch {
             metrics: &metrics,
             cache: None,
         };
-        let (plan, _) = plan_files(
+        // `plan`, not `plan_files`: that one leaves every task's deletes empty.
+        let plan = plan(
             &self.target.file_io,
             &snapshot,
             None,

@@ -4,6 +4,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use krishiv_common::error::KrishivIcebergCommitStateUnknown;
+
 use super::*;
 use crate::error::{cancelled, internal};
 
@@ -20,7 +22,22 @@ struct Recorder {
     did: Mutex<Vec<Did>>,
     /// The commit (by number) that fails.
     bad_commit: Option<usize>,
+    commit_error: fn() -> KrishivError,
     commits: AtomicUsize,
+}
+
+fn failed() -> KrishivError {
+    internal("commit".to_owned())
+}
+
+fn unknown_outcome() -> KrishivError {
+    KrishivIcebergCommitStateUnknown {
+        table: "t".to_owned(),
+        snapshot_id: "1".to_owned(),
+        write_id: "w".to_owned(),
+        reason: "no answer".to_owned(),
+    }
+    .into()
 }
 
 impl Recorder {
@@ -36,6 +53,7 @@ impl Recorder {
             },
             did: Mutex::default(),
             bad_commit: None,
+            commit_error: failed,
             commits: AtomicUsize::new(0),
         }
     }
@@ -68,7 +86,7 @@ impl RewriteBatch for Recorder {
             self.record(Did::Commit(groups.to_vec()));
             let n = self.commits.fetch_add(1, Ordering::Relaxed);
             if self.bad_commit == Some(n) {
-                return Err(internal("commit".to_owned()));
+                return Err((self.commit_error)());
             }
             Ok(RewriteCommit {
                 added_files: groups.len(),
@@ -227,6 +245,53 @@ async fn partial_progress_counts_a_failed_group_and_not_a_failed_commit() {
         removed_delete_files: 0,
     };
     assert_eq!(outcome, expected);
+}
+
+/// A failed commit is a missing one: the call goes on to its last commit, then fails if that is one
+/// too many.
+#[tokio::test]
+async fn a_failed_commit_counts_against_the_allowed_failures() {
+    let errors: [fn() -> KrishivError; 2] = [failed, unknown_outcome];
+    for (max_failed, commit_error) in [0, 1].into_iter().flat_map(|m| errors.map(|e| (m, e))) {
+        let mut batch = Recorder::new(1, Some((4, max_failed))).dangling();
+        batch.bad_commit = Some(1);
+        batch.commit_error = commit_error;
+        let result = call(&batch, 4, &[]).await;
+        let mut expected = [0, 1, 2, 3].map(|g| Did::Commit(vec![g])).to_vec();
+        if max_failed == 0 {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("but 1 rewrite commits failed"), "{error}");
+        } else {
+            let outcome = result.unwrap();
+            assert_eq!((outcome.rewritten_files, outcome.added_files), (6, 3));
+            assert_eq!((outcome.failed_files, outcome.removed_delete_files), (0, 7));
+            expected.push(Did::Dangling);
+        }
+        assert_eq!(batch.did(), expected);
+    }
+}
+
+/// Every group failing is a normal row, as Iceberg's: the default limit is `max-commits`.
+#[tokio::test]
+async fn partial_progress_allows_every_group_to_fail() {
+    let batch = Recorder::new(1, Some((2, 2)));
+    let bad: [BadGroup; 2] = [(0, broken), (1, broken)];
+    let outcome = call(&batch, 2, &bad).await.unwrap();
+    assert_eq!(batch.did(), [Did::Abort(vec![0]), Did::Abort(vec![1])]);
+    assert_eq!((outcome.rewritten_files, outcome.failed_files), (0, 4));
+}
+
+#[tokio::test]
+async fn a_failed_commit_fails_the_call_without_partial_progress() {
+    let mut batch = Recorder::new(1, None).dangling();
+    batch.bad_commit = Some(0);
+    let error = call(&batch, 2, &[]).await.unwrap_err();
+    assert!(error.to_string().contains("commit"), "{error}");
+    // The failed commit dealt with its own groups: nothing is left to abort.
+    assert_eq!(
+        batch.did(),
+        [Did::Commit(vec![0, 1]), Did::Abort(Vec::new())]
+    );
 }
 
 #[tokio::test]

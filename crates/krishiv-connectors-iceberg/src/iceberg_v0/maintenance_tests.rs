@@ -1182,7 +1182,7 @@ fn an_answer_whose_uuid_is_not_its_files_is_refused() {
 }
 
 /// The files under a `file:` location, as `Table::list_under` returns them.
-fn walk_local(location: &str) -> Vec<(String, i64, String)> {
+pub(super) fn walk_local(location: &str) -> Vec<(String, i64, String)> {
     fn rec(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();

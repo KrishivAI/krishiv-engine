@@ -57,6 +57,8 @@ pub(super) struct GroupTarget {
 }
 
 /// The table of one group of a rewrite: `table`, but its group writer stages into `batch`.
+/// Only a group's own query uses it, so what the trait asks for `DELETE`, `UPDATE` and `MERGE`
+/// (`merge_on_read`, `delete_where`, ...) keeps its defaults.
 #[derive(Debug)]
 pub(super) struct GroupTable {
     pub(super) table: Arc<dyn RowLevelTable>,

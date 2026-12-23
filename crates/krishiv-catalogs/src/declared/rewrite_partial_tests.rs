@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `rewrite_data_files` with partial progress, against what Spark 4.1.4 with Iceberg 1.12.0 did
+//! `rewrite_data_files` with partial progress and with `remove-dangling-deletes`, against what Spark 4.1.4 with Iceberg 1.12.0 did
 //! (`tests/fixtures/iceberg-1.12.0/w2a_goldens.json`).
 
 use std::collections::BTreeMap;
@@ -16,21 +16,33 @@ use super::write_tests::{Lake, catalog};
 use crate::iceberg_rest::test_server::Server;
 
 /// The summary counts of a commit that do not depend on file sizes.
-const COUNTS: [&str; 6] = [
+const COUNTS: [&str; 14] = [
     "added-data-files",
     "deleted-data-files",
     "added-records",
     "deleted-records",
     "total-data-files",
     "total-records",
+    "total-delete-files",
+    "total-position-deletes",
+    "total-equality-deletes",
+    "removed-delete-files",
+    "removed-position-delete-files",
+    "removed-position-deletes",
+    "removed-equality-delete-files",
+    "removed-equality-deletes",
 ];
 
 fn golden(case: &str) -> Value {
+    golden_of("partial_progress", case)
+}
+
+fn golden_of(section: &str, case: &str) -> Value {
     let all: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/iceberg-1.12.0/w2a_goldens.json"
     ))
     .unwrap();
-    let case = &all["partial_progress"][case];
+    let case = &all[section][case];
     assert!(case.is_object(), "no such golden");
     case.clone()
 }
@@ -55,7 +67,7 @@ fn metadata(location: &str) -> Value {
         "last-partition-id": 1000,
         "default-sort-order-id": 0,
         "sort-orders": [{"order-id": 0, "fields": []}],
-        "properties": {},
+        "properties": {"write.delete.mode": "merge-on-read"},
         "snapshots": []
     })
 }
@@ -65,13 +77,22 @@ struct Table {
     _server: Server,
     lake: Arc<Mutex<Lake>>,
     s: Session,
-    /// Snapshots the inserts made.
+    /// Snapshots made before the calls under test.
     before: usize,
 }
 
 impl Table {
     /// `partitions` partitions of `files` files with one row each.
     fn new(partitions: i32, files: i32) -> Self {
+        let inserts: Vec<_> = (0..partitions)
+            .flat_map(|p| (0..files).map(move |f| (p * files + f, p)))
+            .map(|(id, p)| format!("INSERT INTO lake.db.t VALUES ({id}, {p})"))
+            .collect();
+        Self::after(&inserts)
+    }
+
+    /// The table after `statements`.
+    fn after(statements: &[impl AsRef<str>]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut table = write_table(dir.path()).unwrap();
         table.metadata = metadata(&table.location);
@@ -86,12 +107,9 @@ impl Table {
             ],
             &[],
         );
-        for p in 0..partitions {
-            for f in 0..files {
-                let id = p * files + f;
-                sql(&s, &format!("INSERT INTO lake.db.t VALUES ({id}, {p})")).unwrap();
-                sql(&s, "REFRESH TABLE lake.db.t").unwrap();
-            }
+        for statement in statements {
+            sql(&s, statement.as_ref()).unwrap();
+            sql(&s, "REFRESH TABLE lake.db.t").unwrap();
         }
         let mut t = Self {
             _dir: dir,
@@ -112,7 +130,7 @@ impl Table {
             .unwrap_or_default()
     }
 
-    /// The operation and size-free counts of every commit after the inserts.
+    /// The operation and size-free counts of every commit under test.
     fn commits(&self) -> Vec<BTreeMap<String, String>> {
         counts(
             self.snapshots()
@@ -139,6 +157,14 @@ impl Table {
     }
 
     fn rewrite(&self, options: &[(&str, &str)]) -> Result<BTreeMap<String, i64>, KrishivError> {
+        self.rewrite_where(options, None)
+    }
+
+    fn rewrite_where(
+        &self,
+        options: &[(&str, &str)],
+        filter: Option<&str>,
+    ) -> Result<BTreeMap<String, i64>, KrishivError> {
         use arrow_array::cast::AsArray;
         let options: Vec<_> = options
             .iter()
@@ -147,8 +173,9 @@ impl Table {
         let batches = sql(
             &self.s,
             &format!(
-                "CALL lake.system.rewrite_data_files(table => 'db.t', options => map({}))",
-                options.join(", ")
+                "CALL lake.system.rewrite_data_files(table => 'db.t', options => map({}){})",
+                options.join(", "),
+                filter.map_or_else(String::new, |f| format!(", where => '{f}'"))
             ),
         )?;
         let batch = batches.iter().find(|b| b.num_rows() > 0).unwrap();
@@ -199,7 +226,11 @@ fn assert_commits(table: &Table, golden: &Value) {
         counts(expected.iter().map(|s| (&s["operation"], &s["summary"])))
     );
     if let Some(live) = golden["live_files"].as_array() {
-        assert_eq!(table.live(), live.len());
+        // Content 0 is a data file; the summaries count the delete files.
+        let data = live
+            .iter()
+            .filter(|f| f["content"].as_i64().unwrap_or(0) == 0);
+        assert_eq!(table.live(), data.count());
     }
 }
 
@@ -318,4 +349,44 @@ fn max_commits_is_not_checked_without_partial_progress() {
     let table = Table::new(1, 3);
     assert_row(&table.rewrite(&[(MAX_COMMITS, "0")]).unwrap(), &golden);
     assert_commits(&table, &golden);
+}
+
+const DANGLING: &str = "remove-dangling-deletes";
+
+/// A delete file that applies to no data file after the rewrite goes in a commit of its own, also
+/// when no group is rewritten.
+#[test]
+fn dangling_position_deletes_are_removed_on_request() {
+    let other_partition = "INSERT INTO lake.db.t VALUES (100, 1), (101, 1)";
+    let first = "INSERT INTO lake.db.t VALUES (1, 0), (2, 0), (3, 0)";
+    let delete = "DELETE FROM lake.db.t WHERE id = 1";
+    let last = "INSERT INTO lake.db.t VALUES (4, 0), (5, 0)";
+    let all = [other_partition, first, delete, last];
+    for (case, statements, flag, ids) in [
+        ("pos_true", &all[..], "true", 6),
+        ("pos_false", &all[..], "false", 6),
+        // The rewrite's own commit drops a delete file older than every data file left.
+        ("older_deletes_dropped_by_the_rewrite", &all[1..], "true", 4),
+    ] {
+        let golden = golden_of("remove_dangling_deletes", case);
+        let mut table = Table::after(statements);
+        let options = [
+            ("min-input-files", "1"),
+            ("delete-file-threshold", "1"),
+            (DANGLING, flag),
+        ];
+        let row = table.rewrite_where(&options, Some("id < 4")).unwrap();
+        assert_row(&row, &golden);
+        assert_commits(&table, &golden);
+        assert_eq!(table.ids(), ids, "{case}");
+
+        if case == "pos_false" {
+            let golden = golden_of("remove_dangling_deletes", "no_groups");
+            table.before = table.snapshots().len();
+            let row = table.rewrite(&[(DANGLING, "true")]).unwrap();
+            assert_row(&row, &golden);
+            assert_commits(&table, &golden);
+            assert_eq!(table.ids(), ids, "no_groups");
+        }
+    }
 }
