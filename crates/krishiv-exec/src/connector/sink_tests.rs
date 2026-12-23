@@ -57,11 +57,12 @@ struct Sinkhole {
     fail_write: bool,
     /// Where the connector fails: `begin`, `task_writer`, `finish`, `commit` or `unknown`.
     fail_at: &'static str,
+    table: SchemaRef,
 }
 
 impl Table for Sinkhole {
     fn schema(&self) -> SchemaRef {
-        schema()
+        Arc::clone(&self.table)
     }
     fn plan_scan<'a>(
         &'a self,
@@ -293,6 +294,7 @@ fn run_keeping_executor(
             log: Arc::clone(&log),
             fail_write,
             fail_at,
+            table: schema(),
         }),
     );
     let mut request = WriteRequest::new(WriteMode::Append, "`t`", schema());
@@ -405,6 +407,7 @@ fn only_declared_modes_are_writable() {
             log: Arc::default(),
             fail_write: false,
             fail_at: "",
+            table: schema(),
         }),
     );
     let truncate = WriteRequest::new(WriteMode::Truncate, "`t`", schema());
@@ -422,6 +425,7 @@ fn only_declared_modes_are_writable() {
             log: Arc::default(),
             fail_write: false,
             fail_at: "overwrite-only",
+            table: schema(),
         }),
     );
     let append = WriteRequest::new(WriteMode::Append, "`t`", schema());
@@ -658,6 +662,7 @@ fn queued_batches_are_charged_to_the_query() {
                     log: Arc::default(),
                     fail_write: false,
                     fail_at: "stall",
+                    table: schema(),
                 }),
             );
             let sink = provider
@@ -708,21 +713,22 @@ fn a_batch_that_grows_in_conversion_is_charged_at_the_converted_size() {
     use crate::operator::SinkStatus;
     use crate::{OperatorId, TaskContext};
 
-    let narrow = Arc::new(Schema::new(vec![Field::new("id", Arrow::Int32, false)]));
+    // A carrier change `check_frame` accepts: the same decimal on a wider array.
+    let decimals = |carrier| Arc::new(Schema::new(vec![Field::new("id", carrier, false)]));
+    let table = decimals(Arrow::Decimal128(10, 0));
+    let narrow = arrow_array::Decimal64Array::from_iter_values(0..1024)
+        .with_precision_and_scale(10, 0)
+        .unwrap();
     let batch = Batch::new(
-        RecordBatch::try_new(
-            narrow,
-            vec![Arc::new(arrow_array::Int32Array::from_iter_values(0..1024))],
-        )
-        .unwrap(),
+        RecordBatch::try_new(decimals(Arrow::Decimal64(10, 0)), vec![Arc::new(narrow)]).unwrap(),
     );
     let input = batch.data().get_array_memory_size();
-    let converted = RecordBatch::try_new(
-        schema(),
-        vec![Arc::new(Int64Array::from_iter_values(0..1024))],
-    )
-    .unwrap()
-    .get_array_memory_size();
+    let wide = arrow_array::Decimal128Array::from_iter_values(0..1024)
+        .with_precision_and_scale(10, 0)
+        .unwrap();
+    let converted = RecordBatch::try_new(Arc::clone(&table), vec![Arc::new(wide)])
+        .unwrap()
+        .get_array_memory_size();
     assert!(converted > input);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -736,10 +742,11 @@ fn a_batch_that_grows_in_conversion_is_charged_at_the_converted_size() {
                 log: Arc::default(),
                 fail_write: false,
                 fail_at: "stall",
+                table: Arc::clone(&table),
             }),
         );
         let sink = provider
-            .writer(&WriteRequest::new(WriteMode::Append, "`t`", schema()))
+            .writer(&WriteRequest::new(WriteMode::Append, "`t`", table))
             .unwrap();
         let root = TreePool::new(&MemoryConfig::default());
         let query = QueryContext::new(
