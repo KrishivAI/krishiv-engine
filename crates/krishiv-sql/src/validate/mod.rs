@@ -59,7 +59,10 @@ mod types;
 use std::collections::HashSet;
 
 use self::analyze::analyze_option;
-use self::keys::{duplicate_key, key_text, misvalued_keys, reserved_namespace_properties};
+use self::keys::{
+    duplicate_key, key_text, misvalued_keys, reserved_namespace_properties,
+    reserved_table_properties,
+};
 use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
     AlterTableColumnDescriptorDuplicate, CreateTableColumnDescriptorDuplicate,
@@ -426,6 +429,7 @@ impl Checker<'_> {
         // `visitCreateTableClauses`: the properties, the options, the ROW FORMAT against the file
         // format, then the SerDe's properties.
         self.property_list(&t.tblproperties, true, t.span)?;
+        reserved_table_properties(&t.tblproperties, t.span)?;
         self.expression_options(&t.options, t.span)?;
         self.option_values(&t.tblproperties)?;
         self.row_format_file_format(t.row_format.as_ref(), t.file_format.as_ref(), t.span)?;
@@ -485,7 +489,8 @@ impl Checker<'_> {
             (t.row_format.as_ref(), t.file_format.as_ref()),
             t.span,
         )?;
-        self.property_list(&t.tblproperties, true, t.span)
+        self.property_list(&t.tblproperties, true, t.span)?;
+        reserved_table_properties(&t.tblproperties, t.span)
     }
 
     /// `CREATE DATABASE|SCHEMA|NAMESPACE`, in `visitCreateNamespace`'s order: a clause written
@@ -793,8 +798,12 @@ impl Checker<'_> {
                     _ => Ok(()),
                 }
             }
-            AlterTableAction::SetTblProperties(properties)
-            | AlterTableAction::SetSerdeProperties(properties) => {
+            AlterTableAction::SetTblProperties(properties) => {
+                self.property_list(properties, true, a.span)?;
+                self.option_values(properties)?;
+                reserved_table_properties(properties, a.span)
+            }
+            AlterTableAction::SetSerdeProperties(properties) => {
                 self.property_list(properties, true, a.span)?;
                 self.option_values(properties)
             }
@@ -810,7 +819,8 @@ impl Checker<'_> {
             }
             AlterTableAction::UnsetTblProperties { keys, .. } => {
                 self.property_list(keys, false, a.span)?;
-                self.option_values(keys)
+                self.option_values(keys)?;
+                reserved_table_properties(keys, a.span)
             }
             AlterTableAction::AddPartition { parts, .. } => {
                 parts
@@ -852,11 +862,13 @@ impl Checker<'_> {
             AlterViewAction::SetQuery { query, .. } => self.query(query),
             AlterViewAction::SetTblProperties(properties) => {
                 self.property_list(properties, true, a.span)?;
-                self.option_values(properties)
+                self.option_values(properties)?;
+                reserved_table_properties(properties, a.span)
             }
             AlterViewAction::UnsetTblProperties { keys, .. } => {
                 self.property_list(keys, false, a.span)?;
-                self.option_values(keys)
+                self.option_values(keys)?;
+                reserved_table_properties(keys, a.span)
             }
             AlterViewAction::SetSchemaBinding(b) => self.schema_binding(b),
             AlterViewAction::RenameTo { .. } => Ok(()),

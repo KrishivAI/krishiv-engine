@@ -28,7 +28,7 @@ impl Session {
         parts: &[String],
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
-        let [catalog, .., table] = parts else {
+        let [catalog, .., _] = parts else {
             return Err(unsupported("ALTER TABLE on a table without a catalog"));
         };
         let refused = || {
@@ -47,7 +47,7 @@ impl Session {
             // No namespace: with two parts, `table_ident` would read the catalog's name as one.
             return Err(not_found());
         }
-        let changes = changes_of(&a.action, original)?;
+        let changes = changes_of(&a.action, original, catalog)?;
         let changes =
             krishiv_plan::analyzer::table_changes_to_json(&changes).ok_or_else(refused)?;
         // The full name: `table_ident` drops a first part that is the catalog's name, so a namespace of that name
@@ -91,7 +91,7 @@ impl Session {
         let result = procedure.call(&ctx, args).await;
         // Whatever the result: a commit whose outcome is unknown may have changed the table.
         built.invalidate(&caller, &id);
-        self.state.cache.invalidate_table(table);
+        self.state.cache.invalidate_table(&parts.join("."));
         result.map_err(|e| match e.error_class() {
             ErrorClass::KrishivIcebergProcedureTableNotFound => not_found(),
             _ => e,
@@ -101,7 +101,11 @@ impl Session {
 }
 
 /// The table changes `action` asks for, in statement order.
-fn changes_of(action: &AlterTableAction, original: &str) -> Result<Vec<TableChange>, KrishivError> {
+fn changes_of(
+    action: &AlterTableAction,
+    original: &str,
+    catalog: &str,
+) -> Result<Vec<TableChange>, KrishivError> {
     Ok(match action {
         AlterTableAction::AddColumns(defs, positions) => defs
             .iter()
@@ -171,9 +175,9 @@ fn changes_of(action: &AlterTableAction, original: &str) -> Result<Vec<TableChan
             value: location.clone(),
         }],
         _ => {
-            return Err(unsupported(
-                "this ALTER TABLE statement on a table of a declared catalog",
-            ));
+            return Err(unsupported(&format!(
+                "this ALTER TABLE statement on a table of the catalog `{catalog}`"
+            )));
         }
     })
 }

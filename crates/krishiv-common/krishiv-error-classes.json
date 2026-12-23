@@ -203,7 +203,7 @@
   },
   "KRISHIV_ICEBERG_ALTER_COMMIT_FAILED" : {
     "message" : [
-      "The change of the Iceberg table <table> was not applied in any of <attempts> requests: other commits changed the table each time. Nothing was changed. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
+      "The change of the Iceberg table <table> was not applied in any of <attempts> requests: other commits changed the table each time. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
     ],
     "sqlState" : "40001"
   },

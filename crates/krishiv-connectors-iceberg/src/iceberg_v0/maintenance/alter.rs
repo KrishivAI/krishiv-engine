@@ -136,14 +136,23 @@ pub(crate) fn resolve(
         updates.push(TableUpdate::UpgradeFormatVersion { format_version });
     }
     if columns.touched() {
-        if let Some(schema) = columns.changed_schema()? {
-            check_references(table, meta, &schema)?;
+        let schema = columns.changed_schema()?;
+        // Also when the schema stays the same: Java's `SchemaUpdate.commit` always applies the changes to the mapping.
+        let mapping = properties
+            .values
+            .get(mapping::NAME_MAPPING)
+            .and_then(|text| mapping::update(text, columns.mapping_edits()));
+        // The mapping is written from the schema read here, so another writer's schema change must conflict.
+        if schema.is_some() || mapping.is_some() {
             requirements.push(TableRequirement::LastAssignedFieldIdMatch {
                 last_assigned_field_id: meta.last_column_id(),
             });
             requirements.push(TableRequirement::CurrentSchemaIdMatch {
                 current_schema_id: meta.current_schema_id(),
             });
+        }
+        if let Some(schema) = schema {
+            check_references(table, meta, &schema)?;
             // `check_references` read the default spec and sort order.
             requirements.push(TableRequirement::DefaultSpecIdMatch {
                 default_spec_id: meta.default_partition_spec_id(),
@@ -154,10 +163,7 @@ pub(crate) fn resolve(
             updates.push(TableUpdate::AddSchema { schema });
             updates.push(TableUpdate::SetCurrentSchema { schema_id: -1 });
         }
-        // Also when the schema stays the same: Java's `SchemaUpdate.commit` always applies the changes to the mapping.
-        if let Some(text) = properties.values.get(mapping::NAME_MAPPING)
-            && let Some(text) = mapping::update(text, columns.mapping_edits())
-        {
+        if let Some(text) = mapping {
             properties
                 .values
                 .insert(mapping::NAME_MAPPING.to_owned(), text);

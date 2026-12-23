@@ -260,13 +260,18 @@ fn refusals_carry_class_and_sqlstate() {
             None,
         ),
         (
+            "ALTER TABLE lake.db.t RENAME TO lake.db.u",
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            Some("0A000"),
+        ),
+        (
             "ALTER TABLE lake.db.nope ADD COLUMN c INT",
             "TABLE_OR_VIEW_NOT_FOUND",
             Some("42P01"),
         ),
     ] {
         let e = run(&s, sql).unwrap_err();
-        assert!(e.to_string().contains(class), "{sql}: {e}");
+        assert_eq!(e.error_class().name(), class, "{sql}: {e}");
         assert_eq!(e.sql_state(), state, "{sql}: {e}");
     }
     assert_eq!(lake.lock().unwrap().metadata, before);
@@ -348,8 +353,15 @@ fn a_namespace_named_as_the_catalog_is_not_dropped_from_the_name() {
         "ALTER TABLE lake.lake.t ADD COLUMN c INT",
         "ALTER TABLE lake.lake.db.t CREATE BRANCH b",
         "ALTER TABLE lake.lake.t CREATE BRANCH b",
-        "ALTER TABLE lake.t CREATE BRANCH b",
+        // Without a current namespace `t` is `lake.t`.
+        "USE lake",
+        "ALTER TABLE t ADD COLUMN c INT",
+        "ALTER TABLE t CREATE BRANCH b",
     ] {
+        if sql.starts_with("USE") {
+            run(&s, sql).unwrap();
+            continue;
+        }
         let e = run(&s, sql).unwrap_err();
         assert_eq!(
             e.error_class(),

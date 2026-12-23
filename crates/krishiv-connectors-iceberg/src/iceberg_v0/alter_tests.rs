@@ -602,6 +602,35 @@ fn a_conflict_resolves_the_change_again() {
     assert_eq!(meta.last_column_id(), last + 2);
 }
 
+/// A statement that leaves the schema as it is still writes the name mapping, from the schema it
+/// read: another writer's new column makes it conflict, and stays in the mapping.
+#[test]
+fn a_rewritten_name_mapping_keeps_another_writers_column() {
+    let key = "schema.name-mapping.default";
+    let mapping = json!([{"field-id": 1, "names": ["id"]}]).to_string();
+    let Before::Other(updates) = others(&base(), &[set(key, &mapping)]) else {
+        unreachable!()
+    };
+    let meta = updated(&base(), updates);
+    let table = Memory::new(meta.clone()).then(others(&meta, &[add_int("theirs")]));
+    let same = TableChange::UpdateColumnComment {
+        path: vec!["id".to_owned()],
+        comment: None,
+    };
+    run(&table, &[same]).unwrap();
+    // The refused one: the other writer rewrote the mapping too, so the second resolve has nothing left to write.
+    assert_eq!(table.requests(), 1);
+    let after = table.metadata();
+    let theirs = after.current_schema().field_by_name("theirs").unwrap().id;
+    let mapping: Value = serde_json::from_str(&after.properties()[key]).unwrap();
+    let kept = mapping.as_array().unwrap().iter();
+    assert!(
+        kept.clone()
+            .any(|f| f["field-id"] == theirs && f["names"] == json!(["theirs"])),
+        "{mapping}"
+    );
+}
+
 /// The same column added by both: the second one is refused, as it would be run after the first.
 #[test]
 fn a_conflict_can_make_the_change_invalid() {

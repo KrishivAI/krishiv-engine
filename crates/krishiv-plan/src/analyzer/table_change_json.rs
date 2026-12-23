@@ -110,6 +110,18 @@ impl Fields {
             .ok_or_else(|| format!("the field `{name}` is missing"))
     }
 
+    /// A field that must be there and may be `null`: where `null` clears something, a missing field is a mistake.
+    fn nullable<T>(
+        &mut self,
+        name: &str,
+        read: impl FnOnce(Value) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        if !self.0.contains_key(name) {
+            return Err(format!("the field `{name}` is missing"));
+        }
+        self.optional(name, read)
+    }
+
     fn path(&mut self) -> Result<Vec<String>, String> {
         self.required("path", |v| match v {
             Value::Array(parts) if !parts.is_empty() => parts.into_iter().map(string).collect(),
@@ -194,7 +206,7 @@ fn decode(value: Value) -> Result<TableChange, String> {
         },
         "column-comment" => TableChange::UpdateColumnComment {
             path: f.path()?,
-            comment: f.optional("comment", string)?,
+            comment: f.nullable("comment", string)?,
         },
         "column-position" => TableChange::UpdateColumnPosition {
             path: f.path()?,
@@ -202,7 +214,7 @@ fn decode(value: Value) -> Result<TableChange, String> {
         },
         "column-default" => TableChange::UpdateColumnDefault {
             path: f.path()?,
-            default: f.optional("default", string)?,
+            default: f.nullable("default", string)?,
         },
         "delete-column" => TableChange::DeleteColumn {
             path: f.path()?,
@@ -319,6 +331,14 @@ mod tests {
             (
                 r#"[{"change":"delete-column","path":["a",1],"if-exists":false}]"#,
                 "the field `path` has the wrong type",
+            ),
+            (
+                r#"[{"change":"column-comment","path":["a"]}]"#,
+                "the field `comment` is missing",
+            ),
+            (
+                r#"[{"change":"column-default","path":["a"]}]"#,
+                "the field `default` is missing",
             ),
             (
                 r#"[{"change":"column-type","path":["a"],"type":"\"nope\""}]"#,
