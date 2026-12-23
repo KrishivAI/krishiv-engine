@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The in-process Connect server of `krishiv.start_local()` (P3-T016): one Connect listener on a
-//! free loopback port, owned by one thread of its own, that a stock `pyspark-client` connects to.
+//! free loopback port, owned by a thread and a runtime of its own, that a stock `pyspark-client` connects to.
 //!
 //! * The listener binds `127.0.0.1:0` and, on the same port, `[::1]` (`localhost` may resolve to
 //!   `::1` first, and a client sends the token to the first address that answers: no other process
@@ -285,7 +285,12 @@ fn run(
     stopped: oneshot::Receiver<()>,
     ready: &std::sync::mpsc::Sender<Result<(), KrishivError>>,
 ) -> Result<(), KrishivError> {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    // One worker, but of the multi-thread kind: a statement is planned on it, and planning may wait
+    // for user code (a Python data source's filter pushdown, a UDTF's `analyze`). There
+    // `block_in_place` hands the other connections, an Interrupt among them, to another thread.
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("krishiv-local-connect")
         .enable_all()
         .build()
     {

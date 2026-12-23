@@ -427,3 +427,92 @@ async fn a_temp_view_over_a_source_outlives_its_frame() {
         assert_eq!(json_rows(&rows).1, [r#"["v1"]"#]);
     }
 }
+
+/// An interrupted query lets go of its source: the read, which would never end, stops and its worker
+/// serves the session again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_read_frees_its_worker() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let endless = format!(
+        "{}\n\
+         def endless(self, partition):\n\
+         \x20   while True:\n\
+         \x20       yield ('x', '{{}}')\n\
+         R.read = endless",
+        plain("x")
+    );
+    register_ok(&run, &py, "endless", &endless).await;
+    register_ok(&run, &py, "mine", &plain("a")).await;
+    let request = pb::ExecutePlanRequest {
+        session_id: session_of(ADMIN),
+        user_context: Some(pb::UserContext::default()),
+        plan: Some(load("endless")),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let mut answers = grpc
+        .server_streaming(
+            with_token(request, ADMIN),
+            path("ExecutePlan"),
+            tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
+        )
+        .await
+        .expect("execute")
+        .into_inner();
+    let limit = Duration::from_secs(60);
+    let rows = async {
+        while let Some(answer) = answers.message().await.expect("the read runs") {
+            if matches!(answer.response_type, Some(ResponseType::ArrowBatch(_))) {
+                return;
+            }
+        }
+        panic!("the endless read ended");
+    };
+    tokio::time::timeout(limit, rows).await.expect("a batch");
+    let busy = run.pool.snapshot();
+    assert!(busy.live > busy.idle, "the read holds a worker: {busy:?}");
+
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    grpc.unary(
+        with_token(
+            pb::InterruptRequest {
+                session_id: session_of(ADMIN),
+                interrupt_type: pb::interrupt_request::InterruptType::All as i32,
+                ..Default::default()
+            },
+            ADMIN,
+        ),
+        path("Interrupt"),
+        tonic_prost::ProstCodec::<pb::InterruptRequest, pb::InterruptResponse>::default(),
+    )
+    .await
+    .expect("interrupt");
+    let ended = async {
+        loop {
+            match answers.message().await {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("the interrupted read ended without an error"),
+                Err(status) => return status,
+            }
+        }
+    };
+    let status = tokio::time::timeout(limit, ended).await.expect("the end");
+    assert_eq!(error_class(&status), "OPERATION_CANCELED", "{status:?}");
+
+    let deadline = Instant::now() + limit;
+    loop {
+        let now = run.pool.snapshot();
+        if now.live == now.idle {
+            break;
+        }
+        assert!(Instant::now() < deadline, "a worker is still held: {now:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let rows = execute(&run.channel, load("mine"), ADMIN)
+        .await
+        .expect("the session reads on");
+    assert_eq!(json_rows(&rows).1.len(), 1);
+}
