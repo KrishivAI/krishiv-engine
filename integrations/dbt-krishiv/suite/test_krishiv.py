@@ -2,8 +2,11 @@
 """Tests of dbt's suite that dbt-spark fills in per connection type, filled in for this adapter."""
 
 import pytest
+from dbt.adapters.contracts.connection import Connection
 from dbt.tests.util import run_dbt
 from tests.functional.adapter import test_constraints as dbt_spark
+
+from dbt.adapters.krishiv.connections import KrishivConnectionManager, KrishivCredentials
 
 
 class SparkTypeNames:
@@ -63,6 +66,19 @@ SNAPSHOT = """
 select 1 as id, {{ var('n', 1) }} as v
 {% endsnapshot %}
 """
+
+
+def test_the_profile_catalog_is_current(dbt_profile_target):
+    credentials = KrishivCredentials(
+        **{k: v for k, v in dbt_profile_target.items() if k != "type"}, schema="default", catalog="dbt_lake"
+    )
+    connection = KrishivConnectionManager.open(Connection(type="krishiv", name="catalog", credentials=credentials))
+    try:
+        cursor = connection.handle.cursor()
+        cursor.execute("select current_catalog()")
+        assert cursor.fetchone() == ("dbt_lake",)
+    finally:
+        connection.handle.close()
 
 
 class TestSecondRunInACatalog:
