@@ -551,6 +551,14 @@ impl DataType {
                 }
             }
             Kind::Union => {
+                // Krishiv: a union without variants has no child to carry its nulls (review of
+                // b59ea8cc3, P2: it panicked at the first batch).
+                ensure!(
+                    !ty.subtypes.is_empty(),
+                    UnexpectedSnafu {
+                        msg: format!("Union type for column index {column_index} has no variants")
+                    }
+                );
                 // TODO: bump this limit up to 256
                 ensure!(
                     ty.subtypes.len() <= 127,
