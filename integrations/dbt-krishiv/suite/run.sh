@@ -84,7 +84,8 @@ import socket
 s = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
 print(*(x.getsockname()[1] for x in s))')
   "$server_bin" server --connect-port "$port" --port "$admin" --conf spark.sql.warehouse.dir="$work/warehouse" \
-    --conf krishiv.catalog.dbt_lake.type=sqlite --conf krishiv.catalog.dbt_lake.uri="sqlite:///$work/lake.db" \
+    --conf krishiv.io.local.allowedRoots="$work" \
+    --conf krishiv.catalog.dbt_lake.type=sqlite--conf krishiv.catalog.dbt_lake.uri="sqlite:///$work/lake.db" \
     --conf krishiv.catalog.dbt_lake.warehouse="$work/lake" \
     >"$out/server.log" 2>&1 &
   server_pid=$!
