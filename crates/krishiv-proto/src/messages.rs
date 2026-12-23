@@ -70,6 +70,8 @@ pub enum Kind {
     CancelTasks = 8,
     /// [`Submit`], answered by [`Submitted`].
     Submit = 9,
+    /// A call to the metadata store and its answer (`store_net`).
+    Store = 20,
 }
 
 /// The outer message of every call and reply.

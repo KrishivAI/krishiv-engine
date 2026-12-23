@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The prototype cluster's one binary: a leader, a worker or a client.
+//! The prototype cluster's one binary: a leader, a worker, a client or a store.
 
 #![forbid(unsafe_code)]
 
@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use krishiv_proto::events::emit;
-use krishiv_proto::{leader, submit, worker};
+use krishiv_proto::{leader, store_net, submit, worker};
 
 #[derive(Debug, Parser)]
 #[command(about = "Prototype of a Krishiv cluster (PRE-5); loopback only, never released")]
@@ -24,6 +24,8 @@ enum Mode {
     Worker(worker::WorkerArgs),
     /// Runs one query and writes its rows.
     Submit(submit::SubmitArgs),
+    /// Runs the stand-in of the metadata store.
+    Store(store_net::StoreArgs),
 }
 
 async fn interrupted() {
@@ -39,6 +41,7 @@ async fn main() -> ExitCode {
         Mode::Coordinator(args) => leader::run(args, interrupted()).await,
         Mode::Worker(args) => worker::run(args, interrupted()).await,
         Mode::Submit(args) => submit::run(args).await,
+        Mode::Store(args) => store_net::run(args, interrupted()).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

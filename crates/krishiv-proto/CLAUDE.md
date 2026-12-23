@@ -5,8 +5,8 @@
 the 0.5 design (`../krishiv-internal/design/0.5-pre-5-prototype-cluster.md`).
 
 ## Purpose
-One binary, `krishiv-proto`, with the modes `coordinator`, `worker` and `submit`: TPC-H over real processes, gRPC
-control calls and Arrow Flight reads. Loopback only; there is no authentication.
+One binary, `krishiv-proto`, with the modes `coordinator`, `worker`, `submit` and `store`: TPC-H over real processes,
+gRPC control calls and Arrow Flight reads. Loopback only; there is no authentication.
 
 ## Key files
 - `src/messages.rs` the envelope (protocol, required features, term, trace parent) and its bodies; `src/node.v1.grpc.rs`
@@ -17,6 +17,8 @@ control calls and Arrow Flight reads. Loopback only; there is no authentication.
   `--die-holding-outputs` ends the process at a point where its outputs are needed (tests)
 - `src/flight.rs` `DoGet` server, `TaskExchange` (reads from the recorded locations), `PeerStream` (one stream per
   peer and task)
+- `src/store.rs` `MetaStore`, the fenced log and lease a leader needs, and `FileStore`, a stand-in on one file;
+  `src/store_net.rs` the `store` mode and its client. No result about a store may be taken from the stand-in
 - `src/submit.rs` the client; `src/session.rs` tables and one process's engine; `src/task.rs` task descriptors
   (copied from krishiv-sim)
 - `tests/processes.rs` starts real processes: 22 TPC-H queries at SF 0.01 on two workers equal one process,
