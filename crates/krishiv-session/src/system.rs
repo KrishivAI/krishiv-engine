@@ -1181,10 +1181,13 @@ impl QueryLog {
         text: Option<&str>,
         class: Option<&'static str>,
         operation: Option<&crate::QueryId>,
+        shape: Option<u128>,
     ) -> String {
         let id = self.record(policy, text, class, operation);
-        self.history
-            .update(&self.session_id, &id, |row| row.result_cache_hit = true);
+        self.history.update(&self.session_id, &id, |row| {
+            row.result_cache_hit = true;
+            row.plan_shape = shape;
+        });
         self.finish(
             &id,
             &Finished {

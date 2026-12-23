@@ -235,7 +235,13 @@ fn a_replayed_query_is_a_finished_row() {
         flags: 1,
     }));
     assert!(log.try_set_tag("team", "etl"));
-    let id = log.record_replayed(TextPolicy::default(), Some("SELECT 1"), Some("READ"), None);
+    let id = log.record_replayed(
+        TextPolicy::default(),
+        Some("SELECT 1"),
+        Some("READ"),
+        None,
+        None,
+    );
     let row = &log.snapshot(false)[0];
     assert_eq!(row.id, id);
     assert_eq!(row.state, "finished");
