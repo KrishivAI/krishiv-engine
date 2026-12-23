@@ -178,6 +178,17 @@ impl RowLevelTable for IcebergRowLevel {
         c
     }
 
+    fn has_idempotency_key<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_exec::Result<bool>> {
+        let found = self
+            .provider
+            .write_target()
+            .is_some_and(|t| super::append::records_idempotency_key(&t.base, key));
+        Box::pin(std::future::ready(Ok(found)))
+    }
+
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.check_mode()?;
         let inner = self.provider.row_level_scan(self.lineage, None)?;

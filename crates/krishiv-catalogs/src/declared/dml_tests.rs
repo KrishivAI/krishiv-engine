@@ -104,6 +104,62 @@ fn update_rewrites_and_merge_is_refused_on_a_declared_table() {
     assert_eq!(operations(&server), ["overwrite"]);
 }
 
+/// E34: `INSERT`, `UPDATE` and `DELETE` repeated under the same `krishiv.write.idempotencyKey` each
+/// commit one snapshot, which records the key; a new key applies the statement again. The last
+/// `DELETE` takes a whole file from metadata, the first rewrites one.
+#[test]
+fn a_statement_repeated_with_the_same_idempotency_key_applies_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    let insert = "INSERT INTO lake.db.t VALUES (4, 'd')";
+    let update = "UPDATE lake.db.t SET name = concat(name, 'x') WHERE id = 1";
+    let mut commits = 0;
+    for (key, statement, expected) in [
+        (
+            "ins-1",
+            insert,
+            pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d")]),
+        ),
+        (
+            "upd-1",
+            update,
+            pairs(&[(1, "ax"), (2, "b"), (3, "c"), (4, "d")]),
+        ),
+        (
+            "upd-2",
+            update,
+            pairs(&[(1, "axx"), (2, "b"), (3, "c"), (4, "d")]),
+        ),
+        (
+            "del-1",
+            "DELETE FROM lake.db.t WHERE id = 2",
+            pairs(&[(1, "axx"), (3, "c"), (4, "d")]),
+        ),
+        (
+            "del-2",
+            "DELETE FROM lake.db.t WHERE id = 3",
+            pairs(&[(1, "axx"), (4, "d")]),
+        ),
+    ] {
+        s.conf().set("krishiv.write.idempotencyKey", key).unwrap();
+        commits += 1;
+        for attempt in ["first", "retry"] {
+            run(&s, statement).unwrap();
+            assert_eq!(read_back(&s), expected, "{key} {attempt}");
+            assert_eq!(operations(&server).len(), commits, "{key} {attempt}");
+        }
+    }
+    // The keys are the table's: an earlier one still stops a statement that would match rows.
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "del-2")
+        .unwrap();
+    run(&s, "DELETE FROM lake.db.t").unwrap();
+    assert_eq!(read_back(&s), pairs(&[(1, "axx"), (4, "d")]));
+    assert_eq!(operations(&server).len(), commits);
+}
+
 /// A declared catalog without `option.write` has no row-level table: Spark's refusal of a v2
 /// table without the capability.
 #[test]

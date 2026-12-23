@@ -269,9 +269,16 @@ impl Session {
         // A Delta table's root, to find a reread of the target in the rewrite (`row_level.rs`).
         #[cfg(feature = "delta")]
         let delta_root = probe.env.catalog.delta_root(&scan).transpose()?;
-        // As `UPDATE` and `DELETE`: a session key is refused before anything runs (E34).
-        super::row_level::refuse_idempotency_key(&probe.env.config)?;
-        let rule = table.capabilities().cardinality;
+        // As `UPDATE` and `DELETE`: the table's commit records the session key, or the key is
+        // refused before anything runs (E34).
+        let caps = table.capabilities();
+        let mut key_options = std::collections::BTreeMap::new();
+        if caps.idempotent_commit {
+            super::row_level::apply_idempotency_key(&probe.env.config, &mut key_options)?;
+        } else {
+            super::row_level::refuse_idempotency_key(&probe.env.config)?;
+        }
+        let rule = caps.cardinality;
         if rule != CardinalityRule::DeltaWithUnconditionalDeleteExemption {
             return Err(KrishivUnsupportedFeature {
                 feature: "MERGE INTO a table with Spark's own multiple-match (cardinality) rule"
@@ -380,6 +387,20 @@ impl Session {
             has(ClauseKind::NotMatchedBySource),
         );
         let insert_only = !matched && !by_source && flag(INSERT_ONLY_CONF) != Some(false);
+
+        // A retry of a committed MERGE stops here: its source would join the merged table, where a
+        // row the first run inserted can match twice and fail the statement.
+        if let Some(key) = krishiv_exec::planner::idempotency_key_option(&key_options)
+            && table.has_idempotency_key(&key).await?
+        {
+            return match table.output(&RowLevelCounts::affected(0)) {
+                Some(batch) => self
+                    .script_result(batch.schema(), vec![batch])
+                    .await
+                    .map(Some),
+                None => self.empty_frame().await.map(Some),
+            };
+        }
 
         // 1. The source: as it is (insert-only), a pinned snapshot, or a spilled copy
         // (`merge_source.rs`).
@@ -702,6 +723,7 @@ impl Session {
         for (k, v) in options {
             request.options.insert(k.to_owned(), v);
         }
+        request.options.extend(key_options);
         request.options = super::row_level::with_conf_user_metadata(
             std::mem::take(&mut request.options),
             &analysis.env.config,
