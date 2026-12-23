@@ -260,7 +260,7 @@ def test_empty_iterator_and_missing_partitions_default(spark: SparkSession) -> N
     assert spark.read.format("Empty").load().count() == 0
 
 
-def test_partitions_are_planned_for_every_execution(spark: SparkSession) -> None:
+def test_partitions_are_planned_once_per_load(spark: SparkSession) -> None:
     calls = {"n": 0, "partitions": 0, "reads": 0}
 
     class Growing(DataSource):
@@ -288,9 +288,12 @@ def test_partitions_are_planned_for_every_execution(spark: SparkSession) -> None
     assert (calls["n"], calls["partitions"], calls["reads"]) == (0, 0, 0)
     first = df.count()
     second = df.count()
-    assert (first, second) == (1, 2)  # a second action sees a source that grew
-    # One reader(), one partitions() and one read() per partition, per action (not one more for planning).
-    assert (calls["n"], calls["partitions"], calls["reads"]) == (2, 2, 3)
+    # As Spark (call_counts["explain_count_show|no filter"] in python-datasource-pushdown/classic.json): the first
+    # action plans, later ones read the same partitions.
+    assert (first, second) == (1, 1)
+    assert (calls["n"], calls["partitions"], calls["reads"]) == (1, 1, 2)
+    assert spark.read.format("Growing").load().count() == 2  # a new load sees a source that grew
+    assert (calls["n"], calls["partitions"], calls["reads"]) == (2, 2, 4)
 
 
 def test_reregistering_a_name_replaces_the_class(spark: SparkSession) -> None:
