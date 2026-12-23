@@ -44,4 +44,6 @@ def test_duckdb_q49_ties_equal_quotients() -> None:
 def test_the_shared_q49_text_does_not_tie_them_on_duckdb() -> None:
     """The fixture reproduces the fault; if DuckDB ever divides decimals exactly, the override can go."""
     shared = (paths.queries_dir("tpcds") / "q49.sql").read_text()
-    assert {row[3] for row in _ranks(shared)} != {1}
+    assert _ranks(shared) == {
+        (c, item, 1, 1 if item == 1 else 2) for c in ("web", "catalog", "store") for item in (1, 2, 3)
+    }

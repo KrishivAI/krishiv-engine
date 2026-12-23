@@ -43,4 +43,4 @@ def test_duckdb_q21_bounds_are_the_ones_spark_uses() -> None:
 def test_the_shared_q21_text_keeps_two_thirds_on_duckdb() -> None:
     """The fixture reproduces the fault; if DuckDB ever divides decimals exactly, the override can go."""
     shared = (paths.queries_dir("tpcds") / "q21.sql").read_text()
-    assert "two_thirds" in _kept(shared)
+    assert _kept(shared) == {"two_thirds", "above", "one_and_a_half"}
