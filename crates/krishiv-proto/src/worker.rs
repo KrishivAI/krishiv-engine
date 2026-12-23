@@ -22,7 +22,7 @@ use krishiv_shuffle::LocalShuffle;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
 
 use crate::events::emit;
@@ -30,7 +30,7 @@ use crate::flight::{
     Outputs, Peers, RowSender, RowSource, RowTicket, TaskExchange, send_outputs, serve, status_text,
 };
 use crate::messages::{
-    CancelTasks, Envelope, Heartbeat, HeartbeatReply, Kind, Node, Register, Registered,
+    CancelTasks, Envelope, Heartbeat, HeartbeatReply, Kind, LostOutput, Node, Register, Registered,
     ReleaseQuery, RunStage, RunTasks, Task, TaskReport, TaskReports, Term, call,
 };
 use crate::session::{Host, HostArgs};
@@ -58,6 +58,9 @@ pub struct WorkerArgs {
     /// Where to serve; port 0 takes a free one.
     #[arg(long, env = "KRISHIV_PROTO_LISTEN", default_value = "127.0.0.1:0")]
     pub listen: SocketAddr,
+    /// For tests: the process dies when a stage starts that reads an output this worker holds.
+    #[arg(long)]
+    pub die_holding_outputs: bool,
 }
 
 /// Runs a worker until `stop` resolves.
@@ -77,32 +80,67 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
     let worker = Arc::new(Worker {
         host,
         term: Term::default(),
-        id: Mutex::new(0),
+        id: Mutex::new(Identity::new()),
         peers: Arc::new(Peers::new(Handle::current())),
         jobs: Mutex::default(),
         reports,
+        die_holding_outputs: args.die_holding_outputs,
     });
     emit("listening", json!({ "addr": address, "mode": "worker" }));
-    let link = Link {
+    // Heartbeats have a thread and connections of their own, so that busy tasks cannot delay them.
+    let pulse = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| internal(format!("the heartbeat runtime: {e}")))?;
+    let link = Arc::new(Link {
         worker: Arc::clone(&worker),
         leader: args.leader,
-        register: Register {
-            address,
-            slots: args.host.slots.max(1),
-            incarnation: incarnation(),
-        },
-    };
+        beats: Peers::new(pulse.handle().clone()),
+        address,
+        slots: args.host.slots.max(1),
+    });
+    let (_running, stopped) = oneshot::channel::<()>();
+    let beating = Arc::clone(&link);
+    std::thread::Builder::new()
+        .name("heartbeat".to_owned())
+        .spawn(move || {
+            pulse.block_on(async {
+                tokio::select! {
+                    () = beating.heartbeats() => {}
+                    // Resolves when `run` returns and drops the sender.
+                    _ = stopped => {}
+                }
+            });
+        })
+        .map_err(|e| internal(format!("the heartbeat thread: {e}")))?;
     let rows = Arc::new(Held(Arc::clone(&worker)));
     let result = tokio::select! {
         served = serve(listener, Control(Arc::clone(&worker)), rows, stop) => served,
-        () = link.heartbeats() => Ok(()),
         () = link.send_reports(inbox) => Ok(()),
     };
     worker.forget_jobs();
     result
 }
 
-/// Tells this process from an earlier one at the same address.
+/// Who this worker is to the leader.
+#[derive(Debug, Clone, Copy)]
+struct Identity {
+    /// The id the leader gave; 0 until the leader answers the registration.
+    worker: u64,
+    /// New for every registration, and known here before the leader can send an order for it.
+    incarnation: u64,
+}
+
+impl Identity {
+    fn new() -> Self {
+        Self {
+            worker: 0,
+            incarnation: incarnation(),
+        }
+    }
+}
+
+/// Tells one registration from any other, of this process or of an earlier one at the same address.
 fn incarnation() -> u64 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -118,11 +156,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Worker {
     host: Host,
     term: Term,
-    /// The id the leader gave; 0 before the first registration.
-    id: Mutex<u64>,
+    id: Mutex<Identity>,
     peers: Arc<Peers>,
     jobs: Mutex<HashMap<u64, Arc<Job>>>,
-    reports: mpsc::UnboundedSender<TaskReport>,
+    /// Reports with the incarnation that took the task.
+    reports: mpsc::UnboundedSender<(u64, TaskReport)>,
+    /// See [`WorkerArgs::die_holding_outputs`].
+    die_holding_outputs: bool,
 }
 
 /// A stage as this worker read it, or why it cannot run here.
@@ -196,6 +236,18 @@ impl Worker {
     /// A stage this worker cannot read is kept as an error that each of its tasks reports: the message is at fault
     /// then, not the worker.
     fn run_stage(&self, message: &RunStage) -> Result<()> {
+        if self.die_holding_outputs {
+            let me = lock(&self.id).worker;
+            let held = message.locations.iter().flat_map(|l| &l.maps);
+            let held = held.filter(|m| me != 0 && m.worker == me).count();
+            if held > 0 {
+                emit(
+                    "dying",
+                    json!({ "query": message.query, "stage": message.stage, "held": held }),
+                );
+                std::process::exit(9);
+            }
+        }
         let stage = StageRun::read(message);
         let shared = stage
             .as_ref()
@@ -241,6 +293,7 @@ impl Worker {
             .get(&(message.stage, message.stage_attempt))
             .cloned()
             .ok_or_else(unknown)?;
+        let incarnation = lock(&self.id).incarnation;
         for task in message.tasks {
             let (worker, job, stage) = (Arc::clone(self), Arc::clone(&job), stage.clone());
             let (query, stage_id, stage_attempt) =
@@ -254,8 +307,13 @@ impl Worker {
                     attempt: task.attempt,
                     ..TaskReport::default()
                 };
+                let mut lost = None;
                 let result = match &stage {
-                    Ok(stage) => worker.run_task(query, &job, stage, &task).await,
+                    Ok(stage) => {
+                        let run =
+                            worker.run_task(query, &job, stage, stage_attempt, &task, &mut lost);
+                        run.await
+                    }
                     Err(e) => Err(internal(e.clone())),
                 };
                 match result {
@@ -265,6 +323,7 @@ impl Worker {
                         report.partials = done.partials;
                     }
                     Err(e) => {
+                        report.lost = lost;
                         let text = e.to_string();
                         // An empty error would read as success.
                         report.error = if text.is_empty() {
@@ -279,19 +338,30 @@ impl Worker {
                     json!({
                         "query": query, "stage": stage_id, "stage_attempt": stage_attempt,
                         "partition": report.partition, "attempt": report.attempt, "term": worker.term.known(),
-                        "error": report.error,
+                        "error": report.error, "lost_exchange": report.lost.map(|l| l.exchange),
                     }),
                 );
                 // The receiver only goes away with the process.
-                let _ = worker.reports.send(report);
+                let _ = worker.reports.send((incarnation, report));
             });
         }
         Ok(())
     }
 
-    async fn run_task(&self, query: u64, job: &Job, stage: &StageRun, task: &Task) -> Result<Done> {
+    /// Runs one task; `lost` names the map output it failed on, if it was one.
+    async fn run_task(
+        &self,
+        query: u64,
+        job: &Job,
+        stage: &StageRun,
+        stage_attempt: u32,
+        task: &Task,
+        lost: &mut Option<LostOutput>,
+    ) -> Result<Done> {
         let (mut spec, _) = decode_task(&task.spec)?;
         spec.filters.clone_from(&stage.common.filters);
+        // The spec was written once, for the first attempt of the stage.
+        spec.stage_attempt = stage_attempt;
         spec.attempt = task.attempt;
         let PhysNode::Exchange(sink) = stage.plan.root() else {
             return Err(internal("a map stage that does not end in an exchange"));
@@ -318,8 +388,17 @@ impl Worker {
             }
             running.tasks.insert(id, Arc::clone(&context));
         }
-        let result = self.drive(query, job, stage, &spec, &context).await;
+        let inputs = Arc::new(TaskExchange::new(
+            Some((lock(&self.id).worker, Arc::clone(&job.shuffle))),
+            query,
+            Arc::clone(&stage.outputs),
+            Arc::clone(&self.peers),
+        ));
+        let result = self
+            .drive(job, stage, &spec, &context, Arc::clone(&inputs))
+            .await;
         lock(&job.running).tasks.remove(&id);
+        *lost = inputs.lost();
         let (partials, bytes_read) = result?;
         let committed = job
             .shuffle
@@ -337,24 +416,18 @@ impl Worker {
     /// Runs the task's plan to its end and returns its filter partials and the bytes it read.
     async fn drive(
         &self,
-        query: u64,
         job: &Job,
         stage: &StageRun,
         spec: &TaskSpec,
         context: &Arc<QueryContext>,
+        inputs: Arc<TaskExchange>,
     ) -> Result<(Vec<u8>, u64)> {
-        let exchange = TaskExchange::new(
-            Some((*lock(&self.id), Arc::clone(&job.shuffle))),
-            query,
-            Arc::clone(&stage.outputs),
-            Arc::clone(&self.peers),
-        );
         let values = Arc::new(LocalValues::new());
         let worker = self
             .host
             .worker
             .clone()
-            .with_exchange(Arc::new(exchange) as Arc<dyn Exchange>)
+            .with_exchange(inputs as Arc<dyn Exchange>)
             .with_broadcasts(Arc::clone(&job.broadcasts))
             .with_values(Arc::clone(&values) as Arc<dyn ValueService>);
         let node = instantiate_task(&stage.plan, &worker, spec)?;
@@ -474,18 +547,20 @@ impl RowSource for Held {
 struct Link {
     worker: Arc<Worker>,
     leader: String,
-    register: Register,
+    /// The heartbeat thread's connection.
+    beats: Peers,
+    address: String,
+    slots: u32,
 }
 
 impl Link {
     async fn call(
         &self,
+        peers: &Peers,
         kind: Kind,
         body: &impl prost::Message,
     ) -> std::result::Result<Envelope, Status> {
-        let channel = self
-            .worker
-            .peers
+        let channel = peers
             .channel(&self.leader)
             .map_err(|e| Status::unavailable(e.to_string()))?;
         let reply = call(channel, Envelope::new(kind, self.worker.term.known(), body)).await?;
@@ -516,40 +591,51 @@ impl Link {
     }
 
     async fn beat(&self) -> std::result::Result<(), Status> {
-        let id = *lock(&self.worker.id);
-        if id != 0 {
-            let reply = self
-                .call(Kind::Heartbeat, &Heartbeat { worker: id })
-                .await?;
+        let Identity {
+            worker,
+            incarnation,
+        } = *lock(&self.worker.id);
+        if worker != 0 {
+            let beat = Heartbeat {
+                worker,
+                incarnation,
+            };
+            let reply = self.call(&self.beats, Kind::Heartbeat, &beat).await?;
             if reply.open::<HeartbeatReply>()?.known {
                 return Ok(());
             }
-            // The leader gave this worker's tasks and outputs up.
+            // The leader gave this worker's tasks and outputs up. It comes back as a new worker, and what the old
+            // tasks still report carries the old incarnation.
             self.worker.forget_jobs();
-            *lock(&self.worker.id) = 0;
+            *lock(&self.worker.id) = Identity::new();
         }
-        let reply = self.call(Kind::Register, &self.register).await?;
+        let register = Register {
+            address: self.address.clone(),
+            slots: self.slots,
+            incarnation: lock(&self.worker.id).incarnation,
+        };
+        let reply = self.call(&self.beats, Kind::Register, &register).await?;
         let id = reply.open::<Registered>()?.worker;
-        *lock(&self.worker.id) = id;
+        lock(&self.worker.id).worker = id;
         emit("registered", json!({ "worker": id, "term": reply.term }));
         Ok(())
     }
 
     /// Sends the reports in order, each batch until the leader has taken it.
-    async fn send_reports(&self, mut inbox: mpsc::UnboundedReceiver<TaskReport>) {
+    async fn send_reports(&self, mut inbox: mpsc::UnboundedReceiver<(u64, TaskReport)>) {
         let mut batch = Vec::new();
         while inbox.recv_many(&mut batch, MAX_REPORTS).await > 0 {
-            let reports = std::mem::take(&mut batch);
-            loop {
+            for reports in batch.chunk_by(|a, b| a.0 == b.0) {
                 let message = TaskReports {
-                    worker: *lock(&self.worker.id),
-                    reports: reports.clone(),
+                    incarnation: reports.first().map_or(0, |(incarnation, _)| *incarnation),
+                    reports: reports.iter().map(|(_, report)| report.clone()).collect(),
                 };
-                match self.call(Kind::TaskReports, &message).await {
-                    Ok(_) => break,
-                    Err(_) => tokio::time::sleep(RETRY).await,
+                let peers = &self.worker.peers;
+                while self.call(peers, Kind::TaskReports, &message).await.is_err() {
+                    tokio::time::sleep(RETRY).await;
                 }
             }
+            batch.clear();
         }
     }
 }

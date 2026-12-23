@@ -6,8 +6,7 @@
 //! [`Sched`]; this module turns its actions into calls and its records into events. Each worker has its own ordered
 //! queue of outgoing calls, so a slow worker delays only itself.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -34,11 +33,11 @@ use crate::flight::{
     serve, status_text,
 };
 use crate::messages::{
-    CancelTasks, Envelope, Heartbeat, HeartbeatReply, Kind, Locations, MapLocation, Node, Peer,
-    Register, Registered, ReleaseQuery, RunStage, RunTasks, Submit, Submitted, Task, TaskReport,
-    TaskReports, call,
+    CancelTasks, Envelope, Heartbeat, HeartbeatReply, Kind, Locations, LostOutput, MapLocation,
+    Node, Peer, Register, Registered, ReleaseQuery, RunStage, RunTasks, Submit, Submitted, Task,
+    TaskReport, TaskReports, call,
 };
-use crate::sched::{Action, Event, Record, Sched, TaskKey};
+use crate::sched::{Action, Event, Failure, Lost, Record, Sched, StageSpec, TaskKey};
 use crate::session::{Host, HostArgs};
 use crate::task::{decode_partials, decode_task, encode_task};
 use crate::{Result, internal};
@@ -102,6 +101,7 @@ pub async fn run(args: LeaderArgs, stop: impl Future<Output = ()>) -> Result<()>
         sched: Sched::default(),
         workers: HashMap::new(),
         addresses: HashMap::new(),
+        incarnations: HashMap::new(),
         queries: HashMap::new(),
         keys: HashMap::new(),
         results: Arc::clone(&results),
@@ -133,7 +133,7 @@ fn failure(text: &str) -> Status {
 /// What the leader's task is told.
 enum Message {
     Register(Register, oneshot::Sender<u64>),
-    Heartbeat(u64, oneshot::Sender<bool>),
+    Heartbeat(Heartbeat, oneshot::Sender<bool>),
     Reports(TaskReports, oneshot::Sender<()>),
     Submit(Box<Prepared>, oneshot::Sender<u64>),
     /// A call to this worker failed.
@@ -145,6 +145,8 @@ enum Message {
     RootDone {
         query: u64,
         error: Option<String>,
+        /// The output it could not read, if it can run again.
+        lost: Option<LostOutput>,
     },
 }
 
@@ -299,9 +301,7 @@ impl Node for Control {
             }
             Kind::Heartbeat => {
                 let message: Heartbeat = envelope.open()?;
-                let known = self
-                    .ask(|tx| Message::Heartbeat(message.worker, tx))
-                    .await?;
+                let known = self.ask(|tx| Message::Heartbeat(message, tx)).await?;
                 Envelope::new(Kind::Heartbeat, term, &HeartbeatReply { known })
             }
             Kind::TaskReports => {
@@ -376,9 +376,16 @@ struct Query {
     error: Option<String>,
     tasks: u64,
     bytes_read: u64,
+    /// The stages and partitions whose reads are in `bytes_read`: one that runs again does not count twice.
+    counted: HashSet<(u32, u32)>,
 }
 
 impl Query {
+    /// The stage that writes an exchange.
+    fn stage_of(&self, exchange: u64) -> Option<u32> {
+        stage_of(&self.prepared.maps, exchange)
+    }
+
     fn locations(&self, inputs: &[u64]) -> Vec<Locations> {
         // An exchange without a finished map task has an entry too: the stage before it always ran at least one.
         inputs
@@ -386,6 +393,12 @@ impl Query {
             .filter_map(|exchange| self.outputs.get(exchange).cloned())
             .collect()
     }
+}
+
+/// The stage that writes an exchange.
+fn stage_of(maps: &[MapStage], exchange: u64) -> Option<u32> {
+    let stage = maps.iter().position(|m| m.exchange == exchange)?;
+    u32::try_from(stage).ok()
 }
 
 /// The state of the leader.
@@ -398,6 +411,8 @@ struct Leader {
     workers: HashMap<u64, mpsc::UnboundedSender<Envelope>>,
     /// The address of every worker that ever registered.
     addresses: HashMap<u64, String>,
+    /// The incarnation of each live worker. A worker makes a new one each time it registers.
+    incarnations: HashMap<u64, u64>,
     queries: HashMap<u64, Query>,
     /// Every key that was submitted, with its query.
     keys: HashMap<String, u64>,
@@ -436,16 +451,26 @@ impl Leader {
             Message::Register(register, reply) => {
                 let _ = reply.send(self.register(register));
             }
-            Message::Heartbeat(worker, reply) => {
-                let known = self.sched.knows(worker);
+            Message::Heartbeat(
+                Heartbeat {
+                    worker,
+                    incarnation,
+                },
+                reply,
+            ) => {
+                let known = self.incarnations.get(&worker) == Some(&incarnation)
+                    && self.sched.knows(worker);
                 if known {
                     self.step(Event::Heartbeat { worker });
                 }
                 let _ = reply.send(known);
             }
             Message::Reports(message, reply) => {
-                for report in message.reports {
-                    self.report(message.worker, report);
+                // A lost worker's reports are dropped: its tasks run elsewhere.
+                if let Some(worker) = self.worker_of(message.incarnation) {
+                    for report in message.reports {
+                        self.report(worker, report);
+                    }
                 }
                 let _ = reply.send(());
             }
@@ -461,11 +486,16 @@ impl Leader {
                     self.step(Event::WorkerLost { worker });
                 }
             }
-            Message::RootDone { query, error } => {
+            Message::RootDone { query, error, lost } => {
+                let lost = lost.and_then(|lost| self.lost(query, lost));
                 if let Some(q) = self.queries.get_mut(&query) {
-                    q.error = q.error.take().or(error);
                     q.root = None;
-                    self.step(Event::Finished { query });
+                    if let (Some(lost), None) = (lost, &q.error) {
+                        self.step(Event::RootLost { query, lost });
+                    } else {
+                        q.error = q.error.take().or(error);
+                        self.step(Event::Finished { query });
+                    }
                 }
             }
         }
@@ -492,7 +522,29 @@ impl Leader {
         self.step(Event::Tick);
     }
 
+    /// The live worker of an incarnation.
+    fn worker_of(&self, incarnation: u64) -> Option<u64> {
+        self.incarnations
+            .iter()
+            .find(|(_, i)| **i == incarnation)
+            .map(|(worker, _)| *worker)
+    }
+
+    /// A lost output in the scheduler's terms; none if the query has no such exchange.
+    fn lost(&self, query: u64, lost: LostOutput) -> Option<Lost> {
+        Some(Lost {
+            stage: self.queries.get(&query)?.stage_of(lost.exchange)?,
+            worker: lost.worker,
+            stage_attempt: lost.stage_attempt,
+            partition: lost.map,
+        })
+    }
+
     fn register(&mut self, register: Register) -> u64 {
+        // The worker did not get the first answer.
+        if let Some(worker) = self.worker_of(register.incarnation) {
+            return worker;
+        }
         // A worker process that restarted on its port has none of what the old one held.
         let old: Vec<u64> = self
             .workers
@@ -514,6 +566,7 @@ impl Leader {
         ));
         self.workers.insert(worker, orders);
         self.addresses.insert(worker, register.address);
+        self.incarnations.insert(worker, register.incarnation);
         self.step(Event::WorkerUp {
             worker,
             slots: register.slots,
@@ -529,11 +582,21 @@ impl Leader {
         self.keys.insert(prepared.key.clone(), query);
         let (rows, receiver) = mpsc::channel(RESULT_QUEUE);
         lock(&self.results.0).insert(prepared.key.clone(), receiver);
+        let writers = |inputs: &[u64]| -> Vec<u32> {
+            inputs
+                .iter()
+                .filter_map(|exchange| stage_of(&prepared.maps, *exchange))
+                .collect()
+        };
         let stages = prepared
             .maps
             .iter()
-            .map(|s| u32::try_from(s.tasks.len()).unwrap_or(u32::MAX))
+            .map(|s| StageSpec {
+                tasks: u32::try_from(s.tasks.len()).unwrap_or(u32::MAX),
+                inputs: writers(&s.inputs),
+            })
             .collect();
+        let root_inputs = writers(&prepared.root.inputs);
         self.queries.insert(
             query,
             Query {
@@ -547,9 +610,14 @@ impl Leader {
                 error: None,
                 tasks: 0,
                 bytes_read: 0,
+                counted: HashSet::new(),
             },
         );
-        self.step(Event::Submit { query, stages });
+        self.step(Event::Submit {
+            query,
+            stages,
+            root_inputs,
+        });
         query
     }
 
@@ -566,18 +634,21 @@ impl Leader {
                 .map(|partials| {
                     // Every attempt of a task computes the same partials and reads the same
                     // files, so the first report counts and a late one does not.
-                    if let Some(q) = self.queries.get_mut(&key.query) {
-                        let stage = q.partials.entry(key.stage).or_default();
-                        if let Entry::Vacant(first) = stage.entry(key.partition) {
-                            first.insert(partials);
-                            q.bytes_read = q.bytes_read.saturating_add(report.bytes_read);
-                        }
+                    if let Some(q) = self.queries.get_mut(&key.query)
+                        && q.counted.insert((key.stage, key.partition))
+                    {
+                        q.bytes_read = q.bytes_read.saturating_add(report.bytes_read);
+                        q.partials
+                            .entry(key.stage)
+                            .or_default()
+                            .insert(key.partition, partials);
                     }
                     report.committed
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| Failure::Task(e.to_string()))
         } else {
-            Err(report.error)
+            let lost = report.lost.and_then(|lost| self.lost(key.query, lost));
+            Err(lost.map_or(Failure::Task(report.error), Failure::Lost))
         };
         self.step(Event::Report {
             worker,
@@ -746,12 +817,17 @@ impl Leader {
         };
         let locations = q.locations(&q.prepared.root.inputs);
         let outputs = Arc::new(Outputs::new(&locations, &self.peers_of(&locations))?);
-        let exchange = TaskExchange::new(None, query, outputs, Arc::clone(&self.peers));
+        let exchange = Arc::new(TaskExchange::new(
+            None,
+            query,
+            outputs,
+            Arc::clone(&self.peers),
+        ));
         let worker = self
             .host
             .worker
             .clone()
-            .with_exchange(Arc::new(exchange) as Arc<dyn Exchange>);
+            .with_exchange(Arc::clone(&exchange) as Arc<dyn Exchange>);
         let mut task = q.prepared.root.task.clone();
         task.filters.clone_from(&q.filters.filters);
         let node = instantiate_task(&q.prepared.root.plan, &worker, &task)?;
@@ -765,11 +841,13 @@ impl Leader {
             Arc::clone(&context),
         );
         tokio::spawn(async move {
+            let mut sent = false;
             let result = async {
                 let mut stream = host.runner.execute(node, Arc::clone(&running)).await?;
                 while let Some(batch) = stream.next().await {
                     let message = rows_message(0, &batch?.into_parts().0)
                         .map_err(|s| internal(status_text(&s)))?;
+                    sent = true;
                     rows.send_timeout(Ok(message), CLIENT_TIMEOUT)
                         .await
                         .map_err(|e| internal(format!("sending the result: {e}")))?;
@@ -781,9 +859,11 @@ impl Leader {
                 running.cancel();
             }
             running.finished().await;
+            // The rows of a second run may come in another order, so it cannot go on after the rows of the first.
+            let lost = exchange.lost().filter(|_| result.is_err() && !sent);
             let error = result.err().map(|e| e.to_string());
             // The leader sends the end or the error, so that a client that has it finds the query ended.
-            let _ = inbox.send(Message::RootDone { query, error });
+            let _ = inbox.send(Message::RootDone { query, error, lost });
         });
         if let Some(q) = self.queries.get_mut(&query) {
             q.root = Some(context);
@@ -794,10 +874,18 @@ impl Leader {
     fn record(&mut self, record: Record) {
         let term = self.term;
         match record {
-            Record::Submitted { query, stages } => {
+            Record::Submitted {
+                query,
+                stages,
+                root_inputs,
+            } => {
+                let tasks: Vec<u32> = stages.iter().map(|s| s.tasks).collect();
+                let inputs: Vec<&[u32]> = stages.iter().map(|s| s.inputs.as_slice()).collect();
                 emit(
                     "query_submitted",
-                    json!({ "query": query, "tasks": stages, "term": term }),
+                    json!({
+                        "query": query, "tasks": tasks, "inputs": inputs, "root_inputs": root_inputs, "term": term,
+                    }),
                 );
             }
             Record::WorkerUp { worker } => {
@@ -809,15 +897,23 @@ impl Leader {
             }
             Record::WorkerLost { worker } => {
                 self.workers.remove(&worker);
+                self.incarnations.remove(&worker);
                 emit("worker_lost", json!({ "worker": worker, "term": term }));
             }
-            Record::StageStarted {
+            Record::StageStarted { query, stage } => emit(
+                "stage_started",
+                json!({ "query": query, "stage": stage, "term": term }),
+            ),
+            Record::Rerun {
                 query,
                 stage,
                 stage_attempt,
+                maps,
             } => emit(
-                "stage_started",
-                json!({ "query": query, "stage": stage, "stage_attempt": stage_attempt, "term": term }),
+                "stage_rerun",
+                json!({
+                    "query": query, "stage": stage, "stage_attempt": stage_attempt, "maps": maps, "term": term,
+                }),
             ),
             Record::TaskDone { key, worker } => {
                 if let Some(q) = self.queries.get_mut(&key.query)
@@ -825,16 +921,18 @@ impl Leader {
                 {
                     q.tasks += 1;
                     let output = q.outputs.entry(map.exchange).or_default();
-                    if output.stage_attempt != key.stage_attempt {
-                        output.maps.clear();
-                    }
                     output.exchange = map.exchange;
-                    output.stage_attempt = key.stage_attempt;
-                    output.maps.push(MapLocation {
+                    let location = MapLocation {
                         map: key.partition,
                         attempt: key.attempt,
                         worker,
-                    });
+                        stage_attempt: key.stage_attempt,
+                    };
+                    // An output that was made again takes the place of the lost one.
+                    match output.maps.iter_mut().find(|m| m.map == key.partition) {
+                        Some(old) => *old = location,
+                        None => output.maps.push(location),
+                    }
                 }
             }
             Record::QueryDone { query } => self.query_done(query),

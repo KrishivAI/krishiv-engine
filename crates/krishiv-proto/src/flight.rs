@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -30,12 +31,13 @@ use krishiv_shuffle::frame::{batch_body, body_batch};
 use prost::Message as _;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
+use tokio::task::AbortHandle;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Channel, Endpoint, Server};
-use tonic::{Request, Response, Status, Streaming};
+use tonic::{Code, Request, Response, Status, Streaming};
 
-use crate::messages::{self, MAX_MESSAGE, Node, NodeServer};
+use crate::messages::{self, LostOutput, MAX_MESSAGE, Node, NodeServer};
 use crate::{Result, internal};
 
 /// How many messages one `DoGet` holds before the reader takes them.
@@ -47,6 +49,15 @@ const STREAM_WINDOW: u32 = 1 << 20;
 /// The bytes one connection may have in flight: no limit but the streams' own, so a slow stream never holds back
 /// the others on its connection.
 const CONNECTION_WINDOW: u32 = (1 << 31) - 1;
+
+/// The bytes a task may hold of map outputs it does not read yet. The reader whose turn it is always gets its rows.
+const AHEAD: usize = 16 << 20;
+
+/// How often a stream of map outputs is opened without one new message before its outputs count as lost.
+const FETCH_TRIES: u32 = 3;
+
+/// How long a stream of map outputs may stay silent.
+const FETCH_SILENCE: Duration = Duration::from_secs(60);
 
 /// What one `DoGet` asks for: map outputs of a query, or the rows of a finished query when `result_key` is set.
 #[derive(Clone, PartialEq, prost::Message)]
@@ -122,6 +133,11 @@ pub trait RowSource: Send + Sync + 'static {
     fn get(&self, ticket: RowTicket, tx: RowSender) -> BoxFuture<'static, ()>;
 }
 
+/// A status about one map partition, which [`Broken::of`] reads back.
+fn map_status(code: Code, text: String, map: u32) -> Status {
+    Status::with_details(code, text, Bytes::copy_from_slice(&map.to_le_bytes()))
+}
+
 /// Sends the map outputs `ticket` names from `shuffle`.
 pub async fn send_outputs(
     shuffle: &LocalShuffle,
@@ -132,14 +148,18 @@ pub async fn send_outputs(
     let committed = shuffle.committed(exchange, ticket.stage_attempt);
     for part in &ticket.maps {
         if committed.get(&part.map) != Some(&part.attempt) {
-            return Err(Status::failed_precondition(format!(
+            let text = format!(
                 "exchange {} attempt {}: map partition {} attempt {} is not held here",
                 ticket.exchange, ticket.stage_attempt, part.map, part.attempt
-            )));
+            );
+            return Err(map_status(Code::FailedPrecondition, text, part.map));
         }
     }
     for part in &ticket.maps {
-        let failed = |e| Status::data_loss(format!("map partition {}: {e}", part.map));
+        let failed = |e| {
+            let text = format!("map partition {}: {e}", part.map);
+            map_status(Code::DataLoss, text, part.map)
+        };
         let mut reader = shuffle
             .reader(exchange, ticket.stage_attempt, part.map, ticket.reduce)
             .map_err(failed)?;
@@ -327,14 +347,15 @@ impl Peers {
 /// The map output of one partition, as the leader recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Output {
+    stage_attempt: u32,
     attempt: u32,
     worker: u64,
     address: Arc<str>,
 }
 
-/// Where the map outputs a stage reads are.
+/// Where the map outputs a stage reads are, by exchange and map partition.
 #[derive(Debug, Default)]
-pub struct Outputs(HashMap<(u64, u32), BTreeMap<u32, Output>>);
+pub struct Outputs(HashMap<u64, BTreeMap<u32, Output>>);
 
 impl Outputs {
     /// From the locations and worker addresses of a stage's message.
@@ -353,13 +374,14 @@ impl Outputs {
                 maps.insert(
                     map.map,
                     Output {
+                        stage_attempt: map.stage_attempt,
                         attempt: map.attempt,
                         worker: map.worker,
                         address: Arc::clone(address),
                     },
                 );
             }
-            outputs.insert((exchange.exchange, exchange.stage_attempt), maps);
+            outputs.insert(exchange.exchange, maps);
         }
         Ok(Self(outputs))
     }
@@ -377,6 +399,43 @@ pub struct TaskExchange {
     pub(crate) outputs: Arc<Outputs>,
     pub(crate) peers: Arc<Peers>,
     streams: Mutex<HashMap<StreamKey, Arc<PeerStream>>>,
+    ahead: Arc<Ahead>,
+    fetches: Mutex<Vec<AbortHandle>>,
+    lost: LostSlot,
+}
+
+/// The first map output a task could not read.
+type LostSlot = Arc<Mutex<Option<LostOutput>>>;
+
+/// The bytes a task holds of map outputs no reader took yet.
+#[derive(Debug, Default)]
+struct Ahead {
+    held: AtomicUsize,
+    freed: Notify,
+}
+
+impl Ahead {
+    fn add(&self, bytes: usize) {
+        self.held.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    fn free(&self, bytes: usize) {
+        self.held.fetch_sub(bytes, Ordering::Relaxed);
+        self.freed.notify_waiters();
+    }
+
+    /// Resolves once there is room for more.
+    async fn room(&self) {
+        loop {
+            let mut freed = std::pin::pin!(self.freed.notified());
+            // Registered before the look at the count, so that a release in between is not missed.
+            freed.as_mut().enable();
+            if self.held.load(Ordering::Relaxed) < AHEAD {
+                return;
+            }
+            freed.await;
+        }
+    }
 }
 
 impl TaskExchange {
@@ -394,6 +453,78 @@ impl TaskExchange {
             outputs,
             peers,
             streams: Mutex::new(HashMap::new()),
+            ahead: Arc::default(),
+            fetches: Mutex::default(),
+            lost: LostSlot::default(),
+        }
+    }
+
+    /// The first map output that could not be read, if one could not.
+    #[must_use]
+    pub fn lost(&self) -> Option<LostOutput> {
+        *lock(&self.lost)
+    }
+
+    /// A stream of `maps`, which all come from the worker and stage attempt of `output`.
+    fn open(
+        &self,
+        exchange: ExchangeId,
+        reduce: u32,
+        output: &Output,
+        maps: Vec<MapPart>,
+    ) -> Result<Arc<PeerStream>> {
+        let ticket = RowTicket {
+            query: self.query,
+            exchange: exchange.0,
+            stage_attempt: output.stage_attempt,
+            reduce,
+            maps,
+            result_key: String::new(),
+        };
+        let channel = self.peers.channel(&output.address)?;
+        let mut stream = PeerStream::new(channel, ticket, &output.address);
+        stream.ahead = Arc::clone(&self.ahead);
+        stream.held_by = Some((output.worker, Arc::clone(&self.lost)));
+        Ok(Arc::new(stream))
+    }
+
+    /// The shared stream that carries `output`. The first call for a reduce partition opens the streams of every
+    /// worker that holds a part of it, and they fill up side by side within [`AHEAD`].
+    fn shared(
+        &self,
+        exchange: ExchangeId,
+        reduce: u32,
+        maps: &BTreeMap<u32, Output>,
+        output: &Output,
+    ) -> Result<Arc<PeerStream>> {
+        let key = |o: &Output| (exchange.0, o.stage_attempt, reduce, o.worker);
+        let mut streams = lock(&self.streams);
+        if let Some(stream) = streams.get(&key(output)) {
+            return Ok(Arc::clone(stream));
+        }
+        let own = self.local.as_ref().map(|(worker, _)| *worker);
+        let mut groups: BTreeMap<StreamKey, (&Output, Vec<MapPart>)> = BTreeMap::new();
+        for (&map, o) in maps.iter().filter(|(_, o)| Some(o.worker) != own) {
+            let (_, parts) = groups.entry(key(o)).or_insert_with(|| (o, Vec::new()));
+            parts.push(part(map, o));
+        }
+        for (key, (o, parts)) in groups {
+            let stream = self.open(exchange, reduce, o, parts)?;
+            let fetch = self.peers.runtime.spawn(Arc::clone(&stream).fetch());
+            lock(&self.fetches).push(fetch.abort_handle());
+            streams.insert(key, stream);
+        }
+        streams
+            .get(&key(output))
+            .cloned()
+            .ok_or_else(|| internal("a map output without a stream"))
+    }
+}
+
+impl Drop for TaskExchange {
+    fn drop(&mut self) {
+        for fetch in lock(&self.fetches).drain(..) {
+            fetch.abort();
         }
     }
 }
@@ -423,56 +554,43 @@ impl Exchange for TaskExchange {
     fn reader(
         &self,
         exchange: ExchangeId,
-        stage_attempt: u32,
+        // Each map partition was recorded with the stage attempt that wrote it.
+        _: u32,
         map: u32,
         reduce: u32,
     ) -> Result<Box<dyn ExchangeReader>> {
         let missing = || {
             internal(format!(
-                "no recorded output of exchange {} attempt {stage_attempt}, map partition {map}",
+                "no recorded output of exchange {}, map partition {map}",
                 exchange.0
             ))
         };
-        let maps = self
-            .outputs
-            .0
-            .get(&(exchange.0, stage_attempt))
-            .ok_or_else(missing)?;
+        let maps = self.outputs.0.get(&exchange.0).ok_or_else(missing)?;
         let output = maps.get(&map).ok_or_else(missing)?;
         if let Some((worker, shuffle)) = &self.local
             && *worker == output.worker
         {
-            return shuffle.reader(exchange, stage_attempt, map, reduce);
-        }
-        let open = |maps: Vec<MapPart>| -> Result<Arc<PeerStream>> {
-            let ticket = RowTicket {
-                query: self.query,
+            let lost = LostOutput {
                 exchange: exchange.0,
-                stage_attempt,
-                reduce,
-                maps,
-                result_key: String::new(),
+                stage_attempt: output.stage_attempt,
+                worker: *worker,
+                map: Some(map),
             };
-            let channel = self.peers.channel(&output.address)?;
-            Ok(Arc::new(PeerStream::new(channel, ticket, &output.address)))
-        };
-        let shared = {
-            let mut streams = lock(&self.streams);
-            let key = (exchange.0, stage_attempt, reduce, output.worker);
-            if let Some(stream) = streams.get(&key) {
-                Arc::clone(stream)
-            } else {
-                let held = maps.iter().filter(|(_, o)| o.worker == output.worker);
-                let stream = open(held.map(|(&map, o)| part(map, o)).collect())?;
-                streams.insert(key, Arc::clone(&stream));
-                stream
-            }
-        };
+            let reader = shuffle
+                .reader(exchange, output.stage_attempt, map, reduce)
+                .inspect_err(|_| note(&self.lost, lost))?;
+            return Ok(Box::new(LocalReader {
+                reader,
+                lost,
+                slot: Arc::clone(&self.lost),
+            }));
+        }
+        let shared = self.shared(exchange, reduce, maps, output)?;
         // A partition read twice gets a stream of its own: the shared one hands each message out once.
         let stream = if shared.take(map) {
             shared
         } else {
-            let own = open(vec![part(map, output)])?;
+            let own = self.open(exchange, reduce, output, vec![part(map, output)])?;
             own.take(map);
             own
         };
@@ -487,10 +605,35 @@ fn part(map: u32, output: &Output) -> MapPart {
     }
 }
 
+/// Keeps the first output that could not be read.
+fn note(slot: &LostSlot, lost: LostOutput) {
+    lock(slot).get_or_insert(lost);
+}
+
+/// Reads one map partition of this process, and notes it when it cannot be read.
+struct LocalReader {
+    reader: Box<dyn ExchangeReader>,
+    lost: LostOutput,
+    slot: LostSlot,
+}
+
+impl ExchangeReader for LocalReader {
+    fn next(&mut self) -> BoxFuture<'_, Result<ExchangeFrame>> {
+        Box::pin(async move {
+            let frame = self.reader.next().await;
+            frame.inspect_err(|_| note(&self.slot, self.lost))
+        })
+    }
+}
+
 /// The messages of one map partition that arrived while another partition's reader held the stream.
 #[derive(Default)]
 struct Queue {
     bodies: VecDeque<Bytes>,
+    /// Rows messages that arrived, over every time the stream was opened.
+    received: u64,
+    /// How many of them the open stream will repeat.
+    repeats: u64,
     taken: bool,
     ended: bool,
     abandoned: bool,
@@ -500,17 +643,54 @@ struct Queue {
 enum Wire {
     Unopened,
     Open(Box<Streaming<FlightData>>),
-    Failed(String),
+    Failed(Broken),
+}
+
+/// Why a stream broke.
+#[derive(Clone)]
+struct Broken {
+    text: String,
+    /// The map partition, when the other side named one.
+    map: Option<u32>,
+    /// Whether opening the stream again may help.
+    again: bool,
+}
+
+impl Broken {
+    fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            map: None,
+            again: true,
+        }
+    }
+
+    fn of(status: &Status) -> Self {
+        let named = matches!(status.code(), Code::DataLoss | Code::FailedPrecondition);
+        let map = <[u8; 4]>::try_from(status.details()).map(u32::from_le_bytes);
+        Self {
+            text: status_text(status),
+            map: map.ok().filter(|_| named),
+            again: !named,
+        }
+    }
 }
 
 /// One `DoGet`, shared by the readers of the map partitions it carries. Whichever reader needs a message pulls the
 /// next one off the wire and leaves it in the queue of the partition it belongs to.
+///
+/// A stream of map outputs that breaks is opened again for the partitions still missing. The output of one attempt
+/// never changes, so the messages that arrived before come again first, in the same order, and are skipped.
 pub struct PeerStream {
     channel: Channel,
     ticket: RowTicket,
     address: String,
     wire: tokio::sync::Mutex<Wire>,
     queues: Mutex<BTreeMap<u32, Queue>>,
+    ahead: Arc<Ahead>,
+    /// The worker that holds the map outputs, and where to note that they cannot be read. None for the rows of a
+    /// result: the other side hands them out once, so that stream is never opened again.
+    held_by: Option<(u64, LostSlot)>,
 }
 
 /// What a reader finds in its queue.
@@ -540,6 +720,8 @@ impl PeerStream {
             ticket,
             address: address.to_owned(),
             wire: tokio::sync::Mutex::new(Wire::Unopened),
+            ahead: Arc::default(),
+            held_by: None,
         }
     }
 
@@ -553,7 +735,10 @@ impl PeerStream {
     fn queued(&self, map: u32) -> Queued {
         match lock(&self.queues).get_mut(&map) {
             Some(queue) => match queue.bodies.pop_front() {
-                Some(body) => Queued::Body(body),
+                Some(body) => {
+                    self.ahead.free(body.len());
+                    Queued::Body(body)
+                }
                 None if queue.ended => Queued::End,
                 None => Queued::Nothing,
             },
@@ -570,60 +755,143 @@ impl PeerStream {
                 // Another reader may have queued this partition's message while this one waited for the wire.
                 found = self.queued(map);
                 if matches!(found, Queued::Nothing) {
-                    self.pull(&mut wire).await?;
+                    if let Err(broken) = self.pull(&mut wire).await {
+                        return Err(self.unreadable(&broken.text, broken.map));
+                    }
                     continue;
                 }
             }
             return match found {
                 Queued::Body(body) => body_batch(&body)
                     .map(Some)
-                    .map_err(|e| internal(format!("rows from {}: {e}", self.address))),
+                    .map_err(|e| self.unreadable(&e.to_string(), Some(map))),
                 Queued::End | Queued::Nothing => Ok(None),
             };
         }
     }
 
-    /// Takes one message off the wire and queues it.
-    async fn pull(&self, wire: &mut Wire) -> Result<()> {
-        match self.message(wire).await {
-            Ok((head, body)) => {
-                if let Some(queue) = lock(&self.queues).get_mut(&head.map) {
-                    if head.end {
-                        queue.ended = true;
-                    } else if !queue.abandoned {
-                        queue.bodies.push_back(body);
-                    }
-                }
-                Ok(())
-            }
-            Err(error) => {
-                let failed = internal(format!("rows from {}: {error}", self.address));
-                *wire = Wire::Failed(error);
-                Err(failed)
+    /// The error of a reader, noted as a lost output when this stream carries map outputs.
+    fn unreadable(&self, text: &str, map: Option<u32>) -> krishiv_common::error::KrishivError {
+        if let Some((worker, slot)) = &self.held_by {
+            note(
+                slot,
+                LostOutput {
+                    exchange: self.ticket.exchange,
+                    stage_attempt: self.ticket.stage_attempt,
+                    worker: *worker,
+                    map,
+                },
+            );
+        }
+        internal(format!("rows from {}: {text}", self.address))
+    }
+
+    /// Fills the queues before their readers ask, while the task has room. A failure is left for the reader.
+    async fn fetch(self: Arc<Self>) {
+        loop {
+            self.ahead.room().await;
+            let mut wire = self.wire.lock().await;
+            let wanted = lock(&self.queues)
+                .values()
+                .any(|q| !q.ended && !q.abandoned);
+            if !wanted || self.pull(&mut wire).await.is_err() {
+                return;
             }
         }
     }
 
-    async fn message(&self, wire: &mut Wire) -> std::result::Result<(FrameHead, Bytes), String> {
-        if matches!(wire, Wire::Unopened) {
-            let mut client = FlightServiceClient::new(self.channel.clone())
-                .max_decoding_message_size(MAX_MESSAGE);
-            let ticket = Ticket::new(self.ticket.encode_to_vec());
-            let stream = client.do_get(ticket).await.map_err(|s| status_text(&s))?;
-            *wire = Wire::Open(Box::new(stream.into_inner()));
+    /// Takes one new message off the wire and queues it; opens the stream again when it breaks.
+    async fn pull(&self, wire: &mut Wire) -> std::result::Result<(), Broken> {
+        let mut tries = 0;
+        loop {
+            match self.message(wire).await {
+                Ok((head, body)) => {
+                    if self.queue(&head, body) {
+                        return Ok(());
+                    }
+                }
+                Err(broken) => {
+                    tries += 1;
+                    if self.held_by.is_none() || !broken.again || tries >= FETCH_TRIES {
+                        *wire = Wire::Failed(broken.clone());
+                        return Err(broken);
+                    }
+                    *wire = Wire::Unopened;
+                    tokio::time::sleep(Duration::from_millis(100) * tries).await;
+                }
+            }
         }
-        let stream = match wire {
-            Wire::Open(stream) => stream,
-            Wire::Failed(error) => return Err(error.clone()),
-            Wire::Unopened => return Err("the stream did not open".to_owned()),
+    }
+
+    /// Queues a message; false when it repeats one that arrived before.
+    fn queue(&self, head: &FrameHead, body: Bytes) -> bool {
+        let mut queues = lock(&self.queues);
+        let Some(queue) = queues.get_mut(&head.map) else {
+            return true;
         };
-        let data = stream
-            .message()
+        if head.end {
+            queue.ended = true;
+        } else if queue.repeats > 0 {
+            queue.repeats -= 1;
+            return false;
+        } else {
+            queue.received += 1;
+            if !queue.abandoned {
+                self.ahead.add(body.len());
+                queue.bodies.push_back(body);
+            }
+        }
+        true
+    }
+
+    /// Opens the stream for the partitions still missing.
+    async fn connect(&self) -> std::result::Result<Streaming<FlightData>, Broken> {
+        let mut ticket = self.ticket.clone();
+        if self.held_by.is_some() {
+            let queues = lock(&self.queues);
+            let missing = |q: &Queue| !q.ended && !q.abandoned;
+            ticket
+                .maps
+                .retain(|part| queues.get(&part.map).is_some_and(missing));
+        }
+        let mut client =
+            FlightServiceClient::new(self.channel.clone()).max_decoding_message_size(MAX_MESSAGE);
+        let stream = client
+            .do_get(Ticket::new(ticket.encode_to_vec()))
             .await
-            .map_err(|s| status_text(&s))?
-            .ok_or("the stream stopped before the end of a map partition")?;
+            .map_err(|s| Broken::of(&s))?;
+        for queue in lock(&self.queues).values_mut() {
+            queue.repeats = queue.received;
+        }
+        Ok(stream.into_inner())
+    }
+
+    async fn message(&self, wire: &mut Wire) -> std::result::Result<(FrameHead, Bytes), Broken> {
+        let next = async {
+            if matches!(wire, Wire::Unopened) {
+                *wire = Wire::Open(Box::new(self.connect().await?));
+            }
+            match wire {
+                Wire::Open(stream) => stream.message().await.map_err(|s| Broken::of(&s)),
+                Wire::Failed(broken) => Err(Broken {
+                    again: false,
+                    ..broken.clone()
+                }),
+                Wire::Unopened => Err(Broken::new("the stream did not open")),
+            }
+        };
+        let data = if self.held_by.is_some() {
+            tokio::time::timeout(FETCH_SILENCE, next)
+                .await
+                .map_err(|_| Broken::new("no message for a minute"))?
+        } else {
+            // A result has no rows before the query is nearly done.
+            next.await
+        };
+        let data = data?
+            .ok_or_else(|| Broken::new("the stream stopped before the end of a map partition"))?;
         let head = FrameHead::decode(data.app_metadata.as_ref())
-            .map_err(|e| format!("a message without its head: {e}"))?;
+            .map_err(|e| Broken::new(format!("a message without its head: {e}")))?;
         Ok((head, data.data_body))
     }
 }
@@ -654,7 +922,8 @@ impl Drop for PeerReader {
     fn drop(&mut self) {
         if let Some(queue) = lock(&self.stream.queues).get_mut(&self.map) {
             queue.abandoned = true;
-            queue.bodies.clear();
+            let held = queue.bodies.drain(..).map(|body| body.len()).sum();
+            self.stream.ahead.free(held);
         }
     }
 }

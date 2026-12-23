@@ -63,7 +63,7 @@ pub enum Kind {
     /// [`TaskReports`].
     TaskReports = 5,
     /// The outputs a worker holds, after a change of leader (step 3).
-    HeldOutputs = 6,
+    HeldOutputs = 18,
     /// [`ReleaseQuery`].
     ReleaseQuery = 7,
     /// [`CancelTasks`].
@@ -220,6 +220,9 @@ pub struct Heartbeat {
     /// Its id.
     #[prost(uint64, tag = "1")]
     pub worker: u64,
+    /// The incarnation it registered with.
+    #[prost(uint64, tag = "2")]
+    pub incarnation: u64,
 }
 
 /// The leader's answer to [`Heartbeat`].
@@ -263,9 +266,6 @@ pub struct Locations {
     /// The exchange.
     #[prost(uint64, tag = "1")]
     pub exchange: u64,
-    /// The attempt of the stage that wrote it.
-    #[prost(uint32, tag = "2")]
-    pub stage_attempt: u32,
     /// One entry per map partition.
     #[prost(message, repeated, tag = "3")]
     pub maps: Vec<MapLocation>,
@@ -283,6 +283,10 @@ pub struct MapLocation {
     /// The worker that holds it.
     #[prost(uint64, tag = "3")]
     pub worker: u64,
+    /// The attempt of the stage that wrote it: maps of one exchange differ
+    /// after some of them were lost and ran again.
+    #[prost(uint32, tag = "4")]
+    pub stage_attempt: u32,
 }
 
 /// A worker's address.
@@ -330,12 +334,12 @@ pub struct Task {
 /// Outcomes of task attempts.
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 pub struct TaskReports {
-    /// The worker that ran them.
-    #[prost(uint64, tag = "1")]
-    pub worker: u64,
     /// The outcomes.
     #[prost(message, repeated, tag = "2")]
     pub reports: Vec<TaskReport>,
+    /// The incarnation the worker had when it ran them.
+    #[prost(uint64, tag = "3")]
+    pub incarnation: u64,
 }
 
 /// The outcome of one task attempt.
@@ -369,6 +373,26 @@ pub struct TaskReport {
     /// Why it failed; empty when it succeeded.
     #[prost(string, tag = "9")]
     pub error: String,
+    /// The map output it could not read, when that is why it failed.
+    #[prost(message, optional, tag = "10")]
+    pub lost: Option<LostOutput>,
+}
+
+/// A map output that a task could not read.
+#[derive(Clone, Copy, PartialEq, Eq, prost::Message)]
+pub struct LostOutput {
+    /// The exchange.
+    #[prost(uint64, tag = "1")]
+    pub exchange: u64,
+    /// The stage attempt that wrote it.
+    #[prost(uint32, tag = "2")]
+    pub stage_attempt: u32,
+    /// The worker that was asked for it.
+    #[prost(uint64, tag = "3")]
+    pub worker: u64,
+    /// The map partition; none when nothing of that worker can be read.
+    #[prost(uint32, optional, tag = "4")]
+    pub map: Option<u32>,
 }
 
 /// A query is over: drop its map outputs.
@@ -419,7 +443,14 @@ mod tests {
     #[test]
     fn a_message_of_another_protocol_feature_or_older_term_is_refused() {
         let term = Term::default();
-        let ok = Envelope::new(Kind::Heartbeat, 3, &Heartbeat { worker: 7 });
+        let ok = Envelope::new(
+            Kind::Heartbeat,
+            3,
+            &Heartbeat {
+                worker: 7,
+                incarnation: 1,
+            },
+        );
         term.admit(&ok).unwrap();
         assert_eq!(term.known(), 3);
         assert_eq!(ok.open::<Heartbeat>().unwrap().worker, 7);

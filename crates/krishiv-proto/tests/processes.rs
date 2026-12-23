@@ -96,6 +96,11 @@ struct Cluster {
 
 impl Cluster {
     fn start(workers: usize) -> Self {
+        Self::start_with(workers, 0)
+    }
+
+    /// The first `doomed` workers die when a stage starts that reads an output they hold.
+    fn start_with(workers: usize, doomed: usize) -> Self {
         let root = tempfile::tempdir().unwrap();
         let shared = root.path().join("shared");
         std::fs::create_dir_all(&shared).unwrap();
@@ -114,6 +119,9 @@ impl Cluster {
             .map(|i| {
                 let mut worker = command("worker", &root.path().join(format!("worker-{i}")));
                 worker.args(["--leader", &address]);
+                if i < doomed {
+                    worker.arg("--die-holding-outputs");
+                }
                 let mut worker = Process::start(worker);
                 worker.event("registered");
                 worker
@@ -210,4 +218,44 @@ fn a_query_that_fails_on_a_worker_reports_its_error_and_the_next_one_runs() {
         cluster.submit("q06", &q6, false).unwrap(),
         cluster.submit("q06", &q6, true).unwrap()
     );
+}
+
+#[test]
+fn a_worker_that_dies_with_needed_outputs_does_not_change_the_answer() {
+    let mut cluster = Cluster::start_with(3, 1);
+    let q18 = repo().join("bench/queries/tpch/q18.sql");
+    let one = cluster.submit("q18", &q18, true).unwrap();
+    assert_eq!(cluster.submit("q18", &q18, false).unwrap(), one);
+    let held = cluster.workers[0].event("dying")["held"].as_u64().unwrap();
+    let done = cluster.leader.event("query_done");
+    assert!(done["error"].is_null(), "{done}");
+    let seen = |name| {
+        let events = cluster.leader.seen.iter();
+        events.filter(|e| e["event"] == name).collect::<Vec<_>>()
+    };
+    assert_eq!(seen("worker_lost").len(), 1);
+    let reruns = seen("stage_rerun");
+    assert!(!reruns.is_empty(), "the lost outputs were made again");
+    // Every output the stage needed from the dead worker ran again.
+    let maps: usize = reruns
+        .iter()
+        .map(|e| e["maps"].as_array().unwrap().len())
+        .sum();
+    assert!(maps as u64 >= held, "{reruns:?}");
+    // The two workers left run the next query.
+    let q03 = repo().join("bench/queries/tpch/q03.sql");
+    assert_eq!(
+        cluster.submit("q03", &q03, false).unwrap(),
+        cluster.submit("q03", &q03, true).unwrap()
+    );
+}
+
+#[test]
+fn a_query_fails_when_no_worker_is_left() {
+    let mut cluster = Cluster::start_with(1, 1);
+    let q18 = repo().join("bench/queries/tpch/q18.sql");
+    let error = cluster.submit("q18", &q18, false).unwrap_err();
+    assert!(error.contains("worker"), "{error}");
+    cluster.workers[0].event("dying");
+    assert!(!cluster.leader.event("query_done")["error"].is_null());
 }
