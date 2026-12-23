@@ -23,6 +23,15 @@ Not yet reachable from `readStream`/sessions (that wiring waits on the S9 secret
 - `src/reader.rs` the split reader: fetches a unit's offset range and builds Spark's columns (key, value, topic,
   partition, offset, timestamp, timestampType, headers); a bounded read that gets nothing for
   `kafkaConsumer.pollTimeoutMs` fails, or is data loss when its partition is gone.
+  A read without an end waits at the end of the log and fails only when it stays behind it for two timeouts, or when
+  the broker refuses an offset inside the log, or at its end, for as long; after a
+  truncation (or a topic created again) with `failOnDataLoss=false` it warns and reads again from the earliest offset,
+  so records can be read twice.
+  A log that ends before the position is `OffsetOutOfRange`. For one refilled past it krafka only moves its position
+  back (KIP-320): `went_back` finds that, `truncated` keeps it.
+  Not detected: a log refilled past the position when the client has no leader epoch to compare, which is so from a
+  seek (opening the reader, also from a checkpoint, and the reader's own `reseek` and `restart`) until its next records:
+  an offset carries no epoch.
 - `tests/source.rs` end-to-end tests against krafka's in-process `FakeBroker` (feature `test-broker`, dev only).
 
 ## Invariants

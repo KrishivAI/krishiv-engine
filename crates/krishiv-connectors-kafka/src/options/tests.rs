@@ -81,7 +81,7 @@ fn options_are_case_insensitive_and_parsed() {
 fn client_option_names_and_retries() {
     let o = KafkaOptions::parse(&base(&[
         ("KAFKA.GROUP.ID", "g"),
-        ("kafka.Isolation.Level", "READ_COMMITTED"),
+        ("kafka.Isolation.Level", " READ_COMMITTED "),
         ("fetchOffset.numRetries", "5"),
         ("fetchOffset.retryIntervalMs", "20"),
         ("kafkaConsumer.pollTimeoutMs", "700"),

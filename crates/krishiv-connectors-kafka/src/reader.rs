@@ -56,6 +56,24 @@ pub(crate) struct KafkaReader {
     /// How long the polls have waited since the position last moved. Only time spent polling
     /// counts, not the time the task leaves the reader alone.
     waited: Duration,
+    /// A split without an end was behind the log at the last timeout. Its wait may have been idle
+    /// until then, so only a second timeout at the same position is a failure.
+    behind: bool,
+    /// `fetchOffset.numRetries` and `fetchOffset.retryIntervalMs`.
+    offset_attempts: u32,
+    offset_retry_interval: Duration,
+    /// How often the broker has said, in a row, that the partition does not exist. A field, so that
+    /// a `next` that is dropped while it waits to ask again does not start over.
+    unknown_answers: u32,
+    /// The consumer may not be at `position`: a `next` failed or was dropped after its poll, or the
+    /// position was moved. The next `step` seeks first, or those records would be skipped.
+    reseek: bool,
+    /// The last poll was refused: the broker does not have the position.
+    refused: bool,
+    /// The log was cut back below the position, or the topic was created again: what is at the
+    /// position now is not what followed the records already read. A field, so that a `next` that is
+    /// dropped or fails before it has dealt with it does not forget it: the seek would hide it.
+    truncated: bool,
 }
 
 impl KafkaReader {
@@ -106,6 +124,13 @@ impl KafkaReader {
             lost,
             poll_timeout: options.poll_timeout,
             waited: Duration::ZERO,
+            behind: false,
+            offset_attempts: options.offset_attempts,
+            offset_retry_interval: options.offset_retry_interval,
+            unknown_answers: 0,
+            reseek: false,
+            refused: false,
+            truncated: false,
         })
     }
 
@@ -113,87 +138,186 @@ impl KafkaReader {
         if self.position >= self.to {
             return Ok(SplitEvent::End);
         }
+        if self.truncated {
+            self.restart_truncated().await?;
+            return Ok(self.nothing());
+        }
+        if self.reseek {
+            self.seek(self.position).await?;
+            self.reseek = false;
+        }
         let (start, asked) = (self.position, Instant::now());
         let records = match self.consumer.poll(POLL).await {
             Ok(records) => records,
             Err(KrafkaError::NoOffset { .. }) => {
+                self.reseek = true;
+                self.refused = true;
                 self.out_of_range().await?;
-                self.waited = Duration::ZERO;
-                return Ok(if self.position >= self.to {
-                    SplitEvent::End
-                } else {
-                    SplitEvent::Idle
-                });
+                // An offset that is refused although it is in range counts as a wait, so that the
+                // timeout ends a refusal that does not go away.
+                self.count_wait(start, asked).await?;
+                return Ok(self.nothing());
             }
             Err(e) => return Err(client_error("poll", &e)),
         };
+        self.refused = false;
+        // The consumer is past these records now. `self.position` moves only once their batch is
+        // built, with no await in between, so that a `next` that fails or is dropped reads them
+        // again.
+        self.reseek = !records.is_empty();
+        // When the broker says that the log was truncated (KIP-320), the client goes back to where
+        // it was cut and reports nothing. Records written there since would be skipped below as
+        // already read. The records are checked before the await, so that a `next` dropped there
+        // does not forget it.
+        self.truncated = self.went_back(records.iter().map(|r| r.offset), None);
+        let next = self.consumer.position(&self.tp.0, self.tp.1).await;
+        if self.truncated || self.went_back(records.iter().map(|r| r.offset), next) {
+            self.truncated = true;
+            self.restart_truncated().await?;
+            return Ok(self.nothing());
+        }
+        let mut position = start;
         let mut kept = Vec::with_capacity(records.len());
         let mut earliest = None;
         for record in records {
-            if record.offset < self.position {
+            if record.offset < position {
                 continue;
             }
-            if record.offset > self.position {
+            if record.offset > position {
                 let earliest = match earliest {
                     Some(e) => e,
                     None => *earliest.insert(self.earliest().await?),
                 };
-                if earliest > self.position {
-                    let until = record.offset.min(self.to);
-                    self.lose(self.position, until)?;
+                if earliest > position {
+                    self.lose(position, record.offset.min(self.to))?;
                 }
             }
             if record.offset >= self.to {
-                self.position = self.to;
+                position = self.to;
                 break;
             }
-            self.position = record.offset + 1;
+            position = record.offset + 1;
             kept.push(record);
         }
-        self.advance_to_consumer().await;
-        if self.position > start {
-            self.waited = Duration::ZERO;
+        // The consumer's position can pass records the reader never sees (transaction markers,
+        // aborted records); follow it, never past `to`.
+        if let Some(next) = next {
+            position = position.max(next.min(self.to));
+        }
+        let batch = if kept.is_empty() {
+            None
         } else {
-            self.waited += asked.elapsed();
-            if self.waited >= self.poll_timeout {
-                self.timed_out().await?;
-                self.waited = Duration::ZERO;
-            }
-        }
-        if kept.is_empty() {
-            return Ok(if self.position >= self.to {
-                SplitEvent::End
-            } else {
-                SplitEvent::Idle
-            });
-        }
-        Ok(SplitEvent::Data(Batch::new(self.batch(&kept)?)))
+            Some(self.batch(&kept)?)
+        };
+        self.position = position;
+        self.reseek = false;
+        // Does not wait when the position moved, as it has if there is a batch.
+        self.count_wait(start, asked).await?;
+        Ok(batch.map_or_else(|| self.nothing(), |b| SplitEvent::Data(Batch::new(b))))
     }
 
-    /// The consumer's position can pass records the reader never sees (transaction markers,
-    /// aborted records); follow it, never past `to`.
-    async fn advance_to_consumer(&mut self) {
-        if let Some(next) = self.consumer.position(&self.tp.0, self.tp.1).await {
-            self.position = self.position.max(next.min(self.to));
+    /// Whether the consumer went back during a poll that returned the records at `offsets` and left
+    /// it at `next`. A bounded read that has all its records does not care what came after.
+    fn went_back(&self, offsets: impl Iterator<Item = i64>, next: Option<i64>) -> bool {
+        let mut position = self.position;
+        for offset in offsets {
+            if offset < position {
+                return true;
+            }
+            position = offset + 1;
         }
+        position < self.to && next.is_some_and(|next| next < position)
+    }
+
+    /// Goes on after the log was truncated below the position: a split without an end reads again
+    /// from the earliest offset, a bounded one reads what its offsets hold now.
+    async fn restart_truncated(&mut self) -> Result<()> {
+        if self.fail_on_data_loss {
+            return Err(self.loss_error(self.position, self.to));
+        }
+        match self.range().await? {
+            None => self.partition_gone()?,
+            Some((earliest, latest)) if self.is_open_ended() => self.restart(earliest, latest),
+            Some((earliest, latest)) if self.position < earliest || self.position >= latest => {
+                self.skip_lost(earliest, latest).await?;
+            }
+            Some(_) => {
+                self.lost.store(true, Ordering::Relaxed);
+                tracing::warn!(
+                    partition = %name(&self.tp),
+                    "The log was truncated below the position {} and written again. Reading goes \
+                     on there. Some data may have been lost.",
+                    self.position
+                );
+                self.reseek = true;
+            }
+        }
+        self.truncated = false;
+        self.behind = false;
+        self.waited = Duration::ZERO;
+        Ok(())
+    }
+
+    /// Reads a truncated log again from its earliest offset.
+    fn restart(&mut self, earliest: i64, latest: i64) {
+        self.lost.store(true, Ordering::Relaxed);
+        tracing::warn!(
+            partition = %name(&self.tp),
+            "The log was truncated below the position {}, or the topic was created again; it ends \
+             at {latest} now. Reading starts again at {earliest}. Some data may have been lost or \
+             may be read twice.",
+            self.position
+        );
+        self.position = earliest;
+        self.reseek = true;
+    }
+
+    /// The event of a poll without records.
+    fn nothing(&self) -> SplitEvent {
+        if self.position >= self.to {
+            SplitEvent::End
+        } else {
+            SplitEvent::Idle
+        }
+    }
+
+    /// Counts the time since `asked` as waited, unless the position has moved from `start`.
+    async fn count_wait(&mut self, start: i64, asked: Instant) -> Result<()> {
+        if self.position == start {
+            self.waited += asked.elapsed();
+            if self.waited < self.poll_timeout {
+                return Ok(());
+            }
+            self.timed_out().await?;
+        }
+        if self.position != start {
+            self.behind = false;
+        }
+        self.waited = Duration::ZERO;
+        Ok(())
     }
 
     /// The polls returned nothing for `kafkaConsumer.pollTimeoutMs`. As Spark, data loss when the
     /// broker no longer has the position (the consumer reports nothing for a deleted topic), an
-    /// error otherwise. A split without an end that has read the whole log only waits.
+    /// error otherwise. A split without an end that has read the whole log only waits, and fails
+    /// only when it stays behind for a further timeout.
     async fn timed_out(&mut self) -> Result<()> {
-        let earliest = self.list_if_known(OffsetSpec::Earliest).await?;
-        let latest = self.list_if_known(OffsetSpec::Latest).await?;
-        let (Some(earliest), Some(latest)) = (earliest, latest) else {
-            self.lose(self.position, self.to)?;
-            self.position = self.to;
-            return Ok(());
+        let Some((earliest, latest)) = self.range().await? else {
+            return self.partition_gone();
         };
-        if self.position == latest && self.to == i64::MAX {
+        let at_end = self.position == latest && self.is_open_ended();
+        // A refusal at the end of the log is no wait for new records: none would be read.
+        if at_end && !self.refused {
+            self.behind = false;
             return Ok(());
         }
-        if self.position < earliest || self.position >= latest {
-            return self.out_of_range().await;
+        if !at_end && (self.position < earliest || self.position >= latest) {
+            return self.skip_lost(earliest, latest).await;
+        }
+        if self.is_open_ended() && !self.behind {
+            // The records may have arrived after the last poll.
+            self.behind = true;
+            return Ok(());
         }
         Err(client_error(
             "poll",
@@ -211,25 +335,72 @@ impl KafkaReader {
         if self.fail_on_data_loss {
             return Err(self.loss_error(self.position, self.to));
         }
-        let earliest = self.earliest().await?;
-        let latest = self.list(OffsetSpec::Latest).await?;
+        match self.range().await? {
+            Some((earliest, latest)) => self.skip_lost(earliest, latest).await,
+            None => self.partition_gone(),
+        }
+    }
+
+    fn partition_gone(&mut self) -> Result<()> {
+        if self.is_open_ended() && !self.fail_on_data_loss {
+            // No end to skip to: the position stays, for a restart to decide.
+            return Err(self.no_partition());
+        }
+        self.lose(self.position, self.to)?;
+        self.position = self.to;
+        Ok(())
+    }
+
+    /// Goes on after a position the log `[earliest, latest)` does not have.
+    async fn skip_lost(&mut self, earliest: i64, latest: i64) -> Result<()> {
+        if self.fail_on_data_loss {
+            return Err(self.loss_error(self.position, self.to));
+        }
+        if self.is_open_ended() {
+            return self.reposition(earliest, latest).await;
+        }
         let next = if self.position >= latest || earliest >= self.to {
             self.to
         } else {
             // An offset at or above the earliest that is out of range anyway: skip to `to` rather
-            // than seek to it again (Spark retries it).
+            // than ask for it again (Spark retries it).
             let next = earliest.max(self.position);
             if next <= self.position { self.to } else { next }
         };
         self.lose(self.position, next)?;
-        if next < self.to {
-            self.consumer
-                .seek(&self.tp.0, self.tp.1, next)
-                .await
-                .map_err(|e| client_error("seek", &e))?;
-        }
         self.position = next;
+        self.reseek = true;
         Ok(())
+    }
+
+    /// Where a split without an end goes on after its position was refused. Its end is not an
+    /// offset: as a position it would stop the partition for good.
+    async fn reposition(&mut self, earliest: i64, latest: i64) -> Result<()> {
+        let next = if self.position < earliest {
+            self.lose(self.position, earliest)?;
+            earliest
+        } else if self.position > latest {
+            self.restart(earliest, latest);
+            return Ok(());
+        } else {
+            // In range by now: ask again, not in a tight loop. `count_wait` ends it.
+            tokio::time::sleep(POLL).await;
+            self.position
+        };
+        self.position = next;
+        self.reseek = true;
+        Ok(())
+    }
+
+    async fn seek(&self, offset: i64) -> Result<()> {
+        self.consumer
+            .seek(&self.tp.0, self.tp.1, offset)
+            .await
+            .map_err(|e| client_error("seek", &e))
+    }
+
+    fn is_open_ended(&self) -> bool {
+        self.to == i64::MAX
     }
 
     /// Records in `[from, until)` are gone: Spark's `reportDataLoss`.
@@ -252,28 +423,64 @@ impl KafkaReader {
     fn loss_error(&self, from: i64, until: i64) -> krishiv_common::error::KrishivError {
         KafkaDataLossCouldNotReadOffsetRange {
             start_offset: from.to_string(),
-            end_offset: until.to_string(),
+            end_offset: if until == i64::MAX {
+                "latest".to_owned()
+            } else {
+                until.to_string()
+            },
             topic_partition: name(&self.tp),
             group_id: self.group_id.clone().unwrap_or_else(|| "null".to_owned()),
         }
         .into()
     }
 
-    async fn earliest(&self) -> Result<i64> {
-        self.list(OffsetSpec::Earliest).await
+    async fn earliest(&mut self) -> Result<i64> {
+        self.list(OffsetSpec::Earliest)
+            .await?
+            .ok_or_else(|| self.no_partition())
     }
 
-    async fn list(&self, spec: OffsetSpec) -> Result<i64> {
-        self.list_if_known(spec).await?.ok_or_else(|| {
-            client_error(
-                "list the offsets",
-                &format!("the partition {} does not exist", name(&self.tp)),
-            )
-        })
+    fn no_partition(&self) -> krishiv_common::error::KrishivError {
+        client_error(
+            "list the offsets",
+            &format!("the partition {} does not exist", name(&self.tp)),
+        )
+    }
+
+    /// The earliest and the latest offset, or `None` when the partition does not exist.
+    async fn range(&mut self) -> Result<Option<(i64, i64)>> {
+        let Some(earliest) = self.list(OffsetSpec::Earliest).await? else {
+            return Ok(None);
+        };
+        let latest = self.list(OffsetSpec::Latest).await?;
+        Ok(latest.map(|latest| (earliest, latest)))
+    }
+
+    /// The offset, or `None` when the partition does not exist. A broker with stale metadata can
+    /// say so of a partition that does, so it is asked `fetchOffset.numRetries` times.
+    async fn list(&mut self, spec: OffsetSpec) -> Result<Option<i64>> {
+        loop {
+            let offset = match self.list_once(spec).await {
+                Ok(offset) => offset,
+                Err(e) => {
+                    self.unknown_answers = 0;
+                    return Err(e);
+                }
+            };
+            if offset.is_none() {
+                self.unknown_answers += 1;
+                if self.unknown_answers < self.offset_attempts {
+                    tokio::time::sleep(self.offset_retry_interval).await;
+                    continue;
+                }
+            }
+            self.unknown_answers = 0;
+            return Ok(offset);
+        }
     }
 
     /// The offset, or `None` when the partition does not exist.
-    async fn list_if_known(&self, spec: OffsetSpec) -> Result<Option<i64>> {
+    async fn list_once(&self, spec: OffsetSpec) -> Result<Option<i64>> {
         let tp = TopicPartition::new(self.tp.0.clone(), self.tp.1);
         let options = ListOffsetsOptions::default().read_committed(self.read_committed);
         let mut listed = self

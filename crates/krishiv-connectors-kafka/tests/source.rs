@@ -5,7 +5,8 @@
 
 #![expect(
     clippy::expect_used,
-    reason = "test helpers fail the test on a broker error"
+    clippy::panic,
+    reason = "test helpers fail the test on a broker error or an unexpected end"
 )]
 
 use std::collections::BTreeMap;
@@ -16,11 +17,11 @@ use arrow_array::types::{Int32Type, Int64Type, TimestampMicrosecondType};
 use arrow_array::{Array, RecordBatch};
 use krafka::admin::{DeleteRecordsOptions, TopicPartition};
 use krafka::error::ErrorCode;
-use krafka::testing::{ApiKey, Control, FakeBroker};
+use krafka::testing::{ApiKey, Control, FakeBroker, Fault};
 use krafka::{Kafka, Record};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_kafka::KafkaSource;
-use krishiv_stream::{ReadLimit, SplitEvent, StreamSource};
+use krishiv_stream::{ReadLimit, SplitEvent, SplitReader, StreamSource};
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
 fn offset(n: i64) -> SourceOffset {
@@ -694,4 +695,492 @@ async fn client_failures_are_krishiv_kafka_client_errors() {
         .await
         .expect_err("not a split of this source");
     assert_eq!(class(&e), ErrorClass::InternalError);
+}
+
+/// Reads until `n` records arrived.
+async fn read_records(reader: &mut Box<dyn SplitReader>, n: usize) -> Vec<i64> {
+    let mut out = Vec::new();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while out.len() < n {
+            match reader.next().await.expect("next") {
+                SplitEvent::Data(batch) => out.extend(offsets(&[batch.data().clone()])),
+                SplitEvent::End => panic!("a split without an end ended"),
+                SplitEvent::Idle | SplitEvent::Watermark(_) => {}
+            }
+        }
+    })
+    .await
+    .expect("the records arrive");
+    out
+}
+
+/// A reader of `t-0` from 0 without an end.
+async fn open_ended(source: &KafkaSource) -> Box<dyn SplitReader> {
+    let units = source
+        .read_units(split("t-0"), offset(0), None)
+        .await
+        .expect("units");
+    source.reader(units[0].clone()).await.expect("reader")
+}
+
+const LENIENT: [(&str, &str); 4] = [
+    ("subscribe", "t"),
+    ("failOnDataLoss", "false"),
+    ("kafkaConsumer.pollTimeoutMs", "300"),
+    ("fetchOffset.retryIntervalMs", "10"),
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_truncated_log_restarts_a_read_without_an_end() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 5).await;
+    let source = source(&broker, &LENIENT);
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 5).await, vec![0, 1, 2, 3, 4]);
+    broker.truncate("t", 0, 2).expect("truncated");
+    assert_eq!(read_records(&mut reader, 2).await, vec![0, 1]);
+    assert_eq!(decode(&reader.position()), 2);
+    assert!(source.data_lost());
+}
+
+/// The client goes back to the cut without an error, so the records written there since come with
+/// offsets the reader has already passed.
+#[tokio::test(flavor = "multi_thread")]
+async fn records_written_after_a_truncation_are_not_skipped() {
+    // Below and past the reader's position of 5.
+    for written in [2, 6] {
+        for strict in [false, true] {
+            let broker = FakeBroker::start().await.expect("broker");
+            broker.create_topic("t", 1);
+            fill(&broker, "t", 0, 5).await;
+            // The long timeout leaves only the fetch to find the truncation.
+            let source = source(
+                &broker,
+                &[
+                    ("subscribe", "t"),
+                    ("failOnDataLoss", if strict { "true" } else { "false" }),
+                    ("kafkaConsumer.pollTimeoutMs", "60000"),
+                ],
+            );
+            let mut reader = open_ended(&source).await;
+            assert_eq!(read_records(&mut reader, 5).await, vec![0, 1, 2, 3, 4]);
+            cut_and_refill(&broker, &mut reader, written).await;
+            if strict {
+                // Asking again does not get past it.
+                for _ in 0..2 {
+                    let e = failure(&mut reader).await;
+                    assert_eq!(
+                        class(&e),
+                        ErrorClass::KafkaDataLossCouldNotReadOffsetRange,
+                        "{e}"
+                    );
+                }
+                assert_eq!(decode(&reader.position()), 5);
+            } else {
+                let end = 2 + i64::try_from(written).expect("small");
+                let all: Vec<i64> = (0..end).collect();
+                assert_eq!(read_records(&mut reader, all.len()).await, all);
+                assert!(source.data_lost());
+            }
+        }
+    }
+}
+
+/// As above for a read up to 8: it goes on with what its offsets hold now, or ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_truncation_during_a_bounded_read_is_data_loss() {
+    for (written, strict, rest) in [
+        (8, false, vec![5, 6, 7]),
+        (1, false, vec![]),
+        (8, true, vec![]),
+    ] {
+        let broker = FakeBroker::start().await.expect("broker");
+        broker.create_topic("t", 1);
+        fill(&broker, "t", 0, 5).await;
+        let source = source(
+            &broker,
+            &[
+                ("subscribe", "t"),
+                ("failOnDataLoss", if strict { "true" } else { "false" }),
+                ("kafkaConsumer.pollTimeoutMs", "60000"),
+            ],
+        );
+        let units = source
+            .read_units(split("t-0"), offset(0), Some(offset(8)))
+            .await
+            .expect("units");
+        let mut reader = source.reader(units[0].clone()).await.expect("reader");
+        assert_eq!(read_records(&mut reader, 5).await, vec![0, 1, 2, 3, 4]);
+        cut_and_refill(&broker, &mut reader, written).await;
+        if strict {
+            let e = failure(&mut reader).await;
+            assert_eq!(
+                class(&e),
+                ErrorClass::KafkaDataLossCouldNotReadOffsetRange,
+                "{e}"
+            );
+            continue;
+        }
+        assert_eq!(read_records(&mut reader, rest.len()).await, rest);
+        let end = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match reader.next().await.expect("next") {
+                    SplitEvent::End => return,
+                    SplitEvent::Data(_) => panic!("records past the end"),
+                    SplitEvent::Idle | SplitEvent::Watermark(_) => {}
+                }
+            }
+        });
+        end.await.expect("the read ends");
+        assert_eq!(decode(&reader.position()), 8);
+        assert!(source.data_lost());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_topic_never_moves_a_read_without_an_end_to_its_end() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 3).await;
+    let source = source(&broker, &LENIENT);
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 3).await, vec![0, 1, 2]);
+    assert!(broker.delete_topic("t"));
+    let e = failure(&mut reader).await;
+    assert_eq!(class(&e), ErrorClass::KrishivKafkaClientError);
+    assert_eq!(decode(&reader.position()), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_unknown_partition_answer_is_not_a_deletion() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 3).await;
+    let source = source(&broker, &LENIENT);
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 3).await, vec![0, 1, 2]);
+    let fault = broker.inject(
+        Fault::new(ApiKey::ListOffsets)
+            .times(1)
+            .then(Control::Error(ErrorCode::UnknownTopicOrPartition)),
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while fault.hits() == 0 {
+            reader.next().await.expect("waits for records");
+        }
+    })
+    .await
+    .expect("the reader asks for the offsets");
+    fill(&broker, "t", 0, 2).await;
+    assert_eq!(read_records(&mut reader, 2).await, vec![3, 4]);
+    assert!(!source.data_lost());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_partition_without_initial_offsets_is_data_loss() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    let retry = ("fetchOffset.retryIntervalMs", "10");
+    let earliest = ("startingOffsets", "earliest");
+    for at_query_start in [true, false] {
+        let failing = source(&broker, &[("subscribe", "t"), earliest, retry]);
+        let e = failing
+            .initial_offset(split("t-5"), at_query_start)
+            .await
+            .expect_err("no offsets");
+        assert_eq!(
+            class(&e),
+            ErrorClass::KafkaDataLossInitialOffsetNotFoundForPartitions
+        );
+        let lenient = source(
+            &broker,
+            &[
+                ("subscribe", "t"),
+                earliest,
+                retry,
+                ("failOnDataLoss", "false"),
+            ],
+        );
+        let start = lenient
+            .initial_offset(split("t-5"), at_query_start)
+            .await
+            .expect("offset");
+        assert_eq!(decode(&start), 0);
+        assert!(lenient.data_lost());
+    }
+}
+
+/// Truncates `t-0` to 2 and writes `written` records there. The client also fetches between polls,
+/// so fetches fail meanwhile: none may see the log cut but not refilled.
+///
+/// A fetch answered `FencedLeaderEpoch` makes the client check its position against the epoch of
+/// the records it read. The answer, that this epoch ends at 2, does not depend on the epoch in the
+/// client's metadata or on the refill, so it does not matter whether the client handles the failed
+/// fetch before or after the cut.
+async fn cut_and_refill(broker: &FakeBroker, reader: &mut Box<dyn SplitReader>, written: usize) {
+    let fetches = stop_fetches(broker, reader, ErrorCode::FencedLeaderEpoch).await;
+    broker.truncate("t", 0, 2).expect("truncated");
+    fill(broker, "t", 0, written).await;
+    fetches.remove();
+}
+
+/// Answers fetches with `error`, which the client retries, so the polls return nothing. Returns
+/// once a fetch has reached the broker and matched.
+async fn stop_fetches(
+    broker: &FakeBroker,
+    reader: &mut Box<dyn SplitReader>,
+    error: ErrorCode,
+) -> krafka::testing::FaultHandle {
+    let fetches = broker.inject(Fault::new(ApiKey::Fetch).then(Control::Error(error)));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while fetches.hits() == 0 {
+            reader.next().await.expect("waits for records");
+        }
+    })
+    .await
+    .expect("the reader fetches");
+    fetches
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn records_that_arrive_after_an_idle_wait_do_not_fail_the_read() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 3).await;
+    let source = source(&broker, &LENIENT);
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 3).await, vec![0, 1, 2]);
+    // The records are in the log when the wait times out, but no poll has returned them.
+    let fetches = stop_fetches(&broker, &mut reader, ErrorCode::UnknownTopicOrPartition).await;
+    fill(&broker, "t", 0, 2).await;
+    let listings = broker.inject(Fault::new(ApiKey::ListOffsets).then(Control::Pass));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while listings.hits() == 0 {
+            reader.next().await.expect("the first timeout only waits");
+        }
+    })
+    .await
+    .expect("the wait times out");
+    fetches.remove();
+    assert_eq!(read_records(&mut reader, 2).await, vec![3, 4]);
+    assert!(!source.data_lost());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_without_an_end_that_stays_behind_fails() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 3).await;
+    let source = source(&broker, &LENIENT);
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 3).await, vec![0, 1, 2]);
+    let _fetches = stop_fetches(&broker, &mut reader, ErrorCode::UnknownTopicOrPartition).await;
+    fill(&broker, "t", 0, 2).await;
+    let e = failure(&mut reader).await;
+    assert_eq!(class(&e), ErrorClass::KrishivKafkaClientError);
+    assert!(e.to_string().contains("offset 3 of"), "{e}");
+    assert_eq!(decode(&reader.position()), 3);
+}
+
+/// Reads until the reader fails.
+async fn failure(reader: &mut Box<dyn SplitReader>) -> KrishivError {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Err(e) = reader.next().await {
+                return e;
+            }
+        }
+    })
+    .await
+    .expect("the reader does not hang")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_position_fails_a_read_without_an_end_by_default() {
+    for deleted in [false, true] {
+        let broker = FakeBroker::start().await.expect("broker");
+        broker.create_topic("t", 1);
+        fill(&broker, "t", 0, 5).await;
+        let source = source(
+            &broker,
+            &[
+                ("subscribe", "t"),
+                ("kafkaConsumer.pollTimeoutMs", "300"),
+                ("fetchOffset.retryIntervalMs", "10"),
+            ],
+        );
+        let mut reader = open_ended(&source).await;
+        assert_eq!(read_records(&mut reader, 5).await, vec![0, 1, 2, 3, 4]);
+        if deleted {
+            assert!(broker.delete_topic("t"));
+        } else {
+            broker.truncate("t", 0, 2).expect("truncated");
+        }
+        let e = failure(&mut reader).await;
+        assert_eq!(
+            class(&e),
+            ErrorClass::KafkaDataLossCouldNotReadOffsetRange,
+            "{e}"
+        );
+        assert!(!e.to_string().contains(&i64::MAX.to_string()), "{e}");
+        assert_eq!(decode(&reader.position()), 5);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_offset_survives_one_unknown_partition_answer() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 5).await;
+    // The long timeout leaves only the truncation itself to ask for the offsets.
+    let source = source(
+        &broker,
+        &[
+            ("subscribe", "t"),
+            ("failOnDataLoss", "false"),
+            ("kafkaConsumer.pollTimeoutMs", "60000"),
+            ("fetchOffset.retryIntervalMs", "10"),
+        ],
+    );
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 5).await, vec![0, 1, 2, 3, 4]);
+    let fault = broker.inject(
+        Fault::new(ApiKey::ListOffsets)
+            .times(1)
+            .then(Control::Error(ErrorCode::UnknownTopicOrPartition)),
+    );
+    broker.truncate("t", 0, 2).expect("truncated");
+    assert_eq!(read_records(&mut reader, 2).await, vec![0, 1]);
+    assert_eq!(fault.hits(), 1);
+    assert!(source.data_lost());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offset_in_range_that_stays_refused_fails_the_read() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 3).await;
+    let source = source(&broker, &LENIENT);
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 3).await, vec![0, 1, 2]);
+    let refused =
+        broker.inject(Fault::new(ApiKey::Fetch).then(Control::Error(ErrorCode::OffsetOutOfRange)));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while refused.hits() == 0 {
+            reader.next().await.expect("waits for records");
+        }
+    })
+    .await
+    .expect("the reader fetches");
+    fill(&broker, "t", 0, 2).await;
+    let e = failure(&mut reader).await;
+    assert_eq!(class(&e), ErrorClass::KrishivKafkaClientError, "{e}");
+    assert!(e.to_string().contains("offset 3 of"), "{e}");
+    assert_eq!(decode(&reader.position()), 3);
+    assert!(!source.data_lost());
+}
+
+/// As above with nothing left to read: a refusal is not a wait for new records.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_that_stays_at_the_end_of_the_log_fails_the_read() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 3).await;
+    let source = source(&broker, &LENIENT);
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 3).await, vec![0, 1, 2]);
+    let _refused =
+        broker.inject(Fault::new(ApiKey::Fetch).then(Control::Error(ErrorCode::OffsetOutOfRange)));
+    let e = failure(&mut reader).await;
+    assert_eq!(class(&e), ErrorClass::KrishivKafkaClientError, "{e}");
+    assert_eq!(decode(&reader.position()), 3);
+    assert!(!source.data_lost());
+}
+
+/// A poll whose records have a gap asks for the earliest offset before the batch is ready. The
+/// stream drops `next` when a control message comes first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_or_failed_next_loses_no_record() {
+    for control in [
+        // Longer than the test waits for `next` below.
+        Control::Delay(Duration::from_secs(3)),
+        Control::Error(ErrorCode::ClusterAuthorizationFailed),
+    ] {
+        let broker = FakeBroker::start().await.expect("broker");
+        broker.create_topic("t", 1);
+        let producer = kafka(&broker)
+            .await
+            .producer()
+            .build_transactional("txn")
+            .await
+            .expect("transactional producer");
+        // Offsets 1 and 3 are the transaction markers.
+        for _ in 0..2 {
+            producer.begin().expect("begin");
+            let _ = producer
+                .send(Record::new("t", b"a".to_vec()).partition(0))
+                .await
+                .expect("send");
+            producer.commit().await.expect("commit");
+        }
+        // The long timeout leaves only the gap to ask for the offsets.
+        let source = source(
+            &broker,
+            &[("subscribe", "t"), ("kafkaConsumer.pollTimeoutMs", "60000")],
+        );
+        let mut reader = open_ended(&source).await;
+        let fault = broker.inject(
+            Fault::new(ApiKey::ListOffsets)
+                .times(1)
+                .then(control.clone()),
+        );
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while fault.hits() == 0 {
+                let next = tokio::time::timeout(Duration::from_secs(1), reader.next()).await;
+                assert!(
+                    !matches!(next, Ok(Ok(SplitEvent::Data(_)))),
+                    "{control:?}: a batch before the fault"
+                );
+            }
+        })
+        .await
+        .expect("the reader asks for the earliest offset");
+        assert_eq!(decode(&reader.position()), 0, "{control:?}");
+        assert_eq!(
+            read_records(&mut reader, 2).await,
+            vec![0, 2],
+            "{control:?}"
+        );
+    }
+}
+
+/// The log ends in a transaction marker, which no poll returns as a record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_without_an_end_waits_behind_a_transaction_marker() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    let producer = kafka(&broker)
+        .await
+        .producer()
+        .build_transactional("txn")
+        .await
+        .expect("transactional producer");
+    producer.begin().expect("begin");
+    let _ = producer
+        .send(Record::new("t", b"a".to_vec()).partition(0))
+        .await
+        .expect("send");
+    producer.commit().await.expect("commit");
+    let source = source(&broker, &LENIENT);
+    let mut reader = open_ended(&source).await;
+    assert_eq!(read_records(&mut reader, 1).await, vec![0]);
+    // Several poll timeouts.
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_millis(1500) {
+        reader.next().await.expect("waits for records");
+    }
+    assert_eq!(decode(&reader.position()), 2);
+    fill(&broker, "t", 0, 1).await;
+    assert_eq!(read_records(&mut reader, 1).await, vec![2]);
 }

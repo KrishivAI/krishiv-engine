@@ -165,7 +165,7 @@ impl KafkaOptions {
                     group_id = Some(value.clone());
                 }
                 if name == "isolation.level" {
-                    read_committed = value.eq_ignore_ascii_case("read_committed");
+                    read_committed = value.trim().eq_ignore_ascii_case("read_committed");
                 }
                 client.insert(name, value.as_str());
             }
