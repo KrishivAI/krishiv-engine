@@ -340,3 +340,40 @@ fn spark_wrote_theta_sketches_and_krishiv_matches_them() {
         "exact {exact}, estimated {estimated}"
     );
 }
+
+/// Variant tables Iceberg wrote, shredded and not (`tests/scripts/gen_iceberg_variant_goldens.py`): the
+/// columns read back as Spark's `to_json` gives them.
+#[test]
+fn spark_wrote_shredded_and_unshredded_variants() {
+    let root = root().join("variant");
+    let json = std::fs::read_to_string(root.join("wh/EXPECTED.json")).unwrap();
+    let exp: Value = serde_json::from_str(&json).unwrap();
+    for (name, columns) in [
+        ("shredded", "id, to_json(v)"),
+        ("mixed", "id, to_json(v)"),
+        ("nested", "id, to_json(s.v), s.n"),
+        ("deleted", "id, to_json(v)"),
+    ] {
+        let table = &exp[name];
+        // Iceberg shreds top-level columns only.
+        assert_eq!(
+            table["shredded_files"].as_array().unwrap().is_empty(),
+            name == "nested",
+            "{name}: the fixture is not shredded as expected"
+        );
+        let o = open_table_in(&root, name, &exp);
+        let got = o
+            .session(&VersionSpec::Current)
+            .rows(&format!("SELECT {columns} FROM t ORDER BY id"));
+        let want: Vec<String> = table["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let cells: Vec<String> = r.as_array().unwrap().iter().map(text).collect();
+                cells.join("|")
+            })
+            .collect();
+        assert_eq!(got, want, "{name}");
+    }
+}
