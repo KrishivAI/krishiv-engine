@@ -4,7 +4,7 @@ description: "Declare an Iceberg REST catalog: every setting, authentication mod
 
 # Iceberg REST catalog
 
-**Source: yes. Sink: appends and whole-table overwrites, with `option.write = true` (see [Iceberg](iceberg.md)).** **Artifacts:** the Docker image; the Python wheel from 0.3.1 (on the session builder); in a
+**Source: yes. Sink: appends, whole-table overwrites, `DELETE` and `UPDATE`, with `option.write = true` (see [Iceberg](iceberg.md)).** **Artifacts:** the Docker image; the Python wheel from 0.3.1 (on the session builder); in a
 server built with the `catalog-iceberg-rest` feature. The 0.3.0 release binary has it.
 
 A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session. The same keys under
@@ -30,7 +30,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 
 | Key (`krishiv.catalog.<name>.`) | Default | Meaning |
 |---|---|---|
-| `type` | required | `iceberg-rest`; `sql` is [Iceberg's SQL catalog on a SQLite file](../guides/lakehouse-tables.md#share-a-sqlite-catalog-with-pyiceberg) (`hive`, `unity`, `glue`, `memory` are recognised and not served; see [Hive](hive-metastore.md), [Unity](unity-catalog.md)) |
+| `type` | required | `iceberg-rest`; `sql` is [Iceberg's SQL catalog on a SQLite file](../guides/lakehouse-tables.md#share-a-sqlite-catalog-with-pyiceberg) (`hive`, `unity`, `glue`, `memory` are recognised; see [Hive](hive-metastore.md), [Unity](unity-catalog.md), [Glue](aws-glue.md)) |
 | `uri`, `warehouse` | required, none | the endpoint and the warehouse |
 | `auth` | `none` | `none`, `token`, `client-credentials` or `delegated` |
 | `token`, `clientSecret` | none | a secret by reference: `env:NAME` or `file:/path`, never the value |
@@ -40,7 +40,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 | `storage` | `vended` | `vended`: reads use the credentials the catalog hands out; a table the catalog gives no vended credential for, and a file outside the vended prefixes, are refused |
 | `tenants` | every tenant | the tenants that may use the catalog |
 | `allowInsecure` | `false` | allows an `http://` uri; server mode only |
-| `allowConfigKeys` | none | catalog-supplied config keys that may be applied (for example `s3.endpoint`) |
+| `allowConfigKeys` | none | catalog-supplied config keys that may be applied. The declaration accepts it, but no key is applied yet: a vended `s3.endpoint` is ignored, so set the store's endpoint in the session (`fs.s3a.endpoint`) |
 | `option.prefix` | none | not supported: declaring it fails; the REST path prefix comes from the catalog's `/v1/config` |
 | `option.write` | `false` | `true` lets `INSERT` and the DataFrame appends write the catalog's tables; `false` keeps every table read-only |
 

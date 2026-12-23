@@ -35,16 +35,16 @@ env:
 # - Docs/plan-only PRs and bench PRs outside the test inputs (bench/queries/, bench/src/) skip the Rust jobs
 #   (`changes` job). `changes` and
 #   `policy` (pr-policy.yml) only build the small `xtask` crate; they always run
-#   so that DCO and the size cap still apply to docs PRs.
+#   so that DCO still applies to docs PRs.
 # - Label changes do not start this workflow (a relabel would cancel and rebuild
 #   the whole run). Only the label-dependent jobs react to labels, in
-#   pr-policy.yml: `policy` (size cap); `budgets` here (the gate for the
+#   pr-policy.yml: `policy`; `budgets` here (the gate for the
 #   measurement made by `budgets-measure` here, compared with the main
 #   measurement of main-measure.yml).
 # - Never use `pull_request_target` (enforced by `cargo xtask workflow-lint`).
 # - Celesto CI trial (ADR 0029, amendment 2026-12-17): text-lint, fmt, machete and layering run on `celesto-memory`
-#   on pull requests from a branch of this repository. Everything else, the merge queue included, runs on
-#   GitHub-hosted runners. The repository variable KRISHIV_CELESTO=off switches them back. `cargo xtask workflow-lint`
+#   on pull requests from a branch of this repository; in the merge queue only layering runs (the other three are
+#   skipped there), and it runs on `celesto-memory` too. Everything else runs on GitHub-hosted runners. The repository variable KRISHIV_CELESTO=off switches them back. `cargo xtask workflow-lint`
 #   accepts this `runs-on` value only whole and only in this file.
 
 # Every third-party action is pinned to a full commit SHA (enforced by
@@ -181,7 +181,7 @@ jobs:
         run: |
           # The whole matrix, not a list of names: an `include` entry that matches no listed leg would add it back.
           abi3='{"name": "abi3-cp311", "python": "3.11", "maturin_args": "", "wheel_tag": "cp311-abi3", "coverage": true}'
-          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest", "wheel_tag": "cp314t", "coverage": false}'
+          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp", "wheel_tag": "cp314t", "coverage": false}'
           if [ "$EVENT" = "pull_request" ]; then
             legs="{\"include\": [$abi3]}"
           else
@@ -254,7 +254,7 @@ jobs:
   # Formatting and spelling of non-Rust files; no Rust toolchain needed.
   text-lint:
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -459,7 +459,7 @@ jobs:
   fmt:
     needs: changes
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -700,7 +700,7 @@ jobs:
           # The external catalog clients (Hive metastore, Iceberg REST) are feature-gated; their hostile-catalog tests
           # run here, not only nightly. The Docker acceptance against Apache's REST fixture is env-gated (skipped).
           if in_scope krishiv-catalogs; then
-            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session --locked
+            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session,hive-session,glue-session --locked
           fi
       - name: Disk left
         if: always() && needs.changes.outputs.full == 'true'
@@ -761,7 +761,7 @@ jobs:
   machete:
     needs: changes
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -837,7 +837,7 @@ jobs:
   layering:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -1687,7 +1687,7 @@ jobs:
   # (checkout of the base sha), so a PR cannot edit the rules it is judged by;
   # a change to the gate takes effect once it has merged.
   # Growth beyond the budget needs `budget-approved`, new unsafe sites need
-  # `unsafe-reviewed` (same approval rule as `size-approved`). Adding a label
+  # `unsafe-reviewed` (same approval rule as `budget-approved`). Adding a label
   # re-runs only this job; it waits for the measurement while CI is still
   # running. Nothing needs recording after a merge: main's next measurement
   # is the next baseline.
@@ -1898,8 +1898,8 @@ jobs:
   # head with the sizes that job measured on main (main-measure.yml,
   # `wheel-sizes-main`) for the commit the PR's measurement was built on,
   # chosen as for `budgets` above. Growth past the budget, or a wheel without a
-  # recorded size, needs `budget-approved` (same approval rule as
-  # `size-approved`). The PR's own budgets.json is never read, and the gate
+  # recorded size, needs `budget-approved` (applied by the approver
+  # after the head arrived). The PR's own budgets.json is never read, and the gate
   # code comes from the base commit as in `budgets`. Adding a label re-runs
   # only this job. This replaces the gate that used to run inside wheels.yml,
   # which read the label from the stale event payload of the CI run.

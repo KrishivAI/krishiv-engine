@@ -5,6 +5,7 @@
   "iceberg-rest-catalog": "Iceberg REST catalog",
   "hive-metastore": "Hive metastore",
   "unity-catalog": "Unity Catalog",
+  "aws-glue": "AWS Glue",
   "object-stores": "Object stores: S3, GCS, Azure, HTTP",
   "python-data-sources": "Python data sources",
   "kafka": "Kafka",

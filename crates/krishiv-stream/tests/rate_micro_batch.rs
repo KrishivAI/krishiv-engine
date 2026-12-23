@@ -210,12 +210,73 @@ fn is_replayable_and_commits_nothing_destructive() -> TestResult {
 }
 
 #[test]
-fn a_huge_partition_count_makes_no_more_units_than_rows() -> TestResult {
-    let source = source(&[("rowsPerBatch", "10"), ("numPartitions", "2147483647")])?;
+fn the_largest_partition_count_makes_no_more_units_than_rows() -> TestResult {
+    let source = source(&[("rowsPerBatch", "10"), ("numPartitions", "10000")])?;
     let from = start(&source)?;
     let to = now(source.latest_offset(&from, &ReadLimit::All))?;
     let units = units(&source, &from, &to)?;
     assert_eq!(units.len(), 10);
     assert_eq!(rows(&source, &units)?.len(), 10);
+    Ok(())
+}
+
+#[test]
+fn num_partitions_above_the_planner_limit_is_refused() {
+    assert!(
+        source(&[
+            ("rowsPerBatch", "3000000000"),
+            ("numPartitions", "20000000")
+        ])
+        .is_err()
+    );
+    assert!(
+        source(&[
+            ("rowsPerBatch", "9223372036854775807"),
+            ("numPartitions", "2147483647")
+        ])
+        .is_err()
+    );
+    assert!(source(&[("rowsPerBatch", "10"), ("numPartitions", "10000")]).is_ok());
+}
+
+#[test]
+fn the_trait_accessors_and_the_refusals_of_the_rate_source() -> TestResult {
+    let source = source(&[("rowsPerBatch", "10")])?;
+    assert_eq!(source.id(), SourceId(0));
+    assert_eq!(source.schema().fields().len(), 2);
+    assert!(source.replayable());
+    assert!(!source.committed_is_destructive());
+    let split = now(source.splits())?.remove(0);
+    let first = now(source.initial_offset(split.clone(), true))?;
+    // A read needs both ends.
+    assert!(now(source.read_units(split.clone(), first.clone(), None)).is_err());
+    // An offset of another version or of the wrong length is refused.
+    let other = SourceOffset::new(first.version + 1, &first.bytes);
+    assert!(now(source.read_units(split.clone(), other, Some(first.clone()))).is_err());
+    let short = SourceOffset::new(first.version, &first.bytes[..8]);
+    assert!(now(source.read_units(split.clone(), short, Some(first.clone()))).is_err());
+    // A unit that is not one of ours, or whose index is outside its partitions.
+    let unit = |index: u32, version: u16, descriptor: &[u8]| ReadUnit {
+        split: split.clone(),
+        index,
+        version,
+        descriptor: descriptor.into(),
+    };
+    assert!(now(source.reader(unit(0, 1, b"junk"))).is_err());
+    let end = now(source.latest_offset(
+        &Offsets::from([(split.clone(), first.clone())]),
+        &ReadLimit::All,
+    ))?;
+    let real = now(source.read_units(split.clone(), first.clone(), end.get(&split).cloned()))?;
+    let Some(good) = real.first() else {
+        return Err("no unit".into());
+    };
+    let bad_index = unit(good.index + 1_000, good.version, &good.descriptor);
+    assert!(now(source.reader(bad_index)).is_err());
+    let other_version = unit(good.index, good.version + 1, &good.descriptor);
+    assert!(now(source.reader(other_version)).is_err());
+    // The continuous profile is not served; a commit has nothing to do.
+    assert!(source.combine_positions(split.clone(), &[]).is_err());
+    now(source.committed(&Offsets::from([(split, first)])))?;
     Ok(())
 }

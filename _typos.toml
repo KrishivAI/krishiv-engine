@@ -69,6 +69,8 @@ extend-ignore-re = [
     '"Basic [A-Za-z0-9+/=]+"',
     # malformed boolean option values in the krishiv-kernels text option tests
     '"(tru|t\\u\{1d400\}ue)"',
+    # crate hashes in the mangled Rust symbol names of pgo/*.provenance.toml (base-62, generated)
+    '"Cs[0-9A-Za-z]{10,14}_[0-9]+krishiv_[a-z0-9_]+"',
 ]
 
 [default.extend-identifiers]
@@ -81,6 +83,7 @@ nd = "nd"                   # "nondeterministic" shorthand in the function-matri
 unparseable = "unparseable" # key in committed function-matrix manifest
 SER = "SER"                 # the _SER storage levels (MEMORY_ONLY_SER)
 ba = "ba"
+caf = "caf"                 # "café" cut before its non-ASCII byte in the XML encoding tests
 sesion = "sesion"           # invalid qualifier in the session-variable golden (`system.sesion.var1`)
 sesson = "sesson"           # invalid qualifier in the session-variable golden (`b.sesson.var1`)
 WRONLY = "WRONLY"           # `OFlags::WRONLY` (write-only open flag) in the anchored store

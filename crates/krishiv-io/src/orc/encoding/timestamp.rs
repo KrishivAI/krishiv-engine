@@ -26,11 +26,13 @@ use arrow_array::types::ArrowTimestampType;
 
 use crate::orc::{
     encoding::PrimitiveValueDecoder,
-    error::{DecodeTimestampSnafu, Result, ensure},
+    error::{DecodeTimestampSnafu, OptionExt, OutOfSpecSnafu, Result},
 };
 #[cfg(test)]
 use crate::orc::{
-    encoding::PrimitiveValueEncoder, error::EncodeTimestampSnafu, memory::EstimateMemory,
+    encoding::PrimitiveValueEncoder,
+    error::{EncodeTimestampSnafu, ensure},
+    memory::EstimateMemory,
 };
 use arrow_schema::TimeUnit;
 #[cfg(test)]
@@ -217,43 +219,51 @@ impl PrimitiveValueDecoder<i128> for TimestampNanosecondAsDecimalDecoder {
         for (index, (&seconds_since_orc_base, &nanoseconds)) in
             data.iter().zip(secondary.iter()).enumerate()
         {
-            out[index] =
-                decode_timestamp_as_i128(self.base_from_epoch, seconds_since_orc_base, nanoseconds);
+            out[index] = decode_timestamp_as_i128(
+                self.base_from_epoch,
+                seconds_since_orc_base,
+                nanoseconds,
+            )?;
         }
         Ok(())
     }
 }
 
-fn decode(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> (i128, i64, u64) {
+fn decode(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> Result<(i128, i64, u64)> {
     let data = seconds_since_orc_base;
-    // TODO: is this a safe cast?
-    let mut nanoseconds = nanoseconds.cast_unsigned();
+    let encoded = nanoseconds.cast_unsigned();
     // Last 3 bits indicate how many trailing zeros were truncated
-    let zeros = nanoseconds & 0x7;
-    nanoseconds >>= 3;
-    // Multiply by powers of 10 to get back the trailing zeros
-    // TODO: would it be more efficient to unroll this? (if LLVM doesn't already do so)
-    if zeros != 0 {
-        nanoseconds *= 10_u64.pow(zeros as u32 + 1);
+    let zeros = encoded & 0x7;
+    // Krishiv: file input; the restored fraction must be a nanosecond of one second.
+    let nanoseconds = if zeros == 0 {
+        Some(encoded >> 3)
+    } else {
+        // `zeros` is at most 7, so the exponent is at most 8.
+        (encoded >> 3).checked_mul(10_u64.pow(u32::try_from(zeros).unwrap_or(7) + 1))
     }
-    let seconds_since_epoch = data + base;
+    .filter(|&n| n < NANOSECONDS_IN_SECOND.cast_unsigned())
+    .context(OutOfSpecSnafu {
+        msg: "timestamp nanoseconds are not a fraction of one second",
+    })?;
+    let seconds_since_epoch = data.checked_add(base).context(OutOfSpecSnafu {
+        msg: "timestamp seconds overflow",
+    })?;
     // Timestamps below the UNIX epoch with nanoseconds > 999_999 need to be
     // adjusted to have 1 second subtracted due to ORC-763:
     // https://issues.apache.org/jira/browse/ORC-763
     let seconds = if seconds_since_epoch < 0 && nanoseconds > 999_999 {
-        seconds_since_epoch - 1
+        seconds_since_epoch.checked_sub(1).context(OutOfSpecSnafu {
+            msg: "timestamp seconds overflow",
+        })?
     } else {
         seconds_since_epoch
     };
     // Convert into nanoseconds since epoch, which Arrow uses as native representation
-    // of timestamps
-    // The timestamp may overflow i64 as ORC encodes them as a pair of (seconds, nanoseconds)
-    // while we encode them as a single i64 of nanoseconds in Arrow.
+    // of timestamps. i128 holds every (i64 seconds, nanoseconds) pair.
     let nanoseconds_since_epoch =
         (i128::from(seconds) * i128::from(NANOSECONDS_IN_SECOND)) + i128::from(nanoseconds);
     // Returning seconds & nanoseconds only for error message
-    // TODO: does the error message really need those details? Can simplify by removing.
-    (nanoseconds_since_epoch, seconds, nanoseconds)
+    Ok((nanoseconds_since_epoch, seconds, nanoseconds))
 }
 
 fn decode_timestamp<T: ArrowTimestampType>(
@@ -262,7 +272,7 @@ fn decode_timestamp<T: ArrowTimestampType>(
     nanoseconds: i64,
 ) -> Result<i64> {
     let (nanoseconds_since_epoch, seconds, nanoseconds) =
-        decode(base, seconds_since_orc_base, nanoseconds);
+        decode(base, seconds_since_orc_base, nanoseconds)?;
 
     let nanoseconds_in_timeunit = match T::UNIT {
         TimeUnit::Second => 1_000_000_000,
@@ -271,19 +281,12 @@ fn decode_timestamp<T: ArrowTimestampType>(
         TimeUnit::Nanosecond => 1,
     };
 
-    // Error if loss of precision
-    // TODO: make this configurable (e.g. can succeed but truncate)
-    ensure!(
-        nanoseconds_since_epoch % nanoseconds_in_timeunit == 0,
-        DecodeTimestampSnafu {
-            seconds,
-            nanoseconds,
-            to_time_unit: T::UNIT,
-        }
-    );
-
+    // Krishiv: a finer fraction is floored to the unit, as Spark 4.2's ORC readers do
+    // (`DateTimeUtils.fromJavaTimestamp` / `OrcUtils.fromOrcNTZ`: floor millis plus
+    // `nanos / 1000 % 1000`), on both sides of the epoch.
     // Convert to i64 and error if overflow
-    let num_since_epoch = (nanoseconds_since_epoch / nanoseconds_in_timeunit)
+    let num_since_epoch = nanoseconds_since_epoch
+        .div_euclid(nanoseconds_in_timeunit)
         .try_into()
         .or_else(|_| {
             DecodeTimestampSnafu {
@@ -297,9 +300,12 @@ fn decode_timestamp<T: ArrowTimestampType>(
     Ok(num_since_epoch)
 }
 
-fn decode_timestamp_as_i128(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> i128 {
-    let (nanoseconds_since_epoch, _, _) = decode(base, seconds_since_orc_base, nanoseconds);
-    nanoseconds_since_epoch
+fn decode_timestamp_as_i128(
+    base: i64,
+    seconds_since_orc_base: i64,
+    nanoseconds: i64,
+) -> Result<i128> {
+    decode(base, seconds_since_orc_base, nanoseconds).map(|(n, _, _)| n)
 }
 
 #[cfg(test)]
@@ -387,5 +393,38 @@ mod tests {
         let mut nanoseconds = encoder::<TimestampNanosecondType>();
         assert!(nanoseconds.encode(&[-999_000_001]).is_ok());
         assert!(nanoseconds.encode(&[-999_000_000]).is_err());
+    }
+
+    #[test]
+    fn sub_microsecond_fractions_floor_on_both_sides_of_the_epoch() {
+        let ns = |n: i64| n << 3;
+        // 1.123456789 s
+        let after = decode_timestamp::<TimestampMicrosecondType>(0, 1, ns(123_456_789));
+        assert_eq!(after.unwrap(), 1_123_456);
+        // -1.876543211 s (stored as seconds -1 with ORC-763's adjustment)
+        let before = decode_timestamp::<TimestampMicrosecondType>(0, -1, ns(123_456_789));
+        assert_eq!(before.unwrap(), -1_876_544);
+        // Microsecond-aligned values stay exact.
+        let exact = decode_timestamp::<TimestampMicrosecondType>(0, -1, ns(123_456_000));
+        assert_eq!(exact.unwrap(), -1_876_544);
+        let exact = decode_timestamp::<TimestampMicrosecondType>(0, 1, ns(123_456_000));
+        assert_eq!(exact.unwrap(), 1_123_456);
+    }
+
+    #[test]
+    fn out_of_range_components_are_errors_not_overflows() {
+        // 10 * 10^8 is a whole second, not a fraction of one.
+        let wide = (10 << 3) | 7;
+        assert!(decode_timestamp::<TimestampMicrosecondType>(0, 0, wide).is_err());
+        assert!(decode_timestamp_as_i128(0, 0, wide).is_err());
+        // A huge mantissa with seven dropped zeros overflows u64 when restored.
+        assert!(decode_timestamp_as_i128(0, 0, i64::MAX & !7 | 7).is_err());
+        assert!(decode_timestamp::<TimestampSecondType>(1, i64::MAX, 0).is_err());
+        assert!(decode_timestamp_as_i128(-1, i64::MIN, 0).is_err());
+        // The decimal path still holds the full ORC range.
+        assert_eq!(
+            decode_timestamp_as_i128(0, i64::MAX, 0).unwrap(),
+            i128::from(i64::MAX) * 1_000_000_000
+        );
     }
 }

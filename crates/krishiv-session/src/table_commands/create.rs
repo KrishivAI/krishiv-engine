@@ -97,6 +97,11 @@ impl Session {
             None => None,
         };
         #[cfg(feature = "delta")]
+        if (replacing.is_some() || is_delta_table(&table)) && t.as_query.is_none() {
+            self.check_delta_create(t, &name.quoted(), &name.quoted(), original)
+                .await?;
+        }
+        #[cfg(feature = "delta")]
         if let Some(replaced) = &replacing
             && t.as_query.is_none()
         {
@@ -131,7 +136,13 @@ impl Session {
                 table.columns = self.declared_columns(t, original, &typed_partitions)?;
                 // `CREATE TABLE t USING fmt LOCATION 'dir'` without columns: Spark reads the schema, and the partition
                 // columns of `key=value` directories, from the files (SQL-19).
-                let discovered: Vec<String> = if table.columns.is_empty() {
+                let fixed = fixed_columns(&table.provider)
+                    .filter(|_| table.columns.is_empty() && !external)
+                    .filter(|_| layout.partition_by.is_empty() && layout.bucket.is_none());
+                let discovered: Vec<String> = if let Some(columns) = fixed {
+                    table.columns = columns;
+                    Vec::new()
+                } else if table.columns.is_empty() {
                     check_inferable(&layout, external, &table.provider_written)?;
                     let unable = || -> KrishivError {
                         krishiv_common::error::UnableToInferSchema {
@@ -1147,7 +1158,7 @@ impl Session {
         let target = self
             .row_level_target_checked(table, operation, &env, changes, original)
             .await?;
-        self.exec_row_level_change_on(target, alias, operation, changes, original)
+        self.exec_row_level_change_on(table, target, alias, operation, changes, original)
             .await
     }
 
@@ -1155,6 +1166,7 @@ impl Session {
     /// and checked (`MERGE INTO` falls back here after its own check).
     pub(crate) async fn exec_row_level_change_on(
         &self,
+        table: &DdlName,
         (name, quoted): (TableName, String),
         alias: Option<&krishiv_sql::ast::Ident>,
         operation: &str,
@@ -1220,6 +1232,15 @@ impl Session {
             _ => None,
         };
         if let Some(op) = op {
+            let env = self.query_env();
+            let target_columns = self
+                .target_columns(
+                    &name,
+                    &quoted,
+                    self.declared_write_parts(table, &env)?,
+                    &env,
+                )
+                .await?;
             let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
@@ -1238,7 +1259,28 @@ impl Session {
                     super::row_level::Assignment {
                         nested: parts.len() > 1,
                         column: parts.join("."),
-                        value: (!crate::command::is_bare_default(value)).then(|| slice(value)),
+                        value: if crate::command::is_bare_default(value) {
+                            // `SET c = DEFAULT` takes the column's default (a typed NULL when it has
+                            // none); a nested field has no default of its own and stays refused.
+                            (parts.len() == 1)
+                                .then(|| {
+                                    target_columns.as_ref().and_then(|columns| {
+                                        columns
+                                            .iter()
+                                            .find(|c| c.name.eq_ignore_ascii_case(parts[0]))
+                                            .map(|c| {
+                                                let ty = c.data_type.sql();
+                                                c.default.as_ref().map_or_else(
+                                                    || format!("CAST(NULL AS {ty})"),
+                                                    |d| format!("CAST(({d}) AS {ty})"),
+                                                )
+                                            })
+                                    })
+                                })
+                                .flatten()
+                        } else {
+                            Some(slice(value))
+                        },
                     }
                 })
                 .collect();
@@ -1275,6 +1317,14 @@ impl Session {
         operation: &str,
         env: &QueryEnv,
     ) -> Result<Result<(TableName, String), KrishivError>, KrishivError> {
+        // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
+        // statement's own check asked `Modify` on it.
+        if let Some(parts) = self.declared_write_parts(table, env)? {
+            return Ok(self
+                .load_declared_target(&parts, env)
+                .await
+                .map(|target| (target.entry().0, target.quoted())));
+        }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
         // The raw path beside its quoted form.
@@ -1460,6 +1510,29 @@ pub(super) fn new_table_location(
         None => managed_location(warehouse, &name.namespace, &name.name),
     };
     Ok((external, location))
+}
+
+/// The columns of a source whose schema does not come from its files: Spark creates a
+/// `binaryFile` table with them even when it names no location.
+fn fixed_columns(provider: &str) -> Option<Vec<StoreColumn>> {
+    use krishiv_types::DataType;
+    let column = |name: &str, data_type| StoreColumn {
+        name: name.to_owned(),
+        data_type,
+        nullable: true,
+        default: None,
+        comment: None,
+        char_varchar: None,
+        metric: None,
+    };
+    provider.eq_ignore_ascii_case("binaryfile").then(|| {
+        vec![
+            column("path", DataType::String),
+            column("modificationTime", DataType::Timestamp),
+            column("length", DataType::Long),
+            column("content", DataType::Binary),
+        ]
+    })
 }
 
 /// The refusals of a `CREATE TABLE` without columns before its schema is read from the files: Spark infers

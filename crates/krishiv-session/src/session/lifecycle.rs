@@ -177,6 +177,7 @@ impl Session {
             deadline: None,
             query_start: None,
             drain_exempt: false,
+            write_open: false,
             request_tags: Arc::from([]),
             inbound_trace: None,
             inbound_baggage: Arc::from([]),
@@ -807,6 +808,15 @@ impl Session {
         self.with_options(options)?.sql_command(query).await
     }
 
+    /// The rows the statement run under the caller operation id `operation`
+    /// ([`crate::QueryOptions::operation_id`]) wrote to files: the sum of `system.queries.rows_written`
+    /// over this session's rows of that id, `0` when it wrote none or its rows are no longer
+    /// remembered. Spark reports no count for an `INSERT`; a Flight SQL update answers with this one.
+    #[cfg(feature = "unstable-ir")]
+    pub fn rows_written(&self, operation: &str) -> i64 {
+        self.state.queries.rows_written(operation)
+    }
+
     /// [`Self::sql_command_with`] of `query` with its parameter markers bound to `args`
     /// ([`Self::bind_sql_args`]; Spark Connect's parameterised `SqlCommand`). `${name}` is
     /// substituted once, before the binding, as Spark's parser does.
@@ -948,6 +958,7 @@ impl Session {
             deadline: options.deadline.or(self.deadline),
             query_start: options.query_start_micros.or(self.query_start),
             drain_exempt: options.drain_exempt || self.drain_exempt,
+            write_open: self.write_open,
             request_tags: options.request_tags.into(),
             inbound_trace,
             inbound_baggage,

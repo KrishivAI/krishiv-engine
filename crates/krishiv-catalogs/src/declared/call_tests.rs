@@ -30,7 +30,7 @@ fn empty() -> Server {
     })
 }
 
-fn call(s: &Session, sql: &str) -> KrishivError {
+pub(super) fn call(s: &Session, sql: &str) -> KrishivError {
     block_on(async { s.sql(sql).await?.collect().await }).unwrap_err()
 }
 
@@ -203,7 +203,7 @@ fn lake_session(server: &Server, write: bool) -> Session {
 }
 
 /// The one result row of `sql`, by column name.
-fn result_row(s: &Session, sql: &str) -> Vec<(String, i64)> {
+pub(super) fn result_row(s: &Session, sql: &str) -> Vec<(String, i64)> {
     use arrow_array::Array;
     use arrow_array::cast::AsArray;
     use arrow_array::types::Int64Type;
@@ -804,12 +804,12 @@ fn rewrite_data_files_refuses_what_it_does_not_run_yet() {
     let s = lake_session(&server, true);
     for (sql, what) in [
         (
-            "CALL lake.system.rewrite_data_files(table => 'db.t', strategy => 'sort')",
-            "binpack",
+            "CALL lake.system.rewrite_data_files(table => 'db.t', sort_order => 'zorder(id, name)')",
+            "zorder",
         ),
         (
-            "CALL lake.system.rewrite_data_files(table => 'db.t', where => 'id > 1')",
-            "where",
+            "CALL lake.system.rewrite_data_files(table => 'db.t', branch => 'b')",
+            "branch",
         ),
     ] {
         let e = call(&s, sql);

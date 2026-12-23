@@ -13,6 +13,8 @@ mod acceptance_catalog_ddl;
 #[expect(clippy::unwrap_used, clippy::panic, reason = "test support")]
 mod common;
 mod file_url;
+#[path = "lambda_builders.rs"]
+mod lambda_builders;
 mod literal_path;
 mod vector_support;
 
@@ -70,6 +72,10 @@ mod analysis_cancel;
 mod analyze;
 #[path = "analyzer_fold_cases.rs"]
 mod analyzer_fold_cases;
+#[path = "approx_top_k_goldens.rs"]
+mod approx_top_k_goldens;
+#[path = "approx_top_k_limits.rs"]
+mod approx_top_k_limits;
 #[path = "approx_window_goldens.rs"]
 mod approx_window_goldens;
 #[path = "array_edit_functions.rs"]
@@ -94,6 +100,8 @@ mod avro_goldens;
 mod batch_source;
 #[path = "benchmark_query_goldens.rs"]
 mod benchmark_query_goldens;
+#[path = "binary_file_goldens.rs"]
+mod binary_file_goldens;
 #[path = "binary_math_null_left.rs"]
 mod binary_math_null_left;
 #[path = "binary_output_style.rs"]
@@ -158,6 +166,8 @@ mod csv_from_to;
 mod current_time;
 #[path = "current_time_name.rs"]
 mod current_time_name;
+#[path = "dataframe_methods.rs"]
+mod dataframe_methods;
 #[path = "dataframe_pivot.rs"]
 mod dataframe_pivot;
 #[path = "dataframe_transforms.rs"]
@@ -360,6 +370,10 @@ mod max_by_k_edges;
 mod max_by_k_window;
 #[path = "metadata_access.rs"]
 mod metadata_access;
+#[path = "metadata_answers.rs"]
+mod metadata_answers;
+#[path = "metadata_answers_goldens.rs"]
+mod metadata_answers_goldens;
 #[path = "metadata_column.rs"]
 mod metadata_column;
 #[path = "metric_view_reads.rs"]
@@ -604,6 +618,8 @@ mod sql_path;
 mod sql_query;
 #[path = "statement_info.rs"]
 mod statement_info;
+#[path = "stream_join_temporal_goldens.rs"]
+mod stream_join_temporal_goldens;
 #[path = "string_function_goldens.rs"]
 mod string_function_goldens;
 #[path = "struct_array_order_by.rs"]
@@ -748,6 +764,8 @@ mod variable_substitution_spark;
 mod variant_casts;
 #[path = "variant_edit_named.rs"]
 mod variant_edit_named;
+#[path = "variant_error_timing.rs"]
+mod variant_error_timing;
 #[path = "variant_get_names.rs"]
 mod variant_get_names;
 #[path = "variant_parquet.rs"]
@@ -790,6 +808,10 @@ mod write_modes_oracle;
 mod write_under_file;
 #[path = "xml_functions.rs"]
 mod xml_functions;
+#[path = "xml_source_goldens.rs"]
+mod xml_source_goldens;
+#[path = "xml_source_sql.rs"]
+mod xml_source_sql;
 
 #[path = "distinct_map_order.rs"]
 mod distinct_map_order;

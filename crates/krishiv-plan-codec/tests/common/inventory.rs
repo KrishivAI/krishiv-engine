@@ -163,6 +163,7 @@ pub(crate) fn table_scan() -> ScanNode {
         decided: None,
         id: ScanId(7),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
                 time_travel: None,
                 name: vec!["spark_catalog".into(), "default".into(), "t".into()],
@@ -181,6 +182,7 @@ pub(crate) fn table_scan() -> ScanNode {
             id: FilterId(3),
             column: ColumnPath::new("a"),
             key_type: ArrowType::Int32,
+            spark_dpp: false,
         }],
         row_stage: RowStageSettings {
             min_rows: 1000,
@@ -196,6 +198,7 @@ pub(crate) fn file_scan() -> ScanNode {
         decided: None,
         id: ScanId(8),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::files(
                 "parquet".to_owned(),
                 vec![
@@ -324,6 +327,41 @@ pub(crate) fn theta_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
             ArrowType::Binary,
         ),
         a(AggregateFunction::ThetaIntersectionAgg, ArrowType::Binary),
+    ]
+}
+
+/// The `approx_top_k` aggregates: `approx_top_k` over BIGINT, the accumulate over STRING, and a combine with and
+/// without a size over BIGINT states.
+pub(crate) fn approx_top_k_aggregate_exprs() -> Vec<AggregateExpr> {
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    let state = ArrowType::Struct(Fields::from(vec![
+        Field::new("sketch", ArrowType::Binary, false),
+        Field::new("maxItemsTracked", ArrowType::Int32, false),
+        Field::new("itemDataType", ArrowType::Int64, true),
+        Field::new("itemDataTypeDDL", ArrowType::Utf8, false),
+    ]));
+    vec![
+        a(
+            AggregateFunction::ApproxTopK { k: 5, max: 10_000 },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::ApproxTopKAccumulate { max: 1_000_000 },
+            ArrowType::Utf8,
+        ),
+        a(
+            AggregateFunction::ApproxTopKCombine { max: None },
+            state.clone(),
+        ),
+        a(AggregateFunction::ApproxTopKCombine { max: Some(1) }, state),
     ]
 }
 
@@ -1442,6 +1480,27 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_delete_where",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::RowLevel({
+                    let mut r = RowLevelWrite::new(
+                        RowLevelOperation::Delete,
+                        "`c`.`db`.`t`",
+                        written_schema(),
+                        Vec::new(),
+                        Some(predicate()),
+                    );
+                    r.options.insert(
+                        krishiv_exec::planner::DELETE_WHERE_OPTION.to_owned(),
+                        "true".to_owned(),
+                    );
+                    r
+                }),
+            },
+        ),
+        (
             "table_write_base_iceberg",
             PhysNode::TableWrite {
                 input: boxed(scan()),
@@ -1813,6 +1872,21 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "aggregate_approx_top_k",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: approx_top_k_aggregate_exprs(),
+                    distinct: vec![false; 4],
+                    unsorted_map_keys_from: None,
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
+                },
+            },
+        ),
+        (
             "aggregate_tuple_sketches",
             PhysNode::Aggregate {
                 input: boxed(scan()),
@@ -2140,6 +2214,44 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     ]),
                 }),
                 ..join_plan(JoinType::Inner)
+            }),
+        ),
+        (
+            // A runtime filter marked as Spark's dynamic partition pruning
+            // filter (VS-1 note §4 item 2).
+            "spark_dpp_filter",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.runtime_filters[0].spark_dpp = true;
+                s
+            }),
+        ),
+        (
+            // Variant extractions pushed into the scan (design 0.4-VS1 §3):
+            // a value field and its 4.3 cast-error companion.
+            "variant_scan_request",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.scan.variant_requests = vec![krishiv_io::VariantRequest {
+                    column: ColumnPath::new("v"),
+                    fields: vec![
+                        krishiv_io::VariantField {
+                            kind: krishiv_io::VariantFieldKind::Value,
+                            path: "$.a[1]".to_owned(),
+                            data_type: krishiv_types::DataType::Integer,
+                            fail_on_error: true,
+                            time_zone: "UTC".to_owned(),
+                        },
+                        krishiv_io::VariantField {
+                            kind: krishiv_io::VariantFieldKind::CastErrorFor("0".to_owned()),
+                            path: "$.a[1]".to_owned(),
+                            data_type: krishiv_types::DataType::String,
+                            fail_on_error: false,
+                            time_zone: "UTC".to_owned(),
+                        },
+                    ],
+                }];
+                s
             }),
         ),
         (

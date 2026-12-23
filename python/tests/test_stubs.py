@@ -121,6 +121,7 @@ def test_native_stub_matches_runtime() -> None:
         "typed_literal",
         "count_star",
         "count_distinct",
+        "_mcp_main",
         "_pressure_epoch",
         "_spatial_crs",
         "_spatial_srid",

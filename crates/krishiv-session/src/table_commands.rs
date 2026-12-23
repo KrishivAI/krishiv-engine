@@ -55,8 +55,7 @@ use crate::store::{
 };
 use crate::table_commands::namespace_names::written_namespace;
 
-/// The file formats a table can have.
-pub(crate) const PROVIDERS: &[&str] = &["parquet", "csv", "json", "text", "orc", "avro"];
+pub(crate) use provider::PROVIDERS;
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {
@@ -1947,9 +1946,12 @@ pub(crate) use delta::{delta_write_refused, is_delta_table};
 #[cfg(feature = "delta")]
 mod delta_alter;
 #[cfg(feature = "delta")]
+mod delta_defaults;
+#[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;
+mod insert_default;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, delta_source};
 

@@ -97,7 +97,7 @@ impl File {
 /// manifest per schema the files were written under, carrying that schema,
 /// as a writer of the time wrote it (a manifest's bounds are decoded with
 /// its own schema, so an `int` bound stays 4 bytes).
-fn evolved(env: &Env, schemas: &[Schema], files: Vec<File>) -> IcebergTable {
+pub(super) fn evolved(env: &Env, schemas: &[Schema], files: Vec<File>) -> IcebergTable {
     let edited = evolved_at(env, schemas, files, None);
     env.rt
         .block_on(IcebergTable::load(&env.reg, &edited, "db", "t"))

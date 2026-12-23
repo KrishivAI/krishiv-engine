@@ -27,6 +27,7 @@ pub const SPARK_FILE_SOURCES: &[&str] = &[
     "json",
     "csv",
     "text",
+    "xml",
     "binaryfile",
     "image",
     "libsvm",
@@ -65,9 +66,10 @@ impl FormatRegistry {
         }
     }
 
-    /// The built-in formats (Parquet, CSV, Avro, JSON, text and ORC, which
-    /// reads but does not write): the only formats a session sees, so no
-    /// other format becomes user-visible by accident.
+    /// The built-in formats (Parquet, CSV, Avro, JSON, text, ORC, which
+    /// reads but does not write, and Excel): the only formats a session sees,
+    /// so no other format becomes user-visible by accident. Excel is a Krishiv
+    /// extension, not an Apache Spark source (see [`crate::excel`]).
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut r = Self::new();
@@ -79,7 +81,10 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::avro::AvroFormat));
         let _ = r.register(Arc::new(crate::json::JsonFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
+        let _ = r.register(Arc::new(crate::xml_format::XmlFormat));
+        let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
+        let _ = r.register(Arc::new(crate::excel::ExcelFormat));
         r
     }
 
@@ -137,10 +142,9 @@ mod tests {
 
     #[test]
     fn spark_file_sources_match_sparks_builtins() {
-        // `xml` is the external spark-xml package, not a built-in; `image`
-        // is a built-in image source.
-        assert!(!is_spark_file_source("xml"));
-        assert!(!is_spark_file_source("XML"));
+        // `xml` is built in from Spark 4.0; `image` is a built-in image source.
+        assert!(is_spark_file_source("xml"));
+        assert!(is_spark_file_source("XML"));
         assert!(!is_spark_file_source("delta"));
         for name in [
             "parquet",
@@ -163,7 +167,7 @@ mod tests {
         let r = FormatRegistry::with_defaults();
         for name in [
             "parquet", "PARQUET", "csv", "CSV", "avro", "AVRO", "json", "JSON", "text", "TEXT",
-            "orc", "ORC",
+            "orc", "ORC", "excel", "Excel",
         ] {
             assert!(r.get(name).is_ok(), "{name}");
             assert!(r.contains(name), "{name}");
@@ -196,6 +200,19 @@ mod tests {
     #[test]
     fn defaults_register_the_built_in_formats() {
         let r = FormatRegistry::with_defaults();
-        assert_eq!(r.names(), ["avro", "csv", "json", "orc", "parquet", "text"]);
+        assert_eq!(
+            r.names(),
+            [
+                "avro",
+                "binaryFile",
+                "csv",
+                "excel",
+                "json",
+                "orc",
+                "parquet",
+                "text",
+                "xml"
+            ]
+        );
     }
 }

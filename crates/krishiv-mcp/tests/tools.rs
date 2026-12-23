@@ -760,13 +760,6 @@ async fn describe_and_errors_carry_the_right_structure() {
         .call("run_query", &args(&json!({"sql": "DROP TABLE nums"})))
         .await;
     assert!(e.is_error && e.structured.is_none());
-    // Tools that answer prose have no structured form.
-    assert!(
-        t.call("list_catalogs", &args(&json!({})))
-            .await
-            .structured
-            .is_none()
-    );
 }
 
 #[tokio::test]
@@ -785,4 +778,266 @@ async fn structured_cells_are_cut_like_the_text_cells() {
     // The interval prints as the text table prints it.
     let iv = s["rows"][0][1].as_str().unwrap();
     assert!(r.text.contains(iv), "{iv} not in {}", r.text);
+}
+
+async fn structured(t: &Tools, name: &str, a: Value) -> (String, Value) {
+    let r = t.call(name, &args(&a)).await;
+    assert!(!r.is_error, "{}", r.text);
+    (r.text, r.structured.unwrap())
+}
+
+#[tokio::test]
+async fn list_catalogs_returns_structured_content() {
+    let (_d, t) = fixture();
+    let (_, s) = structured(&t, "list_catalogs", json!({})).await;
+    assert_eq!(s, json!({"catalogs": ["spark_catalog", "system"]}));
+}
+
+#[tokio::test]
+async fn list_tables_returns_structured_content() {
+    let (_d, t) = fixture();
+    let (text, s) = structured(&t, "list_tables", json!({})).await;
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].as_array().unwrap().contains(&json!("nums")), "{s}");
+    assert!(text.contains("nums"), "{text}");
+    assert_eq!(s["not_served"], json!([]));
+    // A query has no such field: it is about the listing.
+    let (_, q) = structured(&t, "run_query", json!({"sql": "SELECT 1"})).await;
+    assert!(q.get("not_served").is_none());
+}
+
+#[tokio::test]
+async fn search_tables_returns_structured_content() {
+    let (_d, t) = fixture();
+    let (_, s) = structured(&t, "search_tables", json!({"pattern": "nu*"})).await;
+    assert_eq!(s["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(s["not_served"], json!([]));
+    let (_, s) = structured(&t, "search_tables", json!({"pattern": "absent*"})).await;
+    assert_eq!(s["rows"], json!([]));
+}
+
+#[tokio::test]
+async fn entries_not_served_appear_in_structured_content() {
+    let (dir, t) = fixture();
+    std::fs::write(dir.path().join("data/broken.parquet"), "not parquet").unwrap();
+    for (tool, a) in [
+        ("list_tables", json!({})),
+        ("search_tables", json!({"pattern": "*"})),
+    ] {
+        let (text, s) = structured(&t, tool, a).await;
+        assert!(text.contains("not served: broken"), "{text}");
+        let left = s["not_served"].as_array().unwrap();
+        assert_eq!(left.len(), 1, "{s}");
+        assert_eq!(left[0]["name"], "broken");
+        assert!(
+            left[0]["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("it cannot be read: "),
+            "{s}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn structured_table_names_cannot_forge_fields() {
+    let (dir, t) = fixture();
+    let name = "a -- rows | \"b\"";
+    std::fs::write(dir.path().join(format!("data/{name}.parquet")), "no").unwrap();
+    let (text, s) = structured(&t, "list_tables", json!({})).await;
+    assert!(text.contains("not served: a -- rows"), "{text}");
+    // One entry, the name whole in its own field.
+    assert_eq!(s["not_served"].as_array().unwrap().len(), 1, "{s}");
+    assert_eq!(s["not_served"][0]["name"], name);
+}
+
+#[tokio::test]
+async fn query_history_returns_structured_content() {
+    let (_d, t) = fixture();
+    let (_, s) = structured(&t, "query_history", json!({})).await;
+    assert_eq!(s, json!({"queries": []}));
+    structured(&t, "run_query", json!({"sql": "SELECT 1"})).await;
+    let failed = t
+        .call("run_query", &args(&json!({"sql": "SELECT nope FROM nums"})))
+        .await;
+    assert!(failed.is_error);
+    let (_, s) = structured(&t, "query_history", json!({})).await;
+    let q = s["queries"].as_array().unwrap();
+    assert_eq!(q.len(), 2, "{s}");
+    assert_eq!(q[0]["query_id"], "q2");
+    assert_eq!(q[0]["ok"], false);
+    assert_eq!(q[0]["sql"], "SELECT nope FROM nums");
+    assert_eq!(q[1]["query_id"], "q1");
+    assert_eq!(q[1]["ok"], true);
+    assert!(q[1]["elapsed_ms"].is_u64());
+}
+
+#[tokio::test]
+async fn sql_reference_returns_structured_content() {
+    let (_d, t) = fixture();
+    let (text, s) = structured(&t, "sql_reference", json!({"function": "date_trunc"})).await;
+    let f = s["functions"].as_array().unwrap();
+    assert_eq!(f.len(), 1, "{s}");
+    assert_eq!(f[0]["name"], "date_trunc");
+    assert_eq!(f[0]["kind"], "Scalar");
+    let line = format!(
+        "date_trunc | {} | {} | {}",
+        f[0]["kind"].as_str().unwrap(),
+        f[0]["arity"].as_str().unwrap(),
+        f[0]["deterministic"].as_bool().unwrap()
+    );
+    assert!(text.contains(&line), "{text}");
+    let (_, s) = structured(&t, "sql_reference", json!({"function": "no_such_function"})).await;
+    assert_eq!(s, json!({"functions": []}));
+}
+
+#[tokio::test]
+async fn structured_metadata_follows_the_row_cap() {
+    let (dir, _) = fixture();
+    let data = dir.path().join("data");
+    let s = Session::new().unwrap();
+    let df = s.sql("SELECT 1 AS id").await.unwrap();
+    df.write()
+        .format("parquet")
+        .save(data.join("more").to_str().unwrap())
+        .await
+        .unwrap();
+    let t = Tools::new(McpConfig {
+        max_rows: 1,
+        ..McpConfig::new(&data)
+    });
+    let (_, s) = structured(&t, "list_tables", json!({})).await;
+    assert_eq!(s["status"], "row_cap", "{s}");
+    assert_eq!(s["rows"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn count_total_is_exact_past_the_row_cap() {
+    let (_d, t) = fixture();
+    let (text, s) = structured(
+        &t,
+        "run_query",
+        json!({"sql": "SELECT id FROM nums ORDER BY id", "max_rows": 5, "count_total": true}),
+    )
+    .await;
+    assert_eq!(s["rows_total"], 50, "{s}");
+    assert_eq!(s["total_exact"], true);
+    assert_eq!(s["status"], "truncated");
+    assert_eq!(s["rows"], json!([["1"], ["2"], ["3"], ["49"], ["50"]]));
+    assert!(s["hash"].is_null());
+    assert!(text.contains("5 of 50"), "{text}");
+}
+
+#[tokio::test]
+async fn count_total_of_a_result_under_the_cap_is_the_plain_result() {
+    let (_d, t) = fixture();
+    let sql = "SELECT id FROM nums ORDER BY id LIMIT 5";
+    let (_, plain) = structured(&t, "run_query", json!({"sql": sql, "max_rows": 5})).await;
+    let (_, counted) = structured(
+        &t,
+        "run_query",
+        json!({"sql": sql, "max_rows": 5, "count_total": true}),
+    )
+    .await;
+    for key in ["rows", "status", "rows_total", "total_exact", "hash"] {
+        assert_eq!(plain[key], counted[key], "{key}");
+    }
+}
+
+#[tokio::test]
+async fn count_total_obeys_the_byte_cap() {
+    let (_d, t) = fixture();
+    let (_, s) = structured(
+        &t,
+        "run_query",
+        json!({"sql": "SELECT repeat('x', 100) AS w, id FROM nums", "max_rows": 20,
+               "max_bytes": 600, "count_total": true}),
+    )
+    .await;
+    assert_eq!(s["rows_total"], 50, "{s}");
+    let shown = s["rows"].as_array().unwrap().len();
+    assert!(shown > 0 && shown < 20, "{s}");
+    assert_eq!(s["rows_shown"], shown);
+}
+
+#[tokio::test]
+async fn count_total_obeys_the_scan_gate() {
+    let (dir, _) = fixture();
+    let t = Tools::new(McpConfig {
+        gate_bytes: 1,
+        ..McpConfig::new(dir.path().join("data"))
+    });
+    let r = t
+        .call(
+            "run_query",
+            &args(&json!({"sql": "SELECT id FROM nums", "count_total": true})),
+        )
+        .await;
+    assert!(r.text.starts_with("-- not run"), "{}", r.text);
+    assert!(r.structured.is_none());
+}
+
+#[tokio::test]
+async fn count_total_obeys_the_deadline() {
+    let (_d, t) = fixture();
+    let r = t
+        .call(
+            "run_query",
+            &args(
+                &json!({"sql": "SELECT id FROM range(100000000000)", "max_rows": 5,
+                          "max_seconds": 1.0, "allow_heavy": true, "count_total": true}),
+            ),
+        )
+        .await;
+    // Cancelled before or while rows arrived: never an exact total.
+    match r.structured {
+        Some(s) => {
+            assert_eq!(s["status"], "time_cap", "{s}");
+            assert_eq!(s["total_exact"], false);
+            // The rows read, not the rows kept (`max_rows + 1`), bound the total from below.
+            assert!(s["rows_total"].as_u64().unwrap_or(0) > 6, "{s}");
+        }
+        None => assert!(r.text.contains("max_seconds"), "{}", r.text),
+    }
+}
+
+#[tokio::test]
+async fn count_total_must_be_a_boolean() {
+    let (_d, t) = fixture();
+    let (text, err) = call(
+        &t,
+        "run_query",
+        json!({"sql": "SELECT 1", "count_total": "yes"}),
+    )
+    .await;
+    assert!(
+        err && text.contains("`count_total` must be a boolean"),
+        "{text}"
+    );
+}
+
+/// The guide is where a user learns what the server offers.
+const GUIDE: &str = include_str!("../../../docs/guides/mcp.md");
+
+#[test]
+fn the_guide_lists_every_tool() {
+    let mut listed: Vec<&str> = GUIDE
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `")?.split_once("` |").map(|(n, _)| n))
+        .collect();
+    listed.sort_unstable();
+    let mut served: Vec<&str> = krishiv_mcp::tools::TOOL_NAMES.to_vec();
+    served.push("server_status");
+    served.sort_unstable();
+    assert_eq!(listed, served);
+}
+
+#[test]
+fn the_guide_states_the_default_caps() {
+    let config = McpConfig::new(".");
+    assert_eq!(config.gate_bytes, 1 << 30);
+    assert!(GUIDE.contains(&format!("after {:.0} seconds", config.max_seconds)));
+    assert!(GUIDE.contains("scan 1 GiB or more"));
 }
