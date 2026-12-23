@@ -845,8 +845,6 @@ impl FileReads {
         let Some(text) = p.as_plain() else {
             return Err(unsupported("paths with credentials".to_owned()));
         };
-        // `hf://` has no listing: a directory or a glob is refused with how to name files.
-        krishiv_io::check_hf_file_path(text)?;
         // On Windows a local path is read in the locator's form before the glob check and the prefix
         // split: `C:\data\*.csv` lists `C:/data` (a `\` is a separator, not a glob escape), and a
         // verbatim path (`\\?\C:\x`, what `canonicalize` returns) is no glob, its `?` being part of
@@ -1236,12 +1234,6 @@ impl FileReads {
         if let Some(meta) = self.io.head(&at.store, &at.path).await? {
             return Self::named_file(at, mode, &meta, out);
         }
-        // `hf://` cannot be asked whether a directory exists (the store has no listing, and the
-        // probe answers 403 with an HTML page): a named file that is not there is not found.
-        let hf = at
-            .display
-            .get(..5)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("hf://"));
         // A catalog table whose location is not made yet (an external
         // table's first write makes it) holds no rows.
         let not_found = || {
@@ -1253,9 +1245,6 @@ impl FileReads {
             }
             .into())
         };
-        if hf {
-            return not_found();
-        }
         let base = at.path.parts().count();
         // A directory with a commit log shows only the files committed there.
         // Boxed: the listing future sits on deep recursion paths (nested

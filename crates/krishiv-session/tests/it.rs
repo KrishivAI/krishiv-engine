@@ -292,8 +292,8 @@ mod grouping_analytics_api;
 mod hash_map_type;
 #[path = "having_resolution.rs"]
 mod having_resolution;
-#[path = "hf_missing.rs"]
-mod hf_missing;
+#[path = "hf.rs"]
+mod hf;
 #[path = "higher_order.rs"]
 mod higher_order;
 #[path = "identifier_clause.rs"]

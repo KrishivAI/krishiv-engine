@@ -65,8 +65,15 @@ When an option is not set, Krishiv falls back to the standard environment variab
 
 ### Hugging Face datasets (`hf://`)
 
-A Krishiv extension, not in Spark: `hf://datasets/<org>/<name>[@revision]/<path>` reads one named file through the
-Hugging Face `resolve` endpoint (`main` unless you write `@revision`).
+A Krishiv extension, not in Spark: `hf://datasets/<org>/<name>[@revision]/<path>` reads files of a dataset: one
+file, a directory or a glob (`main` unless you write `@revision`). `@~parquet` is the Parquet branch Hugging Face
+generates for a dataset (`refs/convert/parquet`). Files are read through the `resolve` endpoint and listed through the
+Hub's tree API. A directory or glob read takes the commit the revision points to when it lists, and reads every
+file at that commit. Writing is not supported yet.
+
+A directory read includes every file that is not hidden, the dataset's `README.md` too: use a glob (`*.parquet`) or
+a data folder. Without a token the Hub answers the same for a dataset that does not exist and for a private one, so
+listing either reports an authentication error.
 
 ```python
 spark.read.parquet("hf://datasets/cornell-movie-review-data/rotten_tomatoes/train.parquet").show()
@@ -77,7 +84,12 @@ spark.read.parquet("hf://datasets/cornell-movie-review-data/rotten_tomatoes/trai
 | `fs.hf.token` (or the `HF_TOKEN` environment variable) | access token, sent as a bearer header; needed for private datasets. `HF_TOKEN` is used only for the default host: with `fs.hf.endpoint` set, only a per-read `fs.hf.token` is sent |
 | `fs.hf.endpoint` | host to use instead of `https://huggingface.co` |
 
-Name the file: a directory, a glob and Hugging Face's generated Parquet branch (`@~parquet/...`) are not supported yet.
+```python
+spark.read.parquet("hf://datasets/cornell-movie-review-data/rotten_tomatoes@~parquet/default/train/*.parquet").show()
+```
+
+The tree API gives no modification times, so listed files carry 1970-01-01: `modifiedBefore` and `modifiedAfter` do not
+select `hf://` files by their real age.
 
 ### `http://` and `https://`
 

@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The `hf://` dataset store: ranged reads through the Hub's `resolve` endpoint, listings through its
+//! tree API (`api/datasets/<repo>/tree/<revision>`, paged by the `Link` header). Read-only.
+//!
+//! A listing first resolves the revision to its commit and lists that commit. Each listed file
+//! carries the commit in its version tag and is read from `resolve/<commit>/`, which cannot change.
+//! The tree's object ids are not the HTTP `ETag`s, so they are never sent as a precondition.
+
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
+use object_store::client::{HttpClient, HttpRequestBody};
+use object_store::path::Path;
+use object_store::{
+    CopyOptions, Error, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
+    ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
+};
+
+const STORE: &str = "hf";
+/// Pages of one listing (up to 1,000 entries each) before it is refused.
+const MAX_PAGES: usize = 1_000;
+/// Bytes of one listing page before it is refused (the Hub sends up to 1,000 short entries).
+const MAX_PAGE_BYTES: usize = 16 << 20;
+/// Bytes of all the pages of one listing before it is refused.
+const MAX_LISTING_BYTES: usize = 256 << 20;
+/// Marks the version tag of a listed file: `hf:<commit>:<object id>`.
+const TAG: &str = "hf:";
+
+/// The store of one dataset at one revision.
+#[derive(Debug, Clone)]
+pub(crate) struct HfStore {
+    /// `resolve/<revision>/`: reads of a file named in the query.
+    files: Arc<dyn ObjectStore>,
+    /// `resolve/`: reads of a listed file at its commit.
+    commits: Arc<dyn ObjectStore>,
+    tree: Arc<Tree>,
+}
+
+#[derive(Debug)]
+struct Tree {
+    client: HttpClient,
+    /// `<endpoint>/api/datasets/<org>/<name>`.
+    api: String,
+    /// The revision, percent-encoded.
+    revision: String,
+}
+
+/// One entry of a tree page.
+struct Entry {
+    path: Path,
+    /// `Some` for a file, `None` for a directory.
+    size: Option<u64>,
+    /// The git object id: what tells two versions of a listed file apart.
+    oid: Option<String>,
+}
+
+/// One listing: the commit it was read at, and its entries.
+struct Listing {
+    commit: String,
+    entries: Vec<Entry>,
+}
+
+impl HfStore {
+    pub(crate) fn new(
+        files: Arc<dyn ObjectStore>,
+        commits: Arc<dyn ObjectStore>,
+        client: HttpClient,
+        api: String,
+        revision: String,
+    ) -> Self {
+        let tree = Arc::new(Tree {
+            client,
+            api,
+            revision,
+        });
+        Self {
+            files,
+            commits,
+            tree,
+        }
+    }
+}
+
+impl fmt::Display for HfStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "HfStore({}@{})", self.tree.api, self.tree.revision)
+    }
+}
+
+fn failed(message: impl Into<String>) -> Error {
+    Error::Generic {
+        store: STORE,
+        source: message.into().into(),
+    }
+}
+
+fn read_only<T>() -> Result<T> {
+    Err(Error::NotImplemented {
+        operation: "writing to hf://".to_owned(),
+        implementer: "HfStore".to_owned(),
+    })
+}
+
+impl Tree {
+    /// One GET of the Hub's API: the `Link` header's next page and the body, or `None` for 404.
+    async fn get(&self, url: &str, path: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
+        let request = http::Request::get(url)
+            .body(HttpRequestBody::empty())
+            .map_err(|e| failed(e.to_string()))?;
+        let response = self
+            .client
+            .execute(request)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        let status = response.status();
+        let path = path.to_owned();
+        match status.as_u16() {
+            200 => {}
+            404 => return Ok(None),
+            // Also the Hub's answer for a repository that does not exist, asked without a token.
+            401 => {
+                return Err(Error::Unauthenticated {
+                    path,
+                    source: "the Hub answered 401".into(),
+                });
+            }
+            403 => {
+                return Err(Error::PermissionDenied {
+                    path,
+                    source: "the Hub answered 403".into(),
+                });
+            }
+            _ => return Err(failed(format!("listing: the Hub answered {status}"))),
+        }
+        let next = response
+            .headers()
+            .get(http::header::LINK)
+            .and_then(|v| v.to_str().ok())
+            .and_then(next_link)
+            .map(str::to_owned);
+        let mut chunks = response.into_body().bytes_stream();
+        let mut body = Vec::new();
+        while let Some(chunk) = chunks.try_next().await.map_err(|e| failed(e.to_string()))? {
+            if body.len() + chunk.len() > MAX_PAGE_BYTES {
+                return Err(failed("listing: a page is too large"));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Some((next, body)))
+    }
+
+    /// The commit the revision names now, or `None` when the Hub has no such revision.
+    async fn commit(&self, path: &str) -> Result<Option<String>> {
+        if is_commit(&self.revision) {
+            return Ok(Some(self.revision.clone()));
+        }
+        let url = format!("{}/revision/{}?expand=sha", self.api, self.revision);
+        let Some((_, body)) = self.get(&url, path).await? else {
+            return Ok(None);
+        };
+        let info: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|_| failed("listing: not a revision"))?;
+        match info.get("sha").and_then(serde_json::Value::as_str) {
+            Some(sha) if is_commit(sha) => Ok(Some(sha.to_owned())),
+            _ => Err(failed("listing: the revision names no commit")),
+        }
+    }
+
+    /// Every entry below `prefix`. A prefix the revision does not hold has none.
+    async fn entries(&self, prefix: Option<&Path>, recursive: bool) -> Result<Listing> {
+        let path = prefix.map(ToString::to_string).unwrap_or_default();
+        let mut listing = Listing {
+            commit: String::new(),
+            entries: Vec::new(),
+        };
+        let Some(commit) = self.commit(&path).await? else {
+            return Ok(listing);
+        };
+        let mut url = format!("{}/tree/{commit}", self.api);
+        listing.commit = commit;
+        // One encoded segment, slashes included, as `huggingface_hub` writes it.
+        if let Some(prefix) = prefix.filter(|p| !p.as_ref().is_empty()) {
+            url.push('/');
+            let parts = url::form_urlencoded::byte_serialize(prefix.as_ref().as_bytes());
+            url.push_str(&parts.collect::<String>().replace('+', "%20"));
+        }
+        let origin = url::Url::parse(&url)
+            .map_err(|e| failed(e.to_string()))?
+            .origin();
+        url.push_str(if recursive {
+            "?recursive=true"
+        } else {
+            "?recursive=false"
+        });
+        let mut next = Some(url);
+        let mut bytes = 0;
+        for page in 0..MAX_PAGES {
+            let Some(url) = next.take() else {
+                return Ok(listing);
+            };
+            let Some((link, body)) = self.get(&url, &path).await? else {
+                return match page {
+                    0 => Ok(listing),
+                    _ => Err(failed("listing: a next page is gone")),
+                };
+            };
+            // The client sends the token with every request: only to the listing's own host.
+            if let Some(link) = &link
+                && !url::Url::parse(link).is_ok_and(|l| l.origin() == origin)
+            {
+                return Err(failed("listing: the next page is on another host"));
+            }
+            next = link;
+            bytes += body.len();
+            if bytes > MAX_LISTING_BYTES {
+                return Err(failed("listing: the listing is too large"));
+            }
+            let parsed = listing.entries.len();
+            parse_page(&body, &mut listing.entries)?;
+            if let Some(prefix) = prefix
+                && listing.entries[parsed..]
+                    .iter()
+                    .any(|e| !e.path.prefix_matches(prefix))
+            {
+                return Err(failed("listing: an entry is outside the listed directory"));
+            }
+        }
+        if next.is_some() {
+            return Err(failed(format!("listing: more than {MAX_PAGES} pages")));
+        }
+        Ok(listing)
+    }
+}
+
+/// Whether `revision` is a full commit id, which needs no resolving and cannot move.
+fn is_commit(revision: &str) -> bool {
+    revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The `rel="next"` target of a `Link` header.
+fn next_link(header: &str) -> Option<&str> {
+    header.split(',').find_map(|part| {
+        let (target, params) = part.split_once(';')?;
+        if !params.split(';').any(|p| p.trim() == "rel=\"next\"") {
+            return None;
+        }
+        target.trim().strip_prefix('<')?.strip_suffix('>')
+    })
+}
+
+fn parse_page(body: &[u8], out: &mut Vec<Entry>) -> Result<()> {
+    let bad = || failed("listing: not a tree page");
+    let page: serde_json::Value = serde_json::from_slice(body).map_err(|_| bad())?;
+    for item in page.as_array().ok_or_else(bad)? {
+        let text = |key: &str| item.get(key).and_then(serde_json::Value::as_str);
+        let size = match text("type").ok_or_else(bad)? {
+            "file" => Some(
+                item.get("size")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(bad)?,
+            ),
+            "directory" => None,
+            _ => continue,
+        };
+        // A name object_store cannot hold (`.`, `..`, an empty segment) is refused, not skipped:
+        // skipping would drop rows without a word.
+        let path = Path::parse(text("path").ok_or_else(bad)?).map_err(|_| bad())?;
+        let oid = text("oid").map(str::to_owned);
+        out.push(Entry { path, size, oid });
+    }
+    Ok(())
+}
+
+fn meta(location: Path, size: u64, commit: &str, oid: Option<String>) -> ObjectMeta {
+    ObjectMeta {
+        location,
+        // The tree API gives no modification time without `expand`, which pages by 100 or less.
+        last_modified: std::time::SystemTime::UNIX_EPOCH.into(),
+        size,
+        e_tag: Some(format!("{TAG}{commit}:{}", oid.unwrap_or_default())),
+        version: None,
+    }
+}
+
+#[async_trait]
+impl ObjectStore for HfStore {
+    async fn put_opts(&self, _: &Path, _: PutPayload, _: PutOptions) -> Result<PutResult> {
+        read_only()
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        _: &Path,
+        _: PutMultipartOptions,
+    ) -> Result<Box<dyn MultipartUpload>> {
+        read_only()
+    }
+
+    async fn get_opts(&self, location: &Path, mut options: GetOptions) -> Result<GetResult> {
+        let listed = options
+            .if_match
+            .as_deref()
+            .and_then(|tag| tag.strip_prefix(TAG)?.split_once(':'))
+            .map(|(commit, _)| commit.to_owned());
+        if let Some(commit) = listed.filter(|c| is_commit(c)) {
+            options.if_match = None;
+            let at = std::iter::once(commit.into()).chain(location.parts());
+            let mut result = self.commits.get_opts(&Path::from_iter(at), options).await?;
+            result.meta.location = location.clone();
+            return Ok(result);
+        }
+        let head = options.head;
+        match self.files.get_opts(location, options).await {
+            // The Hub answers a `resolve` of a directory with 403. A listing that fails as well
+            // keeps the refusal of the file.
+            Err(Error::PermissionDenied { path, source }) if head => {
+                match self.tree.entries(Some(location), false).await {
+                    Ok(listing) if !listing.entries.is_empty() => {
+                        Err(Error::NotFound { path, source })
+                    }
+                    _ => Err(Error::PermissionDenied { path, source }),
+                }
+            }
+            other => other,
+        }
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, Result<Path>>,
+    ) -> BoxStream<'static, Result<Path>> {
+        locations.map(|_| read_only()).boxed()
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+        let tree = Arc::clone(&self.tree);
+        let prefix = prefix.cloned();
+        stream::once(async move {
+            let Listing { commit, entries } = tree.entries(prefix.as_ref(), true).await?;
+            let files = entries
+                .into_iter()
+                .filter_map(|e| e.size.map(|size| Ok(meta(e.path, size, &commit, e.oid))));
+            Ok::<_, Error>(stream::iter(files.collect::<Vec<Result<ObjectMeta>>>()))
+        })
+        .try_flatten()
+        .boxed()
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
+        let mut objects = Vec::new();
+        let mut common_prefixes = Vec::new();
+        let Listing { commit, entries } = self.tree.entries(prefix, false).await?;
+        for entry in entries {
+            match entry.size {
+                Some(size) => objects.push(meta(entry.path, size, &commit, entry.oid)),
+                None => common_prefixes.push(entry.path),
+            }
+        }
+        Ok(ListResult {
+            common_prefixes,
+            objects,
+            extensions: Default::default(),
+        })
+    }
+
+    async fn copy_opts(&self, _: &Path, _: &Path, _: CopyOptions) -> Result<()> {
+        read_only()
+    }
+}
