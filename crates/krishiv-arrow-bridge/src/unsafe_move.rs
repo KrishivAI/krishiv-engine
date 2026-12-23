@@ -12,6 +12,8 @@ macro_rules! unsafe_move {
             use std::mem::{align_of, size_of};
 
             use $from::ffi::{FFI_ArrowArray as FromArray, FFI_ArrowSchema as FromSchema};
+            use $from::Array;
+            use $from::ffi::to_ffi;
             use $to::{ArrayRef, make_array};
             use $to::ffi::{FFI_ArrowArray as ToArray, FFI_ArrowSchema as ToSchema, from_ffi};
 
@@ -35,28 +37,29 @@ macro_rules! unsafe_move {
                 // SAFETY: `ptr` points to a live, aligned, initialised `FromSchema`,
                 // which has the same `#[repr(C)]` layout as `ToSchema` (both
                 // transcribe the C Data Interface's `ArrowSchema`; size and alignment
-                // are asserted above, offsets in `ffi_layout`). `from_raw` reads the
+                // are asserted above, the offsets of public fields in `ffi_layout`, and
+                // the round-trip tests cross every field). `from_raw` reads the
                 // struct and writes an empty one (release NULL) in its place, so
                 // `exported`'s drop runs no release and ownership of the export
                 // passes to the result.
                 unsafe { ToSchema::from_raw(ptr) }
             }
 
-            /// Moves an exported array, imports it with its schema and
-            /// validates it fully (the import itself trusts offsets and lengths).
-            /// Buffers are not copied: the result owns the export, which is
-            /// released on an error too.
-            pub(crate) fn array(
-                mut exported: FromArray,
-                c_schema: FromSchema,
-            ) -> Result<ArrayRef> {
+            /// Exports an array, imports it with its schema and validates it
+            /// fully (the import itself trusts offsets and lengths). The export is
+            /// made here so that array and schema always belong together. The
+            /// result owns the export, which is released on an error too.
+            /// Buffers are not copied, unless one is not aligned for its type.
+            pub(crate) fn array(column: &dyn Array) -> Result<ArrayRef> {
+                let (mut exported, c_schema) = to_ffi(&column.to_data())
+                    .map_err(|e| arrow_error($label, "export batch", e))?;
                 let c_schema = schema(c_schema);
                 let ptr = (&raw mut exported).cast::<ToArray>();
                 // SAFETY: as in `schema`: `ptr` points to a live, aligned, initialised
                 // `FromArray` with `ToArray`'s layout; `from_raw` leaves it released,
                 // so its drop frees nothing.
                 let moved = unsafe { ToArray::from_raw(ptr) };
-                // SAFETY: `moved` and `c_schema` are one export of one array by
+                // SAFETY: `moved` and `c_schema` are the export of `column` made above by
                 // `$from`'s `to_ffi`, a conforming C Data Interface producer, so they
                 // describe each other; the import keeps `moved` alive for as long as
                 // its buffers are referenced and calls its release callback after.

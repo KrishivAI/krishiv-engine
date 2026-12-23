@@ -22,14 +22,16 @@
 //! takes it over with `from_raw`, the C Data Interface's
 //! [move](https://arrow.apache.org/docs/format/CDataInterface.html#moving-an-array),
 //! which leaves the exported struct released (no double free), and imports it
-//! with `from_ffi`. No buffer is copied: the new value owns the export and calls
-//! the source's release callback when its last reference is dropped. A batch crosses
+//! with `from_ffi`. No buffer is copied, except one that is not aligned for its
+//! type, which the import copies to an aligned one. The new value owns the export and
+//! calls the source's release callback when its last reference is dropped. A batch crosses
 //! column by column, so a column dropped later frees its own buffers. All majors'
 //! structs are `#[repr(C)]` copies of the specification's, which a compile-time
 //! check and the `ffi_layout` tests hold them to. Imported batches are fully
 //! validated, with one exception: the import reads an array's last offset to size its
-//! buffer before that check, so a source array built with an unchecked constructor must
-//! at least have offsets within its buffers.
+//! buffer before that check. A source array built with an unchecked constructor must
+//! therefore at least have an offset buffer that is long enough and aligned, and a last
+//! offset that is not negative and lies within the data buffer.
 //!
 //! # Memory accounting
 //! Measure a batch before it crosses, with the source major's
@@ -100,9 +102,7 @@ macro_rules! to_workspace {
                 .zip(schema.fields())
                 .map(|(column, field)| {
                     // One export per column, so a column dropped later frees its buffers.
-                    let (array, c_schema) = $array::ffi::to_ffi(&$array::Array::to_data(column))
-                        .map_err(|e| arrow_error($label, "export batch", e))?;
-                    let moved = unsafe_move::$pair::array(array, c_schema)?;
+                    let moved = unsafe_move::$pair::array(column)?;
                     if moved.data_type() == field.data_type() {
                         return Ok(moved);
                     }
@@ -190,11 +190,7 @@ pub fn record_batch_60_to_59(batch: &RecordBatch) -> Result<arrow_array_59::Reco
     let columns = batch
         .columns()
         .iter()
-        .map(|column| {
-            let (array, c_schema) = arrow_array::ffi::to_ffi(&column.to_data())
-                .map_err(|e| arrow_error(LABEL, "export batch", e))?;
-            unsafe_move::to_59::array(array, c_schema)
-        })
+        .map(|column| unsafe_move::to_59::array(column))
         .collect::<Result<Vec<_>>>()?;
     arrow_array_59::RecordBatch::try_new_with_options(
         schema,

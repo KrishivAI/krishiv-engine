@@ -6,7 +6,7 @@
 
 ## Purpose
 Moves Arrow values between the workspace's Arrow major (60) and the majors two libraries are built on, over the Arrow
-C Data Interface, without copying buffers:
+C Data Interface, without copying buffers (one that is not aligned for its type is copied):
 - **58 to 60, iceberg-rust.** Only values it returns as Arrow cross: its schema conversion (field metadata such as
   `PARQUET:field_id`, byte-identical) and the metadata tables (`inspect`). Its data batches never cross; Krishiv reads
   those files itself.
@@ -29,11 +29,11 @@ C Data Interface, without copying buffers:
 - `benches/scan_batch_59.rs` what an 8192-row scan batch pays to cross, next to its validation alone.
 
 ## Invariants
-- `unsafe` only in `src/unsafe_move.rs` (and one test in `tests/bridge_59.rs` that builds an invalid array); each
+- `unsafe` only in `src/unsafe_move.rs` (and two tests in `tests/bridge_59.rs`: one reads the exported structs, one builds an invalid array); each
   block has `// SAFETY:`; runs under Miri in CI (`ci.yml` miri job, all features). The `unsafe_sites` budget counts
   `src/`.
 - Public functions are safe and return `KrishivError` (`INTERNAL_ERROR`) on a refused export or import; imported
-  batches are fully validated (only the last offset of a source array is trusted: the import reads it first). Validating less needs measured numbers and an ADR update.
+  batches are fully validated (only a source array's last offset is trusted, to be readable, aligned, not negative and within the data: the import reads it first). Validating less needs measured numbers and an ADR update.
 - Depends on `krishiv-common` and the Arrow majors only. The Arrow 58 and 59 crates are `deny.toml` `skip` entries
   scoped to their versions.
 - The 58 functions are deleted once iceberg-rust is on the workspace's Arrow major (apache/iceberg-rust#3257), the 59

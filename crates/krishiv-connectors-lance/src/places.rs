@@ -33,8 +33,12 @@ impl Places {
             "file" => "file:".to_owned(),
             _ => {
                 let mut url = url.clone();
-                // Shown in errors.
+                // Shown in errors and given to `elsewhere`. In an Azure URL the user name is the
+                // container.
                 let _ = url.set_password(None);
+                if !matches!(url.scheme(), "az" | "abfs" | "abfss") {
+                    let _ = url.set_username("");
+                }
                 format!("{}://{}", url.scheme(), url.authority())
             }
         };
@@ -55,6 +59,8 @@ impl Places {
         if self.root.as_ref().is_some_and(|r| path.prefix_matches(r)) {
             return Ok(());
         }
+        // A `Path`'s text is the file's or object's own name (`50%` and `50%25` are two files), so
+        // it is asked as it is: decoded, it would name another file than the one opened.
         let place = format!("{}/{path}", self.origin);
         if (self.elsewhere)(&place) {
             return Ok(());
@@ -124,8 +130,18 @@ mod tests {
         assert!(allows(&places, "a/b"));
     }
 
+    /// `50%` and `50%25` are two files: allowing one does not allow the other.
     #[test]
-    fn a_refusal_names_the_place_and_no_password() {
+    fn a_name_with_a_percent_sign_is_asked_as_it_is() {
+        let url = Url::parse("file:///t").unwrap();
+        let places = Places::new(&url, None, Arc::new(|place| place == "file:/a/50%"));
+        let check = |path: Path| places.check(&Principal::local_user(), &path, false);
+        check(Path::from_url_path("/a/50%25").unwrap()).unwrap();
+        check(Path::parse("a/50%25").unwrap()).unwrap_err();
+    }
+
+    #[test]
+    fn a_refusal_names_the_place_and_no_credentials() {
         let url = Url::parse("s3://u:secret@b/t").unwrap();
         let places = Places::new(&url, None, Arc::new(|_| false));
         let error = places
@@ -136,7 +152,22 @@ mod tests {
             ErrorClass::KrishivInsufficientPermissions
         );
         let shown = error.to_string();
-        assert!(shown.contains("PATH `s3://u@b/x/1.lance`"), "{shown}");
+        assert!(shown.contains("PATH `s3://b/x/1.lance`"), "{shown}");
         assert!(!shown.contains("secret"), "{shown}");
+    }
+
+    #[test]
+    fn elsewhere_is_asked_without_a_user_but_with_an_azure_container() {
+        for (url, asked) in [
+            ("s3://u:secret@b/t", "s3://b/x/1.lance"),
+            (
+                "abfss://c@acc.dfs.core.windows.net/t",
+                "abfss://c@acc.dfs.core.windows.net/x/1.lance",
+            ),
+        ] {
+            let url = Url::parse(url).unwrap();
+            let places = Places::new(&url, None, Arc::new(move |place| place == asked));
+            assert!(allows(&places, "x/1.lance"), "{asked}");
+        }
     }
 }

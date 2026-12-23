@@ -13,9 +13,10 @@ use arrow_array_59::{Int64Array, RecordBatch, RecordBatchIterator};
 use arrow_schema_59::{DataType, Field, Schema};
 use futures::TryStreamExt;
 use krishiv_common::config::Config;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_io::{
-    IoConfig, IoContext, IoScheduler, SettledLocalFileSystem, StoreId, StoreRegistry,
+    IoConfig, IoContext, IoCounters, IoScheduler, SettledLocalFileSystem, StoreId, StoreRegistry,
 };
 use lance_file::version::LanceFileVersion;
 use lance_table_runtime::fragment::FragReadConfig;
@@ -42,8 +43,17 @@ fn lance_session(ctx: &IoContext, root: &Path) -> Arc<TableSession> {
 }
 
 fn session_allowing(ctx: &IoContext, root: &Path, elsewhere: ElsewhereCheck) -> Arc<TableSession> {
-    let registry = Arc::new(StoreRegistry::new(Arc::new(Config::default())));
     let caches = LanceCaches::with_capacity(1 << 20, 1 << 20);
+    session_with(ctx, root, elsewhere, &caches)
+}
+
+fn session_with(
+    ctx: &IoContext,
+    root: &Path,
+    elsewhere: ElsewhereCheck,
+    caches: &LanceCaches,
+) -> Arc<TableSession> {
+    let registry = Arc::new(StoreRegistry::new(Arc::new(Config::default())));
     let root = url(root).parse().unwrap();
     LanceSession::new(
         ctx.clone(),
@@ -51,8 +61,9 @@ fn session_allowing(ctx: &IoContext, root: &Path, elsewhere: ElsewhereCheck) -> 
         BTreeMap::new(),
         root,
         elsewhere,
-        &caches,
+        caches,
     )
+    .unwrap()
     .inner
 }
 
@@ -116,8 +127,8 @@ async fn writes_and_reads_a_table_through_the_io_context() {
     let folder = dir.path().join("my table");
     let ctx = context(SettledLocalFileSystem::new());
     let writer = lance_session(&ctx, &folder);
-    // Large enough for a multipart upload (parts are 5 MiB).
-    let rows = 3_000_000;
+    // Large enough for a multipart upload (parts are 16 MiB).
+    let rows = 7_000_000;
     append(&writer, &url(&folder), batch(0..rows))
         .await
         .unwrap();
@@ -125,11 +136,7 @@ async fn writes_and_reads_a_table_through_the_io_context() {
         .await
         .unwrap();
     assert!(folder.join("_versions").is_dir());
-    let largest = std::fs::read_dir(folder.join("data"))
-        .unwrap()
-        .map(|file| file.unwrap().metadata().unwrap().len())
-        .max();
-    assert!(largest > Some(5 << 20), "no multipart upload: {largest:?}");
+    assert_eq!(IoCounters::get(&ctx.counters().uploads_completed), 1);
 
     let ctx = context(SettledLocalFileSystem::new());
     let table = open(lance_session(&ctx, &folder), &url(&folder))
@@ -143,14 +150,18 @@ async fn writes_and_reads_a_table_through_the_io_context() {
     assert!(values(&table).await.into_iter().eq(0..rows + 10));
 }
 
-/// Whether `error` or one of its causes says so.
-fn is_refusal(error: &lance_core::Error) -> bool {
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+/// Whether `error` or one of its causes is the engine's refusal.
+fn is_refusal(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cause = Some(error);
     while let Some(e) = cause {
-        if e.to_string().contains("KRISHIV_INSUFFICIENT_PERMISSIONS") {
-            return true;
+        if let Some(e) = e.downcast_ref::<KrishivError>() {
+            return e.error_class() == ErrorClass::KrishivInsufficientPermissions;
         }
-        cause = e.source();
+        cause = match e.downcast_ref() {
+            // Its `source` leaves out the error it shares.
+            Some(lance_core::Error::Shared { source, .. }) => Some(&**source),
+            _ => e.source(),
+        };
     }
     false
 }
@@ -204,10 +215,7 @@ async fn only_the_tables_own_folder_is_listed_or_read() {
     let listed = store.list_with_delimiter(Some(&at("t"))).await.unwrap();
     assert_eq!(listed.objects.len(), 1);
 
-    let refused = |e: object_store::Error| {
-        let source = std::error::Error::source(&e).map(ToString::to_string);
-        format!("{e} {source:?}").contains("KRISHIV_INSUFFICIENT_PERMISSIONS")
-    };
+    let refused = |e: object_store::Error| is_refusal(&e);
     assert!(refused(
         store.get_range(&at("t2/f"), 1..3).await.unwrap_err()
     ));
@@ -224,21 +232,26 @@ async fn only_the_tables_own_folder_is_listed_or_read() {
 #[tokio::test(flavor = "multi_thread")]
 async fn principals_do_not_share_cache_entries() {
     let folder = tempfile::tempdir().unwrap();
+    let root = url(folder.path());
     let ctx = context(SettledLocalFileSystem::new());
-    let mut prefixes = Vec::new();
+    append(&lance_session(&ctx, folder.path()), &root, batch(0..3))
+        .await
+        .unwrap();
+
+    let caches = LanceCaches::with_capacity(1 << 20, 1 << 20);
+    let mut bytes_read = Vec::new();
     for name in ["ada", "bo", "ada"] {
         let principal = Principal::new(name, PrincipalKind::User);
-        let ctx = ctx.clone().with_principal(Arc::new(principal));
-        let session = lance_session(&ctx, folder.path());
-        append(&session, &url(folder.path()), batch(0..1))
-            .await
-            .unwrap();
-        let table = open(session, &url(folder.path())).await.unwrap();
-        let store = table.object_store(None).await.unwrap();
-        prefixes.push(store.store_prefix.clone());
+        // A context of its own, so its counters start at 0.
+        let ctx = context(SettledLocalFileSystem::new()).with_principal(Arc::new(principal));
+        let session = session_with(&ctx, folder.path(), Arc::new(|_| false), &caches);
+        let table = open(session, &root).await.unwrap();
+        assert_eq!(values(&table).await, [0, 1, 2]);
+        bytes_read.push(IoCounters::get(&ctx.counters().bytes_read));
     }
-    assert_ne!(prefixes[0], prefixes[1]);
-    assert_eq!(prefixes[0], prefixes[2]);
+    // The second read by ada shows that the cache does save reads.
+    assert!(bytes_read[2] < bytes_read[0], "{bytes_read:?}");
+    assert_eq!(bytes_read[1], bytes_read[0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

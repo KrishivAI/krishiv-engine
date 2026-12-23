@@ -60,13 +60,10 @@ impl StoreProvider {
         Ok(id)
     }
 
-    /// What Lance keys its caches by: the store and whoever reads it, since a cached entry is
-    /// served without asking the store. The id of a remote store already names the principal.
-    fn cache_prefix(&self, id: &StoreId, url: &Url) -> String {
-        if url.scheme() == "file" {
-            return format!("{}:{}", id.key(), self.ctx.principal().id());
-        }
-        id.key().to_owned()
+    /// What Lance names the store by in the cache keys that hold one: the store and whoever reads
+    /// it. Not every store id names the principal, so this does.
+    fn cache_prefix(&self, id: &StoreId) -> String {
+        format!("{}:{}", id.key(), self.ctx.principal().id())
     }
 
     /// What the table may use in the store `id`, which `url` is in.
@@ -97,7 +94,7 @@ impl ObjectStoreProvider for StoreProvider {
     ) -> lance_core::Result<ObjectStore> {
         let id = self.store_id(&base_path).map_err(external)?;
         let location = Url::parse(LOCATION).map_err(external)?;
-        let prefix = self.cache_prefix(&id, &base_path);
+        let prefix = self.cache_prefix(&id);
         let places = self.places(&base_path, &id)?;
         let mut store = ObjectStore::try_new(
             Arc::new(IoStore::new(self.ctx.clone(), id, places)),
@@ -122,13 +119,13 @@ impl ObjectStoreProvider for StoreProvider {
         _storage_options: Option<&HashMap<String, String>>,
     ) -> lance_core::Result<String> {
         let id = self.store_id(url).map_err(external)?;
-        Ok(self.cache_prefix(&id, url))
+        Ok(self.cache_prefix(&id))
     }
 }
 
 /// Lance's metadata and index caches. They outlive a query and may be shared by every
-/// session of a process: an entry is found only by the principal that stored it. Each has a fixed
-/// limit in bytes.
+/// session of a process: an entry is found only by the principal that stored it, through the same
+/// store (see [`LanceSession::new`]). Each has a fixed limit in bytes.
 #[derive(Clone)]
 pub struct LanceCaches {
     index: LanceCache,
@@ -171,7 +168,9 @@ impl LanceSession {
     ///
     /// The session is for the one table in the folder `root`, which the caller has checked. Any
     /// other place the table's metadata names is used only if `elsewhere` allows it.
-    #[must_use]
+    ///
+    /// # Errors
+    /// When `registry` refuses the store of `root`.
     pub fn new(
         ctx: IoContext,
         registry: Arc<StoreRegistry>,
@@ -179,27 +178,36 @@ impl LanceSession {
         root: Url,
         elsewhere: ElsewhereCheck,
         caches: &LanceCaches,
-    ) -> Self {
-        let provider: Arc<dyn ObjectStoreProvider> = Arc::new(StoreProvider {
+    ) -> Result<Self, KrishivError> {
+        let provider = StoreProvider {
             ctx,
             registry,
             options,
             root,
             elsewhere,
-        });
+        };
+        // A cached entry is served without asking the store, and most of Lance's keys (a file's
+        // footer, say) hold only the table's URL. So the store and the principal go before every
+        // key.
+        let store = provider.store_id(&provider.root)?;
+        let principal = provider.ctx.principal().id();
+        let own = |cache: &LanceCache| {
+            cache
+                .with_key_prefix(store.key())
+                .with_key_prefix(&principal)
+        };
+        let (index, metadata) = (own(&caches.index), own(&caches.metadata));
+
+        let provider: Arc<dyn ObjectStoreProvider> = Arc::new(provider);
         let stores = ObjectStoreRegistry::empty();
         for scheme in SCHEMES {
             stores.insert(scheme, Arc::clone(&provider));
         }
-        let session = TableSession::with_caches(
-            caches.index.clone(),
-            caches.metadata.clone(),
-            Arc::new(stores),
-        )
-        .with_unregistered_external_blob_policy(UnregisteredExternalBlobPolicy::Deny);
-        Self {
+        let session = TableSession::with_caches(index, metadata, Arc::new(stores))
+            .with_unregistered_external_blob_policy(UnregisteredExternalBlobPolicy::Deny);
+        Ok(Self {
             inner: Arc::new(session),
-        }
+        })
     }
 }
 
@@ -211,4 +219,36 @@ impl fmt::Debug for LanceSession {
 
 fn external<E: std::error::Error + Send + Sync + 'static>(error: E) -> lance_core::Error {
     lance_core::Error::io_source(Box::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_common::config::Config;
+    use krishiv_common::principal::{Principal, PrincipalKind};
+    use krishiv_io::{IoConfig, IoScheduler};
+
+    use super::*;
+
+    /// The registry's default store ids do not name the principal, so the prefix has to.
+    #[test]
+    fn the_cache_prefix_of_every_store_names_the_principal() {
+        let sched = Arc::new(IoScheduler::new(IoConfig::default()));
+        let registry = Arc::new(StoreRegistry::new(Arc::new(Config::default())));
+        let prefix = |name: &str, store: &str| {
+            let principal = Arc::new(Principal::new(name, PrincipalKind::User));
+            let provider = StoreProvider {
+                ctx: sched.context().with_principal(principal),
+                registry: Arc::clone(&registry),
+                options: BTreeMap::new(),
+                root: "file:///t".parse().unwrap(),
+                elsewhere: Arc::new(|_| false),
+            };
+            provider.cache_prefix(&StoreId::new(store))
+        };
+        for store in ["file", "s3://b"] {
+            assert_ne!(prefix("ada", store), prefix("bo", store), "{store}");
+            assert_eq!(prefix("ada", store), prefix("ada", store), "{store}");
+        }
+        assert_ne!(prefix("ada", "file"), prefix("ada", "s3://b"));
+    }
 }

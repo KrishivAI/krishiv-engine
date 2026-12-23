@@ -42,6 +42,49 @@ fn ffi_layout_59_60() {
         dictionary release private_data);
 }
 
+/// Arrow 60 does not show its fields, so an exported struct array is read through
+/// the specification's structs instead.
+#[test]
+fn arrow_60_exports_the_specified_layout() {
+    use std::ffi::CStr;
+
+    use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
+    use arrow_array::{Array, ArrayRef, Int32Array, StructArray};
+    use arrow_schema::{DataType, Field};
+
+    let ints: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), None, Some(3)]));
+    let field = Arc::new(Field::new("a", DataType::Int32, true));
+    let array = StructArray::from(vec![(field, ints)]);
+    let schema = FFI_ArrowSchema::try_from(array.data_type()).unwrap();
+    let array = FFI_ArrowArray::new(&array.to_data());
+    let schema = std::ptr::from_ref(&schema).cast::<SpecSchema>();
+    let array = std::ptr::from_ref(&array).cast::<SpecArray>();
+
+    // SAFETY: `ffi_layout_59_60` checks size and alignment. Both structs outlive
+    // these references, nothing writes to them, and the children are read only
+    // after their number is checked.
+    unsafe {
+        let (schema, array) = (&*schema, &*array);
+        assert_eq!(CStr::from_ptr(schema.format), c"+s");
+        assert_eq!(schema.n_children, 1);
+        assert!(schema.dictionary.is_null() && schema.release.is_some());
+        let child = &**schema.children;
+        assert_eq!(CStr::from_ptr(child.format), c"i");
+        assert_eq!(CStr::from_ptr(child.name), c"a");
+        // ARROW_FLAG_NULLABLE.
+        assert_eq!((child.flags & 2, child.n_children), (2, 0));
+
+        assert_eq!((array.length, array.null_count, array.offset), (3, 0, 0));
+        assert_eq!((array.n_buffers, array.n_children), (1, 1));
+        assert!(array.dictionary.is_null() && array.release.is_some());
+        let child = &**array.children;
+        assert_eq!((child.length, child.null_count, child.offset), (3, 1, 0));
+        assert_eq!((child.n_buffers, child.n_children), (2, 0));
+        let values = (*child.buffers.add(1)).cast::<i32>();
+        assert_eq!((*values, *values.add(2)), (1, 3));
+    }
+}
+
 #[test]
 fn round_trip_59_to_60() {
     let old = sample_batch!(arrow_array_59, arrow_schema_59);
@@ -75,6 +118,156 @@ fn round_trip_60_to_59() {
         );
     }
 }
+
+/// The types Lance reads back that `sample_batch!` has no column for: vectors
+/// (fixed-size lists), views with more than one data buffer, the 64-bit offset
+/// types, booleans and half floats, each with a null.
+macro_rules! lance_types {
+    ($array:ident) => {{
+        use $array::builder::{
+            BinaryViewBuilder, FixedSizeListBuilder, Float32Builder, Int64Builder,
+            LargeListBuilder, StringViewBuilder,
+        };
+        use $array::types::{ArrowPrimitiveType, Float16Type};
+        use $array::{
+            ArrayRef, BooleanArray, Float16Array, LargeBinaryArray, LargeStringArray, RecordBatch,
+        };
+        type Half = <Float16Type as ArrowPrimitiveType>::Native;
+
+        let mut vectors = FixedSizeListBuilder::new(Float32Builder::new(), 2);
+        let mut lists = LargeListBuilder::new(Int64Builder::new());
+        // A small block size puts each long value in a data buffer of its own.
+        let mut text = StringViewBuilder::new().with_fixed_block_size(32);
+        let mut bytes = BinaryViewBuilder::new().with_fixed_block_size(32);
+        for row in 0_u8..4 {
+            let null = row == 1;
+            vectors.values().append_value(f32::from(row));
+            vectors.values().append_value(-0.0);
+            vectors.append(!null);
+            lists.values().append_value(i64::from(row));
+            lists.append(!null);
+            if null {
+                text.append_null();
+                bytes.append_null();
+            } else {
+                text.append_value(format!("row {row}: longer than twelve bytes"));
+                bytes.append_value([row; 30]);
+            }
+        }
+        text.append_value("short");
+        bytes.append_value(b"");
+        vectors.values().append_slice(&[f32::INFINITY, 1.5]);
+        vectors.append(true);
+        lists.append(true);
+        let text = text.finish();
+        assert!(text.data_buffers().len() > 1);
+        let half = |v: f32| Some(Half::from_f32(v));
+        RecordBatch::try_from_iter_with_nullable([
+            ("vector", Arc::new(vectors.finish()) as ArrayRef, true),
+            ("list", Arc::new(lists.finish()), true),
+            ("text", Arc::new(text), true),
+            ("bytes", Arc::new(bytes.finish()), true),
+            (
+                "large_text",
+                Arc::new(LargeStringArray::from(vec![
+                    Some("a"),
+                    None,
+                    Some(""),
+                    Some("ünï"),
+                    Some("z"),
+                ])),
+                true,
+            ),
+            (
+                "large_bytes",
+                Arc::new(LargeBinaryArray::from(vec![
+                    Some(&b"\xff"[..]),
+                    None,
+                    Some(&b""[..]),
+                    Some(&b"ab"[..]),
+                    Some(&b"c"[..]),
+                ])),
+                true,
+            ),
+            (
+                "flag",
+                Arc::new(BooleanArray::from(vec![
+                    Some(true),
+                    None,
+                    Some(false),
+                    Some(true),
+                    Some(false),
+                ])),
+                true,
+            ),
+            (
+                "half",
+                Arc::new(Float16Array::from(vec![
+                    half(1.5),
+                    None,
+                    half(-0.0),
+                    half(2.0),
+                    half(65504.0),
+                ])),
+                true,
+            ),
+        ])
+        .unwrap()
+    }};
+}
+
+#[test]
+fn lance_types_cross_both_ways() {
+    let old = lance_types!(arrow_array_59);
+    let new = lance_types!(arrow_array);
+    assert_eq!(record_batch_59_to_60(&old).unwrap(), new);
+    assert_eq!(record_batch_60_to_59(&new).unwrap(), old);
+    for (offset, len) in [(1, 3), (3, 2), (0, 0)] {
+        let (old, new) = (old.slice(offset, len), new.slice(offset, len));
+        assert_eq!(record_batch_59_to_60(&old).unwrap(), new);
+        assert_eq!(record_batch_60_to_59(&new).unwrap(), old);
+    }
+}
+
+/// Every data buffer of a view array moves, and is released with the array.
+macro_rules! view_buffers_release {
+    ($test:ident, $from:ident, $to:ident, $bridge:ident) => {
+        #[test]
+        fn $test() {
+            let source = lance_types!($from);
+            let held = {
+                use $from::cast::AsArray;
+                source.column(2).as_string_view().data_buffers().to_vec()
+            };
+            let bridged = $bridge(&source).unwrap();
+            drop(source);
+            {
+                use $to::cast::AsArray;
+                let moved = bridged.column(2).as_string_view().data_buffers();
+                assert_eq!(moved.len(), held.len());
+                for (moved, held) in moved.iter().zip(&held) {
+                    assert_eq!(moved.as_ptr(), held.as_ptr(), "no copy");
+                }
+            }
+            assert!(held.iter().all(|b| b.strong_count() > 1));
+            drop(bridged);
+            assert!(held.iter().all(|b| b.strong_count() == 1));
+        }
+    };
+}
+
+view_buffers_release!(
+    view_buffers_release_59_to_60,
+    arrow_array_59,
+    arrow_array,
+    record_batch_59_to_60
+);
+view_buffers_release!(
+    view_buffers_release_60_to_59,
+    arrow_array,
+    arrow_array_59,
+    record_batch_60_to_59
+);
 
 #[test]
 fn flag_bits_cross_both_ways() {

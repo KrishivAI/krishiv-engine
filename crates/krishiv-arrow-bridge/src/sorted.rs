@@ -72,6 +72,8 @@ restore!(
 
 /// `data` relabelled as `target`, which differs from its type at most in map
 /// keys-sorted flags; the buffers are shared, and the result is validated.
+/// A map inside a union, a run-end encoded array or a list view is not reached,
+/// here or in `restore_type`, and stays marked unsorted: no engine type uses those.
 pub(crate) fn retype(data: ArrayData, target: &DataType) -> Result<ArrayData, ArrowError> {
     if data.data_type() == target {
         return Ok(data);

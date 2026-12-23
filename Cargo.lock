@@ -3955,7 +3955,6 @@ dependencies = [
  "futures",
  "krishiv-common",
  "krishiv-io",
- "krishiv-store",
  "lance-core",
  "lance-file",
  "lance-io",

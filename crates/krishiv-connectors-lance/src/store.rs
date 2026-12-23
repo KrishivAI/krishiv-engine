@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt, StreamExt, TryStreamExt};
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_io::{FileRef, IoContext, PutIfAbsent, StoreId};
 use object_store::path::Path;
 use object_store::{
@@ -95,6 +95,12 @@ impl IoStore {
         let parts = read.map_err(|e| {
             // The file may have been replaced: ask for its size again next time.
             self.known().remove(&meta.location);
+            if e.error_class() == ErrorClass::FailedReadFileFileNotExist {
+                return StoreError::NotFound {
+                    path: meta.location.to_string(),
+                    source: Box::new(e),
+                };
+            }
             failed(e)
         })?;
         match parts.into_iter().next() {
@@ -171,14 +177,27 @@ impl ObjectStore for IoStore {
         _opts: PutMultipartOptions,
     ) -> StoreResult<Box<dyn MultipartUpload>> {
         self.may_write(location)?;
-        // Once is enough: Lance uploads in parts only to new names, never over a file.
         self.known().remove(location);
         let upload = self.ctx.upload(&self.id, location.clone());
-        Ok(Box::new(OrderedUpload::new(upload.map_err(failed)?)))
+        // A read during the upload may have remembered the file that was there before.
+        let (known, path) = (Arc::clone(&self.known), location.clone());
+        let forget = move || {
+            known
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&path);
+        };
+        Ok(Box::new(OrderedUpload::new(
+            upload.map_err(failed)?,
+            forget,
+        )))
     }
 
     async fn get_opts(&self, location: &Path, options: GetOptions) -> StoreResult<GetResult> {
         self.may_read(location)?;
+        if options.version.is_some() {
+            return Err(unsupported("reading an object version"));
+        }
         let meta = if options.head {
             self.head_of(location).await?
         } else {
@@ -232,6 +251,8 @@ impl ObjectStore for IoStore {
             .boxed()
     }
 
+    /// The whole listing is held here, not counted in the query's memory: `IoContext` lists into a
+    /// `Vec`. `list_with_delimiter` also lists everything below `prefix` and keeps one level.
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
         let (ctx, id) = (self.ctx.clone(), self.id.clone());
         let prefix = prefix.cloned().unwrap_or_default();
@@ -343,6 +364,10 @@ impl KnownFiles {
 
 #[cfg(test)]
 mod tests {
+    use krishiv_io::{IoConfig, IoScheduler};
+    use object_store::memory::InMemory;
+    use object_store::{ObjectStoreExt, UpdateVersion};
+
     use super::*;
 
     fn meta(path: &str) -> ObjectMeta {
@@ -387,5 +412,131 @@ mod tests {
         known.remove(&Path::from("f1"));
         assert!(known.get(&Path::from("f1")).is_none());
         assert_eq!(known.files.len(), known.order.len());
+    }
+
+    /// A store for the table in `t`, and the objects behind it.
+    fn table_store() -> (IoStore, Arc<InMemory>) {
+        let inner = Arc::new(InMemory::new());
+        let sched = IoScheduler::new(IoConfig::default());
+        let id = StoreId::new("memory://t");
+        sched.register_store(id.clone(), Arc::clone(&inner) as Arc<dyn ObjectStore>);
+        let url = "s3://b/t".parse().unwrap();
+        let places = Places::new(&url, Some(Path::from("t")), Arc::new(|_| false));
+        (IoStore::new(sched.context(), id, places), inner)
+    }
+
+    /// A read while the upload runs remembers the old file's size.
+    #[tokio::test]
+    async fn a_file_replaced_by_an_upload_is_looked_up_again() {
+        let (store, inner) = table_store();
+        let path = Path::from("t/a");
+        inner.put(&path, "old".into()).await.unwrap();
+        let mut upload = store.put_multipart(&path).await.unwrap();
+        upload.put_part("longer".into()).await.unwrap();
+        let read = store.get(&path).await.unwrap().bytes().await.unwrap();
+        assert_eq!(read, "old");
+        upload.complete().await.unwrap();
+        let read = store.get(&path).await.unwrap().bytes().await.unwrap();
+        assert_eq!(read, "longer");
+    }
+
+    #[tokio::test]
+    async fn a_file_replaced_or_deleted_behind_us_is_looked_up_again() {
+        let (store, inner) = table_store();
+        let path = Path::from("t/a");
+        inner.put(&path, "old".into()).await.unwrap();
+        assert_eq!(store.get_range(&path, 0..3).await.unwrap(), "old");
+
+        inner.put(&path, "newer".into()).await.unwrap();
+        // The size and tag it remembers are those of the old file.
+        store.get_range(&path, 0..3).await.unwrap_err();
+        assert_eq!(store.get_range(&path, 0..5).await.unwrap(), "newer");
+
+        inner.delete(&path).await.unwrap();
+        for _ in 0..2 {
+            let gone = store.get_range(&path, 0..5).await.unwrap_err();
+            assert!(matches!(gone, StoreError::NotFound { .. }), "{gone:?}");
+        }
+        inner.put(&path, "back".into()).await.unwrap();
+        assert_eq!(store.get_range(&path, 0..4).await.unwrap(), "back");
+    }
+
+    #[tokio::test]
+    async fn a_file_is_created_once() {
+        let (store, _) = table_store();
+        let path = Path::from("t/_versions/1.manifest");
+        let create = || store.put_opts(&path, "one".into(), PutMode::Create.into());
+        create().await.unwrap();
+        let again = create().await.unwrap_err();
+        assert!(
+            matches!(again, StoreError::AlreadyExists { .. }),
+            "{again:?}"
+        );
+        assert_eq!(store.get_range(&path, 0..3).await.unwrap(), "one");
+    }
+
+    #[tokio::test]
+    async fn what_the_scheduler_cannot_do_is_refused() {
+        let (store, _) = table_store();
+        let (a, b) = (Path::from("t/a"), Path::from("t/b"));
+        store
+            .put(&a, "abc".into(), PutMode::Overwrite)
+            .await
+            .unwrap();
+        let update = PutMode::Update(UpdateVersion {
+            e_tag: None,
+            version: None,
+        });
+        let version = GetOptions {
+            version: Some("1".to_owned()),
+            ..GetOptions::default()
+        };
+        for refused in [
+            store.put_opts(&a, "x".into(), update.into()).await.err(),
+            store.copy(&a, &b).await.err(),
+            store.get_opts(&a, version).await.err(),
+        ] {
+            assert!(
+                matches!(refused, Some(StoreError::NotSupported { .. })),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn deletes_are_checked_one_by_one_and_answered_in_order() {
+        let (store, inner) = table_store();
+        let paths = ["t/a", "u/x", "t/b"].map(Path::from);
+        for path in &paths {
+            inner.put(path, "abc".into()).await.unwrap();
+        }
+        let asked = stream::iter(paths.clone().map(Ok)).boxed();
+        let deleted: Vec<_> = store.delete_stream(asked).collect().await;
+        assert_eq!(deleted.len(), 3);
+        assert_eq!(deleted[0].as_ref().unwrap(), &paths[0]);
+        assert!(deleted[1].is_err());
+        assert_eq!(deleted[2].as_ref().unwrap(), &paths[2]);
+        let left: Vec<_> = inner.list(None).try_collect().await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].location, paths[1]);
+    }
+
+    #[tokio::test]
+    async fn names_with_special_characters_are_kept() {
+        let (store, _) = table_store();
+        for name in ["t/a b", "t/50%", "t/k=\u{e9}+1", "t/x#y?z"] {
+            let path = Path::from(name);
+            store
+                .put(&path, "abc".into(), PutMode::Overwrite)
+                .await
+                .unwrap();
+            assert_eq!(store.get_range(&path, 0..3).await.unwrap(), "abc");
+            let listed: Vec<_> = store
+                .list(Some(&Path::from("t")))
+                .try_collect()
+                .await
+                .unwrap();
+            assert!(listed.iter().any(|meta| meta.location == path), "{name}");
+        }
     }
 }
