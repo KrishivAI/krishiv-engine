@@ -3,7 +3,7 @@
 //! `design/0.4-vortex-V1.md` in krishiv-internal).
 //!
 //! `read_metadata` reads a file's footer through `krishiv_io::IoContext`;
-//! [`VortexFormat`] plans one scan unit per natural row split and decodes
+//! `VortexFormat` plans one scan unit per natural row split and decodes
 //! them sans-IO, Vortex's own async scan driven on the decoding thread.
 //! Filters, pruning, the writer and the registration as `format("vortex")`
 //! come with later bundles.
