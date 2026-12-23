@@ -310,6 +310,7 @@ fn staged(
         dv_updates: Vec::new(),
         dv_descriptors: std::collections::HashMap::new(),
         user_metadata: None,
+        sink: None,
         actions: crate::commit::actions::TableActions::default(),
     }
 }

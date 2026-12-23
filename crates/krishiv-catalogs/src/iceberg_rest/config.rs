@@ -173,7 +173,7 @@ impl RestConfig {
     /// `KRISHIV_UNSUPPORTED_FEATURE` for an S3 Tables catalog (decision 15) or `http://` without `allow_http`;
     /// `KRISHIV_INVALID_CONFIG_VALUE` for a malformed URI or token endpoint.
     pub fn validate(&self) -> Result<(), KrishivError> {
-        check_url(&self.uri, self.allow_http, "uri")?;
+        check_url(&self.uri, self.allow_http, "uri", false)?;
         self.limits.validate()?;
         if is_s3_tables(&self.uri, self.warehouse.as_deref()) {
             return Err(unsupported("Iceberg S3 Tables catalog"));
@@ -182,13 +182,13 @@ impl RestConfig {
             RestAuth::ClientCredentials {
                 token_endpoint: Some(endpoint),
                 ..
-            } => check_url(endpoint, self.allow_http, "oauth2-server-uri")?,
+            } => check_url(endpoint, self.allow_http, "oauth2-server-uri", true)?,
             RestAuth::Delegated {
                 forward,
                 token_endpoint,
                 ..
             } => match token_endpoint {
-                Some(endpoint) => check_url(endpoint, self.allow_http, "tokenEndpoint")?,
+                Some(endpoint) => check_url(endpoint, self.allow_http, "tokenEndpoint", true)?,
                 None if !forward => {
                     return Err(invalid(
                         "tokenEndpoint",
@@ -228,7 +228,13 @@ fn invalid(key: &str, reason: &str) -> KrishivError {
     .into()
 }
 
-fn check_url(url: &Url, allow_http: bool, what: &str) -> Result<(), KrishivError> {
+/// `allow_query`: an OAuth token endpoint may carry a query (RFC 6749 section 3.2); the catalog base URI may not.
+fn check_url(
+    url: &Url,
+    allow_http: bool,
+    what: &str,
+    allow_query: bool,
+) -> Result<(), KrishivError> {
     match url.scheme() {
         "https" => {}
         "http" if allow_http => {}
@@ -245,8 +251,13 @@ fn check_url(url: &Url, allow_http: bool, what: &str) -> Result<(), KrishivError
     if !url.username().is_empty() || url.password().is_some() {
         return Err(invalid(what, "it carries credentials"));
     }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err(invalid(what, "it carries a query or fragment"));
+    if url.fragment().is_some() || (!allow_query && url.query().is_some()) {
+        let reason = if allow_query {
+            "it carries a fragment"
+        } else {
+            "it carries a query or fragment"
+        };
+        return Err(invalid(what, reason));
     }
     Ok(())
 }
@@ -302,6 +313,31 @@ mod tests {
             extra: Vec::new(),
         };
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn a_token_endpoint_may_carry_a_query_but_not_a_fragment_credentials_or_plain_http() {
+        let with_endpoint = |endpoint: &str| {
+            let mut c = RestConfig::new("https://h").unwrap();
+            c.auth = RestAuth::ClientCredentials {
+                client_id: Some("id".into()),
+                client_secret: SecretString::new("s"),
+                token_endpoint: Some(Url::parse(endpoint).unwrap()),
+                scope: None,
+                extra: Vec::new(),
+            };
+            c
+        };
+        with_endpoint("https://idp/token?tenant=a")
+            .validate()
+            .unwrap();
+        for bad in [
+            "https://idp/token?tenant=a#frag",
+            "https://user:pw@idp/token?tenant=a",
+            "http://idp/token?tenant=a",
+        ] {
+            assert!(with_endpoint(bad).validate().is_err(), "{bad}");
+        }
     }
 
     #[test]

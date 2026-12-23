@@ -38,7 +38,7 @@
  {
   "file": "etl_job.py",
   "line": 26,
-  "name": "approx_top_k_estimate",
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {

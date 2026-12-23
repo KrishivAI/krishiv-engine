@@ -39,7 +39,8 @@ use krishiv_common::config::{
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
-    RowLevelOperation, RowLevelTable, TableCapabilities, TableProvider, WriteMode, WriteRequest,
+    MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
+    TableProvider, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -419,7 +420,14 @@ impl IcebergTableProvider {
         (self.scan.env.io.clone(), Arc::clone(&self.scan.env.locate))
     }
 
-    /// The write target (a committer and the current version).
+    /// This provider committing to `target` (the MV sink's incremental MERGE: the snapshot its
+    /// ref's head names, with the metadata loaded for the commit, `mv_delta.rs`).
+    pub(super) fn with_write_target(mut self, target: Arc<WriteTarget>) -> Self {
+        self.write = Some(target);
+        self
+    }
+
+    /// Where an append or a row-level change of this provider commits, when it is a write target.
     pub(super) fn write_target(&self) -> Option<&Arc<WriteTarget>> {
         self.write.as_ref()
     }
@@ -534,6 +542,33 @@ impl TableProvider for IcebergTableProvider {
         Some(super::stats::scan_units(&self.scan.entries))
     }
 
+    /// Every data file is Parquet, whose row groups declare their rows. With
+    /// a delete file the scan keeps a column, as it does when a file needs the
+    /// mixed-spec check.
+    fn reads_rows_without_columns(&self) -> bool {
+        let s = &self.scan;
+        s.index.is_empty() && !s.entries.iter().any(|e| s.env.needs_mixed_check(e))
+    }
+
+    /// From the manifests (`metadata_answer.rs`), unless the snapshot has a
+    /// delete file or a scan may skip files.
+    fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
+        let s = &self.scan;
+        let options = &s.parts.scan_options;
+        if options.ignore_corrupt_files || options.ignore_missing_files || !s.index.is_empty() {
+            return None;
+        }
+        super::metadata_answer::Manifests {
+            entries: &s.entries,
+            files: &s.files,
+            fields: &s.snapshot.fields,
+            partitions: &s.parts.constant_columns,
+            constants: &s.parts.constants,
+            mixed: &s.env.mixed,
+        }
+        .answer(question)
+    }
+
     /// `BATCH_WRITE`, `TRUNCATE`, `OVERWRITE_BY_FILTER` and
     /// `OVERWRITE_DYNAMIC` (as Iceberg's `SparkTable`) when the table has a
     /// committer and the provider reads its current state; else none.
@@ -639,7 +674,12 @@ impl fmt::Debug for IcebergScan {
 
 /// A file's key in [`IcebergScan::ordinals`].
 fn file_key(f: &FileRef) -> (String, String) {
-    (f.store.key().to_owned(), f.path.as_ref().to_owned())
+    // The store's location, not its registry key: a key with a `#` suffix (a credential scope's
+    // nonce) differs between two opens of one table, and a rewrite plans on one and reads on the
+    // next.
+    let key = f.store.key();
+    let location = key.split_once('#').map_or(key, |(location, _)| location);
+    (location.to_owned(), f.path.as_ref().to_owned())
 }
 
 impl IcebergScan {

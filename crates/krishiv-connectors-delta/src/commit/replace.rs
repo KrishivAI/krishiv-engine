@@ -44,17 +44,17 @@ fn arrow(e: arrow_schema::ArrowError) -> KernelError {
 }
 
 /// The `_delta_log/` URL of the table at `root`.
-fn log_url(root: &Url) -> KernelResult<Url> {
+pub(super) fn log_url(root: &Url) -> KernelResult<Url> {
     Ok(root.join("_delta_log/")?)
 }
 
 /// The commit file of `version` under the table at `root`.
-fn commit_url(root: &Url, version: u64) -> KernelResult<Url> {
+pub(super) fn commit_url(root: &Url, version: u64) -> KernelResult<Url> {
     Ok(log_url(root)?.join(&format!("{version:020}.json"))?)
 }
 
 /// The action an action batch carries: its single top-level column's name.
-fn action_name(data: &FilteredEngineData) -> KernelResult<String> {
+pub(super) fn action_name(data: &FilteredEngineData) -> KernelResult<String> {
     let batch = KrishivEngineData::batch_of(data.data())?;
     Ok(batch
         .schema()
@@ -210,20 +210,42 @@ pub(crate) fn with_description(
     )))
 }
 
-/// The kernel's file-system committer with the table's comment written as the `description` of
-/// the create's `metaData` (a new table's version 0).
+/// The `protocol` action `data` of a create as delta-spark writes it for a table that also
+/// supports `allowColumnDefaults` ([`crate::commit::protocol::for_new_table`]); `data` as it is
+/// when `column_defaults` is off.
+fn with_column_defaults(
+    data: FilteredEngineData,
+    column_defaults: bool,
+) -> KernelResult<FilteredEngineData> {
+    if !column_defaults {
+        return Ok(data);
+    }
+    let batch = KrishivEngineData::batch_of(data.data())?;
+    let protocol = ProtocolSummary::of_batch(batch)?.with_column_defaults()?;
+    Ok(FilteredEngineData::with_all_rows_selected(Box::new(
+        KrishivEngineData::new(protocol.to_batch(batch)?),
+    )))
+}
+
+/// The kernel's file-system committer of a new table's version 0, with what the kernel's create
+/// cannot write: the table's comment as the `description` of the `metaData`, and the
+/// `allowColumnDefaults` writer feature in the `protocol` (the kernel's create accepts no
+/// `delta.feature.allowColumnDefaults`).
 #[derive(Debug)]
 pub(crate) struct DescribedCommitter {
     inner: delta_kernel::committer::FileSystemCommitter,
     description: Option<String>,
+    column_defaults: bool,
 }
 
 impl DescribedCommitter {
-    /// The committer of a create whose table has the comment `description`.
-    pub(crate) fn new(description: Option<String>) -> Self {
+    /// The committer of a create whose table has the comment `description` and, with
+    /// `column_defaults`, the `allowColumnDefaults` feature.
+    pub(crate) fn new(description: Option<String>, column_defaults: bool) -> Self {
         Self {
             inner: delta_kernel::committer::FileSystemCommitter::new(),
             description,
+            column_defaults,
         }
     }
 }
@@ -236,12 +258,13 @@ impl Committer for DescribedCommitter {
         commit_metadata: CommitMetadata,
     ) -> KernelResult<CommitResponse> {
         let description = self.description.clone();
+        let column_defaults = self.column_defaults;
         let actions = actions.map(move |data| {
             let data = data?;
-            if action_name(&data)? == "metaData" {
-                with_description(data, description.as_deref())
-            } else {
-                Ok(data)
+            match action_name(&data)?.as_str() {
+                "metaData" => with_description(data, description.as_deref()),
+                "protocol" => with_column_defaults(data, column_defaults),
+                _ => Ok(data),
             }
         });
         self.inner
@@ -264,24 +287,28 @@ pub(crate) struct ReplaceState {
     read_version: u64,
     read_protocol: ProtocolSummary,
     description: Option<String>,
+    /// The new table supports `allowColumnDefaults` (the kernel's create cannot say so).
+    column_defaults: bool,
     parts: Mutex<Option<ReplaceParts>>,
     landed: AtomicBool,
 }
 
 impl ReplaceState {
     /// The state of a replace of the table at `root` read at `read_version` with
-    /// `read_protocol`.
+    /// `read_protocol`; with `column_defaults` the new table supports `allowColumnDefaults`.
     pub(crate) fn new(
         root: Url,
         read_version: u64,
         read_protocol: ProtocolSummary,
         description: Option<String>,
+        column_defaults: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
             root,
             read_version,
             read_protocol,
             description,
+            column_defaults,
             parts: Mutex::new(None),
             landed: AtomicBool::new(false),
         })
@@ -389,7 +416,10 @@ impl Committer for ReplaceCommitter {
                 "commitInfo" => {}
                 "protocol" => {
                     let batch = KrishivEngineData::batch_of(data.data())?;
-                    let new = ProtocolSummary::of_batch(batch)?;
+                    let mut new = ProtocolSummary::of_batch(batch)?;
+                    if state.column_defaults {
+                        new = new.with_column_defaults()?;
+                    }
                     if let Some(union) = state.read_protocol.union(&new) {
                         out.push(FilteredEngineData::with_all_rows_selected(Box::new(
                             KrishivEngineData::new(union.to_batch(batch)?),
@@ -497,6 +527,28 @@ impl ProtocolSummary {
             names(p.reader_features()),
             names(p.writer_features()),
         )
+    }
+
+    /// This protocol (a new table's) with `allowColumnDefaults` supported, in delta-spark's
+    /// shape ([`crate::commit::protocol::for_new_table`]).
+    ///
+    /// # Errors
+    /// A feature Krishiv cannot add to a protocol (an internal error).
+    fn with_column_defaults(&self) -> KernelResult<Self> {
+        let p = crate::commit::protocol::Protocol {
+            reader: self.reader,
+            writer: self.writer,
+            reader_features: self.reader_features.clone(),
+            writer_features: self.writer_features.clone(),
+        };
+        let out = crate::commit::protocol::for_new_table(&p, &["allowColumnDefaults"])
+            .map_err(KernelError::internal_error)?;
+        Ok(Self {
+            reader: out.reader,
+            writer: out.writer,
+            reader_features: out.reader_features,
+            writer_features: out.writer_features,
+        })
     }
 
     /// The protocol in a `protocol` action batch.
