@@ -12,6 +12,7 @@ as a bit pattern after NaN canonicalisation by the comparer, not here).
 
 import argparse
 import math
+import pathlib
 import struct
 
 import numpy as np
@@ -77,7 +78,14 @@ def main() -> None:
     )
     out = np.concatenate([fixed_bits, raw, u8, u1, mag]).astype("<u8")
     out.tofile(a.out)
-    print(f"{len(out)} inputs -> {a.out}")
+    # Pairs for the binary functions: every special value against every other, then each input
+    # against another input chosen by a seeded permutation.
+    special = np.frombuffer(struct.pack(f"<{len(SPECIAL)}d", *SPECIAL), dtype="<u8")
+    x = np.concatenate([np.repeat(special, len(special)), out])
+    y = np.concatenate([np.tile(special, len(special)), rng.permutation(out)])
+    pairs = pathlib.Path(a.out).with_name("pairs.bin")
+    np.stack([x, y], axis=1).astype("<u8").tofile(pairs)
+    print(f"{len(out)} inputs -> {a.out}, {len(x)} pairs -> {pairs}")
 
 
 if __name__ == "__main__":
