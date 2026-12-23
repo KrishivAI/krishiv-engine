@@ -38,7 +38,7 @@ async def read_orders() -> None:
     )
     assert counted == [("north", 2), ("south", 1)], counted
     assert await server.fetch_one("SELECT id FROM prefect_check.orders WHERE id > 9") == ()
-    assert len(await server.fetch_many("SELECT id FROM prefect_check.orders", size=2)) == 2
+    assert await server.fetch_many("SELECT id FROM prefect_check.orders ORDER BY id", size=2) == [(1,), (2,)]
     await server.execute_many("INSERT INTO prefect_check.orders VALUES (?, ?)", [[4, "west"], [5, "west"]])
     assert await server.fetch_one("SELECT count(*) FROM prefect_check.orders") == (5,)
 

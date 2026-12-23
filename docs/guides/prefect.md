@@ -75,7 +75,7 @@ def regions():
 - There is no deployment or work-pool type for Krishiv.
 
 CI saves and loads the blocks under Prefect's test harness and runs flows against a server built from the same commit,
-with the Prefect version in the package's lock file (`integrations/prefect-krishiv/run.sh`).
+with the Prefect version in the package's lock file (`integrations/prefect-krishiv/uv.lock`).
 
 Prefect is a trademark of Prefect Technologies. Apache Spark and Spark are trademarks of the Apache Software Foundation.
 Krishiv is not affiliated with or endorsed by either.
