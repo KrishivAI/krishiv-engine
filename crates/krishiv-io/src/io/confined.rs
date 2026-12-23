@@ -521,7 +521,9 @@ impl Roots {
                 }
                 // A directory went or became a link since it was looked at: resolve again.
                 Err(OpenError::Io(e)) => match Errno::from_io_error(&e) {
-                    Some(e @ (Errno::NOENT | Errno::LOOP | Errno::MLINK)) => last = e,
+                    Some(e @ (Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::MLINK)) => {
+                        last = e;
+                    }
                     Some(e) => return Err(errno(location, e)),
                     None => return Err(io_err(e)),
                 },

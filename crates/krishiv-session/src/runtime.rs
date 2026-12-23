@@ -401,11 +401,10 @@ impl EngineRuntime {
         // the file or directory it opens, and what a glob or directory read finds below it.
         #[cfg(unix)]
         {
-            let roots = crate::access::allowed_roots(&config)?;
-            let local = if roots.is_empty() {
+            let local = if local_roots.is_empty() {
                 krishiv_io::SettledLocalFileSystem::new()
             } else {
-                krishiv_io::SettledLocalFileSystem::confined(roots)
+                krishiv_io::SettledLocalFileSystem::confined(local_roots.to_vec())
             };
             let local = Arc::new(local);
             io.register_whole_listing_store(
@@ -414,12 +413,11 @@ impl EngineRuntime {
             );
             io.register_staging_sweeper(StoreId::new(crate::session::LOCAL_STORE), local);
         }
-        // Off Unix the roots are still read, so a bad one refuses startup as on Unix; the access
+        // Off Unix the roots are still read above, so a bad one refuses startup as on Unix; the access
         // policy checks every path against them, but a listing is not confined to them (the
         // confined store walks by device and inode).
         #[cfg(not(unix))]
         {
-            crate::access::allowed_roots(&config)?;
             io.register_store(
                 StoreId::new(crate::session::LOCAL_STORE),
                 Arc::new(krishiv_io::LocalDirsAsMissing::new(

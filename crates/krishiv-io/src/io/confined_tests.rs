@@ -522,6 +522,30 @@ fn a_write_stays_in_the_directory_it_opened() {
     }
 }
 
+/// A missing directory that appears as a link while the write makes it is resolved again.
+#[test]
+fn a_write_resolves_a_directory_that_became_a_link() {
+    for (what, write) in WRITES {
+        let t = Tree::new();
+        let (link, target) = (t.root.join("d/x"), t.root.join("target"));
+        fs::create_dir(&target).unwrap();
+        let path = link.join("new");
+        write(&t, &path, &mut once(|| symlink(&target, &link).unwrap())).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink(), "{what}");
+        assert_eq!(entries(&target), ["new"], "{what}");
+
+        let t = Tree::new();
+        let link = t.root.join("d/x");
+        let path = link.join("new");
+        refused(write(
+            &t,
+            &path,
+            &mut once(|| symlink(&t.out, &link).unwrap()),
+        ));
+        assert_eq!(entries(&t.out), ["f"], "{what}");
+    }
+}
+
 #[test]
 fn an_upload_stays_in_the_directory_it_started_in() {
     let t = Tree::new();
