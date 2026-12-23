@@ -948,7 +948,17 @@ async fn records_that_arrive_after_an_idle_wait_do_not_fail_the_read() {
     let broker = FakeBroker::start().await.expect("broker");
     broker.create_topic("t", 1);
     fill(&broker, "t", 0, 3).await;
-    let source = source(&broker, &LENIENT);
+    // The client retries a failed fetch after 100 ms, then twice as long each time: about 0.1, 0.3,
+    // 0.7, 1.5 and 3.1 s after the first failure. The second wait (2.5 to 5 s) has to hold a retry.
+    let source = source(
+        &broker,
+        &[
+            ("subscribe", "t"),
+            ("failOnDataLoss", "false"),
+            ("kafkaConsumer.pollTimeoutMs", "2500"),
+            ("fetchOffset.retryIntervalMs", "10"),
+        ],
+    );
     let mut reader = open_ended(&source).await;
     assert_eq!(read_records(&mut reader, 3).await, vec![0, 1, 2]);
     // The records are in the log when the wait times out, but no poll has returned them.
