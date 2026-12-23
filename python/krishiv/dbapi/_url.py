@@ -44,7 +44,9 @@ def parse(url: str) -> Url:
     try:
         parts = urlsplit(url)
     except ValueError:
-        raise InterfaceError("the URL cannot be parsed (for example, unbalanced brackets around an IPv6 host)") from None
+        raise InterfaceError(
+            "the URL cannot be parsed (for example, unbalanced brackets around an IPv6 host)"
+        ) from None
     if parts.scheme not in ("krishiv", "krishivs"):
         raise InterfaceError("a Krishiv URL starts with krishiv:// or krishivs://")
     if parts.fragment:
