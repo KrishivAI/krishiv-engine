@@ -21,8 +21,8 @@ use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFacto
 use krishiv_session::{EngineRuntime, Session};
 
 use super::UnityFactory;
+use super::delta_test_tables::{PLAIN, write_log, write_rows};
 use super::tests::path;
-use super::unity_read_tests::{PLAIN, write_log, write_rows};
 use super::vended::{VendedCache, VendedClock};
 use crate::http_test_server::{Reply, Server, serve};
 use crate::s3_test_server::{S3Server, serve_s3};
@@ -548,7 +548,7 @@ fn delegated_users_get_their_own_vended_answers(managed: bool) {
         .unwrap();
     let user = |name: &str| {
         let s = Session::builder()
-            .runtime(Arc::clone(&runtime))
+            .runtime(std::sync::Arc::clone(&runtime))
             .principal(Principal::new(name, PrincipalKind::User))
             .build()
             .unwrap();

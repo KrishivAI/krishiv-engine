@@ -277,7 +277,11 @@ fn engine_field(field: &FieldRef, spark: Option<&SparkType>) -> FieldRef {
         return Arc::clone(field);
     }
     if krishiv_types::arrow::is_variant_struct(&t) {
-        return Arc::new(SparkType::Variant.to_arrow_field(field.name(), field.is_nullable()));
+        // The file field's own metadata stays: a shredded column is still found by its field id.
+        let variant = SparkType::Variant.to_arrow_field(field.name(), field.is_nullable());
+        let mut metadata = field.metadata().clone();
+        metadata.extend(variant.metadata().clone());
+        return Arc::new(variant.with_metadata(metadata));
     }
     Arc::new(field.as_ref().clone().with_data_type(t))
 }
@@ -969,6 +973,27 @@ mod tests {
             assert_eq!(got.data_type(), want.data_type(), "{}", want.name());
         }
         assert_eq!(variants.roots.len(), 3);
+    }
+
+    /// A shredded group's arrow type changes; its field id must not go with it.
+    #[test]
+    fn a_shredded_column_keeps_its_field_metadata() {
+        let group = DataType::Struct(
+            vec![
+                Field::new("metadata", DataType::Binary, false),
+                Field::new("value", DataType::Binary, true),
+                Field::new("typed_value", DataType::Int64, true),
+            ]
+            .into(),
+        );
+        let id = ("PARQUET:field_id".to_owned(), "2".to_owned());
+        let file: FieldRef = Arc::new(
+            Field::new("v", group, true)
+                .with_metadata(std::collections::HashMap::from([id.clone()])),
+        );
+        let got = engine_field(&file, Some(&SparkType::Variant));
+        assert!(krishiv_types::arrow::is_variant_struct(got.data_type()));
+        assert_eq!(got.metadata().get(&id.0), Some(&id.1));
     }
 
     /// PY-043: parquet-mr's legacy two-level list (Spark's own

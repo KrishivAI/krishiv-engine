@@ -225,8 +225,15 @@ const ROWS: &[Row] = &[
         key: "unity",
         name: "Unity Catalog",
         source: Source::Feature("krishiv-catalogs", "unity"),
-        everywhere: Some("no artifact enables `krishiv-catalogs/unity` yet"),
-        reasons: &[],
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI's default features have no `catalog-unity`; `cargo install krishiv-cli --features catalog-unity`",
+            ),
+            ("crate", "opt-in feature `unity`"),
+            ("npm", "the addon has no catalog support yet"),
+        ],
     },
     Row {
         key: "hive",

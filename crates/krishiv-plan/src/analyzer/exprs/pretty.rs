@@ -115,17 +115,18 @@ pub(super) fn pretty_node(
             }
             format!("{keyword} '{value}'")
         }
-        // Spark's pretty SQL shows a cast to an array, map or struct type as
-        // its operand (`CAST(array() AS ARRAY<FLOAT>)` is `array()`).
-        ExprNode::Cast { to, mode, .. }
-            if *mode != CastMode::Try
-                && matches!(
-                    to,
-                    DataType::Array(_) | DataType::Map(_) | DataType::Struct(_)
-                ) =>
-        {
-            k[0].to_owned()
+        // Spark names a pipe item by the item.
+        // A stored field is metadata only: named as its value.
+        // An eval mode is not part of the SQL text: the wrapped expression names itself.
+        // A cast or try_cast to an array, map or struct type shows its operand
+        // (`CAST(array() AS ARRAY<FLOAT>)` is `array()`).
+        ExprNode::Pipe { .. }
+        | ExprNode::StoredField { .. }
+        | ExprNode::Cast {
+            to: DataType::Array(_) | DataType::Map(_) | DataType::Struct(_),
+            ..
         }
+        | ExprNode::Resolved(ResolvedExpr::EvalMode { .. }) => k[0].to_owned(),
         ExprNode::Collate { name, .. } => format!("collate({}, {name})", k[0]),
         // The implicit cast of a string to the collation of its call (`CollationTypeCoercion`),
         // which Spark shows as `' ' collate UTF8_LCASE`; the analyzer builds it in `Default` mode and a
@@ -160,12 +161,6 @@ pub(super) fn pretty_node(
             )
         }
         ExprNode::MultiAlias { names, .. } => format!("{} AS ({})", k[0], names.join(", ")),
-        // Spark names a pipe item by the item.
-        // A stored field is metadata only: named as its value.
-        // An eval mode is not part of the SQL text: the wrapped expression names itself.
-        ExprNode::Pipe { .. }
-        | ExprNode::StoredField { .. }
-        | ExprNode::Resolved(ResolvedExpr::EvalMode { .. }) => k[0].to_owned(),
         // Spark's `Alias.sql`: an alias inside an expression shows its name.
         ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => {
             format!(
