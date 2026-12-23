@@ -5,9 +5,10 @@ benchmarks and the Claude Code setup. **Decisions, plans and status live in `../
 not here). Start sessions here with `claude --add-dir ../krishiv-internal`.
 
 ## Read first (every session — skill `krishiv-handoff`)
-1. This file, then `crates/<crate>/CLAUDE.md` for each crate you touch.
+1. This file, then `crates/<crate>/CLAUDE.md` for each crate you touch. Large crates keep one line per file there and
+   the full entries (rules, limits, reasons) in `crates/<crate>/MAP.md`: read the entries of the files you change.
 2. `../krishiv-internal/CLAUDE.md` once, then `../krishiv-internal/STATUS.md` → the active plan it links
-   (`plans/P<n>-*.md`) → newest `handoffs/*.md`. The SessionStart hook prints STATUS.md and the latest handoff head.
+   (`plans/P<n>-*.md`) → newest `handoffs/*.md`. The SessionStart hook prints the paths of STATUS.md and of your newest handoff.
 3. Only the ADRs your task lists: `../krishiv-internal/adr/NNNN-*.md`. Spec chapters in `../krishiv-internal/spec/`
    only when an ADR or the task points there. Read by path; never paste docs into prompts.
 4. `git status`, `git log --oneline -10`, `git worktree list`, `gh pr list` before changing anything.
@@ -37,6 +38,7 @@ cargo xtask connect-coverage [--check]          # docs/reference/connect/coverag
 cargo xtask docs-config | docs-errors [--check]   # regenerate the config page / docs/reference/errors/ (committed)
 cargo xtask package-pages [--check]               # "What's new in X.Y" in PYPI.md and the krishiv / krishiv-cli READMEs, from the newest docs/releases/*.md Highlights (RELEASING.md step 3a)
 cargo xtask docs-sql | docs-python | docs-rust [--check]   # docs/reference/{sql/functions,python,rust}/ (docs-rust needs nightly rustdoc + `cargo install rustdoc-md --version 0.2.0 --locked`; the docs-reference nightly job diffs them); docs-config docs/reference/config/index.md
+cargo xtask docs-mv-reasons [--check]              # the reason and operator tables of docs/guides/incremental-views.md, from krishiv-plan's ivm::reason
 cargo xtask docs-io [--check]                       # docs/io/<format>.md option tables from each registered format's OptionSchema; fails when a format has no page or an option table is stale
 cargo xtask packaging [--check]                     # docs/reference/packaging.md + tests/packaging/matrix.json: which features each artifact (wheel, CLI, image, crate, npm) links, from their real feature lists via cargo tree; source-guard runs --check
 cargo xtask budgets [--build-time] [--write-baseline]   # crate-count (the CLI and every packaging-matrix artifact) / build-time / size budgets; PRs are gated against CI's measurement of main, `budgets.json` is only a reference record / fallback
