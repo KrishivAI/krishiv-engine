@@ -150,7 +150,8 @@ impl DataFrameReader {
         self.format("text").load(paths)
     }
 
-    /// The table or view `name` (PySpark's `read.table`), as [`Session::table`].
+    /// The table or view `name` (PySpark's `read.table`), read with this reader's options: a
+    /// table that cannot honour one refuses it (`versionAsOf`, `snapshot-id`, `readChangeFeed`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -159,7 +160,17 @@ impl DataFrameReader {
     /// ```
     #[must_use]
     pub fn table(self, name: &str) -> DataFrame {
-        self.session.table(name)
+        let mut df = self.session.table_with(name, self.options);
+        // Spark's `assertNoSpecifiedSchema`: a table has its own schema.
+        if self.schema.is_some() {
+            df.invalid = Some(
+                krishiv_common::error::LegacyErrorTemp1189 {
+                    operation: "table".to_owned(),
+                }
+                .into(),
+            );
+        }
+        df
     }
 
     /// Reads Parquet files (PySpark's `read.parquet`).
