@@ -418,8 +418,8 @@ impl AdminApi for SessionAdmin {
     fn idempotency_scope(&self, call: &Call) -> String {
         let p = Who::of(call).principal;
         format!(
-            "{:?}|{:?}|{}|{:?}",
-            p.kind, p.tenant, p.name, p.delegated_by
+            "{:?}|{:?}|{}|{:?}|{:?}",
+            p.kind, p.tenant, p.name, p.delegated_by, p.actor
         )
     }
 

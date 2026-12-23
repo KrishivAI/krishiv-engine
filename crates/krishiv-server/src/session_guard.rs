@@ -115,7 +115,14 @@ impl SessionGuard {
                 Err(f) if f.is_retryable() => return Err(Refusal::Unavailable),
                 Err(_) => return Err(Refusal::Unauthenticated),
             };
-            let Some((securable, privilege)) = requirement(request.access) else {
+            // A confirmed program is only as good as the platform's answer for the person it names,
+            // and no route here asks for one: where any caller will do, it is held to `MONITOR`,
+            // which it never has (it has no role), so the refusal is recorded like every other.
+            let access = match request.access {
+                Access::Authenticated if authenticated.program.is_some() => Access::Monitor,
+                other => other,
+            };
+            let Some((securable, privilege)) = requirement(access) else {
                 return Ok(authenticated);
             };
             // Client code is not reachable from these routes, so the UDF role does not matter;
@@ -146,13 +153,13 @@ impl SessionGuard {
 mod tests {
     use std::net::SocketAddr;
 
-    use krishiv_session::auth::{AuthFailure, Authenticated, Method};
+    use krishiv_session::auth::{AuthFailure, Authenticated, ConfirmedProgram, Method};
     use krishiv_session::{Principal, PrincipalKind};
 
     use super::*;
 
     /// Accepts `viewer`, `operator` and `admin` as tokens naming their role; `none` maps to no
-    /// role; `slow` is unavailable; anything else is invalid.
+    /// role; `program` is a confirmed program; `slow` is unavailable; anything else is invalid.
     struct Fake;
 
     impl Authenticator for Fake {
@@ -168,6 +175,12 @@ mod tests {
                     None,
                     Method::Token,
                 )),
+                Some("program") => Ok(Authenticated::new(
+                    Principal::new("spiffe://i/p/r", PrincipalKind::Service),
+                    None,
+                    Method::Mtls,
+                )
+                .with_program(ConfirmedProgram::new("spiffe://i/p/r", b"leaf"))),
                 Some(t) => Role::parse(t)
                     .map(|r| {
                         Authenticated::new(
@@ -213,6 +226,24 @@ mod tests {
                 check(Some(token), access).await,
                 expected,
                 "{token} {access:?}"
+            );
+        }
+    }
+
+    /// Every route of this listener refuses a confirmed program, the UI editor's included.
+    #[tokio::test]
+    async fn a_confirmed_program_is_refused_on_every_route() {
+        for access in [
+            Access::Authenticated,
+            Access::Metrics,
+            Access::Monitor,
+            Access::Operate,
+            Access::Manage,
+        ] {
+            assert_eq!(
+                check(Some("program"), access).await,
+                Err(Refusal::Denied),
+                "{access:?}"
             );
         }
     }

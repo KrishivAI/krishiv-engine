@@ -339,6 +339,22 @@ async fn unreadable_act_as_metadata_is_refused_not_ignored() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_actor_or_a_token_id_is_refused_from_a_caller_that_is_no_confirmed_program() {
+    let run = start(true).await;
+    for metadata in [
+        &[(ACT_AS_USER, "alice"), ("x-krishiv-act-as-actor", "bot")][..],
+        &[(ACT_AS_USER, "alice"), ("x-krishiv-token-id", "j-1")][..],
+        &[("x-krishiv-act-as-actor", "bot")][..],
+        &[("x-krishiv-token-id", "j-1")][..],
+    ] {
+        assert_impersonation_denied(
+            execute(&run, SESSION, sql("SELECT 'ok'"), PORTAL, metadata).await,
+        );
+    }
+    assert_eq!(run.auth.impersonation_counts(), counts(0, 4));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_signed_assertion_is_refused_while_signed_assertions_are_off() {
     let run = start(true).await;
     assert_impersonation_denied(

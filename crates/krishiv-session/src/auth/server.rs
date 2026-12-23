@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_common::principal::Principal;
+use krishiv_common::principal::{Principal, PrincipalKind};
 
 use super::config::{AuthConfig, RoleLists, SPARK_TOKEN_NAME};
 use super::impersonation::{
@@ -28,6 +28,7 @@ use super::mtls::{ClientCertificates, MtlsConfig};
 #[cfg(feature = "oidc")]
 use super::oidc::{Oidc, Verified, unix_now};
 use super::principals::PrincipalTable;
+use super::program::ProgramClass;
 use super::throttle::FailureThrottle;
 use super::tokens::StaticTokens;
 use super::{AuthFailure, Authenticated, Authenticator, Credentials, Method, Surface};
@@ -477,19 +478,29 @@ impl ServerAuth {
         leaf: &[u8],
         now: Instant,
     ) -> Result<Authenticated, AuthFailure> {
-        let Some((name, kind)) = self.mtls.principal_of(leaf) else {
+        let (named, program) = match self.mtls.program.classify(leaf) {
+            ProgramClass::Unset => (self.mtls.principal_of(leaf), None),
+            ProgramClass::Trusted(uri) => (Some((uri, PrincipalKind::Service)), None),
+            ProgramClass::Confirmed(program) => (
+                Some((program.name.clone(), PrincipalKind::Service)),
+                Some(program),
+            ),
+            ProgramClass::Refused => (None, None),
+        };
+        let Some((name, kind)) = named else {
             self.record_failure(credentials, now);
             return Err(self.fail(credentials, Method::Mtls, AuthFailure::Invalid));
         };
         match self.bearer_agrees(credentials, &name, now) {
-            Ok(true) => {
-                let role = self.roles.role_of(&name);
-                Ok(Authenticated::new(
-                    Principal::new(name, kind),
-                    role,
-                    Method::Mtls,
-                ))
-            }
+            Ok(true) => Ok(match program {
+                // The platform names this session's role, so the program itself has none.
+                Some(program) => Authenticated::new(Principal::new(name, kind), None, Method::Mtls)
+                    .with_program(program),
+                None => {
+                    let role = self.roles.role_of(&name);
+                    Authenticated::new(Principal::new(name, kind), role, Method::Mtls)
+                }
+            }),
             Ok(false) => {
                 self.record_failure(credentials, now);
                 Err(self.fail(credentials, Method::Mtls, AuthFailure::Invalid))

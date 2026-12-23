@@ -275,6 +275,18 @@ impl ConnectAuth {
             .authenticate(&credentials)
             .await
             .map_err(Refusal::Failure)?;
+        if caller.program.is_some() {
+            // A confirmed program never acts as itself: it names a person and an agent, and the
+            // platform answers who they are when the session opens. The statement API takes none,
+            // as it takes no act-as: a kept statement is read back without a session opening.
+            let server = self.impersonation.as_ref();
+            return match server.filter(|_| surface != Surface::Statement) {
+                Some(server) => {
+                    act_as::named(server, headers, peer, caller, surface).map_err(Refusal::Error)
+                }
+                None => Err(self.no_impersonation(&caller, Some(peer), surface)),
+            };
+        }
         if caller.role.is_none() {
             // ADR 0046 §2: no role, no session. `Browse` is the least any role holds.
             let error = insufficient_permissions(
@@ -517,6 +529,11 @@ pub struct SessionOwner {
     read_only: bool,
     /// Whether the session is a no-paths one (WR-1), for the same reason.
     no_paths: bool,
+    /// The agent a confirmed program acts for: two agents of one person never share a session.
+    actor: Option<String>,
+    /// The id of the token a confirmed program checked: a new token is a new session, and a new
+    /// check with the platform.
+    token_id: Option<String>,
 }
 
 impl SessionOwner {
@@ -539,6 +556,9 @@ impl SessionOwner {
             },
             read_only: caller.read_only,
             no_paths: caller.no_paths,
+            actor: caller.principal.actor.clone(),
+            // Other callers have a token id too, which changes at each refresh of one session.
+            token_id: caller.program.as_ref().and(caller.token_id.clone()),
         }
     }
 
@@ -553,6 +573,8 @@ impl SessionOwner {
             act_as_groups: Vec::new(),
             read_only: false,
             no_paths: false,
+            actor: None,
+            token_id: None,
             ..self.clone()
         }
     }
