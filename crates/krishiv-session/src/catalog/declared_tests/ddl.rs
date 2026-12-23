@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `CREATE|DROP SCHEMA` and `CREATE|DROP TABLE` against a declared catalog with a fake write half:
+//! `CREATE|ALTER|DROP SCHEMA` and `CREATE|DROP TABLE` against a declared catalog with a fake write half:
 //! what reaches the writer, which failures `IF [NOT] EXISTS` absorbs, and what is refused before
 //! or instead of a call.
 
@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures::executor::block_on;
 use krishiv_common::error::{KrishivError, SchemaAlreadyExists, SchemaNotFound};
 use krishiv_plan::analyzer::{
-    BoxFuture, CreateMode, NameForm, NamespaceInfo, TableIdent, TableInfo, TableMeta,
+    BoxFuture, CreateMode, NameForm, NamespaceChange, NamespaceInfo, TableIdent, TableInfo,
+    TableMeta,
 };
 
 use super::{Lake, session};
@@ -18,7 +19,8 @@ use crate::catalog_registry::{
 };
 use crate::{EngineRuntime, Session};
 
-/// A catalog that only writes: it logs each call. `taken` exists already, `gone` does not.
+/// A catalog that only writes: it logs each call. `taken` exists already, `gone` does not, and
+/// `fixed` cannot be altered.
 #[derive(Debug, Default)]
 struct Writer(Mutex<Vec<String>>, Mutex<Vec<String>>);
 
@@ -77,6 +79,30 @@ impl CallerWrite for Writer {
             }
             Ok(())
         })
+    }
+
+    fn alter_namespace<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        changes: &'a [NamespaceChange],
+    ) -> Option<BoxFuture<'a, Result<(), KrishivError>>> {
+        if namespace == ["fixed"] {
+            return None;
+        }
+        for change in changes {
+            self.log(format!("alter schema {namespace:?} {change:?}"));
+        }
+        let gone = namespace == ["gone"];
+        Some(Box::pin(async move {
+            if gone {
+                return Err(SchemaNotFound {
+                    schema_name: "`gone`".to_owned(),
+                }
+                .into());
+            }
+            Ok(())
+        }))
     }
 
     fn create_table<'a>(
@@ -219,6 +245,31 @@ fn schema_ddl_reaches_the_write_half() {
 }
 
 #[test]
+fn alter_schema_reaches_the_write_half_as_property_changes() {
+    let w = Arc::new(Writer::default());
+    let s = with(Some(&w));
+    run(&s, "ALTER SCHEMA lake.s SET PROPERTIES ('k'='v')").unwrap();
+    run(&s, "ALTER SCHEMA lake.s SET LOCATION 'file:///w/s'").unwrap();
+    run(&s, "COMMENT ON SCHEMA lake.s IS 'c'").unwrap();
+    run(&s, "COMMENT ON SCHEMA lake.s IS NULL").unwrap();
+    let e = run(&s, "ALTER SCHEMA lake.gone SET PROPERTIES ('k'='v')").unwrap_err();
+    assert_eq!(e.error_class().name(), "SCHEMA_NOT_FOUND");
+    let set = |ns: &str, key: &str, value: &str| {
+        format!("alter schema [\"{ns}\"] SetProperty {{ key: \"{key}\", value: \"{value}\" }}")
+    };
+    assert_eq!(
+        w.take(),
+        [
+            set("s", "k", "v"),
+            set("s", "location", "file:///w/s"),
+            set("s", "comment", "c"),
+            set("s", "comment", ""),
+            set("gone", "k", "v"),
+        ]
+    );
+}
+
+#[test]
 fn table_ddl_reaches_the_write_half() {
     let w = Arc::new(Writer::default());
     let s = with(Some(&w));
@@ -302,6 +353,7 @@ fn a_catalog_without_a_write_half_refuses_by_name() {
     let s = session(&Arc::new(Lake::default()));
     for sql in [
         "CREATE SCHEMA lake.s",
+        "ALTER SCHEMA lake.s SET PROPERTIES ('k'='v')",
         "DROP SCHEMA lake.s",
         "CREATE TABLE lake.db.a (x INT) USING delta",
         "DROP TABLE lake.db.t",
@@ -316,6 +368,7 @@ fn a_catalog_that_does_not_build_raises_the_build_failure() {
     let s = with(None);
     for sql in [
         "CREATE SCHEMA lake.s",
+        "ALTER SCHEMA lake.s SET PROPERTIES ('k'='v')",
         "DROP SCHEMA lake.s",
         "CREATE TABLE lake.db.a (x INT) USING parquet",
         "DROP TABLE lake.db.a",
@@ -340,7 +393,7 @@ fn alter_and_rename_are_refused_by_the_declared_catalog() {
         namespace: vec!["db".to_owned()],
         name: "a".to_owned(),
     };
-    let ns = ["db".to_owned()];
+    let ns = ["fixed".to_owned()];
     let errors = [
         block_on(write.alter_namespace(&ns, &[])).unwrap_err(),
         block_on(write.alter_table(&id, krishiv_plan::TableVersion(1), &[])).unwrap_err(),

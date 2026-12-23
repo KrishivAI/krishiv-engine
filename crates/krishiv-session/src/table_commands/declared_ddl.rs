@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `CREATE|DROP SCHEMA` and `CREATE|DROP TABLE` in a declared catalog (U2 / UC-8 step 3, design
+//! `CREATE|ALTER|DROP SCHEMA` and `CREATE|DROP TABLE` in a declared catalog (U2 / UC-8 step 3, design
 //! `0.4-unity-uc8-ddl`): the statement's name has a declared catalog as its first part (or the
 //! catalog is current, for a table), and the catalog's write half ([`CatalogWrite`]) makes the
 //! change under the session's principal. A catalog without `option.write` refuses by name.
 //!
-//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER` and
-//! `RENAME` (the catalog refuses them), `TEMPORARY`, and the clauses a catalog table cannot hold.
+//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER TABLE`
+//! and `RENAME` (the catalog refuses them), `TEMPORARY`, and the clauses a catalog table cannot hold.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::{Catalog, CreateMode, NamespaceInfo, TableColumn, TableIdent};
-use krishiv_sql::ast::{CreateNamespace, CreateTable, DropBehavior, DropNamespace, DropTable};
+use krishiv_plan::analyzer::{
+    Catalog, CreateMode, NamespaceChange, NamespaceInfo, TableColumn, TableIdent,
+};
+use krishiv_sql::ast::{
+    AlterNamespace, AlterNamespaceAction, CreateNamespace, CreateTable, DropBehavior,
+    DropNamespace, DropTable,
+};
 
 use super::{options_of, unsupported};
 use crate::catalog::CATALOG;
@@ -71,6 +76,43 @@ impl Session {
             Err(e) if n.if_not_exists && e.error_class().name() == "SCHEMA_ALREADY_EXISTS" => {}
             Err(e) => return Err(e),
         }
+        Ok(Some(self.empty_frame().await?))
+    }
+
+    /// `ALTER SCHEMA ... SET PROPERTIES | SET LOCATION` and `COMMENT ON SCHEMA` in a declared
+    /// catalog; `None` when the name is not one. As Spark's v2 commands, each is a property change.
+    pub(crate) async fn declared_alter_namespace(
+        &self,
+        a: &AlterNamespace,
+        original: &str,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let Some((catalog, canonical, namespace)) = self.declared_namespace_target(&a.name)? else {
+            return Ok(None);
+        };
+        let set = |key: &str, value: String| NamespaceChange::SetProperty {
+            key: key.to_owned(),
+            value,
+        };
+        let changes: Vec<NamespaceChange> = match &a.action {
+            AlterNamespaceAction::SetProperties(properties) => options_of(properties, original)
+                .into_iter()
+                .map(|(key, value)| NamespaceChange::SetProperty { key, value })
+                .collect(),
+            AlterNamespaceAction::SetLocation(l) => vec![set("location", l.clone())],
+            // `IS NULL` is an empty comment, as Spark's parser reads it.
+            AlterNamespaceAction::SetComment(c) => {
+                vec![set("comment", c.clone().unwrap_or_default())]
+            }
+            _ => {
+                return Err(unsupported(
+                    "this ALTER SCHEMA action on a declared catalog",
+                ));
+            }
+        };
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&canonical, "ALTER SCHEMA"));
+        };
+        write.alter_namespace(&namespace, &changes).await?;
         Ok(Some(self.empty_frame().await?))
     }
 
