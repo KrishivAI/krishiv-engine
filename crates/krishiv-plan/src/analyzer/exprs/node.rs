@@ -237,6 +237,7 @@ impl Resolver<'_> {
                     ],
                 )
                 .with_origin(e.origin);
+                self.show_first_as(&call, &kids[0]);
                 let mut b = self.expr(&Arc::new(call), cx)?;
                 b.carry_markers(kids);
                 return Ok(b);
@@ -1196,7 +1197,7 @@ impl Resolver<'_> {
                     let cs = self.ctx.conf.case_sensitive;
                     let (_, field) = find_field(std::slice::from_ref(name), st, cs, e.origin)?;
                     let element = Expr::new(ExprNode::Column(ColumnRef::new(vec![
-                        "__subscript_element".to_owned(),
+                        ARRAY_FIELD_VAR.to_owned(),
                     ])))
                     .with_origin(e.origin);
                     let body = Expr::new(ExprNode::Field {
@@ -1208,10 +1209,11 @@ impl Resolver<'_> {
                         "transform",
                         vec![
                             Expr::clone(&kids[0].expr),
-                            Expr::lambda(vec!["__subscript_element".to_owned()], body),
+                            Expr::lambda(vec![ARRAY_FIELD_VAR.to_owned()], body),
                         ],
                     )
                     .with_origin(e.origin);
+                    self.show_first_as(&call, &kids[0]);
                     let mut b = self.expr(&Arc::new(call), cx)?;
                     b.carry_markers(&kids[..n]);
                     // Spark names it as the field of the array (`x.a`).

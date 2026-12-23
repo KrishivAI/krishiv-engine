@@ -630,6 +630,32 @@ impl Resolver<'_> {
             }
             None => out,
         };
+        // Spark's `UnresolvedStar.expand`: a target that is a column but no struct.
+        if out.is_empty()
+            && s.plan_id.is_none()
+            && s.regex.is_none()
+            && let Some((name, prefix)) = s.qualifier.split_last()
+        {
+            let cs = self.ctx.conf.case_sensitive;
+            if cx.scope.iter().any(|a| {
+                fold_case(&a.col.name, cs) == fold_case(name, cs)
+                    && !matches!(a.col.data_type, DataType::Struct(_))
+                    && (prefix.is_empty() || qualifier_matches(&a.qual, prefix, cs))
+            }) {
+                // The Scala collection's own name, which 2.13 changed.
+                let seq = if self.ctx.profile < crate::analyzer::SparkProfile::V4_0 {
+                    "ArrayBuffer"
+                } else {
+                    "List"
+                };
+                return Err(AnalysisError::new(
+                    krishiv_common::error::LegacyErrorTemp1050 {
+                        attributes: format!("{seq}({})", s.qualifier.join(", ")),
+                    },
+                    origin,
+                ));
+            }
+        }
         // A qualified regex that matches nothing selects nothing; only a qualifier no column
         // answers to cannot be expanded.
         if out.is_empty() && !s.qualifier.is_empty() && !(s.regex.is_some() && had_columns) {

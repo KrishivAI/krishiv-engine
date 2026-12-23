@@ -109,22 +109,36 @@ fn run(s: &Session, case: &Value) -> Result<Answer, KrishivError> {
     })
 }
 
+/// `text` without the numbers of its expression ids (`items#12` as `items#`).
+fn without_ids(text: &str) -> String {
+    let mut parts = text.split('#');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push('#');
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
 /// Why `got` is not what Spark did in `case`.
 fn mismatch(case: &Value, got: &Result<Answer, KrishivError>) -> Option<String> {
     let Some(schema) = case["schema"].as_array() else {
         let Err(e) = got else {
             return Some(format!("succeeds, Spark fails: {case}"));
         };
+        // Spark 3.5's `treeNode` is its plan's text, which Krishiv prints its own way.
         let params: BTreeMap<String, String> = case["parameters"]
             .as_object()
             .into_iter()
             .flatten()
-            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+            .filter(|(k, _)| *k != "treeNode")
+            .map(|(k, v)| (k.clone(), without_ids(v.as_str().unwrap_or_default())))
             .collect();
         let actual: BTreeMap<String, String> = e
             .message_parameters()
             .iter()
-            .map(|(k, v)| (k.to_string(), v.clone()))
+            .filter(|(k, _)| *k != "treeNode")
+            .map(|(k, v)| (k.to_string(), without_ids(v)))
             .collect();
         let same = e.error_class().name() == case["error_class"] && actual == params;
         return (!same).then(|| format!("{} {actual:?}, Spark {case}", e.error_class().name()));
@@ -160,8 +174,18 @@ fn mismatch(case: &Value, got: &Result<Answer, KrishivError>) -> Option<String> 
     if fields != columns || schema.len() != fields.len() {
         return Some(format!("{fields:?}, Spark {columns:?}"));
     }
-    let expected: Vec<Vec<Option<String>>> = serde_json::from_value(case["rows"].clone()).unwrap();
-    let actual = rows(batches);
+    let mut expected: Vec<Vec<Option<String>>> =
+        serde_json::from_value(case["rows"].clone()).unwrap();
+    let mut actual = rows(batches);
+    // Without an ORDER BY the order is not part of the answer.
+    if !case["sql"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("ORDER BY")
+    {
+        expected.sort();
+        actual.sort();
+    }
     (actual != expected).then(|| format!("{actual:?}, Spark {expected:?}"))
 }
 

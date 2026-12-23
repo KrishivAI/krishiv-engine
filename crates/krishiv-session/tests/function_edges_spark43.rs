@@ -150,15 +150,18 @@ fn regr_averages_of_a_decimal_are_decimals() {
         let err = rows(&s, sql).unwrap_err();
         assert!(err.contains("DATATYPE_MISMATCH"), "{sql}: {err}");
     }
-    // An outer reference in the FILTER alone makes the subquery correlated
-    // (refused by name for now, never run as an uncorrelated one).
+    // An outer reference in the FILTER beside the query's own columns: every
+    // Spark release refuses an aggregate that mixes the two.
     let err = rows(
         &s,
         "SELECT o, (SELECT regr_avgx(a, CAST(b AS DECIMAL(15,2))) FILTER (WHERE a = o) \
          FROM VALUES (1, 2), (2, 3) t(a, b)) FROM VALUES (1), (2) u(o)",
     )
     .unwrap_err();
-    assert!(err.contains("correlated scalar subquery"), "{err}");
+    assert!(
+        err.contains("AGGREGATE_FUNCTION_MIXED_OUTER_LOCAL_REFERENCES"),
+        "{err}"
+    );
 }
 
 /// A string beside the averaged decimal is cast to DOUBLE, in both ANSI modes, and the decimal

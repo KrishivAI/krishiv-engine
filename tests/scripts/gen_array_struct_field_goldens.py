@@ -81,6 +81,27 @@ QUERIES = [
     "SELECT items.price, items.n, items.n.x FROM v",
     "SELECT v.items.price FROM v",
     "SELECT items.* FROM v",
+    # Which outer references need a domain (a column holding a map has none).
+    "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM t x WHERE x.items.price = t.items.price) ORDER BY id",
+    "SELECT id FROM t WHERE id IN (SELECT x.id FROM t x WHERE x.items.price = t.items.price) ORDER BY id",
+    "SELECT id FROM t WHERE EXISTS (SELECT max(x.id) FROM t x WHERE x.items.price = t.items.price) ORDER BY id",
+    "SELECT (SELECT max(x.id) FROM t x WHERE x.ms['k'] = t.ms['k']) FROM t ORDER BY id",
+    "SELECT (SELECT max(x.id) FROM t x WHERE x.id = t.id AND size(t.items) > 0) FROM t ORDER BY id",
+    "SELECT (SELECT max(x.id + size(t.items)) FROM t x WHERE x.id = t.id) FROM t ORDER BY id",
+    "SELECT (SELECT size(t.items)) FROM t ORDER BY id",
+    "SELECT t.id, s.n FROM t, LATERAL (SELECT size(t.items) AS n) s ORDER BY t.id",
+    "SELECT t.id, s.i FROM t, LATERAL (SELECT x.id AS i FROM t x WHERE x.items.price = t.items.price) s ORDER BY t.id",
+    (
+        "SELECT t.id, s.i FROM t, LATERAL (SELECT max(x.id) AS i FROM t x "
+        "WHERE x.items.price = t.items.price) s ORDER BY 1"
+    ),
+    "SELECT t.id, s.n FROM t, LATERAL (SELECT count(*) AS n FROM explode(t.items)) s ORDER BY t.id",
+    "SELECT t.id, s.n FROM t, LATERAL (SELECT size(t.items) + x.id AS n FROM t x WHERE x.id = 1) s ORDER BY t.id",
+    "SELECT (SELECT max(x.id) FROM t x WHERE x.items.price = a.items.price) FROM t a ORDER BY id",
+    (
+        "SELECT (SELECT max(x.id) FROM t x WHERE x.items.price = q.i.price) "
+        "FROM (SELECT id, items AS i FROM t) q ORDER BY id"
+    ),
 ]
 # The same with `spark.sql.caseSensitive` on.
 CASE_SENSITIVE = ["SELECT dup.a, dup.A FROM w", "SELECT items.PRICE FROM t"]

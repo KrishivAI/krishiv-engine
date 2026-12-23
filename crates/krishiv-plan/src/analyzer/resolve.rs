@@ -265,6 +265,9 @@ pub(super) struct Resolver<'a> {
     /// outermost expression finishes. `secret_scope` is set while a secret
     /// node's children are bound, so a nested pass marks its root.
     pub(super) secret: std::collections::HashSet<usize>,
+    /// Calls bound again with a bound first argument: the argument's address to the argument
+    /// (kept alive, the key is its address) and the form it is shown in.
+    pub(super) rebound: std::collections::HashMap<usize, (Arc<Expr>, Arc<Expr>)>,
     pub(super) secret_scope: bool,
     /// The expression being bound sits under a conditional (see `Ctx::cond`).
     pub(super) in_cond: bool,
@@ -374,6 +377,7 @@ pub(super) fn resolve(
         expr_depth: 0,
         implicit_casts: std::cell::Cell::new(0),
         secret: std::collections::HashSet::new(),
+        rebound: std::collections::HashMap::new(),
         secret_scope: false,
         in_cond: false,
         op_outer: None,

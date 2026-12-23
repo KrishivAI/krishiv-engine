@@ -23,7 +23,7 @@ use krishiv_common::error::{
 };
 
 use super::analytics::Analytics;
-use super::bind::{BoundTable, same, unsupported};
+use super::bind::{BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{
@@ -939,7 +939,7 @@ impl Resolver<'_> {
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
                 pretty_with(
-                    &lateral_refs(&b.expr, &b.lateral),
+                    &lateral_refs(&with_field_reads(&b.expr, &shown), &b.lateral),
                     zone,
                     self.ctx.profile.name_rule(),
                 )
@@ -1149,7 +1149,7 @@ impl Resolver<'_> {
                 UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences {
                     function: super::having_subquery::mixed_sql(&x, &wide.out, env),
                 },
-                p.origin,
+                x.origin,
             ));
         }
         if b.agg.is_some() && !super::having_subquery::outer_aggregates_only(&b.expr, env) {
