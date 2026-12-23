@@ -262,24 +262,27 @@ mod tests {
 
     #[tokio::test]
     async fn an_outdated_pod_is_deleted_as_it_was_read() {
-        let cluster = cluster();
-        let mut seen = settled(&cluster, serde_json::json!({}));
-        let pod = seen.pod.as_mut().unwrap();
-        pod.metadata.resource_version = Some("7".to_owned());
-        pod.metadata.annotations = None;
-        let set = seen.stateful_set.as_mut().unwrap();
-        set.metadata.generation = Some(1);
-        let status = serde_json::json!({"replicas": 1, "observedGeneration": 1});
-        set.status = Some(serde_json::from_value(status).unwrap());
-        let conflict = self::status(409);
-        for (set_answer, next) in [(None, Next::Later), (conflict, Next::Soon)] {
-            let fake = Fake {
-                seen: seen.clone(),
-                set_answer,
-                ..Fake::default()
-            };
-            assert_eq!(pass(&fake, &cluster).await.unwrap(), next);
-            assert_eq!(*fake.writes.borrow(), ["delete pod a-0 7"]);
+        let old = cluster();
+        let mut cluster = old.clone();
+        cluster.spec.version = "0.4.1".to_owned();
+        for pod_status in [serde_json::json!({}), up()] {
+            let mut seen = settled(&cluster, serde_json::json!({}));
+            seen.pod = settled(&old, pod_status).pod;
+            let pod = seen.pod.as_mut().unwrap();
+            pod.metadata.resource_version = Some("7".to_owned());
+            let set = seen.stateful_set.as_mut().unwrap();
+            set.metadata.generation = Some(1);
+            let status = serde_json::json!({"replicas": 1, "observedGeneration": 1});
+            set.status = Some(serde_json::from_value(status).unwrap());
+            for (set_answer, next) in [(None, Next::Later), (self::status(409), Next::Soon)] {
+                let fake = Fake {
+                    seen: seen.clone(),
+                    set_answer,
+                    ..Fake::default()
+                };
+                assert_eq!(pass(&fake, &cluster).await.unwrap(), next);
+                assert_eq!(*fake.writes.borrow(), ["delete pod a-0 7"]);
+            }
         }
     }
 

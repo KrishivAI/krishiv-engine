@@ -11,7 +11,7 @@ Paths are relative to this crate.
 - `src/crd.rs` the resource's types and rules, `CRD_REVISION`, the definition the chart ships
 - `src/objects.rs` the Services and StatefulSet of a cluster, as a pure function of the resource; refused settings
 - `src/decide.rs` `decide()`: what to write next and the status to report, from what is in the cluster; no I/O
-- `src/replace.rs` whether an outdated pod may be deleted now, has to be drained first, or has to wait
+- `src/replace.rs` whether an outdated pod may be deleted now (its server drains on SIGTERM), has to wait or is left alone
 - `src/cluster.rs` the `Cluster` trait and `ApiError`; `src/kube_cluster.rs` its Kubernetes implementation
 - `src/pass.rs` one pass over one cluster: read, decide, write
 - `src/lease.rs` leader election: one operator of a namespace works at a time
@@ -22,7 +22,9 @@ Paths are relative to this crate.
 
 ## Extension points
 - A field of the resource: `src/crd.rs`, raise `CRD_REVISION`, use it in `src/objects.rs`, then run the tests once with
-  `KRISHIV_BLESS=1` and review both generated files.
+  `KRISHIV_BLESS=1` and review both generated files. An optional field is left out of the JSON while it has its default
+  (`skip_serializing_if`): otherwise the spec hash of every pod changes and an operator upgrade restarts every server. A
+  field that needs no new pod is also neutralised in `spec_hash()`.
 
 ## Invariants
 - A pass keeps no state: everything it decides on is read from the cluster.
@@ -30,8 +32,9 @@ Paths are relative to this crate.
 - Only the holder of the Lease passes clusters. The Lease does not fence: each write is a create or names the
   `resourceVersion` it replaces.
 - Objects the operator does not own are never written. Volumes are never deleted. Secrets are never read.
-- A change to the pod template in `objects.rs` makes every running pod outdated after an operator upgrade; the golden
-  file makes such a change visible in review.
+- A started server is stopped only for a change of its own spec. A change to the pod template in `objects.rs` makes every
+  running pod `PodOutdated` after an operator upgrade and restarts none; the golden file shows such a change in review,
+  and its `spec-hash` must stay the same.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` outside tests.
 
 ## ADRs (in `../krishiv-internal/adr/`)

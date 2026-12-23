@@ -24,9 +24,14 @@ spec:
 - `suspend: true` removes the pod and keeps the volume; `suspendReason` is one word that says why.
 - Deleting the resource also keeps the volume: a new cluster with the same name in the same namespace takes it over, so
   delete the claim yourself when the data must go.
-- A change that needs a new pod (version, resources, settings) is reported in the `Upgrading` condition. The operator
-  replaces the pod itself only when no server runs in it (for example, an image that could not be pulled); a running
-  server goes on until you delete its pod.
+- A change that needs a new pod (version, resources, settings) replaces the pod at once: the server takes no new
+  queries, running ones have `drainGraceSeconds` to finish, and then the new pod starts on the same volume. Clients
+  cannot connect in between. The `Upgrading` condition is true until the new pod is there. Its reason is:
+  - `ReplacingPod`: the pod is being replaced.
+  - `PodNotReady`: the server has started and is not ready, so it may still run queries. The pod is replaced once the
+    server is ready; delete the pod to apply the change now.
+  - `PodOutdated`: a new version of the operator makes another pod from the same spec. The server is not stopped for
+    that: the pod is replaced with the next change of the spec, or when you delete it.
 - `status.coordinators` lists each coordinator with its addresses and `process`, which differs after every start of the
   server.
 - `settings` that would replace the cluster's sign-in or TLS set-up are refused.

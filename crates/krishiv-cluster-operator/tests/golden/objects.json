@@ -96,7 +96,7 @@
     "kind": "StatefulSet",
     "metadata": {
       "annotations": {
-        "cluster.krishiv.ai/hash": "c8d7e29244019fec"
+        "cluster.krishiv.ai/hash": "d2e587e837d9a257"
       },
       "labels": {
         "app.kubernetes.io/component": "coordinator",
@@ -134,6 +134,7 @@
       "template": {
         "metadata": {
           "annotations": {
+            "cluster.krishiv.ai/spec-hash": "7149872dbe428c68",
             "cluster.krishiv.ai/template-hash": "de65a76fa8a6bace",
             "cluster.krishiv.ai/version": "0.4.0"
           },

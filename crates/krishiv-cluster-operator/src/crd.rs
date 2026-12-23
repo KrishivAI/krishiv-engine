@@ -20,6 +20,8 @@ pub const CRD_REVISION: u32 = 1;
 /// The annotation that carries [`CRD_REVISION`].
 pub const REVISION_ANNOTATION: &str = "krishiv.ai/crd-revision";
 
+// A new field of the spec is left out of the JSON while it has its default. Otherwise the spec hash of every pod changes,
+// and an operator upgrade stops every running server.
 /// One Krishiv cluster. In this version it is one server pod, coordinator and worker in one process.
 #[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[kube(

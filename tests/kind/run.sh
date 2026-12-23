@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# The Kubernetes operator on a kind cluster: create, query, stop, start and delete one KrishivCluster,
-# with a change of operator and a version that does not start in between.
+# The Kubernetes operator on a kind cluster: create, query, resize, upgrade, stop, start and delete one KrishivCluster,
+# with a change of operator, an operator killed while a query holds up an upgrade, and a version that does not start.
 #
 #   tests/kind/run.sh KUBE_CONTEXT
 #
@@ -18,8 +18,10 @@ work=$(mktemp -d)
 k() { kubectl --context "$context" -n krishiv "$@"; }
 fail() { echo "::error::$1"; exit 1; }
 forward=
+slow=
 finish() {
   status=$?
+  [ -z "$slow" ] || kill "$slow" 2>/dev/null || true
   [ -z "$forward" ] || kill "$forward" 2>/dev/null || true
   if [ "$status" != 0 ]; then
     k get krishivclusters,statefulsets,pods,services,persistentvolumeclaims -o wide || true
@@ -46,8 +48,9 @@ reason() {
   fail "$1: $2 has the reason '$got', want '$3'"
 }
 
-# query WRITE|READ: through the client Service, over TLS, with the token.
-query() {
+# connect: forwards port 15002 to the server and takes its certificate.
+connect() {
+  rm -f "$work/cert.pem"
   k port-forward service/analytics 15002:15002 >"$work/forward.log" 2>&1 &
   forward=$!
   for _ in $(seq 1 30); do
@@ -56,6 +59,17 @@ query() {
     sleep 1
   done
   [ -s "$work/cert.pem" ] || { cat "$work/forward.log"; fail "no certificate on the Connect port"; }
+}
+
+disconnect() {
+  kill "$forward" 2>/dev/null || true
+  wait "$forward" 2>/dev/null || true
+  forward=
+}
+
+# query WRITE|READ: through the client Service, over TLS, with the token.
+query() {
+  connect
   GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="$work/cert.pem" TOKEN=$token timeout 300 \
     "$work/venv/bin/python" - "$1" <<'PY'
 import os
@@ -71,9 +85,52 @@ rows = spark.read.parquet("/data/kept").selectExpr("sum(id) AS s").collect()
 assert rows[0]["s"] == 499500, rows
 spark.stop()
 PY
-  kill "$forward"
-  wait "$forward" 2>/dev/null || true
-  forward=
+  disconnect
+}
+
+# A query of about 25 seconds on any machine: it measures a short one first. It writes the file STARTED just before.
+cat >"$work/slow.py" <<'PY'
+import os
+import sys
+import time
+
+from pyspark.sql import SparkSession
+
+token = os.environ["TOKEN"]
+spark = SparkSession.builder.remote(f"sc://localhost:15002/;use_ssl=true;token={token}").getOrCreate()
+
+
+def run(sevens):
+    begin = time.monotonic()
+    rows = spark.range(7 * sevens).selectExpr("sum(id % 7) AS s").collect()
+    assert rows[0]["s"] == 21 * sevens, rows
+    return time.monotonic() - begin
+
+
+sevens = 10_000
+while (took := run(sevens)) < 1:
+    sevens *= 4
+open(sys.argv[1], "w").close()
+print(f"the slow query took {run(int(sevens * 25 / took)):.0f} s", flush=True)
+# The server may be gone by now, so the session is not closed.
+os._exit(0)
+PY
+
+uid() { k get pod analytics-0 -o 'jsonpath={.metadata.uid}' 2>/dev/null || true; }
+
+# replaced UID VERSION: waits until another pod than UID answers with that version and nothing is left to replace.
+replaced() {
+  local now= got=
+  for _ in $(seq 1 150); do
+    now=$(uid)
+    if [ -n "$now" ] && [ "$now" != "$1" ]; then
+      got=$(k get krishivcluster analytics -o \
+        'jsonpath={.status.coordinators[0].process} {.status.coordinators[0].ready} {.status.coordinators[0].version}')
+      case "$got" in "$now/"*" true $2") reason analytics Upgrading AsExpected && return 0 ;; esac
+    fi
+    sleep 2
+  done
+  fail "the pod $1 was not replaced by version $2: the pod is '$now', the status '$got'"
 }
 
 uv venv -q "$work/venv"
@@ -136,6 +193,46 @@ for _ in $(seq 1 30); do
 done
 [ -n "$new" ] && [ "$new" != "$old" ] || fail "the lease is held by '$new' after '$old'"
 [ "$(k get pod analytics-0 -o 'jsonpath={.metadata.uid}')" = "$pod" ] || fail "another operator replaced the pod"
+
+echo "== resize =="
+# The longer drain is for the next step; it also needs a new pod.
+k patch krishivcluster analytics --type merge \
+  -p '{"spec":{"resources":{"memory":"2304Mi"},"drainGraceSeconds":120}}'
+replaced "$pod" kind
+memory=$(k get pod analytics-0 -o 'jsonpath={.spec.containers[0].resources.limits.memory}')
+[ "$memory" = 2304Mi ] || fail "the new pod has the memory limit '$memory'"
+query read
+
+echo "== upgrade during a query, and kill the operator meanwhile =="
+# Only one image is loaded, so the version changes and the image does not.
+pod=$(uid)
+connect
+GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="$work/cert.pem" TOKEN=$token timeout 300 \
+  "$work/venv/bin/python" "$work/slow.py" "$work/started" &
+slow=$!
+for _ in $(seq 1 120); do
+  [ -e "$work/started" ] && break
+  kill -0 "$slow" 2>/dev/null || fail "the slow query failed before the upgrade"
+  sleep 1
+done
+[ -e "$work/started" ] || fail "the slow query did not start"
+sleep 2
+k patch krishivcluster analytics --type merge -p '{"spec":{"version":"kind-2"}}'
+leaving=
+for _ in $(seq 1 40); do
+  leaving=$(k get pod analytics-0 -o 'jsonpath={.metadata.deletionTimestamp}' 2>/dev/null) || true
+  [ -n "$leaving" ] && break
+  sleep 0.5
+done
+[ -n "$leaving" ] || fail "the operator did not delete the pod of the earlier version"
+k delete pod -l app.kubernetes.io/name=krishiv-cluster-operator --grace-period=0 --force
+[ "$(uid)" = "$pod" ] || fail "the pod was replaced while its query ran"
+kill -0 "$slow" 2>/dev/null || fail "the slow query ended before the operator was killed, so this run shows nothing"
+wait "$slow" || fail "the upgrade broke the running query"
+slow=
+disconnect
+replaced "$pod" kind-2
+query read
 
 echo "== stop =="
 k patch krishivcluster analytics --type merge -p '{"spec":{"suspend":true}}'

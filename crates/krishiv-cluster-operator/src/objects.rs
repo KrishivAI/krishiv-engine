@@ -37,6 +37,9 @@ const COMPONENT_LABEL: &str = "app.kubernetes.io/component";
 pub const HASH_ANNOTATION: &str = "cluster.krishiv.ai/hash";
 /// On a pod: the hash of the template it was made from.
 pub const TEMPLATE_ANNOTATION: &str = "cluster.krishiv.ai/template-hash";
+/// On a pod: the hash of the parts of the spec it was made from that need a new pod when they change. An operator upgrade
+/// can change the template and not this, and then a running server is left alone.
+pub const SPEC_ANNOTATION: &str = "cluster.krishiv.ai/spec-hash";
 /// On a pod: the Krishiv version it runs.
 pub const VERSION_ANNOTATION: &str = "cluster.krishiv.ai/version";
 
@@ -89,6 +92,8 @@ pub struct Desired {
     pub stateful_set: StatefulSet,
     /// The value of [`TEMPLATE_ANNOTATION`] on a pod made from it.
     pub template_hash: String,
+    /// The value of [`SPEC_ANNOTATION`] on a pod made from it.
+    pub spec_hash: String,
 }
 
 /// The headless Service's name.
@@ -129,10 +134,13 @@ pub fn desired(cluster: &KrishivCluster, image_repository: &str) -> Result<Desir
     };
 
     let mut template = template(&cluster.spec, &selector, image_repository);
+    // Taken before the two hashes are added, so that neither is part of it.
     let template_hash = hash(&template);
+    let spec_hash = spec_hash(&cluster.spec);
     let metadata = template.metadata.get_or_insert_default();
     let annotations = metadata.annotations.get_or_insert_default();
     annotations.insert(TEMPLATE_ANNOTATION.to_owned(), template_hash.clone());
+    annotations.insert(SPEC_ANNOTATION.to_owned(), spec_hash.clone());
 
     let nodes = ServiceSpec {
         cluster_ip: Some("None".to_owned()),
@@ -186,6 +194,7 @@ pub fn desired(cluster: &KrishivCluster, image_repository: &str) -> Result<Desir
             status: None,
         },
         template_hash,
+        spec_hash,
     })
 }
 
@@ -225,6 +234,16 @@ fn labels(selector: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut labels = selector.clone();
     labels.insert(MANAGED_LABEL.to_owned(), MANAGER.to_owned());
     labels
+}
+
+/// The hash of the spec without the fields that need no new pod.
+fn spec_hash(spec: &KrishivClusterSpec) -> String {
+    hash(&KrishivClusterSpec {
+        coordinators: 1,
+        suspend: false,
+        suspend_reason: None,
+        ..spec.clone()
+    })
 }
 
 /// A hash of the object's JSON. It only has to differ when the object differs.
@@ -462,7 +481,8 @@ pub(crate) mod tests {
     }
 
     /// The whole of what the operator writes. A change of the pod template makes every running pod outdated when the
-    /// operator is upgraded, so it must be deliberate. `KRISHIV_BLESS=1` writes the file.
+    /// operator is upgraded, and a change of the spec hash also restarts it, so either must be deliberate.
+    /// `KRISHIV_BLESS=1` writes the file.
     #[test]
     fn the_objects_are_the_golden_ones() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/objects.json");
@@ -500,6 +520,22 @@ pub(crate) mod tests {
         assert_eq!(running.template_hash, stopped.template_hash);
         assert_ne!(running.stateful_set, stopped.stateful_set);
         assert_eq!(stopped.stateful_set.spec.unwrap().replicas, Some(0));
+    }
+
+    #[test]
+    fn the_spec_hash_changes_only_with_what_needs_a_new_pod() {
+        let mut cluster = cluster();
+        let first = desired(&cluster, REPOSITORY).unwrap();
+        let moved = desired(&cluster, "elsewhere/krishiv").unwrap();
+        assert_ne!(first.template_hash, moved.template_hash);
+        assert_eq!(first.spec_hash, moved.spec_hash);
+        cluster.spec.suspend = true;
+        cluster.spec.suspend_reason = Some("IdleStop".to_owned());
+        let stopped = desired(&cluster, REPOSITORY).unwrap();
+        assert_eq!(first.spec_hash, stopped.spec_hash);
+        cluster.spec.resources.memory = "16Gi".to_owned();
+        let resized = desired(&cluster, REPOSITORY).unwrap();
+        assert_ne!(first.spec_hash, resized.spec_hash);
     }
 
     #[test]
