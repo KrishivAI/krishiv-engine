@@ -16,6 +16,7 @@
 //! stack fits that depth.
 
 mod access;
+mod alter_column;
 mod case;
 mod ddl;
 mod expr;

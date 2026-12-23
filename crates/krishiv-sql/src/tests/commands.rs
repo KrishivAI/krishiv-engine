@@ -120,6 +120,14 @@ fn alter_table_statements() {
         "ALTER TABLE t CHANGE a AFTER b",
         "ALTER TABLE t CHANGE a SET NOT NULL",
         "ALTER TABLE t CHANGE a DROP NOT NULL",
+        "ALTER TABLE t CHANGE COLUMN a a BIGINT",
+        "ALTER TABLE t CHANGE a A BIGINT COMMENT 'c' AFTER b",
+        "ALTER TABLE t CHANGE comment comment STRING",
+        "ALTER TABLE t CHANGE type type STRING FIRST",
+        "ALTER TABLE t CHANGE a.b b INT FIRST",
+        "ALTER TABLE t ALTER COLUMN a TYPE BIGINT",
+        "ALTER TABLE t ALTER a FIRST",
+        "ALTER TABLE t ALTER a AFTER b",
         "ALTER TABLE t ALTER COLUMN a COMMENT 'the a'",
         "ALTER TABLE t ALTER a SET NOT NULL",
         "ALTER TABLE t ALTER a DROP NOT NULL",
@@ -204,6 +212,86 @@ fn alter_table_errors() {
     let e = err("ALTER TABLE t DROP IF EXISTS PARTITION (c = 'Us') PARTITION (d = 2) PURGE");
     assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError);
     assert_eq!(e.span.range(), 50..59);
+}
+
+/// What Spark 4.2.0 refuses in `ALTER COLUMN` and in Hive's `CHANGE COLUMN`, over the statement.
+#[test]
+fn alter_column_refusals() {
+    let rename = "Renaming column is not supported in Hive-style ALTER COLUMN, please run RENAME \
+                  COLUMN instead.";
+    let not_null = "NOT NULL is not supported in Hive-style ALTER COLUMN, please run ALTER \
+                    COLUMN ... SET/DROP NOT NULL instead.";
+    for (sql, class, message) in [
+        (
+            "ALTER TABLE t ALTER COLUMN a",
+            ErrorClass::LegacyErrorTemp0035,
+            "ALTER TABLE table ALTER COLUMN requires a TYPE, a SET/DROP, a COMMENT, or a FIRST/AFTER",
+        ),
+        (
+            "ALTER TABLE t CHANGE COLUMN a b INT",
+            ErrorClass::LegacyErrorTemp0034,
+            rename,
+        ),
+        // The rename is refused before `NOT NULL` and before the type is checked.
+        (
+            "ALTER TABLE t CHANGE a b INT NOT NULL",
+            ErrorClass::LegacyErrorTemp0034,
+            rename,
+        ),
+        (
+            "ALTER TABLE t CHANGE a b DECIMAL(50, 2)",
+            ErrorClass::LegacyErrorTemp0034,
+            rename,
+        ),
+        // The last part of a nested name is what the new name is compared with.
+        (
+            "ALTER TABLE t CHANGE a.b a INT",
+            ErrorClass::LegacyErrorTemp0034,
+            rename,
+        ),
+        (
+            "ALTER TABLE t CHANGE a a INT NOT NULL",
+            ErrorClass::LegacyErrorTemp0034,
+            not_null,
+        ),
+    ] {
+        let e = err(sql);
+        assert_eq!(e.error.error_class(), class, "{sql}");
+        assert!(e.error.to_string().contains(message), "{sql}: {}", e.error);
+        assert_eq!(e.span.range(), 0..sql.len(), "{sql}");
+    }
+    let sql = "ALTER TABLE t PARTITION (c = 1) CHANGE COLUMN a a INT";
+    let e = err(sql);
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::InvalidStatementOrClause,
+        "{}",
+        e.error
+    );
+    assert_eq!(e.span.range(), 0..sql.len());
+    // A name of another case is the same column only for the case-insensitive resolver.
+    let sql = "ALTER TABLE t CHANGE a A INT";
+    assert!(parse_statement(sql, &ParserOptions::default()).is_ok());
+    let sensitive = ParserOptions {
+        case_sensitive: true,
+        ..ParserOptions::default()
+    };
+    let e = parse_statement(sql, &sensitive).unwrap_err();
+    assert_eq!(e.error.error_class(), ErrorClass::LegacyErrorTemp0034);
+}
+
+/// Spark 4.0's list of columns in one `ALTER COLUMN` is not read yet: it is an error, never a change of the first
+/// column alone (docs/connectors/iceberg.md says so).
+#[test]
+fn alter_column_of_several_columns_is_a_syntax_error() {
+    for sql in [
+        "ALTER TABLE t ALTER COLUMN a TYPE BIGINT, b COMMENT 'x'",
+        "ALTER TABLE t ALTER COLUMN a COMMENT 'x', b DROP NOT NULL",
+        "ALTER TABLE t ALTER COLUMN a FIRST, b AFTER c",
+    ] {
+        let e = err(sql);
+        assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError, "{sql}");
+    }
 }
 
 /// Property lists: `SET` needs a value for every key and `UNSET` takes

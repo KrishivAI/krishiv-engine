@@ -84,6 +84,7 @@ mod coerce;
 pub mod contract;
 mod exprs;
 mod table_change;
+mod table_change_json;
 mod time_window;
 
 /// Spark's `toPrettySQL` name of a resolved expression (timestamp literals
@@ -197,6 +198,7 @@ pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
 };
+pub use table_change_json::{table_changes_from_json, table_changes_to_json};
 pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};

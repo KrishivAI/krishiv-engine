@@ -772,6 +772,17 @@ impl Checker<'_> {
                 match action {
                     ChangeColumnAction::Type(t) => data_type(t, self.opts),
                     ChangeColumnAction::After(c) => self.column_name(c),
+                    ChangeColumnAction::Hive {
+                        data_type: t,
+                        position,
+                        ..
+                    } => {
+                        data_type(t, self.opts)?;
+                        match position.as_deref() {
+                            Some(ChangeColumnAction::After(c)) => self.column_name(c),
+                            _ => Ok(()),
+                        }
+                    }
                     _ => Ok(()),
                 }
             }

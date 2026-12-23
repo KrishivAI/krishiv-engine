@@ -982,6 +982,16 @@ pub enum ChangeColumnAction {
     SetNotNull,
     /// `DROP NOT NULL`.
     DropNotNull,
+    /// Hive's `CHANGE [COLUMN] name name type [COMMENT '...'] [FIRST | AFTER column]`, whose new
+    /// name is the old one (the parser refuses a rename).
+    Hive {
+        /// The type.
+        data_type: DataTypeSpec,
+        /// `COMMENT '...'`.
+        comment: Option<String>,
+        /// `FIRST` or `AFTER column`.
+        position: Option<Box<ChangeColumnAction>>,
+    },
 }
 
 /// The change of an `ALTER TABLE ... ALTER [COLUMN]` action.
