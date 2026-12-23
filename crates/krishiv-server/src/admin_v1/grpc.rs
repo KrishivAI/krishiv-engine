@@ -17,15 +17,15 @@ use super::{
     AdminError, AdminService, AdminServiceServer, Call, CancelQueriesByTagRequest,
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
     DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest,
-    GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
-    GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
-    ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListSessionsRequest, ListSessionsResponse, ReloadResourceGroupConfigRequest,
-    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResumeServingRequest, ResumeServingResponse,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
+    GetLoadResponse, GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
+    KillSessionResponse, ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest,
+    ListResourceGroupsResponse, ListSessionsRequest, ListSessionsResponse,
+    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
+    ResumeServingResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
@@ -195,6 +195,13 @@ impl AdminService for Service {
         request: tonic::Request<SetConfigDefaultsRequest>,
     ) -> Result<tonic::Response<SetConfigDefaultsResponse>, Status> {
         self.run("SetConfigDefaults", request).await
+    }
+
+    async fn get_load(
+        &self,
+        request: tonic::Request<GetLoadRequest>,
+    ) -> Result<tonic::Response<GetLoadResponse>, Status> {
+        self.run("GetLoad", request).await
     }
 }
 

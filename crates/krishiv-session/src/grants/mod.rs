@@ -42,6 +42,7 @@ use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, PolicyVersion, Principal, Privilege, Securable,
 };
 
+pub(crate) use store::FORMAT_VERSION;
 pub use store::{FileGrantStore, GrantStateHandle, GrantStore, MemoryGrantStore};
 
 pub(crate) use model::ObjectKey;

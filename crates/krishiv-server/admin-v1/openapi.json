@@ -1,6 +1,18 @@
 {
   "components": {
     "schemas": {
+      "CacheLoad": {
+        "properties": {
+          "cache": {
+            "type": "string"
+          },
+          "hits": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CancelQueriesByTagRequest": {
         "properties": {
           "requestId": {
@@ -50,6 +62,32 @@
             "type": "string"
           },
           "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ClassLoad": {
+        "properties": {
+          "cpuSeconds": {
+            "type": "number"
+          },
+          "memoryReservedBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "queueWait": {
+            "$ref": "#/components/schemas/LoadHistogram"
+          },
+          "queued": {
+            "format": "int64",
+            "type": "string"
+          },
+          "running": {
+            "format": "int64",
+            "type": "string"
+          },
+          "workloadClass": {
             "type": "string"
           }
         },
@@ -222,6 +260,51 @@
         },
         "type": "object"
       },
+      "GetLoadRequest": {
+        "properties": {},
+        "type": "object"
+      },
+      "GetLoadResponse": {
+        "properties": {
+          "caches": {
+            "items": {
+              "$ref": "#/components/schemas/CacheLoad"
+            },
+            "type": "array"
+          },
+          "classes": {
+            "items": {
+              "$ref": "#/components/schemas/ClassLoad"
+            },
+            "type": "array"
+          },
+          "held": {
+            "format": "int64",
+            "type": "string"
+          },
+          "idleSince": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "liveStreams": {
+            "format": "int64",
+            "type": "string"
+          },
+          "queued": {
+            "format": "int64",
+            "type": "string"
+          },
+          "spillBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "spillFiles": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "GetReadinessRequest": {
         "properties": {},
         "type": "object"
@@ -385,6 +468,31 @@
           "sessions": {
             "items": {
               "$ref": "#/components/schemas/Session"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "LoadHistogram": {
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "string"
+          },
+          "cumulativeCounts": {
+            "items": {
+              "format": "int64",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sum": {
+            "type": "number"
+          },
+          "upperBounds": {
+            "items": {
+              "type": "number"
             },
             "type": "array"
           }
@@ -699,7 +807,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "4"
+    "version": "5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -904,6 +1012,34 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DrainResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/load": {
+      "get": {
+        "operationId": "GetLoad",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetLoadResponse"
                 }
               }
             },

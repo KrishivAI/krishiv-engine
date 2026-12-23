@@ -34,12 +34,13 @@ use super::{
 };
 use super::{
     DrainRequest, DrainResponse, DrainStatus, GetConfigRequest, GetConfigResponse,
-    GetDrainStatusResponse, GetReadinessResponse, GetResourceGroupConfigRequest,
-    GetResourceGroupConfigResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ReadinessCheck, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
-    ResumeServingResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
-    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    GetDrainStatusResponse, GetLoadRequest, GetLoadResponse, GetReadinessResponse,
+    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, ListResourceGroupsRequest,
+    ListResourceGroupsResponse, ReadinessCheck, ReloadResourceGroupConfigRequest,
+    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigResponse, ResumeServingRequest, ResumeServingResponse,
+    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
+    ValidateResourceGroupConfigResponse,
 };
 use crate::drain::{DrainController, DrainState, Exiting, MAX_GRACE, MIN_GRACE};
 use crate::readiness::{CheckState, Readiness};
@@ -59,6 +60,9 @@ pub struct DrainOps {
     pub resume: Box<dyn Fn() -> Result<(), Exiting> + Send + Sync>,
     /// `(queries held, sessions open)`.
     pub load: Box<dyn Fn() -> (i64, i64) + Send + Sync>,
+    /// The work the drain waits for: running and queued queries, active operations, unfetched
+    /// Flight SQL tickets and running fetches. `GetLoad` reports the same number.
+    pub held: Box<dyn Fn() -> usize + Send + Sync>,
     /// The grace period a `Drain` without one gets (`krishiv.server.shutdownTimeout`).
     pub default_grace: std::time::Duration,
 }
@@ -389,6 +393,15 @@ impl AdminApi for SessionAdmin {
     ) -> BoxFuture<'_, AdminResult<SetConfigDefaultsResponse>> {
         let call = call.clone();
         async move { self.do_set_config_defaults(&call, &request) }.boxed()
+    }
+
+    fn get_load(
+        &self,
+        call: &Call,
+        _request: GetLoadRequest,
+    ) -> BoxFuture<'_, AdminResult<GetLoadResponse>> {
+        let call = call.clone();
+        async move { self.do_get_load(&call) }.boxed()
     }
 
     fn idempotency_scope(&self, call: &Call) -> String {
@@ -802,7 +815,7 @@ impl AdminApi for SessionAdmin {
 }
 
 impl SessionAdmin {
-    fn ops_for(&self, rpc: &str) -> AdminResult<&DrainOps> {
+    pub(super) fn ops_for(&self, rpc: &str) -> AdminResult<&DrainOps> {
         self.ops.as_deref().ok_or_else(|| {
             AdminError::new(
                 ErrorKind::FailedPrecondition,

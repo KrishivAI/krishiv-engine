@@ -455,6 +455,85 @@ pub struct SetConfigDefaultsResponse {
     #[prost(int32, tag = "2")]
     pub unset_count: i32,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetLoadRequest {}
+/// A histogram whose counts only grow while the process lives.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct LoadHistogram {
+    /// The upper bounds in seconds, ascending; the last bucket has none and is `count`.
+    #[prost(double, repeated, tag = "1")]
+    pub upper_bounds: ::prost::alloc::vec::Vec<f64>,
+    /// Per bound, how many observations were at or below it.
+    #[prost(int64, repeated, tag = "2")]
+    pub cumulative_counts: ::prost::alloc::vec::Vec<i64>,
+    #[prost(int64, tag = "3")]
+    pub count: i64,
+    /// The sum of the observations, in seconds.
+    #[prost(double, tag = "4")]
+    pub sum: f64,
+}
+/// The load of one workload class.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ClassLoad {
+    /// `interactive`, `batch`, `background` or `agent`.
+    #[prost(string, tag = "1")]
+    pub workload_class: ::prost::alloc::string::String,
+    /// Queries executing now.
+    #[prost(int64, tag = "2")]
+    pub running: i64,
+    /// Queries waiting for a slot now. Unset without resource groups.
+    #[prost(int64, optional, tag = "3")]
+    pub queued: ::core::option::Option<i64>,
+    /// Memory admitted queries reserve now. Unset without resource groups.
+    #[prost(int64, optional, tag = "4")]
+    pub memory_reserved_bytes: ::core::option::Option<i64>,
+    /// How long admitted queries waited for a slot, since start; one that ran at once counts as 0, one
+    /// cancelled while it waited is not in it.
+    #[prost(message, optional, tag = "5")]
+    pub queue_wait: ::core::option::Option<LoadHistogram>,
+    /// Compute time of finished queries since start, in seconds.
+    #[prost(double, tag = "6")]
+    pub cpu_seconds: f64,
+}
+/// The hits of one cache.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CacheLoad {
+    #[prost(string, tag = "1")]
+    pub cache: ::prost::alloc::string::String,
+    /// Hits of finished queries since start.
+    #[prost(int64, tag = "2")]
+    pub hits: i64,
+}
+/// Totals since start restart from 0 with the process, and a query adds to them when it finishes, so
+/// a long query shows late.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetLoadResponse {
+    /// Every class, busy or not.
+    #[prost(message, repeated, tag = "1")]
+    pub classes: ::prost::alloc::vec::Vec<ClassLoad>,
+    /// Queries waiting for a slot, over all classes.
+    #[prost(int64, tag = "2")]
+    pub queued: i64,
+    /// Bytes and files finished queries spilled, since start.
+    #[prost(int64, tag = "3")]
+    pub spill_bytes: i64,
+    #[prost(int64, tag = "4")]
+    pub spill_files: i64,
+    #[prost(message, repeated, tag = "5")]
+    pub caches: ::prost::alloc::vec::Vec<CacheLoad>,
+    /// Work a drain would wait for: running and queued queries, running fetches, and tickets nobody
+    /// fetched yet, until their handle expires. Unset on a server that cannot drain.
+    #[prost(int64, optional, tag = "6")]
+    pub held: ::core::option::Option<i64>,
+    /// Streaming queries starting or running, as the runtime's stream registry knows them. No query
+    /// registers there yet, so this stays 0 until they do.
+    #[prost(int64, tag = "7")]
+    pub live_streams: i64,
+    /// Since when the server has had no work at all; unset while it has any. Open sessions without
+    /// work do not count as work. Any query does, a read of a `system` table too.
+    #[prost(message, optional, tag = "8")]
+    pub idle_since: ::core::option::Option<::prost_types::Timestamp>,
+}
 /// Generated server implementations.
 pub mod admin_service_server {
     #![allow(
@@ -618,6 +697,12 @@ pub mod admin_service_server {
             tonic::Response<super::SetConfigDefaultsResponse>,
             tonic::Status,
         >;
+        /// How busy this server is, for an autoscaler: work per class, totals since start, and since when
+        /// nothing runs. Runs no query. Needs `Monitor`.
+        async fn get_load(
+            &self,
+            request: tonic::Request<super::GetLoadRequest>,
+        ) -> std::result::Result<tonic::Response<super::GetLoadResponse>, tonic::Status>;
     }
     #[derive(Debug)]
     pub struct AdminServiceServer<T> {
@@ -1517,6 +1602,51 @@ pub mod admin_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SetConfigDefaultsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/GetLoad" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetLoadSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::GetLoadRequest>
+                    for GetLoadSvc<T> {
+                        type Response = super::GetLoadResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetLoadRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::get_load(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetLoadSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

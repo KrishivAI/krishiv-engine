@@ -1,6 +1,26 @@
 {
   "enums": {},
   "messages": {
+    "CacheLoad": {
+      "fields": {
+        "cache": {
+          "jsonName": "cache",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "hits": {
+          "jsonName": "hits",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        }
+      }
+    },
     "CancelQueriesByTagRequest": {
       "fields": {
         "request_id": {
@@ -86,6 +106,58 @@
           "jsonName": "value",
           "label": "singular",
           "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "ClassLoad": {
+      "fields": {
+        "cpu_seconds": {
+          "jsonName": "cpuSeconds",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "double"
+        },
+        "memory_reserved_bytes": {
+          "jsonName": "memoryReservedBytes",
+          "label": "singular",
+          "number": 4,
+          "oneof": "_memory_reserved_bytes",
+          "optional": true,
+          "type": "int64"
+        },
+        "queue_wait": {
+          "jsonName": "queueWait",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "message:LoadHistogram"
+        },
+        "queued": {
+          "jsonName": "queued",
+          "label": "singular",
+          "number": 3,
+          "oneof": "_queued",
+          "optional": true,
+          "type": "int64"
+        },
+        "running": {
+          "jsonName": "running",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "workload_class": {
+          "jsonName": "workloadClass",
+          "label": "singular",
+          "number": 1,
           "oneof": null,
           "optional": false,
           "type": "string"
@@ -331,6 +403,77 @@
           "oneof": null,
           "optional": false,
           "type": "message:DrainStatus"
+        }
+      }
+    },
+    "GetLoadRequest": {
+      "fields": {}
+    },
+    "GetLoadResponse": {
+      "fields": {
+        "caches": {
+          "jsonName": "caches",
+          "label": "repeated",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "message:CacheLoad"
+        },
+        "classes": {
+          "jsonName": "classes",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:ClassLoad"
+        },
+        "held": {
+          "jsonName": "held",
+          "label": "singular",
+          "number": 6,
+          "oneof": "_held",
+          "optional": true,
+          "type": "int64"
+        },
+        "idle_since": {
+          "jsonName": "idleSince",
+          "label": "singular",
+          "number": 8,
+          "oneof": null,
+          "optional": false,
+          "type": "message:google.protobuf.Timestamp"
+        },
+        "live_streams": {
+          "jsonName": "liveStreams",
+          "label": "singular",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "queued": {
+          "jsonName": "queued",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "spill_bytes": {
+          "jsonName": "spillBytes",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "spill_files": {
+          "jsonName": "spillFiles",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
         }
       }
     },
@@ -608,6 +751,42 @@
           "oneof": null,
           "optional": false,
           "type": "message:Session"
+        }
+      }
+    },
+    "LoadHistogram": {
+      "fields": {
+        "count": {
+          "jsonName": "count",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "cumulative_counts": {
+          "jsonName": "cumulativeCounts",
+          "label": "repeated",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "sum": {
+          "jsonName": "sum",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "double"
+        },
+        "upper_bounds": {
+          "jsonName": "upperBounds",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "double"
         }
       }
     },
@@ -1334,6 +1513,17 @@
       "response": "GetDrainStatusResponse",
       "serverStreaming": false
     },
+    "GetLoad": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/load"
+      },
+      "privilege": "authenticated",
+      "request": "GetLoadRequest",
+      "response": "GetLoadResponse",
+      "serverStreaming": false
+    },
     "GetReadiness": {
       "clientStreaming": false,
       "http": {
@@ -1468,5 +1658,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 4
+  "revision": 5
 }

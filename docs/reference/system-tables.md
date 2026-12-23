@@ -33,12 +33,19 @@ agent or token it acted for them with, as the platform named it. Both are null w
 
 ## `system.capabilities`
 
-Stability: stable since 0.3 for the row shape and the `surface` rows. The set of `feature` row names is experimental, because it follows the build's Cargo features.
+Stability: stable since 0.3 for the row shape and the `surface` rows. The `format` and `plan_feature` rows and the `version` row are new in 0.4. The set of `feature` row names is experimental, because it follows the build's Cargo features.
 
 Every row is `(kind, name, value, detail)`, all text:
 
 - `surface` rows name an interface the server offers and the revision it speaks, for example `system_tables` and the
   admin API ([Admin API](admin-api.md)). A client reads these to find out which interfaces it can use.
+- `build` rows describe the build. `version` has the exact version (`major.minor.patch`) as its value and the release
+  line (`major.minor`) as its detail, so a client can match a pin of either.
+- `format` rows name a stored format this build uses. The value is the version it writes; the detail is
+  `reads=<oldest>-<newest>`, followed by `;epoch=<n>` for `plan`, or `write only`. The formats are `plan`, `grants`,
+  `query_history` and `query_events`. A format without a row, such as streaming checkpoints and state, is not read
+  or written by this build.
+- `plan_feature` rows name each feature of the plan format this build can read.
 - `feature` rows name a compiled-in feature (for example `cloud`) and whether it is on.
 
 The admin API's `GetCapabilities` returns the same rows.

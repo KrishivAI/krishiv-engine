@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The rows of `system.capabilities`: what this build is, the API surfaces a host serves and the
-//! cargo features of the running binary.
+//! The rows of `system.capabilities`: what this build is, the stored formats it reads and writes, the
+//! API surfaces a host serves and the cargo features of the running binary.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -55,11 +55,31 @@ pub(super) fn capability_rows() -> Vec<[String; 4]> {
     let state = |on: bool| if on { "enabled" } else { "disabled" };
     let mut rows = vec![
         row("build", "engine", "krishiv", env!("CARGO_PKG_VERSION")),
+        row(
+            "build",
+            "version",
+            env!("CARGO_PKG_VERSION"),
+            concat!(
+                env!("CARGO_PKG_VERSION_MAJOR"),
+                ".",
+                env!("CARGO_PKG_VERSION_MINOR")
+            ),
+        ),
         row("build", "spark_versions", "3.5,4.0,4.1,4.2,4.3", ""),
         row("surface", "system_tables", SCHEMA_VERSION, ""),
         row("surface", "agent_result", "1", ""),
         row("feature", "cloud", state(cfg!(feature = "cloud")), ""),
     ];
+    rows.extend(
+        stored_formats()
+            .into_iter()
+            .map(|(name, written, detail)| row("format", name, &written, &detail)),
+    );
+    rows.extend(
+        krishiv_plan_codec::Feature::ALL
+            .iter()
+            .map(|f| row("plan_feature", f.id(), "supported", "")),
+    );
     for (name, (value, detail)) in SURFACES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -80,6 +100,39 @@ pub(super) fn capability_rows() -> Vec<[String; 4]> {
     rows
 }
 
+/// The stored formats this build reads and writes: `(name, version written, detail)`, where the detail
+/// is `reads=<oldest>-<newest>` and, for plans, the wire epoch. A format of a crate this one does not
+/// link (checkpoints and streaming state) has no row: nothing here reads or writes it.
+fn stored_formats() -> Vec<(&'static str, String, String)> {
+    let events = crate::events::SCHEMA_VERSION;
+    vec![
+        (
+            "plan",
+            krishiv_plan_codec::FORMAT_VERSION.to_string(),
+            format!(
+                "reads=1-{};epoch={}",
+                krishiv_plan_codec::FORMAT_VERSION,
+                krishiv_plan_codec::EPOCH
+            ),
+        ),
+        (
+            "grants",
+            crate::grants::FORMAT_VERSION.to_string(),
+            format!("reads=1-{}", crate::grants::FORMAT_VERSION),
+        ),
+        (
+            "query_history",
+            crate::profile_history::SCHEMA_VERSION.to_string(),
+            format!("reads=1-{}", crate::profile_history::SCHEMA_VERSION),
+        ),
+        (
+            "query_events",
+            format!("{}.{}", events.major, events.minor),
+            "write only".to_owned(),
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +150,43 @@ mod tests {
         let ours: Vec<_> = rows.iter().filter(|r| r[1] == "test.surface").collect();
         assert_eq!(ours.len(), 1, "a later call replaces the row");
         assert_eq!(ours[0][2], "8");
+    }
+
+    #[test]
+    fn the_version_is_exact_and_names_its_line() {
+        let rows = capabilities();
+        let version = rows
+            .iter()
+            .find(|r| r[0] == "build" && r[1] == "version")
+            .unwrap();
+        assert_eq!(version[2], env!("CARGO_PKG_VERSION"));
+        assert!(version[2].starts_with(&format!("{}.", version[3])));
+        assert_eq!(version[3].split('.').count(), 2, "{version:?}");
+    }
+
+    #[test]
+    fn every_stored_format_and_plan_feature_has_one_row() {
+        let rows = capabilities();
+        let of =
+            |kind: &str| -> Vec<&[String; 4]> { rows.iter().filter(|r| r[0] == kind).collect() };
+        let names: Vec<&str> = of("format").iter().map(|r| r[1].as_str()).collect();
+        assert_eq!(names, ["plan", "grants", "query_history", "query_events"]);
+        let plan = of("format")[0];
+        assert_eq!(plan[2], krishiv_plan_codec::FORMAT_VERSION.to_string());
+        assert_eq!(
+            plan[3],
+            format!(
+                "reads=1-{};epoch={}",
+                krishiv_plan_codec::FORMAT_VERSION,
+                krishiv_plan_codec::EPOCH
+            )
+        );
+        let ids: Vec<&str> = of("plan_feature").iter().map(|r| r[1].as_str()).collect();
+        let all: Vec<&str> = krishiv_plan_codec::Feature::ALL
+            .iter()
+            .map(|f| f.id())
+            .collect();
+        assert_eq!(ids, all);
     }
 
     #[test]

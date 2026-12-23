@@ -896,12 +896,12 @@ async fn a_symbolic_link_group_file_refuses_a_replace_as_a_precondition() {
 #[tokio::test]
 async fn the_group_and_config_rpcs_answer_over_grpc() {
     use krishiv_server::admin_v1::{
-        GetConfigRequest, GetConfigResponse, GetResourceGroupConfigRequest,
-        GetResourceGroupConfigResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-        ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-        ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse,
-        SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-        ValidateResourceGroupConfigResponse,
+        GetConfigRequest, GetConfigResponse, GetLoadRequest, GetLoadResponse,
+        GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, ListResourceGroupsRequest,
+        ListResourceGroupsResponse, ReloadResourceGroupConfigRequest,
+        ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+        ReplaceResourceGroupConfigResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
+        ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -1078,5 +1078,9 @@ async fn the_group_and_config_rpcs_answer_over_grpc() {
     .await
     .unwrap();
     assert_eq!(set.set_count, 1);
+    let load: GetLoadResponse = call(&mut grpc, "o:operator", "GetLoad", GetLoadRequest {})
+        .await
+        .unwrap();
+    assert!(load.idle_since.is_some(), "nothing runs: {load:?}");
     server.abort();
 }
