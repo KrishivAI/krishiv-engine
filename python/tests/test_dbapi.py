@@ -8,6 +8,7 @@ import threading
 from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -74,6 +75,13 @@ def test_values_of_the_returned_types(connection: Any) -> None:
     assert row[7:] == ([1, 2], [("a", 1)], {"f": 1}, None)
 
 
+def test_timestamps_are_in_the_session_time_zone() -> None:
+    with dbapi.connect(conf={"spark.sql.session.timeZone": "America/New_York"}) as c:
+        ((got,),) = _all(c, "SELECT TIMESTAMP'2024-01-02 03:04:05'")
+    assert got.replace(tzinfo=None) == dt.datetime(2024, 1, 2, 3, 4, 5)
+    assert got.utcoffset() == dt.datetime(2024, 1, 2, 3, 4, 5, tzinfo=ZoneInfo("America/New_York")).utcoffset()
+
+
 @pytest.mark.parametrize("sql", ["SELECT parse_json('1') AS c", "SELECT INTERVAL '1' YEAR AS c"])
 def test_refused_types_name_the_column(connection: Any, sql: str) -> None:
     with pytest.raises(dbapi.NotSupportedError, match="'c'"):
@@ -105,8 +113,9 @@ def test_errors_are_the_pep_classes_and_rollback_keeps_them(connection: Any) -> 
         _all(connection, "SELECT * FROM no_such_table_anywhere")
     connection.rollback()
     assert "TABLE_OR_VIEW_NOT_FOUND" in str(caught.value)
-    with pytest.raises(dbapi.DatabaseError):
+    with pytest.raises(dbapi.DataError) as cast:
         _all(connection, "SELECT CAST('x' AS INT)")
+    assert (cast.value.error_class, cast.value.sqlstate) == ("CAST_INVALID_INPUT", "22018")
     connection.commit()
     with pytest.raises(dbapi.NotSupportedError):
         connection.autocommit = False
@@ -119,6 +128,16 @@ def test_row_counts_and_commands_run_once(tmp_path: Any) -> None:
         c.cursor().execute("CREATE DATABASE dbapi_ns")
         with dbapi.connect(url, schema="dbapi_ns") as scoped:
             assert _all(scoped, "SELECT current_schema()") == [("dbapi_ns",)]
+        # `USE dbapi_ns` succeeds as a schema, so only the driver's catalog check refuses it.
+        with pytest.raises(dbapi.ProgrammingError, match="there is no catalog named 'dbapi_ns'"):
+            dbapi.connect(url, catalog="dbapi_ns")
+        cursor = c.cursor()
+        cursor.execute("CREATE TABLE dbapi_counts (a INT) USING parquet")
+        cursor.execute("INSERT INTO dbapi_counts VALUES (1)")
+        assert cursor.rowcount == -1
+        cursor.executemany("INSERT INTO dbapi_counts VALUES (?)", [[2], [3]])
+        assert cursor.rowcount == -1
+        assert cursor.execute("SELECT a FROM dbapi_counts ORDER BY a").fetchall() == [(1,), (2,), (3,)]
     with dbapi.connect(catalog="spark_catalog", schema="default") as c:
         assert _all(c, "SELECT current_catalog(), current_schema()") == [("spark_catalog", "default")]
     with pytest.raises(dbapi.ProgrammingError, match=r"no catalog|not found|NOT_FOUND"):
@@ -135,26 +154,39 @@ def test_first_word_is_past_comments(statement: str, word: str | None) -> None:
     assert (found and found[1]) == word
 
 
-def test_cancel_ends_only_that_cursors_statement(connection: Any) -> None:
-    slow = connection.cursor()
-    raised: list[BaseException] = []
-
+def _start_slow(cursor: Any, raised: list[BaseException]) -> threading.Thread:
     def run() -> None:
         try:
-            slow.execute("SELECT count(*) FROM range(1000000000000) WHERE id % 7 = 3").fetchall()
+            cursor.execute("SELECT count(*) FROM range(1000000000000) WHERE id % 7 = 3").fetchall()
         except dbapi.Error as e:
             raised.append(e)
 
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
+    return worker
+
+
+def _cancel(cursor: Any, worker: threading.Thread) -> None:
     for _ in range(600):
-        slow.cancel()
+        cursor.cancel()
         worker.join(0.1)
         if not worker.is_alive():
             break
     assert not worker.is_alive()
+
+
+def test_cancel_ends_only_that_cursors_statement(connection: Any) -> None:
+    first, second = connection.cursor(), connection.cursor()
+    raised: list[BaseException] = []
+    other: list[BaseException] = []
+    worker, bystander = _start_slow(first, raised), _start_slow(second, other)
+    _cancel(first, worker)
     assert raised
     assert isinstance(raised[0], dbapi.OperationalError)
+    bystander.join(1)
+    assert bystander.is_alive()
+    assert not other
+    _cancel(second, bystander)
     assert _all(connection, "SELECT 1") == [(1,)]
 
 
