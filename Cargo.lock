@@ -3263,6 +3263,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-ai"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "krishiv-ai-sdk",
+ "krishiv-common",
+ "url",
+]
+
+[[package]]
+name = "krishiv-ai-sdk"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "krishiv-common",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "krishiv-alloc"
 version = "0.3.0"
 dependencies = [

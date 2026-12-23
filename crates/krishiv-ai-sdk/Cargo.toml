@@ -1,0 +1,20 @@
+[package]
+name = "krishiv-ai-sdk"
+description = "Model provider interface for Krishiv's AI functions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+async-trait = { workspace = true }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true
