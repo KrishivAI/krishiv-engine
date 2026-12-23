@@ -14,6 +14,8 @@ const PRELUDE: usize = 12;
 const TRAILER: usize = 4;
 /// The limits botocore applies.
 const MAX_HEADERS: usize = 128 * 1024;
+/// The most headers of one frame; AWS sends a handful.
+const MAX_HEADER_COUNT: usize = 64;
 const MAX_PAYLOAD: usize = 24 * 1024 * 1024;
 
 /// Why a stream could not be decoded. The stream cannot be read further after any of these.
@@ -25,7 +27,7 @@ pub enum EventStreamError {
     /// A length is impossible or above the protocol's limit.
     #[error("event stream frame has an invalid length")]
     Length,
-    /// The headers are cut short, repeated, of an unknown type or not UTF-8.
+    /// The headers are cut short, repeated, too many, of an unknown type or not UTF-8.
     #[error("event stream frame has invalid headers")]
     Header,
 }
@@ -149,7 +151,7 @@ fn parse_headers(mut raw: &[u8]) -> Result<Vec<(String, HeaderValue)>, EventStre
             9 => HeaderValue::Uuid(array(raw)?),
             _ => return Err(EventStreamError::Header),
         };
-        if out.iter().any(|(k, _)| *k == name) {
+        if out.len() == MAX_HEADER_COUNT || out.iter().any(|(k, _)| *k == name) {
             return Err(EventStreamError::Header);
         }
         out.push((name, value));
@@ -339,5 +341,22 @@ mod tests {
                 "{headers:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_number_of_headers_is_limited() {
+        // Each header: a one-byte name, then `true`, which has no value bytes.
+        let headers = |n: usize| {
+            (0..n)
+                .flat_map(|i| [1, u8::try_from(i).unwrap(), 0])
+                .collect()
+        };
+        let most: Vec<u8> = headers(MAX_HEADER_COUNT);
+        assert_eq!(
+            decode(&frame(&most, b"")).unwrap().unwrap().headers.len(),
+            MAX_HEADER_COUNT
+        );
+        let more: Vec<u8> = headers(MAX_HEADER_COUNT + 1);
+        assert_eq!(decode(&frame(&more, b"")), Err(EventStreamError::Header));
     }
 }

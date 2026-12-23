@@ -31,7 +31,7 @@
 //! `timestampNTZFormat` patterns when the options name them, exactly like
 //! the JSON data source.
 
-pub mod base64;
+mod base64;
 pub mod cursor;
 pub mod decimal;
 mod infer;

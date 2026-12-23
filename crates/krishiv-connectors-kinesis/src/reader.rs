@@ -28,6 +28,7 @@ use crate::source::{NOT_LISTED, Shared, after, unpacked};
 use crate::subscription::Subscription;
 
 /// Pages in a row at the end of the shard, without the record a read must end at, before that record counts as gone.
+// With fan-out these are the events of a quiet shard, which come seconds apart, so they are no weaker evidence.
 const PAGES_AT_END: u32 = 3;
 /// Iterators in a row that were too old at their first use, before the read fails.
 const EXPIRED_IN_A_ROW: u32 = 3;

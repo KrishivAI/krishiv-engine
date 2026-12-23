@@ -37,6 +37,8 @@ const FLUSH_BYTES: usize = 20 << 20;
 const REQUEST_BYTES: usize = 5 << 20;
 /// Requests of one writer at a time.
 const IN_FLIGHT: usize = 4;
+/// The largest record of a stream whose limit was not raised.
+const DEFAULT_RECORD_BYTES: usize = 1 << 20;
 /// The longest partition key, in characters.
 const MAX_KEY_CHARS: usize = 256;
 
@@ -55,7 +57,15 @@ struct Shared {
     client: KinesisClient,
     options: SinkOptions,
     /// The stream's largest record, once it was asked for.
-    record_limit: OnceLock<usize>,
+    record_limit: OnceLock<RecordLimit>,
+}
+
+/// The largest record, its key included.
+#[derive(Debug, Clone, Copy)]
+struct RecordLimit {
+    bytes: usize,
+    /// The stream could not be asked.
+    assumed: bool,
 }
 
 impl KinesisSink {
@@ -221,16 +231,30 @@ impl StreamSinkWriter for KinesisWriter {
 }
 
 impl Shared {
-    async fn record_limit(&self) -> Result<usize> {
+    /// The largest record the stream takes. Writing needs only the right to put records, so a stream that may not be
+    /// described has the service's default.
+    async fn record_limit(&self) -> Result<RecordLimit> {
         if let Some(limit) = self.record_limit.get() {
             return Ok(*limit);
         }
-        let summary = self
-            .client
-            .describe_stream(&self.options.connection.stream)
-            .await
-            .map_err(|e| client_error("describe the stream", &e))?;
-        Ok(*self.record_limit.get_or_init(|| summary.max_record_bytes))
+        let stream = &self.options.connection.stream;
+        let limit = match self.client.describe_stream(stream).await {
+            Ok(summary) => RecordLimit {
+                bytes: summary.max_record_bytes,
+                assumed: false,
+            },
+            Err(e) if e.code() == Some("AccessDeniedException") => {
+                tracing::warn!(
+                    "the Kinesis stream may not be described; its records are taken to have 1 MiB at most"
+                );
+                RecordLimit {
+                    bytes: DEFAULT_RECORD_BYTES,
+                    assumed: true,
+                }
+            }
+            Err(e) => return Err(client_error("describe the stream", &e)),
+        };
+        Ok(*self.record_limit.get_or_init(|| limit))
     }
 
     /// Writes one request's records, and those the service refuses for now again, until all are written.
@@ -343,13 +367,15 @@ impl Columns {
             data: binary(data)?,
             partition_key: text(key, "partitionKey")?,
             explicit_hash_key: column(batch, "explicitHashKey")?
+                // An untyped NULL column names no hash key.
+                .filter(|c| *c.data_type() != DataType::Null)
                 .map(|c| text(c, "explicitHashKey"))
                 .transpose()?,
         })
     }
 
     /// One row; an error names the column and never what is in it.
-    fn record(&self, row: usize, limit: usize) -> Result<PutRecord> {
+    fn record(&self, row: usize, limit: RecordLimit) -> Result<PutRecord> {
         if self.data.is_null(row) {
             return Err(bad_rows("a value of the column `data` is NULL"));
         }
@@ -375,10 +401,15 @@ impl Columns {
         let data = self.data.value(row);
         // Checked before the copy.
         let bytes = data.len() + key.len();
-        if bytes > limit {
+        if bytes > limit.bytes {
+            let most = limit.bytes;
+            let advice = if limit.assumed {
+                "that is the default, taken because the credentials lack `kinesis:DescribeStreamSummary`"
+            } else {
+                "its maximum record size can be raised in Kinesis"
+            };
             return Err(bad_rows(&format!(
-                "a record has {bytes} bytes with its partition key, and the stream takes {limit}; its maximum record \
-                 size can be raised in Kinesis"
+                "a record has {bytes} bytes with its partition key, and the stream takes {most}; {advice}"
             )));
         }
         Ok(PutRecord {

@@ -102,7 +102,7 @@ Other columns are not written. A NULL payload or key is an error that names the 
 | Option | Default | Meaning |
 |---|---|---|
 | `ordered` | `false` | Writes the records of a partition key one after the other. Slower when few keys have many records. |
-| `deliveryTimeoutMs` | `120000` | How long records are tried again before the query fails; one day at most. |
+| `deliveryTimeoutMs` | `120000` | How long the records of one request are tried again before the query fails; one day at most. With `ordered`, the requests of a key follow each other, and each has this time. |
 
 - **At least once.** A micro-batch is complete only after Kinesis has accepted each of its records. After a failure a micro-batch is
   written again, and a request whose answer was lost is sent again, so records can appear twice.
@@ -110,7 +110,8 @@ Other columns are not written. A NULL payload or key is an error that names the 
   whole micro-batch. The order is per partition key, also when different keys have the same `explicitHashKey`. A task writes records of
   one key in one request each, so a key with many records makes the write slow.
 - **Size.** A record, its key included, may be as large as the stream allows (1 MiB unless the stream was changed). A larger one is an
-  error.
+  error. The sink asks Kinesis for the limit, which needs the permission `kinesis:DescribeStreamSummary`; without it the limit is 1 MiB.
+- **Permissions.** `kinesis:PutRecords`, and `kinesis:DescribeStreamSummary` for a stream with larger records.
 
 ## Errors
 

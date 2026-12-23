@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The calls of the Kinesis Data Streams API that the connector makes, and what they answer.
 
+use arrow_cast::base64::{BASE64_STANDARD, Engine as _};
 use bytes::Bytes;
-use krishiv_kernels::json::base64;
 use serde_json::{Map, Value, json};
 
 use crate::client::KinesisClient;
@@ -375,7 +375,10 @@ pub(crate) fn read_event(mut event: Value) -> Result<RecordsPage, KinesisError> 
 
 fn put_entry(record: &PutRecord) -> Value {
     let mut entry = Map::new();
-    entry.insert("Data".to_owned(), base64::encode(&record.data).into());
+    entry.insert(
+        "Data".to_owned(),
+        BASE64_STANDARD.encode(&record.data).into(),
+    );
     entry.insert(
         "PartitionKey".to_owned(),
         record.partition_key.as_str().into(),
@@ -417,7 +420,7 @@ fn read_shard(mut shard: Value) -> Result<Shard, KinesisError> {
 fn read_record(mut record: Value) -> Result<Record, KinesisError> {
     let data = record["Data"]
         .as_str()
-        .and_then(base64::decode)
+        .and_then(|text| BASE64_STANDARD.decode(text).ok())
         .ok_or(KinesisError::Protocol("the data of a record is not base64"))?;
     Ok(Record {
         sequence_number: read_sequence_number(&record)?,

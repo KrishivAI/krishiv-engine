@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The options of `format("kinesis")` for reading and for writing, and the errors of both.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -119,11 +119,18 @@ fn check_names(options: &BTreeMap<String, String>, own: &[&str], reason: &str) -
         let mut all = CONNECTION.iter().chain(own);
         all.any(|k| k.eq_ignore_ascii_case(name))
     };
-    match options.keys().find(|name| !known(name)) {
+    if let Some(name) = options.keys().find(|name| !known(name)) {
         // The value may be a secret under a misspelled name.
-        Some(name) => Err(invalid(name, REDACTED, reason)),
-        None => Ok(()),
+        return Err(invalid(name, REDACTED, reason));
     }
+    let mut seen = BTreeSet::new();
+    for name in options.keys() {
+        if !seen.insert(name.to_ascii_lowercase()) {
+            let reason = "it is given more than once; option names ignore case";
+            return Err(invalid(name, REDACTED, reason));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses the options of the other kind of read.
@@ -638,6 +645,22 @@ mod tests {
         assert!(error.contains("for writing"), "{error}");
         let error = parse(&[("ordered", "true")]).unwrap_err().to_string();
         assert!(error.contains("for reading"), "{error}");
+    }
+
+    #[test]
+    fn an_option_given_twice_in_different_case_is_refused() {
+        for name in ["REGION", "awssecretkey"] {
+            let options = [("region", "a"), ("awsSecretKey", "b"), (name, "hunter2")];
+            let options = options.map(|(k, v)| (k.to_owned(), v.to_owned()));
+            let options = BTreeMap::from(options);
+            for error in [
+                KinesisOptions::parse(&options).unwrap_err().to_string(),
+                SinkOptions::parse(&options).unwrap_err().to_string(),
+            ] {
+                assert!(error.contains("more than once"), "{error}");
+                assert!(!error.contains("hunter2"), "{error}");
+            }
+        }
     }
 
     #[test]

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The sink against the fake service: batching, retries, order and refused rows.
-use arrow_array::{Int32Array, Int64Array, StringArray};
+use arrow_array::types::Int32Type;
+use arrow_array::{DictionaryArray, Int32Array, Int64Array, NullArray, StringArray};
+use arrow_cast::base64::{BASE64_STANDARD, Engine as _};
 use arrow_schema::{Field, Schema};
 use krishiv_common::error::ErrorClass;
-use krishiv_kernels::json::base64;
 use serde_json::Value;
 
 use super::*;
@@ -56,7 +57,9 @@ fn rows(rows: &[(&str, &str)]) -> Batch {
 /// The data of each request so far.
 fn sent(fake: &Fake) -> Vec<Vec<String>> {
     let data = |entry: &Value| {
-        let bytes = base64::decode(entry["Data"].as_str().unwrap()).unwrap();
+        let bytes = BASE64_STANDARD
+            .decode(entry["Data"].as_str().unwrap())
+            .unwrap();
         String::from_utf8(bytes).unwrap()
     };
     let stream = fake.stream();
@@ -209,6 +212,51 @@ async fn the_streams_record_limit_counts_the_key() {
     fake.stream().max_record_kib = Some(2048);
     let mut writer = sink(&fake, &[]).task_writer(0);
     writer.write(&rows(&[(&more, "k")])).await.unwrap();
+}
+
+#[tokio::test]
+async fn without_the_right_to_describe_the_stream_a_record_has_the_default_limit() {
+    let fake = Fake::start(Vec::new()).await;
+    fake.stream().refuse_describe = Some("AccessDeniedException");
+    let mut writer = sink(&fake, &[]).task_writer(0);
+    writer.write(&rows(&[("a", "k")])).await.unwrap();
+    let more = "x".repeat(1024 * 1024);
+    let error = writer.write(&rows(&[(&more, "k")])).await.unwrap_err();
+    assert!(
+        error.to_string().contains("kinesis:DescribeStreamSummary"),
+        "{error}"
+    );
+    // It is asked for once.
+    assert_eq!(fake.calls(), ["describestreamsummary"]);
+
+    fake.stream().refuse_describe = Some("ResourceNotFoundException");
+    let mut writer = sink(&fake, &[]).task_writer(0);
+    let error = writer.write(&rows(&[("a", "k")])).await.unwrap_err();
+    assert!(
+        error.to_string().contains("ResourceNotFoundException"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn dictionary_columns_and_an_untyped_null_hash_key_are_written() {
+    let fake = Fake::start(Vec::new()).await;
+    let mut writer = sink(&fake, &[]).task_writer(0);
+    let dictionary =
+        |values: [&str; 2]| Arc::new(DictionaryArray::<Int32Type>::from_iter(values)) as ArrayRef;
+    writer
+        .write(&batch(vec![
+            ("data", dictionary(["a", "a"])),
+            ("partitionKey", dictionary(["k", "l"])),
+            ("explicitHashKey", Arc::new(NullArray::new(2))),
+        ]))
+        .await
+        .unwrap();
+    writer.prepare(EpochId(1)).await.unwrap();
+    assert_eq!(sent(&fake), [["a", "a"]]);
+    let stream = fake.stream();
+    assert_eq!(stream.puts[0][1]["PartitionKey"], "l");
+    assert!(stream.puts[0][0].get("ExplicitHashKey").is_none());
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::*;
@@ -243,6 +243,27 @@ impl CredentialsProvider for Rotating {
         let id = if refused { "new" } else { "old" };
         Box::pin(async move { Ok(keys(id)) })
     }
+}
+
+#[tokio::test]
+async fn a_subscription_offers_http2() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("https://{}", listener.local_addr().unwrap());
+    let client = client_with(endpoint, Arc::new(keys("AKID")), |_| ());
+    let call = tokio::spawn(async move { client.open_subscription(&json!({})).await.is_ok() });
+    let hello = tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut header = [0u8; 5];
+        socket.read_exact(&mut header).await.unwrap();
+        let mut hello = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+        socket.read_exact(&mut hello).await.unwrap();
+        hello
+    })
+    .await
+    .expect("the client connects");
+    call.abort();
+    let offer = b"\x02h2\x08http/1.1";
+    assert!(hello.windows(offer.len()).any(|w| w == offer));
 }
 
 #[tokio::test]

@@ -5,9 +5,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use arrow_cast::base64::{BASE64_STANDARD, Engine as _};
 use bytes::Bytes;
 use krishiv_common::secret::SecretString;
-use krishiv_kernels::json::base64;
 use krishiv_store::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 use krishiv_store::{PolicyConnector, Redirects};
 use serde_json::{Value, json};
@@ -133,6 +133,8 @@ pub(crate) struct Stream {
     pub(crate) clock_behind_ms: i64,
     /// `MaxRecordSizeInKiB`, when the service names it.
     pub(crate) max_record_kib: Option<u64>,
+    /// `DescribeStreamSummary` fails with this code.
+    pub(crate) refuse_describe: Option<&'static str>,
     /// What becomes of the next records of `PutRecords`: an error code, or written. Past the end all are written.
     pub(crate) refuse: VecDeque<Option<&'static str>>,
     /// The next `PutRecords` requests fail as a whole with these codes.
@@ -174,6 +176,7 @@ impl Fake {
                 retention_hours: 24,
                 page: 1_000,
                 empty: 0,
+                refuse_describe: None,
                 expired: 0,
                 clock_behind_ms: 0,
                 max_record_kib: None,
@@ -288,6 +291,9 @@ impl Stream {
     fn call(&mut self, operation: &str, body: &Value) -> Result<Value, &'static str> {
         self.calls.push(operation.to_owned());
         match operation {
+            "describestreamsummary" if self.refuse_describe.is_some() => {
+                Err(self.refuse_describe.unwrap())
+            }
             "describestreamsummary" => Ok(json!({ "StreamDescriptionSummary": {
                 "StreamARN": ARN,
                 "StreamStatus": "ACTIVE",
@@ -420,7 +426,7 @@ impl Stream {
                 json!({
                     "SequenceNumber": number.to_string(),
                     "PartitionKey": "k",
-                    "Data": base64::encode(data),
+                    "Data": BASE64_STANDARD.encode(data),
                     "ApproximateArrivalTimestamp": *arrival as f64 / 1000.0,
                 })
             })

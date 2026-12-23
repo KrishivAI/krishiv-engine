@@ -32,7 +32,7 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 const LONGEST_SUBSCRIPTION: Duration = Duration::from_secs(330);
 
 /// One set of AWS credentials.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Credentials {
     /// The access key id.
     pub access_key_id: String,
@@ -40,6 +40,13 @@ pub struct Credentials {
     pub secret_access_key: SecretString,
     /// The session token of temporary credentials.
     pub session_token: Option<SecretString>,
+}
+
+/// Names no key: neither the secrets nor the access key id.
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials").finish_non_exhaustive()
+    }
 }
 
 /// Where the client gets its credentials.
@@ -157,7 +164,7 @@ impl KinesisClient {
         credentials: Arc<dyn CredentialsProvider>,
     ) -> Result<Self, KinesisError> {
         let url = config.url()?;
-        let http = http_client(connector, config.request_timeout, config.allow_http)?;
+        let http = http_client(connector, config.request_timeout, config.allow_http, false)?;
         let name = url.host_str().unwrap_or_default();
         let host = url
             .port()
@@ -211,12 +218,13 @@ impl KinesisClient {
     /// Calls `SubscribeToShard` once, or twice when the first credentials had expired.
     ///
     /// The subscription has a connection of its own: on a shared one, events that wait to be read would use up the
-    /// flow-control window of every other call.
+    /// flow-control window of every other call. It is the one call that offers HTTP/2, which the service streams
+    /// events over.
     pub(crate) async fn open_subscription(
         &self,
         body: &Value,
     ) -> Result<Subscription, KinesisError> {
-        let http = http_client(&self.connector, self.request_timeout, self.allow_http)?;
+        let http = http_client(&self.connector, self.request_timeout, self.allow_http, true)?;
         let body = body.to_string();
         let mut refused = false;
         loop {
@@ -304,18 +312,23 @@ impl KinesisClient {
     }
 }
 
+/// A client that offers HTTP/2 besides HTTP/1.1 when `http2`.
 fn http_client(
     connector: &PolicyConnector,
     timeout: Duration,
     allow_http: bool,
+    http2: bool,
 ) -> Result<reqwest::Client, KinesisError> {
     let agent = concat!("krishiv/", env!("CARGO_PKG_VERSION"));
-    connector
-        .catalog_client(timeout, allow_http, agent)
-        .map_err(|e| KinesisError::Client {
-            no_tls_roots: krishiv_store::is_missing_tls_roots(&e),
-            detail: e.to_string(),
-        })
+    let client = if http2 {
+        connector.http2_client(timeout, allow_http, agent)
+    } else {
+        connector.catalog_client(timeout, allow_http, agent)
+    };
+    client.map_err(|e| KinesisError::Client {
+        no_tls_roots: krishiv_store::is_missing_tls_roots(&e),
+        detail: e.to_string(),
+    })
 }
 
 fn is_encoded(response: &reqwest::Response) -> bool {
@@ -442,6 +455,12 @@ mod tests {
         let mut config = ClientConfig::new("eu-west-1");
         change(&mut config);
         config.url().map(String::from)
+    }
+
+    #[test]
+    fn debug_output_names_no_key() {
+        let shown = format!("{:?}", crate::fake::keys("AKIDEXAMPLE"));
+        assert_eq!(shown, "Credentials { .. }");
     }
 
     #[test]

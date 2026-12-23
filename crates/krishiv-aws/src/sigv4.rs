@@ -132,7 +132,7 @@ impl Signing<'_> {
             self.method,
             hex(&sha256(self.body))
         );
-        let day = &self.date[..8.min(self.date.len())];
+        let day = self.date.get(..8).unwrap_or(self.date);
         let scope = format!("{day}/{}/{}/aws4_request", self.region, self.service);
         let to_sign = format!(
             "AWS4-HMAC-SHA256\n{}\n{scope}\n{}",
