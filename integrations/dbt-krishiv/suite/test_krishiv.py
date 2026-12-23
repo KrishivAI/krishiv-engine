@@ -2,6 +2,7 @@
 """Tests of dbt's suite that dbt-spark fills in per connection type, filled in for this adapter."""
 
 import pytest
+from dbt.tests.util import run_dbt
 from tests.functional.adapter import test_constraints as dbt_spark
 
 
@@ -49,3 +50,43 @@ class TestViewContract(SparkTypeNames, dbt_spark.TestSparkViewConstraintsColumns
 
 class TestIncrementalContract(SparkTypeNames, dbt_spark.TestSparkIncrementalConstraintsColumnsEqualDatabricksHTTP):
     pass
+
+
+MODEL = """
+{{ config(materialized='incremental', file_format='iceberg', incremental_strategy='append') }}
+select {{ var('n', 1) }} as id
+"""
+
+SNAPSHOT = """
+{% snapshot history %}
+{{ config(target_schema=target.schema, strategy='check', unique_key='id', check_cols=['v'], file_format='iceberg') }}
+select 1 as id, {{ var('n', 1) }} as v
+{% endsnapshot %}
+"""
+
+
+class TestSecondRunInACatalog:
+    """A second run finds what the first one made in the profile's catalog, and keeps its rows.
+
+    The server's `dbt-lake` catalog is not its default one, and its name needs quotes (run.sh declares it).
+    """
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        return {**dbt_profile_target, "catalog": "dbt-lake"}
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"events.sql": MODEL}
+
+    @pytest.fixture(scope="class")
+    def snapshots(self):
+        return {"history.sql": SNAPSHOT}
+
+    def test_earlier_rows_are_kept(self, project):
+        for n in (1, 2):
+            run_dbt(["run", "--vars", f"{{n: {n}}}"])
+            run_dbt(["snapshot", "--vars", f"{{n: {n}}}"])
+        for name in ("events", "history"):
+            table = f"`dbt-lake`.{project.test_schema}.{name}"
+            assert project.run_sql(f"select count(*) from {table}", fetch="one")[0] == 2

@@ -61,8 +61,9 @@ shop:
 |---|---|---|
 | `host`, `port` | `localhost`, `15002` | the server's Spark Connect and Flight SQL port |
 | `schema` | required | where the models go; leave `database` out |
+| `catalog` | the server's default | the catalog of `schema` and of every other name without one. It is made current in each session; a catalog the server does not have is refused |
 | `token` | none | sent as a bearer token; write `"{{ env_var('KRISHIV_SERVER_TOKEN') }}"`, never the token itself |
-| `tls` | `false` | with a token it must be `true`: the profile is refused otherwise, so that the token is never sent in the clear. Only `localhost` and loopback addresses (`127.0.0.0/8`, `::1`) need no TLS. The server's certificate must be one this machine trusts |
+| `tls` | `false` | with a token it must be `true`: the profile is refused otherwise, so that the token is never sent in the clear. Only `localhost` and loopback addresses (`127.0.0.0/8`, `::1`) need no TLS. The server's certificate must be one this machine trusts. On Linux, `SSL_CERT_FILE` names the roots to trust instead; a Python model reads `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` |
 | `query_timeout` | none | seconds; a statement that takes longer is cancelled on the server |
 
 `dbt debug` tests the connection.
