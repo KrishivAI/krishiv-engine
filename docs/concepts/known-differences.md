@@ -1576,3 +1576,6 @@ Krishiv's.
 
 With the same setting, `LATERAL (SELECT 1 AS o)`, a lateral subquery of one row without a table, is refused as a
 cartesian product. Spark reads it as added columns and runs it.
+
+With the same setting, a cartesian product under a contradictory filter inside a subquery expression, such as
+`x IN (SELECT y FROM b, c WHERE y = 1 AND y = 2)`, may be refused. Spark removes the empty input first and runs it.
