@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# The Kubernetes operator on a kind cluster: create, query, stop, start and delete one KrishivCluster.
+# The Kubernetes operator on a kind cluster: create, query, stop, start and delete one KrishivCluster,
+# with a change of operator and a version that does not start in between.
 #
 #   tests/kind/run.sh KUBE_CONTEXT
 #
@@ -12,8 +13,7 @@
 set -euo pipefail
 context=${1:-}
 [ "$context" = kind-operator ] || { echo "usage: $0 kind-operator (a kind cluster made for this test)" >&2; exit 2; }
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 k() { kubectl --context "$context" -n krishiv "$@"; }
 fail() { echo "::error::$1"; exit 1; }
@@ -82,7 +82,10 @@ uv pip install -q --python "$work/venv/bin/python" "pyspark[connect]==4.2.0"
 echo "== install =="
 helm --kube-context "$context" install krishiv-crds "$root/charts/krishiv-crds" --wait
 kubectl --context "$context" wait --for=condition=Established crd/krishivclusters.cluster.krishiv.ai --timeout=60s
-kubectl --context "$context" apply -f "$here/operator.yaml"
+kubectl --context "$context" create namespace krishiv
+kubectl --context "$context" label namespace krishiv pod-security.kubernetes.io/enforce=restricted
+helm --kube-context "$context" -n krishiv install krishiv-cluster-operator "$root/charts/krishiv-cluster-operator" \
+  --set image.repository=krishiv-cluster-operator,image.tag=kind,image.pullPolicy=Never
 k rollout status deployment/krishiv-cluster-operator --timeout=120s
 token=$(openssl rand -hex 24)
 printf '%s' "$token" >"$work/token"
@@ -119,15 +122,46 @@ k patch krishivcluster analytics --type merge -p '{"spec":{"settings":null}}'
 reason analytics Degraded AsExpected
 [ "$(k get pod analytics-0 -o 'jsonpath={.metadata.uid}')" = "$pod" ] || fail "a refused setting replaced the pod"
 
+echo "== another operator =="
+holder() { k get lease krishiv-cluster-operator -o 'jsonpath={.spec.holderIdentity}'; }
+old=$(holder)
+[ -n "$old" ] || fail "no operator holds the lease"
+k rollout restart deployment/krishiv-cluster-operator
+k rollout status deployment/krishiv-cluster-operator --timeout=120s
+new=
+for _ in $(seq 1 30); do
+  new=$(holder)
+  [ -n "$new" ] && [ "$new" != "$old" ] && break
+  sleep 2
+done
+[ -n "$new" ] && [ "$new" != "$old" ] || fail "the lease is held by '$new' after '$old'"
+[ "$(k get pod analytics-0 -o 'jsonpath={.metadata.uid}')" = "$pod" ] || fail "another operator replaced the pod"
+
 echo "== stop =="
 k patch krishivcluster analytics --type merge -p '{"spec":{"suspend":true}}'
 reason analytics Ready Suspended
 [ -z "$(k get pods -l app.kubernetes.io/instance=analytics -o name)" ] || fail "a stopped cluster has a pod"
 k get persistentvolumeclaim data-analytics-0
 
-echo "== start =="
-k patch krishivcluster analytics --type merge -p '{"spec":{"suspend":false}}'
+echo "== start with an image that does not exist, then correct it =="
+k patch krishivcluster analytics --type merge -p '{"spec":{"suspend":false,"image":"krishiv:missing"}}'
+waiting=
+for _ in $(seq 1 60); do
+  waiting=$(k get pod analytics-0 -o 'jsonpath={.status.containerStatuses[0].state.waiting.reason}' 2>/dev/null) || true
+  case "$waiting" in ErrImagePull | ImagePullBackOff) break ;; esac
+  sleep 2
+done
+case "$waiting" in
+  ErrImagePull | ImagePullBackOff) ;;
+  *) fail "the pod of a missing image waits for '$waiting'" ;;
+esac
+broken=$(k get pod analytics-0 -o 'jsonpath={.metadata.uid}')
+# Nobody deletes the pod: the operator does, because no server runs in it.
+k patch krishivcluster analytics --type merge -p '{"spec":{"image":"krishiv:kind"}}'
 k wait krishivcluster/analytics --for=condition=Ready --timeout=300s
+now=$(k get pod analytics-0 -o 'jsonpath={.metadata.uid}')
+[ "$now" != "$broken" ] || fail "the pod that did not start is still there"
+reason analytics Upgrading AsExpected
 query read
 
 echo "== delete =="
@@ -135,6 +169,9 @@ k delete krishivcluster analytics --timeout=60s
 k wait statefulset/analytics service/analytics service/analytics-nodes pod/analytics-0 --for=delete --timeout=120s
 k get persistentvolumeclaim data-analytics-0
 
-[ "$(k get pods -l app.kubernetes.io/name=krishiv-cluster-operator \
-  -o 'jsonpath={.items[0].status.containerStatuses[0].restartCount}')" = 0 ] || fail "the operator restarted"
+restarts=$(k get pods -l app.kubernetes.io/name=krishiv-cluster-operator \
+  -o 'jsonpath={.items[*].status.containerStatuses[*].restartCount}')
+case "$restarts" in
+  '' | *[!0\ ]*) fail "the operator restarted: '$restarts'" ;;
+esac
 echo "ok"

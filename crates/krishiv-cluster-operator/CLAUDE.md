@@ -11,11 +11,14 @@ Paths are relative to this crate.
 - `src/crd.rs` the resource's types and rules, `CRD_REVISION`, the definition the chart ships
 - `src/objects.rs` the Services and StatefulSet of a cluster, as a pure function of the resource; refused settings
 - `src/decide.rs` `decide()`: what to write next and the status to report, from what is in the cluster; no I/O
+- `src/replace.rs` whether an outdated pod may be deleted now, has to be drained first, or has to wait
 - `src/cluster.rs` the `Cluster` trait and `ApiError`; `src/kube_cluster.rs` its Kubernetes implementation
 - `src/pass.rs` one pass over one cluster: read, decide, write
+- `src/lease.rs` leader election: one operator of a namespace works at a time
 - `src/run.rs` the watches, the work queue and the resync; `src/main.rs` arguments and start-up checks
 - `tests/golden/objects.json` the objects of a sample cluster
-- `../../charts/krishiv-crds` the chart; `files/krishivclusters.yaml` is generated
+- `../../charts/krishiv-crds` the definition's chart; `files/krishivclusters.yaml` is generated
+- `../../charts/krishiv-cluster-operator` the install chart, with every right the operator has; `tests/kind` installs it
 
 ## Extension points
 - A field of the resource: `src/crd.rs`, raise `CRD_REVISION`, use it in `src/objects.rs`, then run the tests once with
@@ -24,6 +27,8 @@ Paths are relative to this crate.
 ## Invariants
 - A pass keeps no state: everything it decides on is read from the cluster.
 - At most one step that disrupts a pod per pass; other writes may share a pass.
+- Only the holder of the Lease passes clusters. The Lease does not fence: each write is a create or names the
+  `resourceVersion` it replaces.
 - Objects the operator does not own are never written. Volumes are never deleted. Secrets are never read.
 - A change to the pod template in `objects.rs` makes every running pod outdated after an operator upgrade; the golden
   file makes such a change visible in review.

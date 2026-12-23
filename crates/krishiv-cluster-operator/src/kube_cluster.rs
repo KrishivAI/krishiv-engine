@@ -6,14 +6,19 @@ use std::future::Future;
 use std::time::Duration;
 
 use k8s_openapi::api::apps::v1::StatefulSet;
+use k8s_openapi::api::coordination::v1::Lease;
 use k8s_openapi::api::core::v1::{Pod, Service};
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
-use kube::api::{ApiResource, DynamicObject, ListParams, ObjectList, PostParams};
+use kube::api::{
+    ApiResource, DeleteParams, DynamicObject, ListParams, ObjectList, PostParams, Preconditions,
+};
 use kube::core::object::HasStatus;
 use kube::{Api, Client, Config, CustomResourceExt, ResourceExt};
 
 use crate::cluster::{ApiError, Cluster};
 use crate::crd::{CRD_REVISION, KrishivCluster, KrishivClusterStatus, revision};
+use crate::lease::{LEASE_NAME, Leases};
+use crate::replace::ReadPod;
 
 /// The bound of one API call.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -63,6 +68,7 @@ pub struct KubeCluster {
     /// The pods.
     pub pods: Api<Pod>,
     services: Api<Service>,
+    leases: Api<Lease>,
     clusters: Api<KrishivCluster>,
 }
 
@@ -82,6 +88,7 @@ impl KubeCluster {
             stateful_sets: Api::namespaced(client.clone(), namespace),
             pods: Api::namespaced(client.clone(), namespace),
             services: Api::namespaced(client.clone(), namespace),
+            leases: Api::namespaced(client.clone(), namespace),
             clusters: Api::namespaced(client, namespace),
         }
     }
@@ -164,6 +171,17 @@ impl Cluster for KubeCluster {
         .map(drop)
     }
 
+    async fn delete_pod(&self, name: &str, read: &ReadPod) -> Result<(), ApiError> {
+        let params = DeleteParams {
+            preconditions: Some(Preconditions {
+                uid: Some(read.uid.clone()),
+                resource_version: Some(read.resource_version.clone()),
+            }),
+            ..DeleteParams::default()
+        };
+        found(call(self.pods.delete(name, &params)).await).map(drop)
+    }
+
     async fn write_status(
         &self,
         object: &KrishivCluster,
@@ -175,6 +193,27 @@ impl Cluster for KubeCluster {
         call(
             self.clusters
                 .replace_status(&name, &PostParams::default(), &new),
+        )
+        .await
+        .map(drop)
+    }
+}
+
+impl Leases for KubeCluster {
+    async fn lease(&self) -> Result<Option<Lease>, ApiError> {
+        found(call(self.leases.get(LEASE_NAME)).await)
+    }
+
+    async fn create_lease(&self, lease: &Lease) -> Result<(), ApiError> {
+        call(self.leases.create(&PostParams::default(), lease))
+            .await
+            .map(drop)
+    }
+
+    async fn replace_lease(&self, lease: &Lease) -> Result<(), ApiError> {
+        call(
+            self.leases
+                .replace(LEASE_NAME, &PostParams::default(), lease),
         )
         .await
         .map(drop)

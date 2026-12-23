@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Install the krishiv-crds chart first. The operator runs the KrishivClusters of the release's namespace; install this
+# chart once in each namespace that has clusters.
+
+image:
+  repository: ghcr.io/krishivai/krishiv-cluster-operator
+  # The operator's version. Default: the version of a released chart; required with a chart from the repository.
+  tag: ""
+  pullPolicy: IfNotPresent
+# Names of Secrets for a private registry, as [{ name: ... }].
+imagePullSecrets: []
+
+# Where the servers' images are; a cluster's `version` is the tag.
+serverImageRepository: ghcr.io/krishivai/krishiv
+
+# One works at a time, by a Lease. A second one takes over sooner when a node is lost.
+replicas: 1
+
+# A ClusterRole that may read the one KrishivCluster definition, so that the operator refuses to start on an older one.
+# Without it the operator warns and skips that check; everything else needs only a Role.
+clusterRole: true
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 128Mi }

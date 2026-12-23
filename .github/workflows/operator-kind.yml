@@ -1,13 +1,13 @@
 name: Kubernetes operator on kind
 
 # Builds the operator image and a debug `krishiv`, and runs tests/kind/run.sh on a kind cluster made for the run:
-# create, query, stop, start and delete one KrishivCluster.
+# create, query, stop, start and delete one KrishivCluster, with a change of operator and a bad image in between.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - crates/krishiv-cluster-operator/**
-      - charts/krishiv-crds/**
+      - charts/**
       - crates/krishiv-cli/src/container.rs
       - docker/**
       - .dockerignore

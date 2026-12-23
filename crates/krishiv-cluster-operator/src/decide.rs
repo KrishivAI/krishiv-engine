@@ -14,6 +14,7 @@ use crate::objects::{
     ADMIN_PORT, CONNECT_PORT, CONTAINER, Desired, HASH_ANNOTATION, SpecError, TEMPLATE_ANNOTATION,
     VERSION_ANNOTATION, nodes_name, pod_name,
 };
+use crate::replace::{ReadPod, Replacement, replacement, server_runs};
 
 /// The condition that is true while the server answers.
 pub const READY: &str = "Ready";
@@ -46,6 +47,7 @@ pub struct Seen {
 }
 
 /// One write. None of them stops a running server, except a StatefulSet with `replicas: 0`, which `suspend` asks for.
+/// A pod is deleted only while no server runs in it, and only in a pass that writes nothing else.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     /// Create this Service.
@@ -56,6 +58,13 @@ pub enum Step {
     CreateStatefulSet(Box<StatefulSet>),
     /// Replace the StatefulSet with this one.
     ReplaceStatefulSet(Box<StatefulSet>),
+    /// Delete this pod, so that the StatefulSet makes a new one from its template.
+    DeletePod {
+        /// Its name.
+        name: String,
+        /// The pod as it was read: another or a changed one is not deleted.
+        read: ReadPod,
+    },
 }
 
 /// When to look at a cluster again.
@@ -94,7 +103,14 @@ pub fn decide(
             again = Next::Soon;
         } else {
             steps = match desired {
-                Ok(desired) => writes(desired, seen),
+                Ok(desired) => {
+                    let writes = writes(desired, seen);
+                    if writes.is_empty() && !cluster.spec.suspend {
+                        replace_pod(cluster, desired, seen).into_iter().collect()
+                    } else {
+                        writes
+                    }
+                }
                 // `suspend` stops the server also when the rest of the spec is refused.
                 Err(_) if cluster.spec.suspend => stop(seen).into_iter().collect(),
                 Err(_) => Vec::new(),
@@ -231,6 +247,19 @@ fn writes(desired: &Desired, seen: &Seen) -> Vec<Step> {
     steps
 }
 
+/// Deletes a pod of an earlier template in which no server runs. `seen` holds the StatefulSet with the wanted template.
+fn replace_pod(cluster: &KrishivCluster, desired: &Desired, seen: &Seen) -> Option<Step> {
+    let set = seen.stateful_set.as_ref()?;
+    match replacement(&desired.template_hash, set, seen.pod.as_ref()) {
+        Replacement::Delete(read) => Some(Step::DeletePod {
+            name: pod_name(&cluster.name_any()),
+            read,
+        }),
+        // A running server is not stopped: the `Upgrading` condition says what to do.
+        Replacement::None | Replacement::Wait | Replacement::Drain(_) => None,
+    }
+}
+
 /// The StatefulSet as it is, with no pod.
 fn stop(seen: &Seen) -> Option<Step> {
     let mut set = seen.stateful_set.clone()?;
@@ -330,10 +359,17 @@ fn ready(
 }
 
 fn upgrading(cluster: &KrishivCluster, pod: Option<&Pod>, hash: Option<&str>) -> State {
-    let outdated = pod.zip(hash).is_some_and(|(pod, hash)| {
-        annotation(&pod.metadata, TEMPLATE_ANNOTATION).map(String::as_str) != Some(hash)
+    let outdated = pod.zip(hash).filter(|(pod, hash)| {
+        annotation(&pod.metadata, TEMPLATE_ANNOTATION).map(String::as_str) != Some(*hash)
     });
-    if outdated && !cluster.spec.suspend {
+    if let Some((pod, _)) = outdated.filter(|_| !cluster.spec.suspend) {
+        if pod.metadata.deletion_timestamp.is_some() || !server_runs(pod) {
+            let message = format!(
+                "the pod {} is from an earlier spec and is being replaced",
+                pod.name_any()
+            );
+            return (true, "ReplacingPod".to_owned(), message);
+        }
         let message = format!(
             "the running pod is from an earlier spec: delete the pod {} to apply this one",
             pod_name(&cluster.name_any())
@@ -533,6 +569,69 @@ pub(crate) mod tests {
         assert_eq!(shown(&d.status, UPGRADING), ("True", "PodOutdated"));
         assert_eq!(shown(&d.status, READY), ("True", "PodReady"));
         assert_eq!(d.status.coordinators[0].version.as_deref(), Some("0.4.0"));
+    }
+
+    /// What exists after an upgrade to 0.4.1 is written, with the pod of 0.4.0 in `status`.
+    fn upgraded(status: Value) -> (KrishivCluster, Seen) {
+        let mut cluster = cluster();
+        let old = settled(&cluster, status);
+        cluster.spec.version = "0.4.1".to_owned();
+        let mut seen = settled(&cluster, up());
+        seen.pod = old.pod;
+        seen.pod.as_mut().unwrap().metadata.resource_version = Some("7".to_owned());
+        let set = seen.stateful_set.as_mut().unwrap();
+        set.metadata.generation = Some(2);
+        let status = json!({"replicas": 1, "observedGeneration": 2});
+        set.status = Some(serde_json::from_value(status).unwrap());
+        (cluster, seen)
+    }
+
+    #[test]
+    fn an_outdated_pod_without_a_server_is_deleted() {
+        let (cluster, seen) = upgraded(json!({}));
+        let d = run(&cluster, &seen);
+        let read = ReadPod {
+            uid: "uid-pod".to_owned(),
+            resource_version: "7".to_owned(),
+        };
+        let name = "a-0".to_owned();
+        assert_eq!(d.steps, [Step::DeletePod { name, read }]);
+        assert_eq!(shown(&d.status, UPGRADING), ("True", "ReplacingPod"));
+    }
+
+    #[test]
+    fn an_outdated_pod_with_a_server_is_left_running() {
+        let (cluster, seen) = upgraded(up());
+        let d = run(&cluster, &seen);
+        assert_eq!(d.steps, []);
+        assert_eq!(shown(&d.status, UPGRADING), ("True", "PodOutdated"));
+    }
+
+    #[test]
+    fn no_pod_is_deleted_with_another_write_a_refused_spec_a_conflict_or_suspend() {
+        let (cluster, all) = upgraded(json!({}));
+        let deletes = |cluster: &KrishivCluster, seen: &Seen| {
+            let steps = run(cluster, seen).steps;
+            steps.iter().any(|s| matches!(s, Step::DeletePod { .. }))
+        };
+        assert!(deletes(&cluster, &all));
+        let mut seen = all.clone();
+        seen.client = None;
+        assert!(!deletes(&cluster, &seen));
+        let mut seen = all.clone();
+        seen.pod.as_mut().unwrap().metadata.owner_references = None;
+        assert!(!deletes(&cluster, &seen));
+        let mut refused = cluster.clone();
+        refused.spec.settings = [("krishiv.auth.x".to_owned(), "y".to_owned())].into();
+        assert!(!deletes(&refused, &all));
+        let mut stopped = cluster;
+        stopped.spec.suspend = true;
+        let mut seen = all;
+        let set = seen.stateful_set.as_mut().unwrap();
+        let stopped_set = desired(&stopped, REPOSITORY).unwrap().stateful_set;
+        set.metadata.annotations = stopped_set.metadata.annotations;
+        set.spec = stopped_set.spec;
+        assert_eq!(run(&stopped, &seen).steps, []);
     }
 
     #[test]

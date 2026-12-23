@@ -60,6 +60,7 @@ pub async fn run(
             Step::ReplaceService(s) => api.replace_service(s).await,
             Step::CreateStatefulSet(s) => api.create_stateful_set(s).await,
             Step::ReplaceStatefulSet(s) => api.replace_stateful_set(s).await,
+            Step::DeletePod { name, read } => api.delete_pod(name, read).await,
         };
         match answer {
             Ok(()) => tracing::info!(cluster = name, "{}", describe(step)),
@@ -100,6 +101,7 @@ fn describe(step: &Step) -> String {
         Step::ReplaceService(s) => format!("replace the Service {}", s.name_any()),
         Step::CreateStatefulSet(s) => format!("create the StatefulSet {}", s.name_any()),
         Step::ReplaceStatefulSet(s) => format!("replace the StatefulSet {}", s.name_any()),
+        Step::DeletePod { name, .. } => format!("delete the pod {name}"),
     }
 }
 
@@ -115,8 +117,9 @@ mod tests {
     use crate::decide::DEGRADED;
     use crate::decide::tests::{at, settled, up};
     use crate::objects::tests::{REPOSITORY, cluster};
+    use crate::replace::ReadPod;
 
-    /// Holds `seen`, records the calls that write, and answers the writes to a StatefulSet with `set_answer`.
+    /// Holds `seen`, records the calls that write, and answers the writes to a StatefulSet and a pod with `set_answer`.
     #[derive(Default)]
     struct Fake {
         seen: Seen,
@@ -168,6 +171,10 @@ mod tests {
         }
         async fn replace_stateful_set(&self, s: &StatefulSet) -> Result<(), ApiError> {
             self.wrote("replace set", &s.name_any());
+            self.set()
+        }
+        async fn delete_pod(&self, name: &str, pod: &ReadPod) -> Result<(), ApiError> {
+            self.wrote("delete pod", &format!("{name} {}", pod.resource_version));
             self.set()
         }
         async fn write_status(
@@ -251,6 +258,29 @@ mod tests {
             Err(PassError::Api(_))
         ));
         assert_eq!(*fake.status.borrow(), None);
+    }
+
+    #[tokio::test]
+    async fn an_outdated_pod_is_deleted_as_it_was_read() {
+        let cluster = cluster();
+        let mut seen = settled(&cluster, serde_json::json!({}));
+        let pod = seen.pod.as_mut().unwrap();
+        pod.metadata.resource_version = Some("7".to_owned());
+        pod.metadata.annotations = None;
+        let set = seen.stateful_set.as_mut().unwrap();
+        set.metadata.generation = Some(1);
+        let status = serde_json::json!({"replicas": 1, "observedGeneration": 1});
+        set.status = Some(serde_json::from_value(status).unwrap());
+        let conflict = self::status(409);
+        for (set_answer, next) in [(None, Next::Later), (conflict, Next::Soon)] {
+            let fake = Fake {
+                seen: seen.clone(),
+                set_answer,
+                ..Fake::default()
+            };
+            assert_eq!(pass(&fake, &cluster).await.unwrap(), next);
+            assert_eq!(*fake.writes.borrow(), ["delete pod a-0 7"]);
+        }
     }
 
     #[tokio::test]

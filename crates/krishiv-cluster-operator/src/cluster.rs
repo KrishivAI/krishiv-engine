@@ -9,6 +9,7 @@ use k8s_openapi::api::core::v1::{Pod, Service};
 use kube::api::DynamicObject;
 
 use crate::crd::{KrishivCluster, KrishivClusterStatus};
+use crate::replace::ReadPod;
 
 /// A call that did not succeed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -61,6 +62,8 @@ pub trait Cluster {
     /// Replaces the StatefulSet.
     fn replace_stateful_set(&self, set: &StatefulSet)
     -> impl Future<Output = Result<(), ApiError>>;
+    /// Deletes the pod if it is still as `read`; otherwise it is a 409. A pod that is gone is a success.
+    fn delete_pod(&self, name: &str, read: &ReadPod) -> impl Future<Output = Result<(), ApiError>>;
     /// Replaces the status of `object`.
     fn write_status(
         &self,
