@@ -659,7 +659,7 @@ impl FlightSqlServer {
         caller: &Authenticated,
     ) -> Result<Response<DoGetStream>, Status> {
         let cookieless = matches!(session_cookie(metadata), SessionCookie::Absent);
-        let mut call = self.call_session(metadata, caller)?;
+        let mut call = self.call_session(metadata, caller).await?;
         let entry = Arc::clone(&call.entry);
         let config = &self.inner.config;
         let limit = config.metadata_timeout;

@@ -332,7 +332,6 @@ fn no_rust_change_skips_the_rust_checks_with_a_reason() {
         );
     }
     // The always-on policy checks still run.
-    assert!(matches!(step(&steps, "pr-size").action, Action::Run(_)));
     assert!(matches!(step(&steps, "policy").action, Action::Run(_)));
 }
 
@@ -668,14 +667,13 @@ fn text_lint_runs_what_is_installed_and_notes_the_rest() {
 #[test]
 fn xtask_subcommands_use_the_given_binary_and_base() {
     let steps = make_plan(&detect(&[]), &opts(&["--base", "origin/dev"]), true);
-    assert_eq!(
-        args_of(&steps, "pr-size"),
-        ["pr-size", "--base", "origin/dev"]
-    );
-    let Action::Run(cmds) = &step(&steps, "pr-size").action else {
+    let Action::Run(cmds) = &step(&steps, "policy").action else {
         panic!()
     };
-    assert_eq!(cmds[0].program, "/x/xtask");
+    assert!(
+        cmds.iter()
+            .any(|c| c.program == "/x/xtask" && c.args == ["dco", "--base", "origin/dev"])
+    );
 }
 
 #[test]

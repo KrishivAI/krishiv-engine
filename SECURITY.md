@@ -21,5 +21,16 @@ these are goals, not guarantees. We will credit reporters in the advisory unless
 
 ## Scope
 
-The Python UDF process pool provides process isolation, not a sandbox. Do not run untrusted code in it; use WASM
-UDFs for untrusted code.
+Python UDFs run in one of two ways, and only one of them is sandboxed:
+
+- **In your own process** (`@udf`, `pandas_udf` and `arrow_udf` in the Python package): the function has all the
+  permissions of the process that calls it. There is no sandbox.
+- **In a server** (`krishiv server`): the function runs in a separate worker process, inside an operating system sandbox
+  (Landlock, seccomp and resource limits). The sandbox is Linux only and is on by default. Where the
+  system cannot enforce it, the server refuses Python UDFs instead of running them unprotected. With
+  `krishiv.udf.sandbox=off`, workers are separate processes without a sandbox.
+
+The sandbox is a second line of defence, not a reason to accept code from people you do not trust. Do not run untrusted
+Python code. Krishiv does not have a UDF type for untrusted code yet (WASM UDFs are not available).
+
+See [Python UDFs in the server: the sandbox](docs/guides/python-udf-sandbox.md) for what it allows and blocks.

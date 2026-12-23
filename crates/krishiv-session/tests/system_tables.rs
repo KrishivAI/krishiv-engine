@@ -967,7 +967,7 @@ fn a_scan_records_the_files_it_opened() {
             .await
     })
     .unwrap();
-    let q = format!("SELECT count(*) FROM parquet.`{}`", out.display());
+    let q = format!("SELECT max(id) FROM parquet.`{}`", out.display());
     block_on(async { s.sql(&q).await?.collect().await }).unwrap();
     let r = strings_in(
         &s,
