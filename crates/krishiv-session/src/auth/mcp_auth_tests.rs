@@ -21,6 +21,8 @@ use super::{
 
 const CLIENT: &[u8] = include_bytes!("../../tests/fixtures/tls/client.der");
 const ETL: &str = "spiffe://krishiv.test/etl";
+const PROGRAM: &[u8] = include_bytes!("../../tests/fixtures/tls/program.der");
+const PLATFORM_MCP: &str = "spiffe://acme-install/krishiv-dataplane/platform-mcp";
 
 fn peer() -> SocketAddr {
     SocketAddr::from(([10, 0, 0, 9], 50_000))
@@ -305,6 +307,51 @@ async fn a_certificate_must_name_the_principal_of_the_token() {
     // A certificate alone signs nobody in, and one without a principal spoils a good token.
     assert!(ask(&[], Some(CLIENT)).await.is_err());
     assert!(ask(&[own.as_bytes()], Some(&[0x30, 0x00])).await.is_err());
+}
+
+/// Whether a token for `principal` signs in beside the certificate `leaf`, with the program role lists `lists`.
+async fn beside_a_program(lists: &[(&str, &str)], principal: &str, leaf: &[u8]) -> bool {
+    let setup = Setup::new();
+    let ca = format!(
+        "file:{}/tests/fixtures/tls/ca3.pem",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut settings = vec![
+        ("krishiv.auth.clientCertificates", "optional"),
+        ("krishiv.auth.clientCa", ca.as_str()),
+        ("krishiv.auth.mtls.principalFrom", "san-uri"),
+    ];
+    settings.extend_from_slice(lists);
+    let auth = setup.try_auth(&[], &settings).unwrap();
+    let minted = auth.mint("root", principal, Role::Operator, None).unwrap();
+    let bearer = format!("Bearer {}", minted.token);
+    // The token alone is good, so a refusal comes from the certificate.
+    let headers = [bearer.as_bytes()];
+    let alone = auth.authenticate(peer(), &headers, None).await;
+    assert!(alone.is_ok(), "{principal} without a certificate");
+    auth.authenticate(peer(), &headers, Some(leaf))
+        .await
+        .is_ok()
+}
+
+#[tokio::test]
+async fn the_program_role_lists_bind_the_certificate_beside_a_token() {
+    const ROLE: &str = "krishiv-dataplane/platform-mcp";
+    let trusted = [("krishiv.auth.program.trustedRoles", ROLE)];
+    let confirmed = [("krishiv.auth.program.confirmedRoles", ROLE)];
+    let unlisted = [("krishiv.auth.program.trustedRoles", "platformd/statements")];
+    // Without lists, and as a trusted program, the certificate is a principal like any other.
+    for lists in [&[][..], &trusted[..]] {
+        assert!(beside_a_program(lists, PLATFORM_MCP, PROGRAM).await);
+        assert!(!beside_a_program(lists, "alice", PROGRAM).await);
+    }
+    // No access check runs here, so a confirmed program is refused, even with a token of its own name.
+    for principal in [PLATFORM_MCP, "alice"] {
+        assert!(!beside_a_program(&confirmed, principal, PROGRAM).await);
+    }
+    // With a list set, a certificate on neither list is refused.
+    assert!(!beside_a_program(&unlisted, PLATFORM_MCP, PROGRAM).await);
+    assert!(!beside_a_program(&trusted, ETL, CLIENT).await);
 }
 
 #[tokio::test]

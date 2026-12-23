@@ -11,6 +11,10 @@ grants. It is off until you turn it on.
 Every request needs a signed bearer token that is valid for 15 minutes at most. The static tokens and client
 certificates of the other surfaces are not accepted at `/mcp`.
 
+A client certificate sent beside the token must name the token's principal. When `krishiv.auth.program.trustedRoles` or
+`krishiv.auth.program.confirmedRoles` is set, `/mcp` accepts only the certificates of trusted roles: it refuses
+confirmed programs and every certificate that is on neither list.
+
 The release binaries do not include it yet. Build the CLI with the feature `mcp-http`; it adds `/mcp` and the
 `krishiv auth` commands used below:
 

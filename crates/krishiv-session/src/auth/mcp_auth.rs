@@ -29,6 +29,7 @@ use super::mcp::{MAX_LIFETIME_SECS, McpCaller, McpIssuer, McpRefusal, McpTokens,
 use super::mcp_issuer::{McpSigner, MintError, MintedToken};
 use super::mcp_revoke::{McpRevocations, Revoke, RevokeError};
 use super::oidc::unix_now;
+use super::program::ProgramClass;
 use super::secret_ref::invalid;
 use super::{AuthConfig, MtlsConfig, Role, ServerAuth};
 
@@ -284,9 +285,10 @@ impl McpAuth {
     ///
     /// # Errors
     ///
-    /// [`McpUnauthorized`] when there is not exactly one good token, when a client certificate names another principal,
-    /// or when the token is revoked. The reason is logged (target `krishiv::auth`). A real token that is revoked or was
-    /// made for another audience is also audited (target `krishiv::audit`).
+    /// [`McpUnauthorized`] when there is not exactly one good token, when a client certificate names another principal
+    /// or is one that the program role lists do not let in here, or when the token is revoked. The reason is logged
+    /// (target `krishiv::auth`). A real token that is revoked or was made for another audience is also audited (target
+    /// `krishiv::audit`).
     pub async fn authenticate(
         &self,
         peer: SocketAddr,
@@ -301,10 +303,10 @@ impl McpAuth {
         .map_err(|reason| self.refuse(peer, reason))?;
         let principal = match certificate.filter(|_| self.mtls.is_on()) {
             None => None,
-            Some(leaf) => match self.mtls.principal_of(leaf) {
-                Some((principal, _)) => Some(principal),
-                None => return Err(self.refuse(peer, "unreadable certificate")),
-            },
+            Some(leaf) => Some(
+                self.certificate_principal(leaf)
+                    .map_err(|reason| self.refuse(peer, reason))?,
+            ),
         };
         let caller = match self.verify(token, principal.as_deref()).await {
             Ok(caller) => caller,
@@ -334,6 +336,23 @@ impl McpAuth {
             return Err(self.refuse(peer, "revoked"));
         }
         Ok(caller)
+    }
+
+    /// The principal the client certificate `leaf` names, by the rules [`ServerAuth`] applies to it.
+    ///
+    /// A confirmed program only opens sessions that the platform's access check confirms. This endpoint asks for no
+    /// such check, so it refuses the program, whatever the token says.
+    fn certificate_principal(&self, leaf: &[u8]) -> Result<String, &'static str> {
+        match self.mtls.program.classify(leaf) {
+            ProgramClass::Unset => self
+                .mtls
+                .principal_of(leaf)
+                .map(|(principal, _)| principal)
+                .ok_or("unreadable certificate"),
+            ProgramClass::Trusted(uri) => Ok(uri),
+            ProgramClass::Confirmed(_) => Err("confirmed program certificate"),
+            ProgramClass::Refused => Err("certificate role not accepted"),
+        }
     }
 
     async fn verify(
