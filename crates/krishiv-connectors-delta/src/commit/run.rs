@@ -27,6 +27,7 @@ use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_write};
+use crate::write::write_checksum;
 
 /// Winners read per log-pool call; more are read on the next round (small under test, so the
 /// tests cross a chunk boundary). Each full chunk costs one more attempt (a put sure to lose and
@@ -149,6 +150,7 @@ pub async fn commit(
                 version,
                 since_checkpoint,
             } => {
+                write_checksum(engine, &snapshot, version, &prepared.staged.table).await;
                 return Ok(Committed {
                     version,
                     attempts,
