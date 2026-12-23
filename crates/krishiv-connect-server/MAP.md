@@ -53,7 +53,8 @@ Paths are relative to this crate.
   `FlightSql`, anything else `Connect`; P3-T101 §2 H2) and passes it to `ConnectAuth::authenticate` (credentials and failure counter,
   no-role record and denial, act-as records) and into the extensions (`request_surface`, read by `caller`'s refusal log);
   `tests/flight_surface.rs` checks each site per surface. `role_sessions` is the production session factory (`PathPrefixPolicy(RolePolicy(role))`; each session counts its denials into the server's `DeniedCounts` under its transport's surface (`connect`, `flight-sql`, or `ui` for the UI editor's sessions, which `krishiv-cli` builds with `Transport::Ui`; they counted under `connect` before P3-T101), as does the no-role refusal with `ConnectAuth::with_denials`). `SessionOwner` (method, kind, tenant, name,
-  `delegated_by`; no groups, except an impersonated principal's, which pin its act-as identity) is the session key.
+  `delegated_by`, actor and token id; no groups, except an impersonated principal's, which pin its act-as identity) is the session key
+  (`cap_key` drops the actor and the token id).
   `src/auth/read_only.rs` (ON-E1, `plans/platform-engine-needs.md`): `x-krishiv-read-only: true` (`Asked`), read per RPC
   by `ConnectAuth::authenticate`, so for Flight SQL too (the shared `AuthLayer`; `krishiv-flight-sql`
   `tests/service/read_only.rs`) (any other value or a repeat is refused, `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, never read as
@@ -72,20 +73,25 @@ Paths are relative to this crate.
   `UserContext.user_id`; decided by `ServerAuth::impersonate` / `impersonate_signed` from the connection's own peer
   (`ConnectAuth::with_impersonation`; without it, or with authentication off, act-as is refused); unreadable metadata,
   or plain metadata that disagrees with the assertion beside it, is refused through `refuse_impersonation`; every
-  refusal `KRISHIV_AUTH_IMPERSONATION_DENIED`, `PERMISSION_DENIED`; `tests/impersonation.rs` (its `signed` module, feature `oidc`: assertions against a loopback JWK set, metadata beside them that disagrees refused). `check_rpc` / `check_command`: the §3b class of every RPC and `Command` arm,
+  refusal `KRISHIV_AUTH_IMPERSONATION_DENIED`, `PERMISSION_DENIED`; a confirmed program's certificate (`krishiv.auth.program.confirmedRoles`,
+  MCP-E3 F4, `named`) must send `x-krishiv-act-as-user`, `x-krishiv-act-as-actor` and `x-krishiv-token-id` and none of `-groups`, `-tenant`,
+  `-token`; any other connection that sends the actor or the token id is refused; the statement API refuses a confirmed program; `tests/impersonation.rs` (its `signed` module, feature `oidc`: assertions against a loopback JWK set, metadata beside them that disagrees refused). `check_rpc` / `check_command`: the §3b class of every RPC and `Command` arm,
   no wildcard arm (a new proto arm fails to compile); `enforce` asks the session's policy for a
   `Check::Privilege` (`Session::authorize_privilege`, one `krishiv::audit` record per denial); `tests/auth.rs`
-- `src/auth/session_open.rs` (MCP-E3 PR 1, SES-E1a; design `design/0.3.3-MCP-E3-certificate-session-open.md` r-next §2-§3)
+- `src/auth/session_open.rs` (MCP-E3 PRs 1 and 2, SES-E1a; design `design/0.3.3-MCP-E3-certificate-session-open.md` r-next §2-§3)
   the platform's session-open check: `SessionOpenCheck` (the call to `platformd`'s `access:check`; the HTTP client is
   `krishiv-server`'s `access_check`, injected by `krishiv server`) and `SessionOpenGate` (token case: allowed answers kept
-  `CACHE_TTL` 30 s per (name, tenant), at most `CACHE_CAPACITY` 10,000, soonest-to-expire evicted, a denial never kept;
+  `CACHE_TTL` 30 s per `CheckSubject` (name, tenant, method, `delegated_by`), at most `CACHE_CAPACITY` 10,000, soonest-to-expire evicted, a denial never kept;
+  program case (`CheckKind::Program`): every new session asks, nothing is kept, and the answer (principal, tenant, groups, role, actor) is the
+  session's identity; another principal or actor than the one named is a denial; a synchronous create refuses a program even without a gate;
   `platformd` away refuses an uncached subject; an answer naming another principal is a denial; `KRISHIV_COMPUTE_RUN_REQUIRED`
   42501 `PERMISSION_DENIED`, `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` 08004 `UNAVAILABLE`; the reason only in a
   `krishiv::audit` record). `SessionManager::with_open_gate`; `open_declared` / `open_with` (async) ask it before a new
   session is built (Connect `ExecutePlan`/`AnalyzePlan`/`Config`/..., Flight SQL's `create`, the statement API's
   `open_session`; `clone_session` asks it for the target, review of r-next finding 2; the statement API answers its refusals `403` / `503`, `routes.rs` `session_refusal`); an id live for the caller's role, released, or malformed is not asked; a synchronous
   `get_or_create*` that would create with a gate set is refused (fail closed). Tests: `src/auth/session_open_tests.rs`
-  (paused clock), `src/manager/tests.rs` `open_gate` (clone included), `tests/session_open.rs` (Connect end to end)
+  (paused clock), `src/manager/tests.rs` `open_gate` (clone included), `tests/session_open.rs` (Connect end to end),
+  `tests/session_open_program.rs` (a program certificate over mutual TLS, also through a byte-copying proxy)
 - `src/cors.rs` (HQ-E3, ADR 0067 §1, review `review-p2-t8-router-edb10bd04` finding 1) `AllowedOrigins` (the list of
   `krishiv.statement.allowedOriginsFile`, one origin per line, shared by clones; `reload` swaps it whole and keeps the
   last good list on a bad file; `krishiv-cli` reads it at start and on SIGHUP) and `CorsLayer`, the tower layer the
@@ -164,7 +170,8 @@ Paths are relative to this crate.
 - `src/manager/clone.rs` `SessionManager::clone_session` (design §3.11): target checks (`INVALID_CLONE_SESSION_REQUEST.*`,
   42K04, sent as `SparkSQLException`; another principal's id `SESSION_NOT_FOUND`; the session caps), the source's
   gate held exclusively around `Session::clone_session` and the artifact snapshot, the artifact copy on the blocking
-  pool without the gate, the clone published only when complete (`Unpublished` closes it otherwise)
+  pool without the gate, the clone published only when complete (`Unpublished` closes it otherwise);
+  with a gate, an answer whose identity differs from the source session's is refused (`answer_changed`)
 - `src/get_status.rs` `GetStatus` (design §3.12): absent → none, empty → live ∪ ended, ids deduplicated in order,
   unknown → `UNKNOWN`; extensions ignored
 - `src/server.rs` `ConnectServer::serve`: HTTP/2 limits, connection cap, sweeper and abandon tasks, shutdown order; `with_routes` (P3-T101 §2 H1) adds further tonic services (Flight SQL, composed by `krishiv-cli`; Connect never depends on Flight) under the same builder limits, TLS, `AuthLayer` and shutdown; `with_http1` (ADR 0067 §1, HQ-E7: `krishiv server` sets it with the statement API) also accepts HTTP/1.1 and offers ALPN `http/1.1` after `h2` (`tests/tls.rs` `http1_is_offered_after_h2_only_when_asked_for`); `with_tls` (P3-T002 §3.5): the TLS handshake (ALPN `h2`) on the connection's own task within `handshakeTimeout`, `PeerInfo` (address and verified client leaf) as the connection's `ConnectInfo`, which `AuthLayer` passes to the authenticator; `tests/tls.rs`
