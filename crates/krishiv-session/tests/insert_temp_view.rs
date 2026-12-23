@@ -264,3 +264,36 @@ fn writes_into_temporary_views_match_spark_4_1() {
 fn writes_into_temporary_views_match_spark_3_5() {
     replay("3.5.7", SparkProfile::V3_5);
 }
+
+/// The two refusals that protect a view's files, by name, and that neither one changes a row.
+#[test]
+fn refused_writes_name_their_class_and_leave_the_files_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = sql_path(tmp.path());
+    let s = Session::builder()
+        .profile(SparkProfile::V4_2)
+        .build()
+        .unwrap();
+    let run = |text: &str| block_on(step(&s, &text.replace("@D", &dir)));
+    for text in [
+        "INSERT OVERWRITE DIRECTORY '@D/t' USING parquet SELECT 1 AS id",
+        "INSERT OVERWRITE DIRECTORY '@D/u' USING parquet SELECT 2 AS id",
+        "CREATE TEMPORARY VIEW one (id INT) USING parquet OPTIONS (path '@D/t')",
+    ] {
+        run(text).unwrap();
+    }
+    block_on(step(&s, &format!("@parquet {dir}/t {dir}/u"))).unwrap();
+    let before = rows_of(&s, "v").unwrap();
+    assert_eq!(before.len(), 2);
+
+    for (text, class) in [
+        ("INSERT INTO v VALUES (3)", "UNSUPPORTED_INSERT.MULTI_PATH"),
+        (
+            "INSERT OVERWRITE one SELECT id + 10 FROM one",
+            "UNSUPPORTED_OVERWRITE.PATH",
+        ),
+    ] {
+        assert_eq!(run(text).unwrap_err().error_class().name(), class, "{text}");
+        assert_eq!(rows_of(&s, "v").unwrap(), before, "{text}");
+    }
+}
