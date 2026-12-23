@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from krishiv.errors import AnalysisException, PySparkException
+from krishiv.errors import AnalysisException, ParseException
 from krishiv.sql import SparkSession
 
 
@@ -30,9 +30,16 @@ def test_an_option_that_does_not_concern_the_relation_is_ignored(
 
 @pytest.mark.parametrize("name", ["reader_t", "reader_v"])
 def test_time_travel_is_refused(spark: SparkSession, name: str) -> None:
-    with pytest.raises(PySparkException) as e:
+    with pytest.raises(AnalysisException) as e:
         spark.read.option("versionAsOf", 0).table(name).collect()
     assert e.value.getCondition() == "UNSUPPORTED_FEATURE.TIME_TRAVEL"
+
+
+def test_the_at_syntax_is_a_parse_error_while_off(spark: SparkSession) -> None:
+    spark.conf.set("spark.sql.timeTravel.atSyntax.enabled", "false")
+    with pytest.raises(ParseException) as e:
+        spark.sql("SELECT * FROM reader_t@v1").collect()
+    assert e.value.getCondition() == "UNSUPPORTED_FEATURE.TIME_TRAVEL_AT_SYNTAX"
 
 
 def test_a_user_schema_with_table_is_refused(spark: SparkSession) -> None:
