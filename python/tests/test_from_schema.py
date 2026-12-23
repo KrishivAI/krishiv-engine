@@ -54,5 +54,7 @@ def test_case_matches_spark(spark: Any, name: str) -> None:
     with pytest.raises((PySparkException, TypeError)) as failure:
         run()
     if name not in NO_CONDITION:
-        assert failure.value.getCondition() == want["error"]
-        assert failure.value.getSqlState() == want["sqlState"]
+        error = failure.value
+        assert isinstance(error, PySparkException)
+        assert error.getCondition() == want["error"]
+        assert error.getSqlState() == want["sqlState"]
