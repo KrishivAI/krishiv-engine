@@ -384,7 +384,8 @@ class DataSourceRegistration:
         self._session = session
 
     def register(self, dataSource: type[DataSource]) -> None:
-        """Registers ``dataSource`` under its ``name()``; a later registration of the name replaces it."""
+        """Registers ``dataSource`` under its ``name()``; a later registration of the name replaces it. The name
+        of a built-in source is refused (``DATA_SOURCE_ALREADY_EXISTS``), as in Spark."""
         if not (isinstance(dataSource, type) and issubclass(dataSource, DataSource)):
             raise PySparkTypeError(
                 errorClass="NOT_EXPECTED_TYPE",
@@ -398,6 +399,12 @@ class DataSourceRegistration:
         name = dataSource.name()
         if not isinstance(name, str):
             raise _mismatch("DATA_SOURCE_TYPE_MISMATCH", expected="name() to return a string", actual=repr(name))
+        if _is_builtin(name):
+            raise AnalysisException(
+                errorClass="DATA_SOURCE_ALREADY_EXISTS",
+                messageParameters={"provider": name},
+                sqlState="42710",
+            )
         registry = _registry(self._session)
         old = registry.get(name.lower())
         registry[name.lower()] = _Registered(dataSource, name, (old.version + 1) if old else 1)
@@ -466,12 +473,15 @@ _BACKWARD_COMPATIBLE = frozenset(
 )
 
 
-def registered(session: SparkSession, name: str) -> _Registered | None:
-    """The class registered under ``name`` (any letter case), if any. Spark's built-in file sources win over a
-    Python source of the same name (``DataSource.lookupDataSource``)."""
+def _is_builtin(name: str) -> bool:
+    """Whether ``name`` (any letter case) is one of Spark's own sources."""
     lowered = name.lower()
-    if lowered in _BUILTIN_FORMATS or lowered in _BACKWARD_COMPATIBLE:
-        return None
+    return lowered in _BUILTIN_FORMATS or lowered in _BACKWARD_COMPATIBLE
+
+
+def registered(session: SparkSession, name: str) -> _Registered | None:
+    """The class registered under ``name`` (any letter case), if any; never a built-in name, which
+    ``register`` refuses."""
     return _registry(session).get(name.lower())
 
 

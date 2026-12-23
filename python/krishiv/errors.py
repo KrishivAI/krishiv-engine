@@ -167,6 +167,9 @@ _TEMPLATES = {
     ),
     # JVM classes the Python data source API raises itself (the engine's registry has them too).
     "PYTHON_DATA_SOURCE_ERROR": "Failed to <action> Python data source <type>: <msg>",
+    "DATA_SOURCE_ALREADY_EXISTS": (
+        "Data source '<provider>' already exists. Please choose a different name for the new data source."
+    ),
     "NO_ACTIVE_SESSION": "No active Spark session found. Please create a new Spark session before running the code.",
     "PYTHON_EXCEPTION": "<msg>: <traceback>",
     "COLUMN_IN_LIST": "`<func_name>` does not allow a Column in a list.",

@@ -376,27 +376,28 @@ def test_a_load_has_no_name_a_user_sees_or_drops(spark: SparkSession) -> None:
     assert df.count() == 2
 
 
-def test_builtin_format_wins_over_a_python_source_of_the_same_name(spark: SparkSession, tmp_path: Path) -> None:
-    class Shadow(Fixed):
-        @classmethod
-        def name(cls) -> str:
-            return "parquet"
+@pytest.mark.parametrize(
+    "builtin", ["parquet", "csv", "json", "jdbc", "rate", "noop", "xml", "Parquet", "org.apache.spark.sql.parquet"]
+)
+def test_register_refuses_a_builtin_name(spark: SparkSession, tmp_path: Path, builtin: str) -> None:
+    """Spark 4.2.0, classic (``tests/fixtures/spark-4.2.0/python-datasource-registration``); ``xml``, the mixed
+    case and the class name are not in the recording."""
 
-    spark.dataSource.register(Shadow)
-    target = str(tmp_path / "t")
-    spark.createDataFrame([(5, 6)], "a int, b int").write.parquet(target)
-    assert rows(spark.read.format("parquet").load(target)) == [(5, 6)]
-
-
-@pytest.mark.parametrize("builtin", ["xml", "jdbc", "noop", "rate", "org.apache.spark.sql.parquet"])
-def test_every_spark_registered_short_name_wins_over_a_python_source(spark: SparkSession, builtin: str) -> None:
     class Shadow(Fixed):
         @classmethod
         def name(cls) -> str:
             return builtin
 
-    spark.dataSource.register(Shadow)
+    with pytest.raises(AnalysisException) as e:
+        spark.dataSource.register(Shadow)
+    assert e.value.getCondition() == "DATA_SOURCE_ALREADY_EXISTS"
+    assert e.value.getSqlState() == "42710"
+    assert e.value.getMessageParameters() == {"provider": builtin}
+    assert str(e.value).startswith(f"[DATA_SOURCE_ALREADY_EXISTS] Data source '{builtin}' already exists.")
     assert datasource.registered(spark, builtin) is None
+    target = str(tmp_path / "t")
+    spark.createDataFrame([(5, 6)], "a int, b int").write.parquet(target)
+    assert rows(spark.read.format("parquet").load(target)) == [(5, 6)]
 
 
 def test_sessions_do_not_share_registrations(spark: SparkSession) -> None:
