@@ -191,6 +191,9 @@ pub(crate) struct Parser<'s> {
     /// The `CASE` token a simple `CASE`'s operand must read as a column,
     /// set while that operand is read again (`CASE case - 1 WHEN 0 ...`).
     case_column_at: Option<usize>,
+    /// Inside the condition of `INSERT ... REPLACE ON`, which the rows follow with nothing between:
+    /// a name before `(SELECT ...)` may be the condition's last column.
+    in_replace_on: bool,
     /// How many script statements enclose the cursor (compounds, branches and loop bodies).
     script_depth: usize,
     /// The first error Spark raises after parsing (in `AstBuilder`) that
@@ -1036,6 +1039,7 @@ impl<'s> Parser<'s> {
             case_part: None,
             case_memo: HashMap::new(),
             case_column_at: None,
+            in_replace_on: false,
             script_depth: 0,
             deferred: None,
             cast_types: vec![],

@@ -23,7 +23,7 @@ use crate::ast::{
     PartitionSpec, PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef,
     RefMode, Refresh, RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType,
     SchemaBinding, SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span,
-    SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
+    SqlSecurity, Statement, TableAlias, Truncate, Update, UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,

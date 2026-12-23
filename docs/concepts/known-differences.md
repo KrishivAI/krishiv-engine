@@ -217,6 +217,8 @@ column with an alias to read it by name.
 ## Errors without Spark's position or class
 
 - `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
+- `INSERT INTO t REPLACE ON <condition> SELECT ... AS s`, an alias on a query without parentheses, is a syntax error
+  in both. Spark 4.2 and 4.3 report it near `ON`, Krishiv near the `AS`.
 - A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal

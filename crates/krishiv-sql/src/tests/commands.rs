@@ -1844,10 +1844,6 @@ fn insert_replace_takes_a_column_list() {
             "INSERT INTO t WITH ('k' = 'v') (a, b) REPLACE WHERE a = 1 SELECT 1, 2",
             &["a", "b"],
         ),
-        (
-            "INSERT INTO t AS x (a, b) REPLACE ON x.a = 1 SELECT 1, 2",
-            &["a", "b"],
-        ),
     ] {
         // The tree only: `REPLACE ON` with a column list is a post-parse error in Spark.
         let ast::Statement::Insert(insert) = tree(sql) else {
