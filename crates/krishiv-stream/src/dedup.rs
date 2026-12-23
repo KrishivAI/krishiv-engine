@@ -13,6 +13,11 @@
 //! Writes stay in the [`Overlay`] until a checkpoint barrier commits them, so between checkpoints an evicted entry may
 //! still be in the committed state; `evicted_us` tells it from a live one.
 //!
+//! A task restores from one snapshot that covers all its key groups, so a query can restart with as many tasks or with
+//! a multiple of them, each owning part of one old task's groups. With any other number (fewer tasks, or 3 to 4) a new
+//! task spans the groups of several old ones and the restart fails with an error: a [`StateBackend`] opens one
+//! snapshot, so their state cannot be put together.
+//!
 //! [`lower`] makes the operator's [`StreamDedupSpec`] from its plan node.
 
 use std::collections::{BTreeSet, HashSet};
@@ -124,15 +129,15 @@ struct Table {
     overlay: Overlay,
 }
 
-/// Rows of a task so far, for the metrics.
+/// What one task's deduplication did since it started: plain numbers that the driver reads and adds up.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct DedupCounters {
+pub struct DedupCounters {
     /// Rows at or before the late watermark.
-    late_rows: u64,
+    pub late_rows: u64,
     /// Rows whose key was already there.
-    duplicate_rows: u64,
+    pub duplicate_rows: u64,
     /// Rows that passed and were stored.
-    stored_rows: u64,
+    pub stored_rows: u64,
 }
 
 /// One task's state.
@@ -308,6 +313,15 @@ impl StreamDedup {
             spec,
             time_keyed,
         })
+    }
+
+    /// What the task that owns `local` did so far.
+    ///
+    /// # Errors
+    ///
+    /// An internal error when `local` is another operator's.
+    pub fn counters(&self, local: &mut LocalState) -> Result<DedupCounters> {
+        Ok(task_of(local)?.counters)
     }
 
     /// Whether a watermark removes entries.

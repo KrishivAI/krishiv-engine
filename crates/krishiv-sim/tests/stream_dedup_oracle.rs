@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Batch == stream for the deduplication of a stream (P4-T032): random schedules run through `StreamDedup` over
 //! barriers, checkpoints, crashes and one or three tasks. The rows returned are the first row of each key that a batch
-//! query over the same rows, without the late ones, returns.
+//! query over the same rows, without the late ones, returns. The last watermark is behind every row, so the state
+//! committed at the end holds only what never expires.
 //!
 //! `dropDuplicatesWithinWatermark` promises that only for duplicates whose event times are less than the watermark
 //! delay apart, and never for a row without an event time (Spark 4.2.0, `tests/spark-golden/streaming/dedup`), so
 //! its schedules hold only such rows. What it does with other rows is covered by the operator's own tests.
 #![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -15,6 +17,7 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::types::Int64Type;
 use arrow_array::{ArrayRef, Int64Array, StructArray, TimestampMicrosecondArray};
 use arrow_schema::{Field, SchemaRef};
+use futures::StreamExt as _;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, stream_targets};
 use krishiv_exec::physical::{
     OperatorId, PhysNode, RangeNode, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
@@ -24,7 +27,7 @@ use krishiv_exec::testing::standalone_task_context;
 use krishiv_exec::{LocalState, OperatorOutput};
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_plan::AttrId;
-use krishiv_state::{MemoryBackend, StateSnapshot};
+use krishiv_state::{KeyRef, MemoryBackend, StateBackend as _, StateSnapshot};
 use krishiv_stream::dedup::StreamDedup;
 use krishiv_stream::dedup::lower::dedup_spec;
 use krishiv_stream::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp as _, StreamTaskContext};
@@ -165,6 +168,16 @@ impl Schedule {
             rows.filter(|row| !epoch.is_late(row)).collect::<Vec<_>>()
         };
         self.epochs.iter().flat_map(rows)
+    }
+
+    /// The entries that no watermark removes: every key alone, and with the event time those whose time is NULL.
+    fn entries_kept(&self) -> usize {
+        let rows = self.rows().filter(|row| match self.on {
+            On::Key => true,
+            On::KeyTime => row.time.is_none(),
+            On::KeyWindow | On::Within => false,
+        });
+        rows.map(|row| row.key).collect::<BTreeSet<_>>().len()
     }
 
     /// The key and id of the first row of each key, sorted.
@@ -339,8 +352,26 @@ impl Task {
     }
 }
 
-/// The rows the stream returned, sorted, and how often it was restored from a checkpoint.
-async fn run_stream(schedule: &Schedule, rng: &mut Rng) -> (Vec<(i64, i64)>, usize) {
+/// The entries in all the namespaces of `snapshots`.
+async fn committed_entries(backend: &MemoryBackend, snapshots: &[Vec<StateSnapshot>]) -> usize {
+    let mut entries = 0;
+    for snapshot in snapshots.iter().flatten() {
+        let groups = snapshot.groups.clone();
+        let state = backend.open(&snapshot.namespace, groups, Some(snapshot));
+        let state = state.await.unwrap();
+        // Above every key: they start with their key group.
+        let end = [0xff; 64];
+        let mut found = state.scan_range(KeyRef(&[]), KeyRef(&end), EpochId(u64::MAX));
+        while let Some(entry) = found.next().await {
+            entry.unwrap();
+            entries += 1;
+        }
+    }
+    entries
+}
+
+/// The rows the stream returned, sorted, how often it was restored from a checkpoint, and the entries it left.
+async fn run_stream(schedule: &Schedule, rng: &mut Rng) -> (Vec<(i64, i64)>, usize, usize) {
     let mut backend = Arc::new(MemoryBackend::new());
     let mut snapshots: Vec<Vec<StateSnapshot>> = Vec::new();
     let mut committed = Vec::new();
@@ -404,7 +435,8 @@ async fn run_stream(schedule: &Schedule, rng: &mut Rng) -> (Vec<(i64, i64)>, usi
             }
         }
         committed.sort_unstable();
-        return (committed, restores);
+        let entries = committed_entries(&backend, &snapshots).await;
+        return (committed, restores, entries);
     }
 }
 
@@ -414,7 +446,7 @@ async fn batch_equals_stream(on: On) {
         let mut rng = Rng(seed);
         let schedule = Schedule::new(on, &mut rng);
         let expected = schedule.expected().await;
-        let (returned, restores) = run_stream(&schedule, &mut rng).await;
+        let (returned, restores, entries) = run_stream(&schedule, &mut rng).await;
         let missing = |of: &[(i64, i64)], other: &[(i64, i64)]| {
             let rows = of.iter().filter(|row| !other.contains(row));
             rows.copied().collect::<Vec<_>>()
@@ -425,6 +457,11 @@ async fn batch_equals_stream(on: On) {
             schedule.tasks,
             missing(&expected, &returned),
             missing(&returned, &expected),
+        );
+        assert_eq!(
+            entries,
+            schedule.entries_kept(),
+            "{on:?} seed {seed}: the entries left"
         );
         restored += restores;
         duplicates += schedule.rows().count() - returned.len();

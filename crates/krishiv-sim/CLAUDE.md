@@ -20,7 +20,7 @@ Paths are relative to this crate.
 - `tests/stream_join_oracle.rs` (0.4 S13) batch == stream for the join of two streams: random schedules (skewed and NULL keys, a side without a watermark,
   NULL times, crashes, 1 or 3 tasks) over `SymmetricJoin` equal the batch join; a new join type or bound joins `TYPES` / `On`
 - `tests/stream_dedup_oracle.rs` (P4-T032) the same for `StreamDedup`: keys alone, with the event time, with a window, and within the watermark, against
-  the first id per key of a batch query over the rows that are not late
+  the first id per key of a batch query over the rows that are not late; at the end only entries that never expire are left
 - `tests/stream_topn_oracle.rs` (P4-T034) the same for `StreamTopN`: without a partition, by key, by key and event time or window; changes, the
   whole result and closed partitions; ties, NULL, NaN and rows taken back, against the batch rank functions
 - `tests/stream_oracle/mod.rs` what those three share: `Rng`, `batch_of`, `run_batch`

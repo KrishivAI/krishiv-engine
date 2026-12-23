@@ -287,7 +287,7 @@ async fn the_first_row_of_a_key_passes_over_batches_barriers_and_checkpoints() {
         [""; 0]
     );
     assert_eq!(run.entries().await, 3);
-    let counters = run.task().counters;
+    let counters = run.op.counters(&mut run.local).expect("the task");
     assert_eq!(
         counters,
         DedupCounters {
@@ -416,6 +416,28 @@ async fn a_restored_task_and_two_smaller_ones_drop_the_same_rows() {
         }
         assert_eq!(passed, if within { 200 } else { 0 });
     }
+}
+
+#[tokio::test]
+async fn one_task_does_not_restore_the_state_of_two() {
+    let backend = Arc::new(MemoryBackend::new());
+    let mut spec = keys_spec(&backend, false);
+    let half = KEY_GROUPS / 2;
+    let mut restore = Vec::new();
+    for groups in [0..half, half..KEY_GROUPS] {
+        let mut run = Run::with(spec.clone(), None, groups).await;
+        run.begin(1).await;
+        restore.extend(run.checkpoint().await);
+    }
+    assert_eq!(restore.len(), 2);
+    spec.restore = restore;
+    let op = StreamDedup::new(spec).expect("an operator");
+    let started = op.local_state(&context(None, 0..KEY_GROUPS)).await;
+    let error = started.expect_err("an error").to_string();
+    assert!(
+        error.contains("no snapshot of the deduplication state"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
