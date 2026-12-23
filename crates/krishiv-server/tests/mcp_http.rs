@@ -9,6 +9,7 @@
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
+use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -102,17 +103,43 @@ impl std::io::Write for Log {
     }
 }
 
+thread_local! {
+    /// The log of a runtime's blocking thread, kept until the thread ends.
+    static THREAD_LOG: RefCell<Option<tracing::subscriber::DefaultGuard>> = const { RefCell::new(None) };
+}
+
 impl Log {
     /// Keeps what this thread logs until the guard is dropped. The server's tasks run on the
     /// thread of a plain `#[tokio::test]`, so theirs is kept too.
     fn start() -> (Self, tracing::subscriber::DefaultGuard) {
         let log = Self::default();
-        let writer = log.clone();
-        let subscriber = tracing_subscriber::fmt()
+        let guard = tracing::dispatcher::set_default(&log.dispatch());
+        (log, guard)
+    }
+
+    /// Runs `test` on a runtime of its own whose blocking threads log here too: mint and revoke
+    /// write their record on one.
+    fn run<F: Future<Output = ()>>(test: impl FnOnce(Self) -> F) {
+        let (log, _guard) = Self::start();
+        let dispatch = log.dispatch();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || {
+                let guard = tracing::dispatcher::set_default(&dispatch);
+                THREAD_LOG.with(|kept| *kept.borrow_mut() = Some(guard));
+            })
+            .build()
+            .expect("runtime");
+        runtime.block_on(test(log));
+    }
+
+    fn dispatch(&self) -> tracing::Dispatch {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
             .with_ansi(false)
             .with_writer(move || writer.clone())
-            .finish();
-        (log, tracing::subscriber::set_default(subscriber))
+            .finish()
+            .into()
     }
 
     /// The audit records that hold `message`.
@@ -415,6 +442,22 @@ async fn every_token_problem_gets_the_same_bytes() {
     for token in [ADMIN, forged.as_str(), "", "x"] {
         assert_eq!(server.call(token).await, expected, "{token:?}");
     }
+    // Correctly signed, but for another audience, or revoked.
+    let key = server._dir.path().join("key.pem").display().to_string();
+    let elsewhere = Server::start(&[
+        ("krishiv.mcp.audience", "krishiv:engine:other:mcp"),
+        ("krishiv.mcp.issuer.keyFile", &key),
+    ])
+    .await;
+    let foreign = elsewhere.token("ann");
+    assert_eq!(elsewhere.call(&foreign).await.status, 200);
+    assert_eq!(server.call(&foreign).await, expected);
+    let bob = server.token("bob");
+    assert_eq!(server.call(&bob).await.status, 200);
+    let revoke = json!({"principal": "bob"});
+    let revoked = server.admin(ADMIN, REVOCATIONS, &revoke).await;
+    assert_eq!(revoked.status, 200, "{revoked:?}");
+    assert_eq!(server.call(&bob).await, expected);
     let twice = [
         ("Authorization", bearer.as_str()),
         ("Authorization", bearer.as_str()),
@@ -538,9 +581,12 @@ async fn a_call_ends_when_its_client_goes_away() {
     assert!(cancelled[0].contains("tool=\"run_query\""), "{cancelled:?}");
 }
 
-#[tokio::test]
-async fn each_call_mint_and_revoke_leaves_one_record() {
-    let (log, _guard) = Log::start();
+#[test]
+fn each_call_mint_and_revoke_leaves_one_record() {
+    Log::run(each_call_mint_and_revoke_leaves_one_record_in);
+}
+
+async fn each_call_mint_and_revoke_leaves_one_record_in(log: Log) {
     let server = Server::start(&[("krishiv.mcp.limits.perMinute", "1")]).await;
     let body = json!({"principal": "ann"});
     let minted = server.admin(ADMIN, TOKENS, &body).await.json();
@@ -771,8 +817,12 @@ async fn rows_too_wide_to_hold_stop_the_statement() {
     for count_total in [false, true] {
         let arguments = json!({"sql": wide, "max_rows": 100, "count_total": count_total});
         let result = server.tool(&token, "run_query", arguments).await;
-        assert_eq!(result["isError"], true, "count_total {count_total}");
         let text = result["content"][0]["text"].to_string();
+        let start: String = text.chars().take(600).collect();
+        assert_eq!(
+            result["isError"], true,
+            "count_total {count_total}: {start}"
+        );
         assert!(text.contains("more than the server holds"), "{text}");
     }
 }
@@ -788,8 +838,11 @@ async fn a_query_over_the_time_limit_is_cancelled() {
     let result = server.tool(&token, "run_query", arguments);
     let result = tokio::time::timeout(Duration::from_secs(25), result).await;
     let result = result.expect("an answer soon after the limit");
-    let text = result["content"][0]["text"].to_string();
-    assert!(text.contains("max_seconds (1s)"), "{text}");
+    // It asked for 600 s; the server's 1 s stopped it, before the sum had a row.
+    let answer = &result["structuredContent"];
+    assert_eq!(answer["status"], "time_cap", "{result}");
+    assert_eq!(answer["rows_shown"], 0, "{result}");
+    assert!(answer["elapsed_ms"].as_u64() >= Some(1000), "{result}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -808,6 +861,34 @@ async fn a_query_over_the_cost_limit_is_not_run() {
     let arguments = json!({"sql": "SELECT id FROM t"});
     let plan = server.tool(&token, "explain", arguments).await;
     assert_ne!(plan["isError"], true, "{plan}");
+}
+
+#[test]
+fn a_call_that_names_no_tool_leaves_a_record() {
+    Log::run(a_call_that_names_no_tool_leaves_a_record_in);
+}
+
+async fn a_call_that_names_no_tool_leaves_a_record_in(log: Log) {
+    let server = Server::start(&[]).await;
+    let token = server.token("ann");
+    let arguments = json!({});
+    let _ = server
+        .rpc(&token, "tools/call", "drop_everything", &arguments, &[])
+        .await;
+    let calls = log.records("MCP tool call");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].contains("outcome=\"unknown_tool\""), "{calls:?}");
+    assert!(!calls[0].contains("drop_everything"), "{calls:?}");
+}
+
+/// As documented: a plan without an estimate has no cost to compare, so only the other limits hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_without_an_estimate_runs_under_a_cost_limit() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[("krishiv.mcp.limits.maxCost", "1")]).await;
+    let result = server.query(&server.token("ann"), "SELECT 1 AS one").await;
+    assert_ne!(result["isError"], true, "{result}");
+    assert_eq!(result["structuredContent"]["rows"], json!([["1"]]));
 }
 
 /// A read-only session reads tables, never a file by its path: not even under a root that a SQL

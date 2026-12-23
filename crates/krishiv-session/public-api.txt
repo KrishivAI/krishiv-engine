@@ -3475,6 +3475,8 @@ impl krishiv_session::Session
 pub fn krishiv_session::Session::set_inbound_credential(&self, krishiv_session::auth::Method, core::option::Option<krishiv_session::auth::InboundCredential>)
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::statement_info(&self, &str) -> core::result::Result<krishiv_session::StatementInfo, krishiv_common::error::KrishivError>
+impl krishiv_session::Session
+pub fn krishiv_session::Session::substitutes_variables(&self) -> bool
 impl core::clone::Clone for krishiv_session::Session
 pub fn krishiv_session::Session::clone(&self) -> krishiv_session::Session
 impl core::fmt::Debug for krishiv_session::Session

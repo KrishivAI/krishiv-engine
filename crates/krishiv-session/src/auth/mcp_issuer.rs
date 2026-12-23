@@ -200,7 +200,9 @@ pub fn create_key_file(path: &Path) -> std::io::Result<String> {
     let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).map_err(failed)?;
     let der = key.to_pkcs8v1().map_err(failed)?;
     durable_file::create(path, to_pem(der.as_ref()).as_bytes())?;
-    Ok(thumbprint(&public_jwk(&key)))
+    public_jwk(&key)
+        .kid
+        .ok_or_else(|| std::io::Error::other("the key has no thumbprint"))
 }
 
 fn read_key(config_key: &str, path: &Path) -> Result<EcdsaKeyPair, KrishivError> {
@@ -225,7 +227,7 @@ fn public_jwk(key: &EcdsaKeyPair) -> Jwk {
             point: key.public_key().as_ref().to_vec(),
         },
     };
-    jwk.kid = Some(thumbprint(&jwk));
+    jwk.kid = thumbprint(&jwk);
     jwk
 }
 
@@ -239,10 +241,11 @@ fn coordinates(key: &Jwk) -> Option<(String, String)> {
 }
 
 /// The RFC 7638 thumbprint: SHA-256 over the required members, in this order, without spaces.
-fn thumbprint(key: &Jwk) -> String {
-    let (x, y) = coordinates(key).unwrap_or_default();
+fn thumbprint(key: &Jwk) -> Option<String> {
+    let (x, y) = coordinates(key)?;
     let members = format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#);
-    b64url(digest::digest(&digest::SHA256, members.as_bytes()).as_ref())
+    let hash = digest::digest(&digest::SHA256, members.as_bytes());
+    Some(b64url(hash.as_ref()))
 }
 
 /// Unpadded base64url (RFC 7515 §2).

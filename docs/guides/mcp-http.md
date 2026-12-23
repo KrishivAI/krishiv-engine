@@ -158,4 +158,5 @@ not lift this limit.
 
 The server logs one record to `krishiv::audit` for each tool call, refused ones included, and for each token minted or
 revoked. A record holds no token and none of the literal values in the statement. A request over a rate limit is
-recorded with the tool `-`, because its body is not read.
+recorded with the tool `-`, because its body is not read; so is a call that names no tool, with the outcome
+`unknown_tool`.

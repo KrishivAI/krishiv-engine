@@ -270,7 +270,10 @@ fn unsigned_and_shared_secret_tokens_are_refused() {
         // The public key as the shared secret.
         let shared = token(&json!({"alg": "HS256", "kid": kid}), &claims, hmac);
         for forged in [none, unsigned, shared] {
-            reason(check(&tokens, &forged, None));
+            assert_eq!(
+                reason(check(&tokens, &forged, None)),
+                "algorithm not supported"
+            );
         }
     }
 }
@@ -292,11 +295,8 @@ fn a_token_is_refused_before_its_time() {
         } else {
             local_token
         };
-        reason(check(
-            &tokens,
-            &sign(&with(iss, "nbf", json!(now + 300))),
-            None,
-        ));
+        let early = sign(&with(iss, "nbf", json!(now + 300)));
+        assert_eq!(reason(check(&tokens, &early, None)), "not valid yet");
         // Inside the clock skew of 60 s.
         accepted(check(
             &tokens,

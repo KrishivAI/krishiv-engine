@@ -62,6 +62,12 @@ impl CallerTools for AuditedTools {
             answer
         })
     }
+
+    fn unknown_tool(&self, parts: &Parts) {
+        if let Some(caller) = parts.extensions.get::<McpCaller>() {
+            not_run(caller, "unknown_tool");
+        }
+    }
 }
 
 /// Written when dropped, so a call whose client went away is recorded too.
@@ -142,13 +148,18 @@ fn fingerprint(sql: &str) -> String {
 
 /// Records a request over a limit. Its body was not read, so the tool is not known.
 pub(super) fn over_limit(caller: &McpCaller) {
+    not_run(caller, "over_limit");
+}
+
+/// Records a request that reached no tool.
+fn not_run(caller: &McpCaller, outcome: &'static str) {
     tracing::info!(
         target: "krishiv::audit",
         principal = ?caller.principal,
         jti = ?caller.token_id,
         issuer = caller.issuer.as_str(),
         tool = "-",
-        outcome = "over_limit",
+        outcome,
         "MCP tool call"
     );
 }

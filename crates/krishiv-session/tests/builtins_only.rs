@@ -184,6 +184,15 @@ fn a_native_function_inside_a_global_view_is_refused_before_it_runs() {
     assert_eq!(runs.load(Ordering::SeqCst), before);
 }
 
+/// So no native function is ever in a limited session's own registry.
+#[test]
+fn a_native_function_cannot_be_registered() {
+    let (_base, caller, _dir) = sessions();
+    let native = Native(Signature::Exact(Vec::new()), Arc::default());
+    caller.register_udf(native).unwrap_err();
+    run(&caller, "SELECT secret_native()").unwrap_err();
+}
+
 /// A Python runtime that only answers `analyze`, and counts the calls.
 #[derive(Debug, Default)]
 struct Analyzes(Arc<AtomicUsize>);
@@ -232,14 +241,13 @@ fn python_functions_inside_a_global_view_are_refused_and_analyze_does_not_run() 
         deterministic: true,
         thread_safe: true,
     });
-    owner
-        .register_python_udtf(PythonUdtfDef {
-            name: "secret_table".to_owned(),
-            eval_type: PythonEvalType::ArrowTableUdf,
-            return_type: None,
-            deterministic: true,
-        })
-        .unwrap();
+    let table = PythonUdtfDef {
+        name: "secret_table".to_owned(),
+        eval_type: PythonEvalType::ArrowTableUdf,
+        return_type: None,
+        deterministic: true,
+    };
+    owner.register_python_udtf(table.clone()).unwrap();
     for (view, sql) in [
         ("scalars", "SELECT secret_scalar(id) AS a FROM range(2)"),
         ("tables", "SELECT * FROM secret_table(1)"),
@@ -247,14 +255,27 @@ fn python_functions_inside_a_global_view_are_refused_and_analyze_does_not_run() 
         let df = block_on(owner.sql(sql)).unwrap();
         block_on(df.create_global_temp_view(view)).unwrap();
     }
-    block_on(owner.sql("SELECT * FROM global_temp.tables"))
-        .and_then(|df| block_on(df.schema()))
-        .unwrap();
+    // An inline call resolves in any session, and outside the gate it does run `analyze`.
+    let inline = |s: &Session| {
+        let df = s.python_udtf_frame(&table, 1 << 31, Vec::new()).unwrap();
+        block_on(df.schema())
+    };
+    inline(&owner).unwrap();
     let before = analyzed.load(Ordering::SeqCst);
     assert!(before > 0);
-    for view in ["scalars", "tables"] {
-        let message = refusal(&caller, &format!("SELECT * FROM global_temp.{view}"));
-        assert!(!message.contains("secret"), "{view}: {message}");
+    let e = inline(&caller).unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+        "{e}"
+    );
+    let message = refusal(&caller, "SELECT * FROM global_temp.scalars");
+    assert!(!message.contains("secret"), "{message}");
+    // No session, its owner's included, can read a stored Python table function yet.
+    for session in [&owner, &caller] {
+        let e = run(session, "SELECT * FROM global_temp.tables").unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+        assert!(!e.to_string().contains("secret"), "{e}");
     }
     assert_eq!(analyzed.load(Ordering::SeqCst), before);
 }

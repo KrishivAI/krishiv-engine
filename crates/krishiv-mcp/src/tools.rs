@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use arrow_array::Array as _;
+use arrow_array::cast::AsArray as _;
+use arrow_array::types::ByteViewType;
+use arrow_array::{Array as _, ArrayRef, GenericByteViewArray, RecordBatchOptions};
 use futures::StreamExt as _;
 use krishiv_common::error::{KrishivError, KrishivMcpCostLimit, KrishivMcpQueueFull};
 use krishiv_session::agent::{
@@ -853,10 +855,14 @@ impl Tools {
             seen = seen.saturating_add(batch.num_rows());
             if !limits.count_total {
                 held = held.saturating_add(batch_bytes(&batch));
-                batches.push(batch);
                 if max_held.is_some_and(|max| held > max) {
                     return Ok(too_wide(seen));
                 }
+                batches.push(if max_held.is_some() {
+                    compact(batch)
+                } else {
+                    batch
+                });
                 if seen > limits.max_rows {
                     break;
                 }
@@ -868,11 +874,21 @@ impl Tools {
             if room > 0 {
                 let first = batch.slice(0, room.min(batch.num_rows()));
                 held = held.saturating_add(batch_bytes(&first));
-                batches.push(first);
+                if max_held.is_some_and(|max| held > max) {
+                    return Ok(too_wide(seen));
+                }
+                batches.push(if max_held.is_some() {
+                    compact(first)
+                } else {
+                    first
+                });
             }
             tail.push(&batch);
             if max_held.is_some_and(|max| held.saturating_add(tail.bytes) > max) {
                 return Ok(too_wide(seen));
+            }
+            if max_held.is_some() {
+                tail.compact_last();
             }
         }
         // Dropping the stream cancels the query.
@@ -946,14 +962,53 @@ impl Tools {
     }
 }
 
-/// The bytes of the rows in `batch`, without the rest of a buffer it is a slice of.
+/// The bytes of the rows in `batch`. A string-view or binary-view column counts its views and each
+/// value they refer to, not the buffers it shares with its source; a nested column counts all of the
+/// buffers its values are in.
 fn batch_bytes(batch: &arrow_array::RecordBatch) -> usize {
     (batch.columns().iter())
         .map(|column| {
-            (column.to_data().get_slice_memory_size())
-                .unwrap_or_else(|_| column.get_array_memory_size())
+            if let Some(views) = column.as_string_view_opt() {
+                view_bytes(views)
+            } else if let Some(views) = column.as_binary_view_opt() {
+                view_bytes(views)
+            } else {
+                (column.to_data().get_slice_memory_size())
+                    .unwrap_or_else(|_| column.get_array_memory_size())
+            }
         })
         .fold(0, usize::saturating_add)
+}
+
+/// The longest value Arrow stores inside its view instead of in a buffer.
+const MAX_INLINE_VIEW_LEN: u32 = 12;
+
+/// The views of `array` (16 bytes each) and the values too long to be inside one.
+fn view_bytes<T: ByteViewType>(array: &GenericByteViewArray<T>) -> usize {
+    (array.lengths())
+        .filter(|len| *len > MAX_INLINE_VIEW_LEN)
+        .fold(array.len().saturating_mul(16), |sum, len| {
+            sum.saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
+        })
+}
+
+/// `batch` with its view columns copied out of the buffers they share with their source, so that
+/// holding a few rows does not hold all of those: what is held is then what [`batch_bytes`] counts.
+fn compact(batch: arrow_array::RecordBatch) -> arrow_array::RecordBatch {
+    let columns = (batch.columns().iter())
+        .map(|column| -> ArrayRef {
+            if let Some(views) = column.as_string_view_opt() {
+                Arc::new(views.gc())
+            } else if let Some(views) = column.as_binary_view_opt() {
+                Arc::new(views.gc())
+            } else {
+                Arc::clone(column)
+            }
+        })
+        .collect();
+    let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+    arrow_array::RecordBatch::try_new_with_options(batch.schema(), columns, &options)
+        .unwrap_or(batch)
 }
 
 /// The answer to a result whose first `rows` rows are already over [`MAX_HELD_BYTES`].
@@ -1007,6 +1062,13 @@ impl Tail {
                 self.bytes = self.bytes.saturating_add(batch_bytes(front));
                 self.rows -= extra;
             }
+        }
+    }
+
+    /// [`compact`]s the batch pushed last.
+    fn compact_last(&mut self) {
+        if let Some(last) = self.batches.pop_back() {
+            self.batches.push_back(compact(last));
         }
     }
 
@@ -1390,6 +1452,38 @@ fn data_tables(data: &Path) -> Result<DataDir, KrishivError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_rows_count_their_values_and_hold_nothing_else() {
+        // One long value shared by every row, a short one and a null, as a view column.
+        let mut values = arrow_array::builder::StringViewBuilder::new();
+        let block = values.append_block(vec![b'x'; 1000].into());
+        for _ in 0..8 {
+            values.try_append_view(block, 0, 1000).unwrap();
+        }
+        values.append_value("short");
+        values.append_null();
+        let column: ArrayRef = Arc::new(values.finish());
+        let batch = arrow_array::RecordBatch::try_from_iter([("a", column)]).unwrap();
+        assert_eq!(batch_bytes(&batch), 10 * 16 + 8 * 1000);
+
+        let slice = batch.slice(7, 3);
+        assert_eq!(batch_bytes(&slice), 3 * 16 + 1000);
+        let short = batch.slice(8, 2);
+        assert_eq!(batch_bytes(&short), 2 * 16);
+        let held = |b: &arrow_array::RecordBatch| -> usize {
+            let views = b.column(0).as_string_view();
+            views
+                .data_buffers()
+                .iter()
+                .map(|b| b.as_slice().len())
+                .sum()
+        };
+        assert_eq!(held(&short), 1000);
+        let copied = compact(short.clone());
+        assert_eq!((held(&copied), &copied), (0, &short));
+        assert_eq!(compact(slice.clone()), slice);
+    }
 
     #[test]
     fn the_name_of_a_skipped_entry_cannot_start_a_line_of_its_own() {

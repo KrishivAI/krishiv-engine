@@ -39,6 +39,10 @@ pub trait CallerTools: Send + Sync + 'static {
         name: &'a str,
         args: &'a Map<String, Value>,
     ) -> BoxFuture<'a, Answer>;
+
+    /// Told of a call that names no tool, which is refused without [`CallerTools::call`]. The name
+    /// is left out: it is the client's own text.
+    fn unknown_tool(&self, parts: &Parts);
 }
 
 /// The answer of the `server_status` tool: the same for every caller.
@@ -120,14 +124,15 @@ impl ServerHandler for HttpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let name = request.name.as_ref();
-        if name != TOOL_SERVER_STATUS && !definitions().iter().any(|(known, ..)| *known == name) {
-            return Err(McpError::invalid_params("tool not found", None));
-        }
         // Without the request's head the caller is unknown, so nothing may run.
         let Some(parts) = context.extensions.get::<Parts>() else {
             return Err(McpError::internal_error("no HTTP request", None));
         };
+        let name = request.name.as_ref();
+        if name != TOOL_SERVER_STATUS && !definitions().iter().any(|(known, ..)| *known == name) {
+            self.tools.unknown_tool(parts);
+            return Err(McpError::invalid_params("tool not found", None));
+        }
         let args = request.arguments.unwrap_or_default();
         // This task outlives the connection. Dropping the call cancels its query and frees the
         // caller's place.
