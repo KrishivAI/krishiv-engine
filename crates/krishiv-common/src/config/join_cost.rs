@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// `krishiv.optimizer.joinCost`.
 pub static JOIN_COST: ConfigEntry = ConfigEntry {
@@ -21,4 +21,5 @@ pub static JOIN_COST: ConfigEntry = ConfigEntry {
     version_added: "0.1.0",
     spark_alias: None,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };

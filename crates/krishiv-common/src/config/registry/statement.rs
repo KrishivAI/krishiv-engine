@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Whether the statement API is served on the Spark Connect listener.
 pub static STATEMENT_ENABLED: ConfigEntry = ConfigEntry {
@@ -17,6 +17,7 @@ pub static STATEMENT_ENABLED: ConfigEntry = ConfigEntry {
           API's paths unserved: they answer as any other unknown path of the listener.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.3",
     spark_alias: None,
 };
@@ -34,6 +35,7 @@ pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
           may not keep a second host out of it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.3",
     spark_alias: None,
 };
@@ -47,6 +49,7 @@ pub static STATEMENT_CHUNK_BYTES: ConfigEntry = ConfigEntry {
           `GET .../result?chunk=N`: a chunk ends at the first batch boundary at or past this size.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.3",
     spark_alias: None,
 };
@@ -61,6 +64,7 @@ pub static STATEMENT_RESULT_TTL: ConfigEntry = ConfigEntry {
           410 `KRISHIV_STATEMENT_EXPIRED`; a stop of the server removes every result at once.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.3",
     spark_alias: None,
 };
@@ -75,6 +79,7 @@ pub static STATEMENT_MAX_STORE_BYTES: ConfigEntry = ConfigEntry {
           and its files are removed; write large results with `INSERT INTO` or an export.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.3",
     spark_alias: None,
 };
@@ -91,6 +96,7 @@ pub static STATEMENT_MAX_RESULT_BYTES: ConfigEntry = ConfigEntry {
           `krishiv.statement.maxStoreBytes` still bounds all results together.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.3",
     spark_alias: None,
 };
@@ -105,6 +111,7 @@ pub static STATEMENT_MAX_ACTIVE_PER_CALLER: ConfigEntry = ConfigEntry {
           `KRISHIV_STATEMENT_TOO_MANY` with `Retry-After`. At least 1: 0 or less is refused at start-up.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.3",
     spark_alias: None,
 };
@@ -118,6 +125,7 @@ pub static STATEMENT_STREAM_IDLE_TIMEOUT: ConfigEntry = ConfigEntry {
           client reads nothing for this long, or drops the connection.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.3",
     spark_alias: None,
 };

@@ -7,10 +7,11 @@
 use std::time::Duration;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 const fn startup(
     key: &'static str,
+    group: ConfigGroup,
     value_type: ValueType,
     default: ConfigValue,
     doc: &'static str,
@@ -18,6 +19,7 @@ const fn startup(
 ) -> ConfigEntry {
     ConfigEntry {
         key,
+        group,
         value_type,
         default: Some(default),
         doc,
@@ -31,6 +33,7 @@ const fn startup(
 /// The Spark Connect port.
 pub static CONNECT_PORT: ConfigEntry = startup(
     "krishiv.connect.port",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(15002),
     "The port `krishiv server` serves Spark Connect on (`sc://host:15002`). A port in use fails the start.",
@@ -40,6 +43,7 @@ pub static CONNECT_PORT: ConfigEntry = startup(
 /// The Spark Connect bind address.
 pub static CONNECT_ADDRESS: ConfigEntry = startup(
     "krishiv.connect.address",
+    ConfigGroup::General,
     ValueType::String,
     ConfigValue::String(std::borrow::Cow::Borrowed("127.0.0.1")),
     "The address the Spark Connect listener binds. Loopback by default (Spark binds every \
@@ -51,6 +55,7 @@ pub static CONNECT_ADDRESS: ConfigEntry = startup(
 /// The largest Spark Connect request.
 pub static CONNECT_MAX_INBOUND_MESSAGE_SIZE: ConfigEntry = startup(
     "krishiv.connect.maxInboundMessageSize",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(128 * MIB),
     "The largest Spark Connect request message; a larger one is refused before it is read.",
@@ -60,6 +65,7 @@ pub static CONNECT_MAX_INBOUND_MESSAGE_SIZE: ConfigEntry = startup(
 /// Server keepalive pings.
 pub static CONNECT_KEEPALIVE_ENABLED: ConfigEntry = startup(
     "krishiv.connect.keepAlive.enabled",
+    ConfigGroup::General,
     ValueType::Bool,
     ConfigValue::Bool(true),
     "Whether the server pings idle Spark Connect connections to find dead clients.",
@@ -69,6 +75,7 @@ pub static CONNECT_KEEPALIVE_ENABLED: ConfigEntry = startup(
 /// Interval of server keepalive pings.
 pub static CONNECT_KEEPALIVE_TIME: ConfigEntry = startup(
     "krishiv.connect.keepAlive.time",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(60)),
     "How often the server pings an idle Spark Connect connection.",
@@ -78,6 +85,7 @@ pub static CONNECT_KEEPALIVE_TIME: ConfigEntry = startup(
 /// Timeout of server keepalive pings.
 pub static CONNECT_KEEPALIVE_TIMEOUT: ConfigEntry = startup(
     "krishiv.connect.keepAlive.timeout",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(20)),
     "How long the server waits for a keepalive answer before it closes the connection.",
@@ -87,6 +95,7 @@ pub static CONNECT_KEEPALIVE_TIMEOUT: ConfigEntry = startup(
 /// Idle timeout of a Connect session.
 pub static CONNECT_SESSION_IDLE_TIMEOUT: ConfigEntry = startup(
     "krishiv.connect.session.idleTimeout",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(60 * 60)),
     "A Spark Connect session no RPC used for this long is released (its id then answers \
@@ -98,6 +107,7 @@ pub static CONNECT_SESSION_IDLE_TIMEOUT: ConfigEntry = startup(
 /// How often idle sessions are swept.
 pub static CONNECT_SESSION_MAINTENANCE_INTERVAL: ConfigEntry = startup(
     "krishiv.connect.session.maintenanceInterval",
+    ConfigGroup::General,
     ValueType::Millis,
     ConfigValue::Duration(Duration::from_secs(30)),
     "How often the server looks for idle Spark Connect sessions to release.",
@@ -107,6 +117,7 @@ pub static CONNECT_SESSION_MAINTENANCE_INTERVAL: ConfigEntry = startup(
 /// Released session ids remembered.
 pub static CONNECT_SESSION_TOMBSTONES: ConfigEntry = startup(
     "krishiv.connect.session.closedTombstones",
+    ConfigGroup::General,
     ValueType::Int,
     ConfigValue::Int(1000),
     "How many released Spark Connect session ids are remembered, so reusing one answers \
@@ -117,6 +128,7 @@ pub static CONNECT_SESSION_TOMBSTONES: ConfigEntry = startup(
 /// The Spark profile of the server's sessions (ADR 0003 update 2026-11-27, issue S4M-3).
 pub static CONNECT_SPARK_PROFILE: ConfigEntry = startup(
     "krishiv.connect.sparkProfile",
+    ConfigGroup::General,
     ValueType::Enum(&["auto", "3.5", "4.0", "4.1", "4.2", "4.3"]),
     ConfigValue::String(std::borrow::Cow::Borrowed("auto")),
     "The Spark release whose behaviour the server's sessions follow (the default of \
@@ -130,6 +142,7 @@ pub static CONNECT_SPARK_PROFILE: ConfigEntry = startup(
 /// Live sessions in the server.
 pub static CONNECT_MAX_SESSIONS: ConfigEntry = startup(
     "krishiv.connect.maxSessions",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(1000),
     "Most live Spark Connect sessions in the server; a new one past it is refused with \
@@ -140,6 +153,7 @@ pub static CONNECT_MAX_SESSIONS: ConfigEntry = startup(
 /// Live sessions of one principal.
 pub static CONNECT_MAX_SESSIONS_PER_PRINCIPAL: ConfigEntry = startup(
     "krishiv.connect.maxSessionsPerPrincipal",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(100),
     "Most live Spark Connect sessions of one principal; a new one past it is refused with \
@@ -150,6 +164,7 @@ pub static CONNECT_MAX_SESSIONS_PER_PRINCIPAL: ConfigEntry = startup(
 /// Live operations of one session.
 pub static CONNECT_MAX_OPERATIONS_PER_SESSION: ConfigEntry = startup(
     "krishiv.connect.maxOperationsPerSession",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(100),
     "Most live Spark Connect operations (`ExecutePlan` calls not yet finished or released) of \
@@ -160,6 +175,7 @@ pub static CONNECT_MAX_OPERATIONS_PER_SESSION: ConfigEntry = startup(
 /// Encoded responses an operation may hold ahead of its client.
 pub static CONNECT_EXECUTE_AHEAD_BYTES: ConfigEntry = startup(
     "krishiv.connect.execute.aheadBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(64 * MIB),
     "Most bytes of encoded `ExecutePlan` responses one operation holds before its client reads \
@@ -173,6 +189,7 @@ pub static CONNECT_EXECUTE_AHEAD_BYTES: ConfigEntry = startup(
 /// reattaches.
 pub static CONNECT_EXECUTE_RETRY_BUFFER_SIZE: ConfigEntry = startup(
     "krishiv.connect.execute.retryBufferSize",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(10 * MIB),
     "Bytes of already-sent `ExecutePlan` responses a reattachable operation keeps, newest first, so \
@@ -184,6 +201,7 @@ pub static CONNECT_EXECUTE_RETRY_BUFFER_SIZE: ConfigEntry = startup(
 /// Longest life of one reattachable response stream.
 pub static CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION: ConfigEntry = startup(
     "krishiv.connect.execute.senderMaxStreamDuration",
+    ConfigGroup::General,
     ValueType::Millis,
     ConfigValue::Duration(Duration::from_secs(120)),
     "After this long a reattachable `ExecutePlan` or `ReattachExecute` stream ends without \
@@ -194,6 +212,7 @@ pub static CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION: ConfigEntry = startup(
 /// Most bytes one reattachable response stream sends.
 pub static CONNECT_EXECUTE_SENDER_MAX_STREAM_SIZE: ConfigEntry = startup(
     "krishiv.connect.execute.senderMaxStreamSize",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(1024 * MIB),
     "After sending this many bytes (the response that crosses it is still sent) a reattachable \
@@ -205,6 +224,7 @@ pub static CONNECT_EXECUTE_SENDER_MAX_STREAM_SIZE: ConfigEntry = startup(
 /// How long an operation may have no stream attached.
 pub static CONNECT_EXECUTE_DETACHED_TIMEOUT: ConfigEntry = startup(
     "krishiv.connect.execute.detachedTimeout",
+    ConfigGroup::General,
     ValueType::Millis,
     ConfigValue::Duration(Duration::from_secs(300)),
     "A reattachable operation with no stream attached for this long is cancelled, removed and \
@@ -215,6 +235,7 @@ pub static CONNECT_EXECUTE_DETACHED_TIMEOUT: ConfigEntry = startup(
 /// How often detached operations are looked for.
 pub static CONNECT_EXECUTE_MAINTENANCE_INTERVAL: ConfigEntry = startup(
     "krishiv.connect.execute.maintenanceInterval",
+    ConfigGroup::General,
     ValueType::Millis,
     ConfigValue::Duration(Duration::from_secs(30)),
     "How often the server looks for operations detached past \
@@ -225,6 +246,7 @@ pub static CONNECT_EXECUTE_MAINTENANCE_INTERVAL: ConfigEntry = startup(
 /// Abandoned operation ids remembered.
 pub static CONNECT_EXECUTE_ABANDONED_TOMBSTONES: ConfigEntry = startup(
     "krishiv.connect.execute.abandonedTombstones",
+    ConfigGroup::General,
     ValueType::Int,
     ConfigValue::Int(10_000),
     "How many abandoned operation ids are remembered, so reattaching to one answers \
@@ -235,6 +257,7 @@ pub static CONNECT_EXECUTE_ABANDONED_TOMBSTONES: ConfigEntry = startup(
 /// Response bytes all operations of the server hold.
 pub static CONNECT_MAX_RESPONSE_BYTES: ConfigEntry = startup(
     "krishiv.connect.maxResponseBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(1024 * MIB),
     "Most bytes of encoded `ExecutePlan` responses all operations of the server may hold at \
@@ -253,6 +276,7 @@ pub static CONNECT_MAX_RESPONSE_BYTES: ConfigEntry = startup(
 /// Bytes of artifacts one Connect session may hold.
 pub static CONNECT_ARTIFACTS_MAX_BYTES: ConfigEntry = startup(
     "krishiv.connect.artifacts.maxBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(1024 * MIB),
     "Most bytes of artifacts (`AddArtifacts`: Python files, archives, files and cached local \
@@ -266,6 +290,7 @@ pub static CONNECT_ARTIFACTS_MAX_BYTES: ConfigEntry = startup(
 /// Bytes of one artifact.
 pub static CONNECT_ARTIFACTS_MAX_ARTIFACT_BYTES: ConfigEntry = startup(
     "krishiv.connect.artifacts.maxArtifactBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(256 * MIB),
     "Most bytes of one Spark Connect artifact (`AddArtifacts`). A larger artifact is refused \
@@ -277,6 +302,7 @@ pub static CONNECT_ARTIFACTS_MAX_ARTIFACT_BYTES: ConfigEntry = startup(
 /// Bytes of artifacts all Connect sessions together may hold.
 pub static CONNECT_ARTIFACTS_MAX_TOTAL_BYTES: ConfigEntry = startup(
     "krishiv.connect.artifacts.maxTotalBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(16 * 1024 * MIB),
     "Most bytes of artifacts all Spark Connect sessions of the server may hold together, on \
@@ -290,6 +316,7 @@ pub static CONNECT_ARTIFACTS_MAX_TOTAL_BYTES: ConfigEntry = startup(
 /// Open Connect connections.
 pub static CONNECT_MAX_CONNECTIONS: ConfigEntry = startup(
     "krishiv.connect.maxConnections",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(1024),
     "Most open Spark Connect connections; past it the server accepts no new one until one closes.",
@@ -299,6 +326,7 @@ pub static CONNECT_MAX_CONNECTIONS: ConfigEntry = startup(
 /// Deadline for a new connection's first byte.
 pub static CONNECT_HANDSHAKE_TIMEOUT: ConfigEntry = startup(
     "krishiv.connect.handshakeTimeout",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(10)),
     "A new Spark Connect connection that sends no first byte for this long is closed, so silent \
@@ -311,6 +339,7 @@ pub static CONNECT_HANDSHAKE_TIMEOUT: ConfigEntry = startup(
 /// HTTP/2 streams per connection.
 pub static CONNECT_HTTP2_MAX_CONCURRENT_STREAMS: ConfigEntry = startup(
     "krishiv.connect.http2.maxConcurrentStreams",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(100),
     "Most concurrent RPCs (HTTP/2 streams) on one Spark Connect connection; more are refused.",
@@ -320,6 +349,7 @@ pub static CONNECT_HTTP2_MAX_CONCURRENT_STREAMS: ConfigEntry = startup(
 /// The largest HTTP/2 header list.
 pub static CONNECT_HTTP2_MAX_HEADER_LIST_BYTES: ConfigEntry = startup(
     "krishiv.connect.http2.maxHeaderListBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(16 * 1024),
     "The largest header list of a Spark Connect request.",
@@ -329,6 +359,7 @@ pub static CONNECT_HTTP2_MAX_HEADER_LIST_BYTES: ConfigEntry = startup(
 /// Pending reset streams before GOAWAY.
 pub static CONNECT_HTTP2_MAX_PENDING_ACCEPT_RESETS: ConfigEntry = startup(
     "krishiv.connect.http2.maxPendingAcceptResets",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(20),
     "Streams a client may open and reset before the server accepts them, before the connection \
@@ -339,6 +370,7 @@ pub static CONNECT_HTTP2_MAX_PENDING_ACCEPT_RESETS: ConfigEntry = startup(
 /// Shutdown grace period.
 pub static SERVER_SHUTDOWN_TIMEOUT: ConfigEntry = startup(
     "krishiv.server.shutdownTimeout",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(30)),
     "On SIGTERM or SIGINT, how long running queries may finish before the rest are cancelled \
@@ -353,6 +385,7 @@ pub static SERVER_SHUTDOWN_TIMEOUT: ConfigEntry = startup(
 /// `${system:NAME}`.
 pub static SERVER_SQL_SUBSTITUTE_ENVIRONMENT: ConfigEntry = startup(
     "krishiv.server.sql.substituteEnvironment",
+    ConfigGroup::Security,
     ValueType::Bool,
     ConfigValue::Bool(false),
     "Whether `${env:NAME}` and `${system:NAME}` in the SQL text of a `krishiv server` session (Spark \
@@ -369,6 +402,7 @@ pub static SERVER_SQL_SUBSTITUTE_ENVIRONMENT: ConfigEntry = startup(
 /// How often the server re-runs its readiness checks.
 pub static SERVER_READINESS_INTERVAL: ConfigEntry = startup(
     "krishiv.server.readiness.interval",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(10)),
     "How often `krishiv server` re-runs its readiness checks (object store, authentication). \
@@ -380,6 +414,7 @@ pub static SERVER_READINESS_INTERVAL: ConfigEntry = startup(
 /// Time limit of one readiness check.
 pub static SERVER_READINESS_TIMEOUT: ConfigEntry = startup(
     "krishiv.server.readiness.timeout",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(2)),
     "How long one readiness check may take before it counts as failed.",
@@ -389,6 +424,7 @@ pub static SERVER_READINESS_TIMEOUT: ConfigEntry = startup(
 /// Consecutive failures before a readiness check fails `/readyz`.
 pub static SERVER_READINESS_FAILURE_THRESHOLD: ConfigEntry = startup(
     "krishiv.server.readiness.failureThreshold",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(3),
     "How many consecutive failures of a readiness check make `/readyz` answer 503; one slow \
@@ -401,6 +437,7 @@ pub static SERVER_READINESS_FAILURE_THRESHOLD: ConfigEntry = startup(
 /// The readiness checks that can fail `/readyz`.
 pub static SERVER_READINESS_REQUIRED: ConfigEntry = startup(
     "krishiv.server.readiness.required",
+    ConfigGroup::General,
     ValueType::String,
     ConfigValue::String(std::borrow::Cow::Borrowed("")),
     "Comma-separated readiness checks that fail `/readyz` when they fail, besides the always \
@@ -413,6 +450,7 @@ pub static SERVER_READINESS_REQUIRED: ConfigEntry = startup(
 /// Core dumps of the server process.
 pub static SERVER_ALLOW_CORE_DUMPS: ConfigEntry = startup(
     "krishiv.server.allowCoreDumps",
+    ConfigGroup::Security,
     ValueType::Bool,
     ConfigValue::Bool(false),
     "Whether `krishiv server` may write a core dump. Off by default: a dump holds query data and \
@@ -423,6 +461,7 @@ pub static SERVER_ALLOW_CORE_DUMPS: ConfigEntry = startup(
 /// `/metrics` without the admin token.
 pub static SERVER_METRICS_PUBLIC: ConfigEntry = startup(
     "krishiv.server.metrics.public",
+    ConfigGroup::Security,
     ValueType::Bool,
     ConfigValue::Bool(false),
     "Whether the admin server's `/metrics` answers without the admin token. Only on a loopback \
@@ -433,6 +472,7 @@ pub static SERVER_METRICS_PUBLIC: ConfigEntry = startup(
 /// Extra host names the admin listener accepts on a loopback address.
 pub static SERVER_ALLOWED_HOSTS: ConfigEntry = startup(
     "krishiv.server.allowedHosts",
+    ConfigGroup::Security,
     ValueType::String,
     ConfigValue::String(std::borrow::Cow::Borrowed("")),
     "Comma-separated host names (or IP literals) the admin listener accepts in the `Host` header \
@@ -445,6 +485,7 @@ pub static SERVER_ALLOWED_HOSTS: ConfigEntry = startup(
 /// The part this process plays in a cluster (reserved for distributed mode, design P2-T171).
 pub static SERVER_ROLE: ConfigEntry = startup(
     "krishiv.server.role",
+    ConfigGroup::General,
     ValueType::Enum(&["standalone", "coordinator", "worker"]),
     ConfigValue::String(std::borrow::Cow::Borrowed("standalone")),
     "The part `krishiv server` plays in a cluster. `standalone` (the default and, in this release, \
@@ -466,6 +507,7 @@ pub static WORKLOAD_RESOURCE_GROUPS_FILE: ConfigEntry = ConfigEntry {
           `KRISHIV_RESOURCE_GROUP_CONFIG_INVALID`. When unset, every query is admitted at once.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -473,6 +515,7 @@ pub static WORKLOAD_RESOURCE_GROUPS_FILE: ConfigEntry = ConfigEntry {
 /// `krishiv.flightSql.enabled` (P3-T101).
 pub static FLIGHT_SQL_ENABLED: ConfigEntry = startup(
     "krishiv.flightSql.enabled",
+    ConfigGroup::General,
     ValueType::Bool,
     ConfigValue::Bool(true),
     "Whether `krishiv server` serves Arrow Flight SQL on its Spark Connect port, when the binary is built with the `flight-sql` feature. Off: the Flight SQL paths answer `UNIMPLEMENTED`.",
@@ -482,6 +525,7 @@ pub static FLIGHT_SQL_ENABLED: ConfigEntry = startup(
 /// `krishiv.flightSql.handleTtl` (P3-T101).
 pub static FLIGHT_SQL_HANDLE_TTL: ConfigEntry = startup(
     "krishiv.flightSql.handleTtl",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(600)),
     "How long an Arrow Flight SQL statement or prepared-statement handle stays fetchable after its last use; its session's release ends it sooner.",
@@ -491,6 +535,7 @@ pub static FLIGHT_SQL_HANDLE_TTL: ConfigEntry = startup(
 /// `krishiv.flightSql.maxHandlesPerSession` (P3-T101).
 pub static FLIGHT_SQL_MAX_HANDLES_PER_SESSION: ConfigEntry = startup(
     "krishiv.flightSql.maxHandlesPerSession",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(64),
     "The most Arrow Flight SQL handles (statements and prepared statements) one session holds; past it a new one is `KRISHIV_FLIGHT_SQL_HANDLE_LIMIT`.",
@@ -500,6 +545,7 @@ pub static FLIGHT_SQL_MAX_HANDLES_PER_SESSION: ConfigEntry = startup(
 /// `krishiv.flightSql.maxHandlesPerPrincipal` (P3-T101).
 pub static FLIGHT_SQL_MAX_HANDLES_PER_PRINCIPAL: ConfigEntry = startup(
     "krishiv.flightSql.maxHandlesPerPrincipal",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(1024),
     "The most Arrow Flight SQL handles one principal holds across its sessions; past it a new one is `KRISHIV_FLIGHT_SQL_HANDLE_LIMIT`.",
@@ -509,6 +555,7 @@ pub static FLIGHT_SQL_MAX_HANDLES_PER_PRINCIPAL: ConfigEntry = startup(
 /// `krishiv.flightSql.maxBatchRows` (P3-T101).
 pub static FLIGHT_SQL_MAX_BATCH_ROWS: ConfigEntry = startup(
     "krishiv.flightSql.maxBatchRows",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(10000),
     "The most parameter rows one Arrow Flight SQL prepared update binds; more is `INVALID_ARGUMENT`.",
@@ -518,6 +565,7 @@ pub static FLIGHT_SQL_MAX_BATCH_ROWS: ConfigEntry = startup(
 /// `krishiv.flightSql.maxSchemaTables` (P3-T101).
 pub static FLIGHT_SQL_MAX_SCHEMA_TABLES: ConfigEntry = startup(
     "krishiv.flightSql.maxSchemaTables",
+    ConfigGroup::General,
     ValueType::PositiveInt,
     ConfigValue::Int(1000),
     "The most tables an Arrow Flight SQL `GetTables` with `include_schema` loads schemas for; a listing over it is `INVALID_ARGUMENT` (narrow the pattern).",
@@ -527,6 +575,7 @@ pub static FLIGHT_SQL_MAX_SCHEMA_TABLES: ConfigEntry = startup(
 /// `krishiv.flightSql.metadataTimeout` (P3-T101).
 pub static FLIGHT_SQL_METADATA_TIMEOUT: ConfigEntry = startup(
     "krishiv.flightSql.metadataTimeout",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(60)),
     "The time limit of one Arrow Flight SQL metadata listing (`GetTables` and the others); past it the call is `DEADLINE_EXCEEDED`.",
@@ -536,6 +585,7 @@ pub static FLIGHT_SQL_METADATA_TIMEOUT: ConfigEntry = startup(
 /// `krishiv.flightSql.provisionalTtl` (P3-T101).
 pub static FLIGHT_SQL_PROVISIONAL_TTL: ConfigEntry = startup(
     "krishiv.flightSql.provisionalTtl",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(60)),
     "How long an Arrow Flight SQL session made for a call without a session cookie lives after its last call, unless a later call depends on its state (`SetSessionOptions`, a prepared statement, a `SET`/`USE`-class statement), in which case it lives as a cookie session does. A fetched cookie-less ticket ends its session at once.",
@@ -545,6 +595,7 @@ pub static FLIGHT_SQL_PROVISIONAL_TTL: ConfigEntry = startup(
 /// `krishiv.flightSql.fetchIdleTimeout` (P3-T101).
 pub static FLIGHT_SQL_FETCH_IDLE_TIMEOUT: ConfigEntry = startup(
     "krishiv.flightSql.fetchIdleTimeout",
+    ConfigGroup::General,
     ValueType::Duration,
     ConfigValue::Duration(Duration::from_secs(300)),
     "How long an Arrow Flight SQL result stream may wait for its client to read the next message; past it the query is cancelled and the stream ends `DEADLINE_EXCEEDED` (`KRISHIV_FLIGHT_SQL_FETCH_IDLE`). Time the engine spends computing the next batch does not count.",
@@ -554,6 +605,7 @@ pub static FLIGHT_SQL_FETCH_IDLE_TIMEOUT: ConfigEntry = startup(
 /// `krishiv.flightSql.maxStatementBytes` (P3-T101).
 pub static FLIGHT_SQL_MAX_STATEMENT_BYTES: ConfigEntry = startup(
     "krishiv.flightSql.maxStatementBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(MIB),
     "The longest SQL text an Arrow Flight SQL statement may have; a longer one is `INVALID_ARGUMENT` (`KRISHIV_FLIGHT_SQL_STATEMENT_TOO_LARGE`) before it is parsed.",
@@ -563,6 +615,7 @@ pub static FLIGHT_SQL_MAX_STATEMENT_BYTES: ConfigEntry = startup(
 /// `krishiv.flightSql.maxCommandResultBytes` (P3-T101).
 pub static FLIGHT_SQL_MAX_COMMAND_RESULT_BYTES: ConfigEntry = startup(
     "krishiv.flightSql.maxCommandResultBytes",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(16 * MIB),
     "The largest result an Arrow Flight SQL command (a statement that is not a query, such as `SHOW TABLES`) may store for its ticket. The command runs once, at `GetFlightInfo`; a larger result is `KRISHIV_FLIGHT_SQL_RESULT_NOT_STORED`, which says the statement ran.",
@@ -572,6 +625,7 @@ pub static FLIGHT_SQL_MAX_COMMAND_RESULT_BYTES: ConfigEntry = startup(
 /// `krishiv.flightSql.maxHandleBytesPerPrincipal` (P3-T101).
 pub static FLIGHT_SQL_MAX_HANDLE_BYTES_PER_PRINCIPAL: ConfigEntry = startup(
     "krishiv.flightSql.maxHandleBytesPerPrincipal",
+    ConfigGroup::General,
     ValueType::Size,
     ConfigValue::Size(64 * MIB),
     "The most bytes (SQL text, bound literals, schemas and stored command results) one principal's Arrow Flight SQL handles hold; past it the principal's oldest idle statement tickets are released, and a new handle is `KRISHIV_FLIGHT_SQL_HANDLE_LIMIT` when none is idle.",
@@ -590,6 +644,7 @@ pub static CONNECT_PYTHON_FUNCTIONS_CATALOG: ConfigEntry = ConfigEntry {
           command is refused.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -609,6 +664,7 @@ pub static STATEMENT_ALLOWED_ORIGINS_FILE: ConfigEntry = ConfigEntry {
           file is logged and the last good list stays. Unset, the default, no origin is allowed.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
