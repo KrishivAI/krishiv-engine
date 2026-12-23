@@ -147,7 +147,7 @@ show(n?: number): Promise<string>
 - `columns`: The column names.
 - `take`: The first `n` rows.
 - `head`: The first row (`undefined` when there is none), or with `n` the first `n` rows.
-- `tail`: The last `n` rows. Reads every row, as Spark does.
+- `tail`: The last `n` rows. Reads every row, as Spark does, and holds `n` of them and one batch at a time.
 - `toLocalIterator`: The rows one at a time, a batch in memory at once.
 
 ### `GroupedData`
@@ -186,7 +186,7 @@ text(path: string): DataFrame
 table(name: string): DataFrame
 ```
 
-- `table`: A table or view by name, as `SELECT * FROM <name>` (a dotted name is quoted part by part).
+- `table`: A table or view by name, as `SELECT * FROM <name>`: a dotted name is quoted part by part, and a part already in backticks keeps its dots.
 
 ### `RemoteBackend`
 

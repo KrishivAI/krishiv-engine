@@ -337,11 +337,14 @@ export class DataFrame {
     return n === undefined ? (await this.take(1))[0] : this.take(n, options);
   }
   async first(options?: ObjectOptions): Promise<Row | undefined> { return (await this.take(1, options))[0]; }
-  /** The last `n` rows. Reads every row, as Spark does. */
+  /** The last `n` rows. Reads every row, as Spark does, and holds `n` of them and one batch at a time. */
   async tail(n: number, options?: ObjectOptions): Promise<Row[]> {
     if (!Number.isInteger(n) || n < 0) throw new RangeError("tail takes a non-negative integer");
-    const rows = await this.collect(options);
-    return n === 0 ? [] : rows.slice(-n);
+    let last: Row[] = [];
+    for await (const b of this.stream()) {
+      if (n > 0) last = last.concat(toObjects(new Table(b), options).slice(-n)).slice(-n);
+    }
+    return last;
   }
   /** The rows one at a time, a batch in memory at once. */
   async *toLocalIterator(options?: ObjectOptions): AsyncIterable<Row> {

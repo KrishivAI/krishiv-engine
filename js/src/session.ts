@@ -17,10 +17,22 @@ export class Reader {
   json(path: string): DataFrame { return this.from("json", path); }
   orc(path: string): DataFrame { return this.from("orc", path); }
   text(path: string): DataFrame { return this.from("text", path); }
-  /** A table or view by name, as `SELECT * FROM <name>` (a dotted name is quoted part by part). */
+  /**
+   * A table or view by name, as `SELECT * FROM <name>`: a dotted name is quoted part by part, and a part already
+   * in backticks keeps its dots.
+   */
   table(name: string): DataFrame {
-    return new DataFrame(this.backend, `SELECT * FROM ${name.split(".").map((p) => `\`${p.replaceAll("`", "``")}\``).join(".")}`);
+    return new DataFrame(this.backend, `SELECT * FROM ${nameParts(name).map((p) => `\`${p.replaceAll("`", "``")}\``).join(".")}`);
   }
+}
+
+/** The parts of a table name. A name whose backticks do not pair up is split at every dot, backticks and all. */
+function nameParts(name: string): string[] {
+  const part = "`(?:[^`]|``)*`|[^.`]+";
+  if (!new RegExp(`^(?:${part})(?:\\.(?:${part}))*$`).test(name)) return name.split(".");
+  return [...name.matchAll(new RegExp(part, "g"))].map(([p]) =>
+    p.startsWith("`") ? p.slice(1, -1).replaceAll("``", "`") : p,
+  );
 }
 
 export class Conf {

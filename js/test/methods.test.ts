@@ -5,12 +5,12 @@ import { tableFromArrays } from "apache-arrow";
 import type { Backend, ResultStream } from "../src/backend.js";
 import { Column, DataFrame, Reader, Window, col, lit, max, sum, when } from "../src/index.js";
 
-function recorder() {
+function recorder(rows: number[] = [1, 2, 3, 4]) {
   const sql: string[] = [];
   const backend: Backend = {
     async execute(text): Promise<ResultStream> {
       sql.push(text);
-      const t = tableFromArrays({ a: [1, 2, 3, 4] });
+      const t = tableFromArrays({ a: rows });
       return { schema: t.schema, async *batches() { yield* t.batches; } };
     },
     async setConf() {},
@@ -62,6 +62,10 @@ describe("Column", () => {
   it("refuses when and otherwise on a column that is no chain", () => {
     expect(() => c("a").when(c("b"), 1)).toThrow(RangeError);
     expect(() => c("a").otherwise(1)).toThrow(RangeError);
+    const chain = when(c("b"), 1);
+    expect(() => chain.otherwise(2).when(c("b"), 3)).toThrow(RangeError);
+    expect(() => chain.alias("x").when(c("b"), 3)).toThrow(RangeError);
+    expect(() => chain.cast("string").when(c("b"), 3)).toThrow(RangeError);
   });
 
   it("renders a window", () => {
@@ -129,18 +133,34 @@ describe("DataFrame", () => {
   });
 
   it("reads rows", async () => {
-    const { df } = recorder();
+    const { df, sql } = recorder();
     expect(await df.columns()).toEqual(["a"]);
     expect(await df.isEmpty()).toBe(false);
     expect(await df.head()).toEqual({ a: 1 });
-    expect((await df.head(2)).length).toBe(4); // the fake answers 4 rows whatever the LIMIT says
+    await df.head(2);
     expect(await df.first()).toEqual({ a: 1 });
+    // The fake answers every row whatever it is asked, so the statements show the limits.
+    expect(sql.map(norm)).toEqual([
+      "SELECT * FROM (SELECT 1) AS _x LIMIT 0",
+      "SELECT * FROM (SELECT 1) AS _x LIMIT 1",
+      "SELECT * FROM (SELECT 1) AS _x LIMIT 1",
+      "SELECT * FROM (SELECT 1) AS _x LIMIT 2",
+      "SELECT * FROM (SELECT 1) AS _x LIMIT 1",
+    ]);
     expect(await df.tail(2)).toEqual([{ a: 3 }, { a: 4 }]);
     expect(await df.tail(0)).toEqual([]);
     const seen: unknown[] = [];
     for await (const r of df.toLocalIterator()) seen.push(r);
     expect(seen).toHaveLength(4);
     expect(df.isStreaming).toBe(false);
+  });
+
+  it("reads no row from an empty result", async () => {
+    const { df } = recorder([]);
+    expect(await df.isEmpty()).toBe(true);
+    expect(await df.head()).toBeUndefined();
+    expect(await df.first()).toBeUndefined();
+    expect(await df.tail(2)).toEqual([]);
   });
 });
 
@@ -150,6 +170,9 @@ describe("Reader", () => {
     ["text", (r) => r.text("/d/x`y.txt"), "SELECT * FROM text.`/d/x``y.txt`"],
     ["table", (r) => r.table("t"), "SELECT * FROM `t`"],
     ["table, qualified", (r) => r.table("db.t"), "SELECT * FROM `db`.`t`"],
+    ["table, quoted part with a dot", (r) => r.table("db.`sales.2024`"), "SELECT * FROM `db`.`sales.2024`"],
+    ["table, quoted part with a backtick", (r) => r.table("`a``b`.t"), "SELECT * FROM `a``b`.`t`"],
+    ["table, a lone backtick", (r) => r.table("a`b"), "SELECT * FROM `a``b`"],
   ])("%s renders its SQL", async (_n, make, sql) => {
     const { sql: seen, backend } = recorder();
     await make(new Reader(backend)).collect();

@@ -181,7 +181,7 @@ export declare class DataFrame {
     head(): Promise<Row | undefined>;
     head(n: number, options?: ObjectOptions): Promise<Row[]>;
     first(options?: ObjectOptions): Promise<Row | undefined>;
-    /** The last `n` rows. Reads every row, as Spark does. */
+    /** The last `n` rows. Reads every row, as Spark does, and holds `n` of them and one batch at a time. */
     tail(n: number, options?: ObjectOptions): Promise<Row[]>;
     /** The rows one at a time, a batch in memory at once. */
     toLocalIterator(options?: ObjectOptions): AsyncIterable<Row>;
