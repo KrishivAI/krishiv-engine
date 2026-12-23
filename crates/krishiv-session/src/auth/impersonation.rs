@@ -414,7 +414,7 @@ pub(crate) fn decide(
 
 /// A usable name: non-empty, bounded, no control or invisible format characters (it is logged
 /// and shown in the system tables).
-fn is_name(s: &str) -> bool {
+pub fn is_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_NAME_BYTES
         && !s.chars().any(|c| c.is_control() || is_format_char(c))
