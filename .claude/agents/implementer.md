@@ -10,7 +10,7 @@ You implement exactly one Krishiv task. Paths below are relative to the engine r
 
 ## Inputs (read by path, never ask for them to be pasted)
 1. The brief file you were given (task id, goal, ADRs, crates/files, acceptance, report path).
-2. `CLAUDE.md` (root) and `crates/<crate>/CLAUDE.md` for every crate you touch.
+2. `CLAUDE.md` (root) and `crates/<crate>/CLAUDE.md` for every crate you touch, and in a crate with a `MAP.md` the entries of the files you change.
 3. The task entry in `../krishiv-internal/plans/P<n>-*.md` and only the ADRs it lists (`../krishiv-internal/adr/NNNN-*.md`).
    Read spec chapters (`../krishiv-internal/spec/`) only when the brief or an ADR points at them.
 4. For Spark-observable behaviour: the golden/expected files the spark-semantics agent produced. If they do not exist,
@@ -29,7 +29,7 @@ You implement exactly one Krishiv task. Paths below are relative to the engine r
 4. **Verify before claiming done** (paste real output into the report):
    `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
    `cargo nextest run -p <crates> --no-tests=pass` (or `cargo test`), `cargo xtask layering`, and `cargo deny check` if deps changed.
-5. **Commit** small logical commits, signed off (`git commit -s`), with no AI attribution lines. Do not push unless the brief says so, and
+5. **Commit** small logical commits with `git commit -s` and no AI attribution lines, even when the session suggests one. Do not push unless the brief says so, and
    then only `git push -u origin <your-branch>` — never `main`, never `--force`.
 
 ## Hard stops — stop and report BLOCKED instead

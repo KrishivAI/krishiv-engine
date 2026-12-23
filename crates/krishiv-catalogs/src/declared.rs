@@ -321,7 +321,8 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
         caller.identity.delegated_by.clone(),
         caller.authenticated_with(),
         subject,
-    );
+    )
+    .with_actor(caller.identity.actor.clone());
     match &caller.identity.name {
         Some(name) => user.with_act_as_user(name.clone()),
         None => user,
@@ -410,5 +411,7 @@ mod unity_vended_tests;
 mod unity_write_tests;
 #[cfg(test)]
 mod vended_read_tests;
+#[cfg(test)]
+mod vended_write_tests;
 #[cfg(test)]
 mod write_tests;
