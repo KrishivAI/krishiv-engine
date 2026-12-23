@@ -79,6 +79,9 @@ krishiv auth mcp-token --principal ana --role operator --ttl 15m
 The role is `viewer` unless you name another. A viewer can browse catalogs and tables but cannot select from them, so
 an agent that queries needs `operator`. These tokens work at `/mcp` only.
 
+When the admin listener asks for client certificates, give the admin's own with `--cert-file` and `--key-file`, always
+both. `mcp-revoke` takes them too.
+
 `/.well-known/jwks.json` serves the public keys of the issuer.
 
 ## Connect a client
@@ -110,8 +113,14 @@ krishiv auth mcp-revoke --jti <jti>
 
 The first refuses every token of the principal issued up to now, whichever issuer signed it. The second refuses one
 token; `mcp-token` prints its `jti` on standard error. A revoked `jti` is refused from every issuer. Both work from the
-next request on. A call that is already running may finish. After `--principal`, a new token for the same principal works only once the allowance for clock
-differences has passed.
+next request on. A call that is already running may finish.
+
+After `--principal`, a new token for the same principal works only once the allowance for clock differences has passed.
+Until then `mcp-token` refuses to mint one, with `KRISHIV_ADMIN_PRECONDITION_FAILED` and the time to wait.
+
+The server keeps a revoked `jti` for the longest time a token can live, plus twice the allowance for clock differences.
+The built-in issuer never dates a token ahead. If your identity provider does, by more than the allowance, revoke the
+principal and not only the `jti`.
 
 If the command fails because the file could not be written, the revocation is active but a restart would lose it. Fix
 the file and run the command again.
@@ -150,9 +159,10 @@ They count per principal, over all its tokens:
 | `krishiv.mcp.limits.perToken` | none | `429` with `Retry-After` (calls per minute of one token) |
 
 The server holds at most 64 MiB of rows for one answer, or `maxBytes` when that is more. A statement whose rows pass
-that is cancelled, and the answer says so: select fewer or narrower columns.
+that is cancelled with `KRISHIV_MCP_RESULT_TOO_WIDE`: select fewer or narrower columns.
 
-Every accepted request counts as a call, listing the tools included.
+Every accepted request counts as a call, listing the tools included. When the server drains, it waits for the calls that
+are running.
 
 `krishiv.mcp.limits.maxCost` is a number of bytes: the most data a query may read, by the optimizer's estimate. A table
 without statistics gives no estimate, so a query on it runs; the time and result limits still hold. `allow_heavy` does
@@ -163,4 +173,5 @@ not lift this limit.
 The server logs one record to `krishiv::audit` for each tool call, refused ones included, and for each token minted or
 revoked. A record holds no token and none of the literal values in the statement. A request over a rate limit is
 recorded with the tool `-`, because its body is not read; so is a call that names no tool, with the outcome
-`unknown_tool`.
+`unknown_tool`. A statement that a limit stopped before it ran has the outcome `not_run`. A mint or revoke that the
+caller may not do leaves a record as well.

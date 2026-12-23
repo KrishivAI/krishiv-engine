@@ -595,6 +595,14 @@ SQLSTATE `53400`.
 The MCP server already has <maxQueued> calls waiting behind the running query, so this call is refused. Retry when one of them has finished.
 ~~~
 
+## KRISHIV_MCP_RESULT_TOO_WIDE
+
+SQLSTATE `54000`.
+
+~~~text
+The statement was cancelled: its first <rows> rows are more than the MCP server holds for one answer. Select fewer columns, shorten long values with substr, or lower max_rows.
+~~~
+
 ## KRISHIV_MCP_STATEMENT_NOT_ALLOWED
 
 SQLSTATE `42501`.

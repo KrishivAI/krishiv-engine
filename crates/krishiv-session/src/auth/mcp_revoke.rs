@@ -133,6 +133,15 @@ impl McpRevocations {
             })
     }
 
+    /// The seconds from `now` until a token issued to `principal` is no longer covered by its
+    /// revocation; `None` when one issued now is accepted.
+    pub(crate) fn principal_wait(&self, principal: &str, now: u64) -> Option<u64> {
+        let lists = self.lists.read().unwrap_or_else(PoisonError::into_inner);
+        let at = lists.principals.get(principal)?;
+        let accepted = at.saturating_add(self.skew_secs).saturating_add(1);
+        accepted.checked_sub(now).filter(|wait| *wait > 0)
+    }
+
     /// Refuses `what` from now on, then saves the list.
     ///
     /// # Errors

@@ -69,6 +69,21 @@ fn a_revoked_principal_loses_every_token_issued_up_to_the_skew() {
 }
 
 #[test]
+fn a_new_token_waits_until_the_revocation_no_longer_covers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = open(&file(&dir), T);
+    assert_eq!(list.principal_wait("ann", T), None);
+    list.revoke(Revoke::Principal("ann"), T).unwrap();
+    assert_eq!(list.principal_wait("bob", T), None);
+    assert_eq!(list.principal_wait("ann", T), Some(SKEW + 1));
+    // The last second that waits, and the first that does not, agree with `is_revoked`.
+    assert_eq!(list.principal_wait("ann", T + SKEW), Some(1));
+    assert!(list.is_revoked(&caller("ann", "t", (T + SKEW) as f64)));
+    assert_eq!(list.principal_wait("ann", T + SKEW + 1), None);
+    assert!(!list.is_revoked(&caller("ann", "t", (T + SKEW + 1) as f64)));
+}
+
+#[test]
 fn entries_leave_once_no_token_can_match() {
     let dir = tempfile::tempdir().unwrap();
     let list = open(&file(&dir), T);

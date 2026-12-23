@@ -403,7 +403,8 @@ impl McpAuth {
     ///
     /// # Errors
     ///
-    /// [`MintError`] when the local issuer is off, when the principal or lifetime is refused, or when signing fails.
+    /// [`MintError`] when the local issuer is off, when the principal or lifetime is refused, when a revocation of
+    /// the principal still covers a token issued now, or when signing fails.
     pub fn mint(
         &self,
         admin: &str,
@@ -413,7 +414,11 @@ impl McpAuth {
     ) -> Result<MintedToken, MintError> {
         let signer = self.signer.as_ref().ok_or(MintError::NoIssuer)?;
         let ttl_secs = ttl.map_or(MAX_LIFETIME_SECS, |ttl| ttl.as_secs());
-        let minted = signer.mint(principal, role, ttl_secs, unix_now())?;
+        let now = unix_now();
+        if let Some(wait_secs) = self.revocations.principal_wait(principal, now) {
+            return Err(MintError::Revoked { wait_secs });
+        }
+        let minted = signer.mint(principal, role, ttl_secs, now)?;
         tracing::info!(
             target: "krishiv::audit",
             admin = ?admin,

@@ -11,7 +11,7 @@ use krishiv_server::mcp_http::{REVOCATIONS_PATH, TOKENS_PATH};
 use krishiv_session::auth::create_key_file;
 use reqwest::blocking::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::{Certificate, Url};
+use reqwest::{Certificate, Identity, Url};
 use serde_json::{Value, json};
 
 /// The admin's bearer token, when `--admin-token-file` is not given.
@@ -88,6 +88,12 @@ struct AdminServer {
     /// A PEM file with the certificate authority of the server's certificate, when the system does not trust it.
     #[arg(long)]
     ca_file: Option<PathBuf>,
+    /// A PEM file with the client certificate to present, and any chain, when the server asks for one.
+    #[arg(long, requires = "key_file")]
+    cert_file: Option<PathBuf>,
+    /// The PEM file with the private key of `--cert-file`.
+    #[arg(long, requires = "cert_file")]
+    key_file: Option<PathBuf>,
     /// File with an admin's bearer token (default: the environment variable `KRISHIV_ADMIN_TOKEN`).
     #[arg(long)]
     admin_token_file: Option<PathBuf>,
@@ -202,6 +208,17 @@ impl AdminServer {
             for certificate in Certificate::from_pem_bundle(&pem).map_err(|e| read(&e))? {
                 client = client.add_root_certificate(certificate);
             }
+        }
+        if let (Some(cert_file), Some(key_file)) = (&self.cert_file, &self.key_file) {
+            let read = |file: &PathBuf| {
+                std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))
+            };
+            let mut pem = read(cert_file)?;
+            pem.push(b'\n');
+            pem.extend(read(key_file)?);
+            let identity = Identity::from_pem(&pem)
+                .map_err(|e| format!("{} and {}: {e}", cert_file.display(), key_file.display()))?;
+            client = client.identity(identity);
         }
         let client = client.build().map_err(|e| e.to_string())?;
         let answer = client
@@ -374,6 +391,8 @@ mod tests {
         let admin = |server| AdminServer {
             server,
             ca_file: None,
+            cert_file: None,
+            key_file: None,
             admin_token_file: Some(file.clone()),
         };
         let mint = |server| AuthCommand::Token {

@@ -115,6 +115,12 @@ impl Limiter {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The requests that run now, of all principals.
+    pub(super) fn running(&self) -> usize {
+        let running: u64 = self.table().principals.values().map(|p| p.running).sum();
+        usize::try_from(running).unwrap_or(usize::MAX)
+    }
+
     /// Admits one request of `principal`, sent with the token `token_id`.
     /// A refused request counts against no limit.
     pub(super) fn admit(
@@ -130,12 +136,28 @@ impl Limiter {
         if entry.running >= self.concurrent {
             return Err(OverLimit { retry_after: 1 });
         }
-        entry.window.check(self.per_minute, now)?;
-        if let Some(limit) = self.per_token {
-            let key = (principal.to_owned(), token_id.to_owned());
-            let window = table.tokens.entry(key).or_default();
-            window.check(limit, now)?;
-            window.0.push_back(now);
+        // Both windows are asked before either is written: a caller over both waits for the later one.
+        let of_principal = entry.window.check(self.per_minute, now);
+        let token =
+            (self.per_token).map(|limit| (limit, (principal.to_owned(), token_id.to_owned())));
+        let of_token =
+            token
+                .as_ref()
+                .map_or(Ok(()), |(limit, key)| match table.tokens.get_mut(key) {
+                    Some(window) => window.check(*limit, now),
+                    None => Window::default().check(*limit, now),
+                });
+        match (of_principal, of_token) {
+            (Ok(()), Ok(())) => {}
+            (Err(over), Ok(())) | (Ok(()), Err(over)) => return Err(over),
+            (Err(a), Err(b)) => {
+                return Err(OverLimit {
+                    retry_after: a.retry_after.max(b.retry_after),
+                });
+            }
+        }
+        if let Some((_, key)) = token {
+            table.tokens.entry(key).or_default().0.push_back(now);
         }
         entry.window.0.push_back(now);
         entry.running += 1;
@@ -170,7 +192,9 @@ mod tests {
             OverLimit { retry_after: 1 }
         );
         let _other = admit(&limiter, "bob", "t4", now).expect("another principal");
+        assert_eq!(limiter.running(), 3);
         drop(first);
+        assert_eq!(limiter.running(), 2);
         let _third = admit(&limiter, "ann", "t3", now).expect("one has ended");
     }
 
@@ -197,6 +221,18 @@ mod tests {
         drop(admit(&limiter, "ann", "t2", now).expect("t2"));
         drop(admit(&limiter, "ann", "t3", now).expect("t3"));
         admit(&limiter, "ann", "t4", now).expect_err("a new token buys no more requests");
+    }
+
+    #[test]
+    fn the_longer_wait_is_the_one_told() {
+        let limiter = Limiter::new(9, 2, Some(1));
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        drop(admit(&limiter, "ann", "t1", at(0)).unwrap());
+        drop(admit(&limiter, "ann", "t2", at(30)).unwrap());
+        // The principal's window frees in 29 seconds, the token's in 59.
+        let refused = admit(&limiter, "ann", "t2", at(31)).unwrap_err();
+        assert_eq!(refused.retry_after, 59);
     }
 
     #[test]

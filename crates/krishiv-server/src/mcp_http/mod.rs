@@ -73,8 +73,9 @@ pub struct McpRoutes {
     pub guard: Arc<dyn Guard>,
     /// Runs the tools.
     pub tools: Arc<dyn PrincipalTools>,
-    /// The limits of one principal.
-    pub limits: McpLimits,
+    /// The limits of one principal, as `limiter` applies them.
+    limits: McpLimits,
+    limiter: Arc<Limiter>,
     /// Whether the listener is bound to a loopback address, where `Host` is checked.
     pub loopback: bool,
     /// Host names served besides the loopback ones.
@@ -94,10 +95,17 @@ impl McpRoutes {
             auth,
             guard,
             tools,
+            limiter: Limiter::new(limits.concurrent, limits.per_minute, limits.per_token),
             limits,
             loopback: false,
             allowed_hosts: Vec::new(),
         }
+    }
+
+    /// Counts the requests of `/mcp` that run now, for the server's drain.
+    pub fn running(&self) -> impl Fn() -> usize + Send + Sync + 'static {
+        let limiter = Arc::clone(&self.limiter);
+        move || limiter.running()
     }
 
     /// Checks `Host` against the loopback names and `allowed_hosts` (DNS rebinding).
@@ -138,11 +146,10 @@ impl Shared {
 /// `/mcp`, the mint and revoke routes and, with a local issuer, its public keys. Merge it into the
 /// admin listener's router after the general request limits are applied: a tool call may outlive them.
 pub fn router(routes: McpRoutes) -> Router {
-    let limits = &routes.limits;
     let shared = Arc::new(Shared {
-        limiter: Limiter::new(limits.concurrent, limits.per_minute, limits.per_token),
+        limiter: routes.limiter,
         service: service(Arc::new(AuditedTools::new(routes.tools))),
-        request_timeout: limits.timeout.saturating_add(REQUEST_SLACK),
+        request_timeout: routes.limits.timeout.saturating_add(REQUEST_SLACK),
         guard: routes.guard,
         loopback: routes.loopback,
         allowed_hosts: routes.allowed_hosts,

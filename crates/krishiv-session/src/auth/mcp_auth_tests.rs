@@ -15,8 +15,8 @@ use super::mcp_tests::{LOCAL, MCP, good, oidc_token, with};
 use super::oidc::unix_now;
 use super::oidc_tests::{AUDIENCE, ISSUER, Source, jwks, rsa, rsa_jwk, server, settings};
 use super::{
-    Authenticator, Credentials, McpAuth, McpHttpConfig, McpIssuer, McpUnauthorized, MintError,
-    Revoke, RevokeError, Role, Surface, create_key_file,
+    AuthFailure, Authenticator, Credentials, McpAuth, McpHttpConfig, McpIssuer, McpUnauthorized,
+    MintError, Revoke, RevokeError, Role, Surface, create_key_file,
 };
 
 const CLIENT: &[u8] = include_bytes!("../../tests/fixtures/tls/client.der");
@@ -358,7 +358,9 @@ async fn the_program_role_lists_bind_the_certificate_beside_a_token() {
 async fn wrong_credentials_count_toward_the_shared_throttle() {
     let setup = Setup::new();
     // Neither a missing nor an expired token is a guess.
-    let auth = setup.try_auth(&[], SECOND_BLOCKS).unwrap();
+    let config = setup.config(&[]).unwrap().unwrap();
+    let shared = Arc::new(server(&setup.source, SECOND_BLOCKS));
+    let auth = McpAuth::new(&config, &settings(SECOND_BLOCKS), Arc::clone(&shared)).unwrap();
     let mut old = with(ISSUER, "iat", json!(1_700_000_000));
     old["exp"] = json!(1_700_000_900);
     for _ in 0..4 {
@@ -371,6 +373,11 @@ async fn wrong_credentials_count_toward_the_shared_throttle() {
         assert!(call(&auth, "a.b.c").await.is_err());
     }
     assert_eq!(auth.check_throttle(peer()), Err(McpUnauthorized));
+    // The other listeners refuse the address too, with a token that is good there.
+    let good = oidc_token(&with(ISSUER, "aud", json!(AUDIENCE)));
+    let credentials = Credentials::new(peer(), Surface::Connect).with_bearer(&good);
+    let refused = shared.authenticate(&credentials).await;
+    assert!(matches!(refused, Err(AuthFailure::Throttled)));
     let elsewhere = SocketAddr::from(([10, 0, 0, 10], 50_000));
     assert_eq!(auth.check_throttle(elsewhere), Ok(()));
 }

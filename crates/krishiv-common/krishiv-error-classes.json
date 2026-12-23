@@ -458,6 +458,12 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_MCP_RESULT_TOO_WIDE" : {
+    "message" : [
+      "The statement was cancelled: its first <rows> rows are more than the MCP server holds for one answer. Select fewer columns, shorten long values with substr, or lower max_rows."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_MCP_STATEMENT_NOT_ALLOWED" : {
     "message" : [
       "A read-only session runs read statements only; this statement is of class <statementClass>."

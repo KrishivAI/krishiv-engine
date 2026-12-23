@@ -60,6 +60,14 @@ pub enum MintError {
     /// The lifetime is zero or too long.
     #[error("a token lives between 1 second and 15 minutes")]
     Lifetime,
+    /// The principal was revoked so recently that the token would be refused.
+    #[error(
+        "the principal was revoked, and a token issued now would be refused: try again in {wait_secs} seconds"
+    )]
+    Revoked {
+        /// The seconds until a new token is accepted.
+        wait_secs: u64,
+    },
     /// The system's random source or the signature failed.
     #[error("the token could not be signed")]
     Signing,

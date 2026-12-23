@@ -189,8 +189,13 @@ fn a_native_function_inside_a_global_view_is_refused_before_it_runs() {
 fn a_native_function_cannot_be_registered() {
     let (_base, caller, _dir) = sessions();
     let native = Native(Signature::Exact(Vec::new()), Arc::default());
-    caller.register_udf(native).unwrap_err();
-    run(&caller, "SELECT secret_native()").unwrap_err();
+    let refused = caller.register_udf(native).unwrap_err();
+    assert_eq!(
+        refused.error_class().name(),
+        "KRISHIV_MCP_STATEMENT_NOT_ALLOWED"
+    );
+    let unknown = run(&caller, "SELECT secret_native()").unwrap_err();
+    assert_eq!(unknown.error_class().name(), "UNRESOLVED_ROUTINE");
 }
 
 /// A Python runtime that only answers `analyze`, and counts the calls.

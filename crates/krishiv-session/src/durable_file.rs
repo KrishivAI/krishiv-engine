@@ -24,6 +24,9 @@ pub(crate) fn lock_beside(path: &Path) -> io::Result<std::fs::File> {
     Ok(lock)
 }
 
+/// How many taken temporary names [`replace`] passes over before it gives up.
+const MAX_TAKEN_NAMES: u32 = 1024;
+
 /// Writes `bytes` to a temporary file beside `path` (owner-only on Unix), syncs it, renames it over `path` and syncs
 /// the directory.
 ///
@@ -39,17 +42,27 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // A fresh name, created exclusively: a file or link planted at a fixed name is never followed or reused, and the
     // new file gets its mode.
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut tmp_name: OsString = name.to_os_string();
-    tmp_name.push(format!(
-        ".tmp.{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let tmp = dir.join(tmp_name);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     owner_only(&mut options);
-    let mut file = options.open(&tmp)?;
+    // A name that is taken (left by a crashed process with this id, or planted) is passed over, up to a limit.
+    let mut tries = 0;
+    let (tmp, mut file) = loop {
+        let mut tmp_name: OsString = name.to_os_string();
+        tmp_name.push(format!(
+            ".tmp.{}.{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let tmp = dir.join(tmp_name);
+        match options.open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < MAX_TAKEN_NAMES => {
+                tries += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let written = file
         .write_all(bytes)
         .and_then(|()| file.sync_all())
@@ -68,7 +81,8 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// anything already at `path`.
 ///
 /// # Errors
-/// `AlreadyExists` when something is at `path`, or the I/O error (the partial file is removed).
+/// `AlreadyExists` when something is at `path`, or the I/O error (the file is removed, also when only the
+/// directory sync failed: a retry then starts afresh).
 #[cfg(feature = "oidc")]
 pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
@@ -85,7 +99,11 @@ pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    sync_dir(dir)
+    if let Err(e) = sync_dir(dir) {
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -106,4 +124,44 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_taken_temporary_name_is_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state");
+        // Whatever the counter is now, some of the next names are taken.
+        let planted = |n: u32| {
+            dir.path()
+                .join(format!("state.tmp.{}.{n}", std::process::id()))
+        };
+        for n in 0..64 {
+            std::fs::write(planted(n), b"planted").unwrap();
+        }
+        replace(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        for n in 0..64 {
+            assert_eq!(std::fs::read(planted(n)).unwrap(), b"planted");
+        }
+    }
+
+    #[cfg(all(unix, feature = "oidc"))]
+    #[test]
+    fn a_created_file_is_removed_when_its_directory_cannot_be_synced() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |m| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(m));
+        // Write and search, no read: files can be made, but the directory cannot be opened to sync it.
+        mode(0o300).unwrap();
+        // Root reads any directory, so there is no failure to see.
+        let unreadable = std::fs::File::open(dir.path()).is_err();
+        let created = create(&dir.path().join("key"), b"secret");
+        mode(0o700).unwrap();
+        assert_eq!(created.is_err(), unreadable);
+        assert_eq!(dir.path().join("key").exists(), !unreadable);
+    }
 }

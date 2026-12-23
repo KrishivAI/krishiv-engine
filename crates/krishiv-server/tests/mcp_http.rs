@@ -61,6 +61,7 @@ impl PrincipalTools for WhoAmI {
                 text: format!("{name} as {}", caller.principal),
                 is_error: false,
                 structured: None,
+                not_run: false,
             }
         })
     }
@@ -618,6 +619,16 @@ async fn each_call_mint_and_revoke_leaves_one_record_in(log: Log) {
         assert!(!record.contains(token), "the token is in {record}");
         assert!(!record.contains("a-secret-name"), "{record}");
     }
+
+    // An operator may do neither, and the attempt is on record.
+    for (path, body) in [(TOKENS, &body), (REVOCATIONS, &revoke)] {
+        assert_eq!(server.admin(OPERATOR, path, body).await.status, 403);
+    }
+    let denied = log.records("MCP token action denied");
+    assert_eq!(denied.len(), 2, "{denied:?}");
+    for want in ["principal=", "KRISHIV_INSUFFICIENT_PERMISSIONS"] {
+        assert!(denied.iter().all(|r| r.contains(want)), "{denied:?}");
+    }
 }
 
 #[tokio::test]
@@ -647,6 +658,12 @@ async fn an_admin_mints_a_token_and_revokes_it() {
     assert_eq!(revoked.status, 200, "{revoked:?}");
     assert_eq!(server.call(&ann).await.status, 401);
     assert_eq!(server.call(&bo).await.status, 200);
+
+    // A new token would be refused as well for now, so none is made.
+    let early = server.admin(ADMIN, TOKENS, &body).await;
+    assert_ne!(early.status, 200, "{early:?}");
+    let text = early.json().to_string();
+    assert!(text.contains("KRISHIV_ADMIN_PRECONDITION_FAILED"), "{text}");
 }
 
 #[tokio::test]
@@ -731,7 +748,13 @@ async fn the_role_of_the_token_decides_what_a_query_reads() {
     let viewer = server.token_as("vic", Role::Viewer);
     let tables = server.tool(&viewer, "list_tables", json!({})).await;
     assert_ne!(tables["isError"], true, "{tables}");
-    server.refusal(&viewer, count).await;
+    let names = tables["content"][0]["text"].as_str().expect("text");
+    let mut words = names.split(|c: char| !c.is_alphanumeric());
+    assert!(words.any(|word| word == "t"), "{names}");
+    let refusal = server.refusal(&viewer, count).await;
+    for part in ["KRISHIV_INSUFFICIENT_PERMISSIONS", "42501"] {
+        assert!(refusal.contains(part), "{refusal}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -776,19 +799,17 @@ async fn the_servers_environment_is_not_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rows_over_the_limit_are_cut_and_counted() {
+async fn rows_over_the_limit_are_cut() {
     let (base, _dir) = engine().await;
     let server = Server::over(&base, &[("krishiv.mcp.limits.maxRows", "5")]).await;
     let token = server.token("ann");
     // Asking for more than the limit does not raise it.
     let arguments = json!({"sql": "SELECT id FROM t", "max_rows": 50});
     let result = server.tool(&token, "run_query", arguments).await;
-    let shown = &result["structuredContent"]["rows_shown"];
-    assert!(shown.as_u64().is_some_and(|n| n <= 5), "{result}");
-    assert_ne!(
-        result["structuredContent"]["status"], "complete",
-        "{result}"
-    );
+    assert_ne!(result["isError"], true, "{result}");
+    let answer = &result["structuredContent"];
+    assert_eq!(answer["rows_shown"], 5, "{result}");
+    assert_eq!(answer["status"], "row_cap", "{result}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -801,8 +822,11 @@ async fn an_answer_over_the_byte_limit_is_cut() {
         "max_bytes": 1_000_000,
     });
     let result = server.tool(&token, "run_query", arguments).await;
-    let status = &result["structuredContent"]["status"];
-    assert!(status.is_string() && status != "complete", "{result}");
+    assert_ne!(result["isError"], true, "{result}");
+    let answer = &result["structuredContent"];
+    assert_eq!(answer["status"], "truncated", "{result}");
+    let shown = answer["rows_shown"].as_u64().expect("a count");
+    assert!((1..100).contains(&shown), "{result}");
     let text = result["content"][0]["text"].as_str().expect("text");
     assert!(text.len() < 8 * 1024, "{} bytes", text.len());
 }
@@ -823,7 +847,9 @@ async fn rows_too_wide_to_hold_stop_the_statement() {
             result["isError"], true,
             "count_total {count_total}: {start}"
         );
-        assert!(text.contains("more than the server holds"), "{text}");
+        for part in ["KRISHIV_MCP_RESULT_TOO_WIDE", "54000"] {
+            assert!(text.contains(part), "{start}");
+        }
     }
 }
 
@@ -850,8 +876,15 @@ async fn a_query_over_the_cost_limit_is_not_run() {
     let (base, _dir) = engine().await;
     let server = Server::over(&base, &[("krishiv.mcp.limits.maxCost", "1")]).await;
     let token = server.token("ann");
-    for heavy in [false, true] {
-        let arguments = json!({"sql": "SELECT id FROM t", "allow_heavy": heavy});
+    let read = "SELECT id FROM t";
+    let immediate = "EXECUTE IMMEDIATE 'SELECT id FROM t'";
+    for (sql, heavy) in [
+        (read, false),
+        (read, true),
+        (immediate, false),
+        (immediate, true),
+    ] {
+        let arguments = json!({"sql": sql, "allow_heavy": heavy});
         let result = server.tool(&token, "run_query", arguments).await;
         assert_eq!(result["isError"], true, "{result}");
         let text = result["content"][0]["text"].to_string();

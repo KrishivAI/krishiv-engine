@@ -44,6 +44,7 @@ impl CallerTools for AuditedTools {
                     text: "the request has no caller".to_owned(),
                     is_error: true,
                     structured: None,
+                    not_run: false,
                 };
             };
             let mut record = Record {
@@ -120,7 +121,11 @@ impl End {
 
     fn of(answer: &Answer) -> Self {
         Self {
-            outcome: if answer.is_error { "error" } else { "ok" },
+            outcome: match answer {
+                Answer { is_error: true, .. } => "error",
+                Answer { not_run: true, .. } => "not_run",
+                _ => "ok",
+            },
             error_class: answer.is_error.then(|| error_class(&answer.text)).flatten(),
             rows: (answer.structured.as_ref())
                 .and_then(|result| result.get("rows_shown"))
@@ -182,6 +187,7 @@ mod tests {
             text: "{\"error_class\":\"TABLE_OR_VIEW_NOT_FOUND\",\"message\":\"m\"}\n".to_owned(),
             is_error: true,
             structured: None,
+            not_run: false,
         };
         let end = End::of(&failed);
         assert_eq!(end.outcome, "error");
@@ -190,8 +196,16 @@ mod tests {
             text: "a\n1\n".to_owned(),
             is_error: false,
             structured: Some(serde_json::json!({"rows_shown": 1})),
+            not_run: false,
         };
         let end = End::of(&read);
         assert_eq!((end.outcome, end.rows, end.bytes), ("ok", Some(1), 4));
+        let gated = Answer {
+            text: "-- not executed\n".to_owned(),
+            is_error: false,
+            structured: None,
+            not_run: true,
+        };
+        assert_eq!(End::of(&gated).outcome, "not_run");
     }
 }

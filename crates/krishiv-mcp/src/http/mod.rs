@@ -53,6 +53,7 @@ pub fn status_answer() -> Answer {
         text: payload.to_string(),
         is_error: false,
         structured: Some(payload),
+        not_run: false,
     }
 }
 

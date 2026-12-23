@@ -901,6 +901,7 @@ async fn run_listeners(
         stop: stop_tx,
         driving: AtomicBool::new(false),
         extra_held: std::sync::OnceLock::new(),
+        mcp_running: std::sync::OnceLock::new(),
         change: std::sync::Mutex::new(()),
     });
     let ops = Arc::new(drainer.ops(Arc::clone(&readiness), grace));
@@ -930,7 +931,11 @@ async fn run_listeners(
     )?;
     #[cfg(feature = "mcp-http")]
     let app = match mcp {
-        Some(routes) => app.merge(routes),
+        Some((routes, running)) => {
+            // The drain waits for the running tool calls too.
+            let _ = drainer.mcp_running.set(running);
+            app.merge(routes)
+        }
         None => app,
     };
     let mut connect_config = ConnectServerConfig::from_config(config);
@@ -1483,6 +1488,8 @@ pub(crate) struct Drainer {
     /// Held work beyond the manager's (Flight SQL's unfetched tickets and running fetches),
     /// set once the Flight service exists (design P3-T066 §5.1).
     extra_held: std::sync::OnceLock<Box<dyn Fn() -> usize + Send + Sync>>,
+    /// The running requests of `/mcp`, set once its routes exist.
+    mcp_running: std::sync::OnceLock<Box<dyn Fn() -> usize + Send + Sync>>,
     /// Serialises `start` and `resume`: the controller and the engine flag change together.
     change: std::sync::Mutex<()>,
 }
@@ -1561,7 +1568,10 @@ impl Drainer {
             .change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held = self.manager.busy() + self.extra_held.get().map_or(0, |f| f());
+        let held = [&self.extra_held, &self.mcp_running]
+            .into_iter()
+            .filter_map(|count| count.get())
+            .fold(self.manager.busy(), |held, count| held + count());
         let step = self.drain.step(std::time::Instant::now(), held);
         match step {
             DrainStep::Wait => {
@@ -1946,6 +1956,7 @@ mod tests {
             stop: stop_tx,
             driving: AtomicBool::new(false),
             extra_held: std::sync::OnceLock::new(),
+            mcp_running: std::sync::OnceLock::new(),
             change: std::sync::Mutex::new(()),
         });
         drainer.start(Duration::from_millis(300), true);

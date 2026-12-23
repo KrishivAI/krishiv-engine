@@ -33,6 +33,7 @@ Paths are relative to this crate.
   checks before the body is read (throttle, Host on a loopback bind, bearer token, revocation, limits), `limits.rs` per-principal limits,
   `tools.rs` `SessionTools` (a new session per call for the token's principal, query history per caller), `audit.rs` one `krishiv::audit`
   record per call, `admin.rs` mint and revoke under `/api/admin/v1/mcp/` and the JWKS route. Every token problem answers the same 401 bytes.
+  A denied mint or revoke logs its own audit record; `McpRoutes::running()` counts the running calls, which a drain waits for.
   Tests: `tests/mcp_http.rs`.
 - `src/tls.rs` (feature `tls`, P3-T002 design §3.5) `serve_capped_tls`: the admin listener over rustls (`tokio-rustls`), ALPN `http/1.1` (and `h2` with feature `admin-api`, for gRPC), each handshake on a task of its own within `HANDSHAKE_TIMEOUT` (10 s) holding a connection slot, the verified client leaf on `TlsCappedStream::peer_leaf`; `tests/tls.rs` (features `session` + `metrics-prometheus` + `tls`)
 - `tests/serve.rs` server tests

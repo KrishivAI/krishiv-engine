@@ -13,25 +13,30 @@ use krishiv_session::auth::{MintError, Revoke, RevokeError, Role};
 use serde_json::{Map, Value, json};
 
 use super::Shared;
-use crate::admin_v1::AdminError;
 use crate::admin_v1::browser::content_type_ok;
 use crate::admin_v1::rest::{bearer, error_response, json_response, refusal_error, request_id_of};
+use crate::admin_v1::{AdminError, ErrorKind};
 use crate::guard::{Access, GuardRequest, GuardSurface, Refusal, peer_leaf_of, peer_of};
 
 /// The largest body: a few short names.
 const MAX_BODY_BYTES: usize = 16 * 1024;
 
 pub(super) async fn mint(State(shared): State<Arc<Shared>>, req: Request) -> Response {
-    respond(&shared, req, mint_token).await
+    respond(&shared, req, "mint", mint_token).await
 }
 
 pub(super) async fn revoke(State(shared): State<Arc<Shared>>, req: Request) -> Response {
-    respond(&shared, req, revoke_access).await
+    respond(&shared, req, "revoke", revoke_access).await
 }
 
 type Action = fn(&Shared, &str, &Map<String, Value>) -> Result<Value, AdminError>;
 
-async fn respond(shared: &Arc<Shared>, req: Request, action: Action) -> Response {
+async fn respond(
+    shared: &Arc<Shared>,
+    req: Request,
+    name: &'static str,
+    action: Action,
+) -> Response {
     let request_id = request_id_of(&req);
     let refuse = |status, message| {
         let mut response = error_response(&AdminError::invalid_argument(message), &request_id);
@@ -50,7 +55,7 @@ async fn respond(shared: &Arc<Shared>, req: Request, action: Action) -> Response
             "the Content-Type must be application/json",
         );
     }
-    match run(shared, req, action).await {
+    match run(shared, req, name, action).await {
         Ok(body) => {
             let mut response = json_response(StatusCode::OK, body.to_string());
             // A minted token must not stay in a cache on the way.
@@ -63,7 +68,12 @@ async fn respond(shared: &Arc<Shared>, req: Request, action: Action) -> Response
     }
 }
 
-async fn run(shared: &Arc<Shared>, req: Request, action: Action) -> Result<Value, AdminError> {
+async fn run(
+    shared: &Arc<Shared>,
+    req: Request,
+    name: &'static str,
+    action: Action,
+) -> Result<Value, AdminError> {
     let (token, malformed) = bearer(req.headers());
     let ask = GuardRequest::new(GuardSurface::Admin, Access::Authenticated)
         .with_token(token.as_deref())
@@ -72,6 +82,14 @@ async fn run(shared: &Arc<Shared>, req: Request, action: Action) -> Result<Value
         .with_peer_leaf(peer_leaf_of(req.extensions()));
     let admin = (shared.guard.authenticate(ask).await).map_err(refusal_error)?;
     if !admin.is_admin() {
+        tracing::warn!(
+            target: "krishiv::audit",
+            principal = ?admin.principal,
+            surface = "admin",
+            action = name,
+            error_class = "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "MCP token action denied"
+        );
         return Err(refusal_error(Refusal::Denied));
     }
     let body = to_bytes(req.into_body(), MAX_BODY_BYTES)
@@ -112,6 +130,15 @@ fn mint_token(
     };
     let minted = (shared.auth.mint(admin, principal, role, ttl)).map_err(|error| match error {
         MintError::Signing => AdminError::internal(error.to_string()),
+        MintError::Revoked { .. } => AdminError::new(
+            ErrorKind::FailedPrecondition,
+            "KRISHIV_ADMIN_PRECONDITION_FAILED",
+            "55000",
+            format!(
+                "The change was refused because the object is not in the state the request expects ({error})."
+            ),
+        )
+        .with_parameter("reason", error.to_string()),
         _ => AdminError::invalid_argument(error.to_string()),
     })?;
     Ok(json!({

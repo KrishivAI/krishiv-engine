@@ -53,7 +53,7 @@ impl Endpoint {
         &self.template
     }
 
-    /// The routes, for the admin listener bound to `bound`.
+    /// The routes, for the admin listener bound to `bound`, and the count of their running requests.
     #[expect(
         clippy::print_stdout,
         reason = "CLI binary: the endpoint's address is its output"
@@ -63,12 +63,13 @@ impl Endpoint {
         guard: Arc<dyn Guard>,
         bound: SocketAddr,
         allowed_hosts: Vec<String>,
-    ) -> axum::Router {
+    ) -> (axum::Router, Box<dyn Fn() -> usize + Send + Sync>) {
         let mut routes = McpRoutes::new(self.auth, guard, self.tools, self.limits);
         if bound.ip().is_loopback() {
             routes = routes.on_loopback(allowed_hosts);
         }
         println!("krishiv server: MCP on {bound}{MCP_PATH}");
-        router(routes)
+        let running = Box::new(routes.running());
+        (router(routes), running)
     }
 }

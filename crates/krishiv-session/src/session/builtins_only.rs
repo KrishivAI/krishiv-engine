@@ -2,6 +2,7 @@
 //! Name resolution of a session that runs built-in functions only: every user function (native, Python, SDK,
 //! SQL-bodied; scalar, aggregate or table) is refused while names resolve, before any of its code runs.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_plan::analyzer::{
@@ -131,7 +132,14 @@ pub(crate) fn calls(plan: &Arc<LogicalPlan>, refused: &str) -> Option<String> {
     let wanted = refused.rsplit('.').next().unwrap_or(refused);
     let mut plans = vec![plan];
     let mut exprs: Vec<&Arc<Expr>> = Vec::new();
+    // Nodes can be shared (each branch of a simple `CASE` holds its operand), so a walk without these sets takes
+    // exponential time on a nested one.
+    let mut seen_plans: HashSet<*const LogicalPlan> = HashSet::new();
+    let mut seen_exprs: HashSet<*const Expr> = HashSet::new();
     while let Some(p) = plans.pop() {
+        if !seen_plans.insert(Arc::as_ptr(p)) {
+            continue;
+        }
         if let PlanNode::TableFunction { name, .. } = &p.node {
             let last = name
                 .split(krishiv_plan::TABLE_FUNCTION_NAME_SEP)
@@ -143,6 +151,9 @@ pub(crate) fn calls(plan: &Arc<LogicalPlan>, refused: &str) -> Option<String> {
         p.for_each_expr(&mut |e| exprs.push(e));
         p.for_each_child(&mut |c| plans.push(c));
         while let Some(e) = exprs.pop() {
+            if !seen_exprs.insert(Arc::as_ptr(e)) {
+                continue;
+            }
             match &e.node {
                 ExprNode::Function(call) if call.name.eq_ignore_ascii_case(wanted) => {
                     return Some(call.name.clone());
@@ -154,4 +165,32 @@ pub(crate) fn calls(plan: &Arc<LogicalPlan>, refused: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_sql::ast::Statement;
+
+    use super::*;
+
+    fn lowered(text: &str) -> Arc<LogicalPlan> {
+        let options = krishiv_sql::ParserOptions::default();
+        let Statement::Query(q) = krishiv_sql::parse_statement(text, &options).unwrap() else {
+            panic!("not a query: {text}");
+        };
+        let plan = krishiv_sql::lower(&q, krishiv_plan::SourceId(0)).unwrap();
+        Arc::clone(plan.root())
+    }
+
+    #[test]
+    fn a_nested_simple_case_is_walked_once_per_node() {
+        // Two branches that share the operand: 2^40 visits without the sets.
+        let mut operand = "secret(a)".to_owned();
+        for _ in 0..40 {
+            operand = format!("CASE {operand} WHEN 1 THEN 1 WHEN 2 THEN 2 END");
+        }
+        let plan = lowered(&format!("SELECT {operand} FROM t"));
+        assert_eq!(calls(&plan, "absent"), None);
+        assert_eq!(calls(&plan, "x.SECRET").as_deref(), Some("secret"));
+    }
 }

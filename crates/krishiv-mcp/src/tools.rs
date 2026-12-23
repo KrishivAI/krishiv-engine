@@ -15,7 +15,9 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::types::ByteViewType;
 use arrow_array::{Array as _, ArrayRef, GenericByteViewArray, RecordBatchOptions};
 use futures::StreamExt as _;
-use krishiv_common::error::{KrishivError, KrishivMcpCostLimit, KrishivMcpQueueFull};
+use krishiv_common::error::{
+    KrishivError, KrishivMcpCostLimit, KrishivMcpQueueFull, KrishivMcpResultTooWide,
+};
 use krishiv_session::agent::{
     AgentLimits, AgentRender, AgentResult, AgentStatus, AgentStop, DEFAULT_MAX_BYTES,
     DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
@@ -162,6 +164,8 @@ pub struct Answer {
     /// The same answer as data (`structuredContent`); errors and the scan-estimate
     /// gate answer have none.
     pub structured: Option<Value>,
+    /// Whether the statement did not run: the answer is the scan-estimate gate's.
+    pub not_run: bool,
 }
 
 impl Answer {
@@ -170,6 +174,7 @@ impl Answer {
             text,
             is_error: false,
             structured: None,
+            not_run: false,
         }
     }
 
@@ -178,6 +183,7 @@ impl Answer {
             text,
             is_error: true,
             structured: None,
+            not_run: false,
         }
     }
 }
@@ -798,12 +804,15 @@ impl Tools {
         if let Some(estimate) = estimate
             && let Some(scan) = estimate.scan_bytes.filter(|b| *b >= self.config.gate_bytes)
         {
-            return Ok(Answer::ok(render_estimate(
-                scan,
-                self.config.gate_bytes,
-                estimate.rows.unwrap_or(0),
-                &estimate.plan,
-            )));
+            return Ok(Answer {
+                not_run: true,
+                ..Answer::ok(render_estimate(
+                    scan,
+                    self.config.gate_bytes,
+                    estimate.rows.unwrap_or(0),
+                    &estimate.plan,
+                ))
+            });
         }
         // `EXPLAIN ANALYZE` runs the query inside `sql`, before any stream
         // exists: the deadline covers that too, and dropping the future
@@ -853,10 +862,14 @@ impl Tools {
             let batch = batch?;
             let before = seen;
             seen = seen.saturating_add(batch.num_rows());
+            // Keep at most `max_rows + 1` rows from the start: one more tells
+            // a result past the cap apart.
+            let room = (limits.max_rows.saturating_add(1)).saturating_sub(before);
             if !limits.count_total {
+                let batch = batch.slice(0, room.min(batch.num_rows()));
                 held = held.saturating_add(batch_bytes(&batch));
                 if max_held.is_some_and(|max| held > max) {
-                    return Ok(too_wide(seen));
+                    return Err(too_wide(seen));
                 }
                 batches.push(if max_held.is_some() {
                     compact(batch)
@@ -868,14 +881,12 @@ impl Tools {
                 }
                 continue;
             }
-            // Keep at most `max_rows + 1` rows from the start (one more tells
-            // a result past the cap apart) and the last ones; count the rest.
-            let room = (limits.max_rows.saturating_add(1)).saturating_sub(before);
+            // The last rows are kept too, and the rest counted.
             if room > 0 {
                 let first = batch.slice(0, room.min(batch.num_rows()));
                 held = held.saturating_add(batch_bytes(&first));
                 if max_held.is_some_and(|max| held > max) {
-                    return Ok(too_wide(seen));
+                    return Err(too_wide(seen));
                 }
                 batches.push(if max_held.is_some() {
                     compact(first)
@@ -885,7 +896,7 @@ impl Tools {
             }
             tail.push(&batch);
             if max_held.is_some_and(|max| held.saturating_add(tail.bytes) > max) {
-                return Ok(too_wide(seen));
+                return Err(too_wide(seen));
             }
             if max_held.is_some() {
                 tail.compact_last();
@@ -1011,12 +1022,12 @@ fn compact(batch: arrow_array::RecordBatch) -> arrow_array::RecordBatch {
         .unwrap_or(batch)
 }
 
-/// The answer to a result whose first `rows` rows are already over [`MAX_HELD_BYTES`].
-fn too_wide(rows: usize) -> Answer {
-    Answer::err(format!(
-        "-- the statement was cancelled: its first {rows} rows are more than the server holds for \
-         one answer; select fewer columns, shorten long values with substr, or lower max_rows"
-    ))
+/// The refusal of a result whose first `rows` rows are already over [`MAX_HELD_BYTES`].
+fn too_wide(rows: usize) -> KrishivError {
+    KrishivMcpResultTooWide {
+        rows: rows.to_string(),
+    }
+    .into()
 }
 
 /// The last `keep` rows of the batches pushed into it.
@@ -1116,6 +1127,7 @@ fn describe_answer(schema: Option<Answer>, sample: Answer) -> Answer {
         text,
         is_error,
         structured,
+        not_run: false,
     }
 }
 
