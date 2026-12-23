@@ -94,6 +94,7 @@ def test_native_errors_map_by_class_and_sqlstate(error_class: str, sql_state: st
         ("STAR_GROUP_BY_POS", "0A000", {}, errors.AnalysisException),
         ("UNSUPPORTED_TIME_TYPE", "0A000", {}, errors.AnalysisException),
         ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", "42601", {}, errors.AnalysisException),
+        ("WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE", "42601", {}, errors.AnalysisException),
     ],
 )
 def test_native_errors_with_their_own_spark_exception(

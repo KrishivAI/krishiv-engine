@@ -119,8 +119,9 @@ impl ArrayBatchDecoder for UnionArrayDecoder {
         // encodes this information, since as mentioned before, Arrow UnionArrays don't store
         // nullability and rely on their children. We default to first child to encode this
         // information so need to enforce that here.
-        if let Some(present) = &present {
-            let first_child = &mut children_nullability[0];
+        if let Some(present) = &present
+            && let Some(first_child) = children_nullability.first_mut()
+        {
             for idx in present
                 .iter()
                 .enumerate()
@@ -163,17 +164,23 @@ impl ArrayBatchDecoder for UnionArrayDecoder {
 
         // Read the skipped tags (only non-null values have one): each variant's stream holds
         // values only for the rows tagged with it, so each variant skips its own count.
-        let mut tags = vec![0_i8; non_null_count];
-        self.tags.decode(&mut tags)?;
+        // They are read `SKIP_CHUNK` at a time.
         let mut counts = vec![0_usize; self.variants.len()];
-        for &tag in &tags {
-            let slot = usize::try_from(tag)
-                .ok()
-                .and_then(|index| counts.get_mut(index))
-                .ok_or_else(|| OrcError::OutOfSpec {
-                    msg: format!("union tag {tag} names no variant"),
-                })?;
-            *slot += 1;
+        let mut chunk = [0_i8; super::SKIP_CHUNK];
+        let mut left = non_null_count;
+        while left > 0 {
+            let tags = &mut chunk[..left.min(super::SKIP_CHUNK)];
+            self.tags.decode(tags)?;
+            for &tag in &*tags {
+                let slot = usize::try_from(tag)
+                    .ok()
+                    .and_then(|index| counts.get_mut(index))
+                    .ok_or_else(|| OrcError::OutOfSpec {
+                        msg: format!("union tag {tag} names no variant"),
+                    })?;
+                *slot += 1;
+            }
+            left -= tags.len();
         }
         for (decoder, count) in self.variants.iter_mut().zip(counts) {
             decoder.skip_values(count, None)?;
