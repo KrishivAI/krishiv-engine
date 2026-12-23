@@ -185,3 +185,35 @@ def test_the_wheel_builds_declared_unity_catalogs() -> None:
         assert sorted(c.name for c in s.catalog.listCatalogs()) == ["spark_catalog", "uc"]
     finally:
         s.stop()
+
+
+def test_the_wheel_builds_declared_hive_catalogs() -> None:
+    # A build without the `catalog-hive` feature refuses the declaration at startup
+    # (KRISHIV_UNSUPPORTED_FEATURE). Nothing is contacted.
+    b = SparkSession.builder
+    for k, v in {"type": "hive", "uri": "thrift://127.0.0.1:9", "storage": "allowed-prefixes"}.items():
+        b = b.config(f"krishiv.catalog.hms.{k}", v)
+    s = b.create()
+    try:
+        assert sorted(c.name for c in s.catalog.listCatalogs()) == ["hms", "spark_catalog"]
+    finally:
+        s.stop()
+
+
+def test_the_wheel_builds_declared_glue_catalogs(monkeypatch: pytest.MonkeyPatch) -> None:
+    # As above for `catalog-glue`; the keys are declared so that no credential service is asked for any.
+    monkeypatch.setenv("KRISHIV_TEST_GLUE_KEY", "not-a-real-key")
+    b = SparkSession.builder
+    for k, v in {
+        "type": "glue",
+        "storage": "allowed-prefixes",
+        "option.region": "eu-west-1",
+        "option.accessKeyId": "AKIDEXAMPLE",
+        "option.secretAccessKey": "env:KRISHIV_TEST_GLUE_KEY",
+    }.items():
+        b = b.config(f"krishiv.catalog.lake.{k}", v)
+    s = b.create()
+    try:
+        assert sorted(c.name for c in s.catalog.listCatalogs()) == ["lake", "spark_catalog"]
+    finally:
+        s.stop()

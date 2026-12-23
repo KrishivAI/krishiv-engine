@@ -1,13 +1,17 @@
 ---
-description: "The Hive metastore catalog: what it reads, how to declare it, and why no 0.3 artifact serves it."
+description: "The Hive metastore catalog: what it reads, how to declare it, and which builds have it."
 ---
 
 # Hive metastore
 
-**Source: no artifact serves it in 0.3. Sink: no.** The crate `krishiv-catalogs` has a read-only Hive metastore client (the `hive` feature: a Thrift
+**Source: yes, in a declared catalog. Sink: Iceberg tables only, with `option.write = true`.** Iceberg, Delta and unpartitioned Parquet tables are read; Delta and
+Parquet tables are read-only, and `CREATE`, `ALTER` and `DROP` are refused. The metastore client is a Thrift
 binary client with a deadline and byte budget per call, no SASL and no framed transport; a table Spark wrote takes its schema from
-`spark.sql.sources.schema`, any other from the metastore's columns). A `krishiv server` built from source with the `catalog-hive` feature serves
-declared `hive` catalogs; no release artifact enables it yet, and a server or session without it refuses to start naming the type.
+`spark.sql.sources.schema`, any other from the metastore's columns.
+
+**Where it is built.** The Python wheels, the CLI release binaries and the container image enable `catalog-hive` (the `hive` feature of the `krishiv` facade, part
+of `full`). `cargo install krishiv-cli` and the npm addon do not; see [Packaging](../reference/packaging.md). A build without it refuses to start on
+a declaration of this type and names the type.
 
 ```text
 krishiv.catalog.hms.type                = hive
