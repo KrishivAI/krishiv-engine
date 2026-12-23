@@ -4003,6 +4003,7 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
+ "async-trait",
  "futures",
  "krishiv-common",
  "krishiv-exec",

@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
+use std::time::Duration;
+
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::{
@@ -20,6 +22,7 @@ use krishiv_shuffle::LocalShuffle;
 use krishiv_shuffle::frame::body_batch;
 use turmoil::net::TcpStream;
 
+use crate::faults::within;
 use crate::wire::{Reply, Request};
 
 type Result<T> = std::result::Result<T, KrishivError>;
@@ -49,6 +52,8 @@ pub struct Workers {
     pub names: Arc<[String]>,
     /// The port every worker serves on.
     pub port: u16,
+    /// How long a host waits for a worker to connect and answer.
+    pub timeout: Duration,
 }
 
 impl Workers {
@@ -146,6 +151,7 @@ impl Exchange for HostExchange {
         Ok(Box::new(Remote {
             host: name,
             port: self.workers.port,
+            timeout: self.workers.timeout,
             request: Request::Fetch {
                 job: self.job,
                 exchange: exchange.0,
@@ -193,6 +199,7 @@ impl ExchangeWriter for Faulty {
 struct Remote {
     host: String,
     port: u16,
+    timeout: Duration,
     request: Request,
     stream: Option<TcpStream>,
     ended: bool,
@@ -204,17 +211,20 @@ impl ExchangeReader for Remote {
             if self.ended {
                 return Ok(ExchangeFrame::End);
             }
-            let stream = match &mut self.stream {
-                Some(s) => s,
-                None => {
-                    let mut s = TcpStream::connect((self.host.as_str(), self.port))
-                        .await
-                        .map_err(|e| internal(format!("connect to {}: {e}", self.host)))?;
-                    self.request.write(&mut s).await?;
-                    self.stream.insert(s)
-                }
-            };
-            match Reply::read(stream).await? {
+            let reply = within(self.timeout, &self.host, async {
+                let stream = match &mut self.stream {
+                    Some(s) => s,
+                    None => {
+                        let mut s = TcpStream::connect((self.host.as_str(), self.port))
+                            .await
+                            .map_err(|e| internal(format!("connect to {}: {e}", self.host)))?;
+                        self.request.write(&mut s).await?;
+                        self.stream.insert(s)
+                    }
+                };
+                Reply::read(stream).await
+            });
+            match reply.await? {
                 Reply::Frame(body) => Ok(ExchangeFrame::Data(
                     body_batch(&body).map_err(|e| internal(format!("a fetched frame: {e}")))?,
                 )),
@@ -254,6 +264,7 @@ mod tests {
         Remote {
             host: host.to_owned(),
             port: testing::PORT,
+            timeout: Duration::from_secs(1),
             request: fetch(),
             stream: None,
             ended: false,
