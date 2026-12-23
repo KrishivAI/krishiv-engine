@@ -95,7 +95,9 @@ file](#share-a-sqlite-catalog-with-pyiceberg)), in every wheel, release binary a
 with the `catalog-iceberg-rest` feature has both). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
 in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
 and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` to use the session's own credentials
-for the prefixes you list instead. A catalog that answers with remote signing instead of credentials is refused
+for the prefixes you list instead. A maintenance procedure (`CALL lake.system.rewrite_data_files(...)`)
+asks the catalog for credentials that write, so it fails before it reads a file when the caller may not write the
+table. A catalog that answers with remote signing instead of credentials is refused
 with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
 (its file is local), so `storage = vended` on it is refused.
 
@@ -163,11 +165,12 @@ spark.sql("SELECT * FROM lake.db.events").show()
 
 A declared Iceberg REST catalog runs Iceberg's table maintenance procedures with Spark's syntax, in the catalog's
 `system` namespace. Arguments are named (`table => 'db.t'`) or positional, and `table` is required. A `CALL` needs
-`option.write = true` on the catalog, like any change to a table, and `storage = allowed-prefixes`, as in the
-[declaration above](#declare-a-catalog). Without `option.write` the call is refused as read-only; on a catalog with
-vended credentials (the default for `iceberg-rest`) or remote signing it is refused too. Both refusals are
-`KRISHIV_UNSUPPORTED_FEATURE`.
+`option.write = true` on the catalog, like any change to a table; without it the call is refused as read-only. It runs
+with `storage = allowed-prefixes`, as in the [declaration above](#declare-a-catalog), and with vended credentials (the
+default for `iceberg-rest`): the engine then asks the catalog for credentials that write, before it reads a file. A
+table that asks for remote signing is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
 
+<!-- no-run: needs a configured Iceberg REST catalog named lake -->
 ```sql
 CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);
 CALL lake.system.rewrite_data_files(table => 'sales.orders');
@@ -178,7 +181,7 @@ CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 | Procedure | Arguments | Not yet available (refused with `KRISHIV_UNSUPPORTED_FEATURE`) |
 |---|---|---|
 | `expire_snapshots` | `older_than`, `retain_last`, `max_concurrent_deletes`, `stream_results`, `snapshot_ids`, `clean_expired_metadata` | none |
-| `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | a `strategy` other than `binpack`, `sort_order`, `where`, `branch` |
+| `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | `branch`, and `zorder(...)` or `hilbert(...)` in `sort_order` |
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
 

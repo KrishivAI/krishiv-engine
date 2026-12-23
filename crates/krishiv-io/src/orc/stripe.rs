@@ -22,6 +22,7 @@
 
 use std::{collections::HashMap, io::Read, sync::Arc};
 
+use crate::orc::array_decoder::BatchBytes;
 use crate::orc::error::OptionExt;
 use crate::orc::error::ResultExt;
 use crate::orc::proto::wire::Decode;
@@ -129,6 +130,8 @@ pub(crate) struct Stripe {
     stream_map: StreamMap,
     number_of_rows: usize,
     tz: Option<ZoneRef>,
+    /// Krishiv: what the stripe's decoders allocate, counted before they do.
+    bytes: Arc<BatchBytes>,
 }
 
 impl Stripe {
@@ -227,6 +230,7 @@ impl Stripe {
                 .build()
             })?,
             tz,
+            bytes: Arc::default(),
         })
     }
 
@@ -240,6 +244,11 @@ impl Stripe {
 
     pub(crate) fn columns(&self) -> &[Column] {
         &self.columns
+    }
+
+    /// The byte count every decoder of this stripe charges.
+    pub(crate) fn bytes(&self) -> &Arc<BatchBytes> {
+        &self.bytes
     }
 
     pub(crate) fn writer_tz(&self) -> Option<ZoneRef> {
