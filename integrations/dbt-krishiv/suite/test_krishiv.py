@@ -69,9 +69,9 @@ select 1 as id, {{ var('n', 1) }} as v
 
 
 def test_the_profile_catalog_is_current(dbt_profile_target):
-    credentials = KrishivCredentials(
-        **{k: v for k, v in dbt_profile_target.items() if k != "type"}, schema="default", catalog="dbt_lake"
-    )
+    target = {**dbt_profile_target, "schema": "default", "catalog": "dbt_lake"}
+    del target["type"]  # dbt chooses the class by it; `KrishivCredentials.type` is a property
+    credentials = KrishivCredentials(**target)
     connection = KrishivConnectionManager.open(Connection(type="krishiv", name="catalog", credentials=credentials))
     try:
         cursor = connection.handle.cursor()
