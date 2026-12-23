@@ -29,6 +29,26 @@ ANSWERS: dict[str, object] = {
     "/v1/config": {"defaults": {}, "overrides": {}},
     "/v1/namespaces": {"namespaces": [["rc"]]},
     "/v1/namespaces/rc/tables": {"identifiers": [{"namespace": ["rc"], "name": "t"}]},
+    "/v1/namespaces/rc/tables/t": {
+        "metadata-location": "file:///nowhere/t/metadata/v1.metadata.json",
+        "metadata": {
+            "format-version": 2,
+            "table-uuid": "9c12d441-03fe-4693-9a96-a0705ddf69c1",
+            "location": "file:///nowhere/t",
+            "last-sequence-number": 0,
+            "last-updated-ms": 0,
+            "last-column-id": 1,
+            "schemas": [
+                {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "x", "required": False, "type": "int"}]}
+            ],
+            "current-schema-id": 0,
+            "partition-specs": [{"spec-id": 0, "fields": []}],
+            "default-spec-id": 0,
+            "last-partition-id": 999,
+            "sort-orders": [{"order-id": 0, "fields": []}],
+            "default-sort-order-id": 0,
+        },
+    },
 }
 
 
@@ -166,6 +186,34 @@ def test_new_session_keeps_the_declarations(stub_uri: str) -> None:
         assert [c.name for c in other.catalog.listCatalogs()] == [c.name for c in s.catalog.listCatalogs()]
         assert name in [c.name for c in other.catalog.listCatalogs()]
         assert [r[0] for r in other.sql(f"SHOW NAMESPACES IN {name}").collect()] == ["rc"]
+    finally:
+        s.stop()
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "versionAsOf",
+        "timestampAsOf",
+        "snapshot-id",
+        "as-of-timestamp",
+        "branch",
+        "tag",
+        "start-snapshot-id",
+    ],
+)
+def test_reader_snapshot_options_on_a_rest_table_are_refused(stub_uri: str, key: str) -> None:
+    # SC-13: `spark.read.option(..).table(name)` dropped the option and read the current snapshot.
+    s = _declared(stub_uri).create()
+    try:
+        assert s.table("lake.rc.t").columns == ["x"]
+        with pytest.raises(PySparkException) as e:
+            s.read.option(key, "1").table("lake.rc.t").collect()
+        if key.endswith("AsOf"):
+            assert e.value.getCondition() == "UNSUPPORTED_FEATURE.TIME_TRAVEL", e.value
+        else:
+            assert e.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE", e.value
+            assert key in str(e.value), e.value
     finally:
         s.stop()
 

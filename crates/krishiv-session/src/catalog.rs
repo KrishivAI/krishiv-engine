@@ -1080,6 +1080,10 @@ impl QueryCatalog {
         // Only a catalog table over a Delta log has a feed; its options are checked here
         // (`readChangeFeed`'s value) as the read will be.
         if !crate::delta::is_delta(&effective) {
+            // Without a range this is a reader option Spark ignores, not `table_changes`.
+            if !crate::delta::names_change_range(options.keys()) {
+                return Ok(meta);
+            }
             return Err(unsupported(&format!(
                 "a change data feed read of {key}, which is not a Delta table"
             )));
@@ -1300,7 +1304,22 @@ impl Catalog for QueryCatalog {
                 return Ok(meta);
             };
             #[cfg(feature = "delta")]
-            if self.delta.feed_reads.options(None, &id.name).is_some() {
+            // Without a range the options are ignored by a source that is not Delta, as Spark does.
+            if self
+                .delta
+                .feed_reads
+                .options(None, &id.name)
+                .is_some_and(|options| {
+                    crate::delta::names_change_range(options.keys())
+                        || matches!(
+                            &*table,
+                            TempTable::Files {
+                                source: ReadSource::Files { format, .. },
+                                ..
+                            } if format.eq_ignore_ascii_case("delta")
+                        )
+                })
+            {
                 // A permanent table an earlier lookup of this query cached under its bare name.
                 if matches!(
                     &*table,

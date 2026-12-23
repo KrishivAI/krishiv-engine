@@ -785,6 +785,23 @@ impl Session {
     /// ```
     #[must_use]
     pub fn table(&self, name: &str) -> DataFrame {
+        self.table_with(name, BTreeMap::new())
+    }
+
+    /// [`Self::table`] read with the reader's `options`, which the plan carries to the table as a
+    /// Connect `Read.NamedTable` does (time travel, the change feed, Iceberg's snapshot options).
+    pub(crate) fn table_with(
+        &self,
+        name: &str,
+        options: BTreeMap<String, OptionValue>,
+    ) -> DataFrame {
+        let read = |name: Vec<String>| {
+            Arc::new(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+                time_travel: None,
+                name,
+                options,
+            })))
+        };
         // Spark parses the name as SQL (`parseMultipartIdentifier`): dots
         // separate parts outside backquotes, and a syntax error is the
         // first action's error.
@@ -794,11 +811,9 @@ impl Session {
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
-                DataFrame::new(self.clone(), Arc::new(LogicalPlan::table(parts)))
+                DataFrame::new(self.clone(), read(parts.collect()))
             }
-            Err(e) => {
-                DataFrame::invalid(self.clone(), Arc::new(LogicalPlan::table([name])), e.error)
-            }
+            Err(e) => DataFrame::invalid(self.clone(), read(vec![name.to_owned()]), e.error),
         }
     }
 
