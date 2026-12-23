@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The commit of a metadata-only change (`ALTER TABLE`, DBT-E3): one commit file at
-//! `readVersion + 1` with a `commitInfo` and the table's new `metaData`, written put-if-absent.
+//! `readVersion + 1` with a `commitInfo`, a `protocol` when the change adds a table feature, and
+//! the table's new `metaData`, written put-if-absent.
 //!
 //! The kernel's update transaction cannot write a column comment, a column's position or an
 //! arbitrary `operationParameters`, so the actions are written here as delta-spark writes them.
@@ -37,7 +38,8 @@ pub(crate) struct MetadataCommit {
     pub(crate) parameters: Map<String, Value>,
     /// The body of the `metaData` action.
     pub(crate) metadata: Value,
-    /// The body of a `protocol` action written with it, when the protocol changes.
+    /// The body of a `protocol` action the commit also writes (a feature added by
+    /// `SET TBLPROPERTIES ('delta.feature.<name>' = 'supported')`).
     pub(crate) protocol: Option<Value>,
     /// `commitInfo.userMetadata`.
     pub(crate) user_metadata: Option<String>,
@@ -86,13 +88,10 @@ fn commit_file(
     tags.insert(WRITE_ID_TAG.to_owned(), Value::from(write_id));
     info.insert("tags".to_owned(), Value::Object(tags));
     let mut lines = Vec::new();
-    let mut actions = vec![
-        ("commitInfo", Value::Object(info)),
-        ("metaData", c.metadata.clone()),
-    ];
-    if let Some(protocol) = &c.protocol {
-        actions.push(("protocol", protocol.clone()));
-    }
+    // delta-spark's order: commitInfo, protocol, metaData (design note 0.4-delta-actions 3.2).
+    let actions = std::iter::once(("commitInfo", Value::Object(info)))
+        .chain(c.protocol.clone().map(|p| ("protocol", p)))
+        .chain(std::iter::once(("metaData", c.metadata.clone())));
     for (kind, body) in actions {
         let mut action = Map::new();
         action.insert(kind.to_owned(), body);
@@ -176,7 +175,7 @@ pub(crate) async fn commit_metadata(
                             num_attempts: attempts.to_string(),
                             start_version: (read_version + 1).to_string(),
                             fail_version: last.to_string(),
-                            num_actions: "2".to_owned(),
+                            num_actions: (2 + usize::from(change.protocol.is_some())).to_string(),
                             time_spent: started.elapsed().as_millis().to_string(),
                         }
                         .into());

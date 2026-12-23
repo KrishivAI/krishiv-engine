@@ -29,6 +29,15 @@ pub const UI_PRINCIPAL: &str = "krishiv-ui";
 /// Spark Connect session of that caller gets (`krishiv_connect_server::role_sessions`).
 pub type CallerSessions = dyn Fn(&Authenticated) -> Result<Session, KrishivError> + Send + Sync;
 
+/// Asked before the editor's new session of a caller (the caller, the new session's id) is used: the platform's
+/// session-open check of a compute the platform runs (MCP-E3), as Connect's session manager asks it.
+pub type SessionAdmission = dyn for<'a> Fn(
+        &'a Authenticated,
+        &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<(), KrishivError>>
+    + Send
+    + Sync;
+
 /// The UI's data source over one engine runtime.
 pub struct SessionSource {
     session: Session,
@@ -39,6 +48,9 @@ pub struct SessionSource {
     runs: Arc<Mutex<Runs>>,
     /// How an identified caller's session is built; without it such a caller's statement is refused.
     caller_sessions: Option<Arc<CallerSessions>>,
+    /// Asked before a new caller session is used ([`Self::with_session_admission`]); with it, the anonymous session
+    /// runs nothing.
+    admission: Option<Arc<SessionAdmission>>,
     /// One session per caller, so `SET` and `USE` of one user never reach another.
     sessions: Mutex<std::collections::HashMap<String, (Option<Role>, Session)>>,
     /// The queries the history store held when the source was built ([`Self::with_stored_history`]): what ran
@@ -111,6 +123,7 @@ impl SessionSource {
             runtime,
             runs: Arc::new(Mutex::new(Runs::default())),
             caller_sessions: None,
+            admission: None,
             sessions: Mutex::new(std::collections::HashMap::new()),
             stored: None,
             own_session: false,
@@ -137,6 +150,15 @@ impl SessionSource {
     #[must_use]
     pub fn with_caller_sessions(mut self, factory: Arc<CallerSessions>) -> Self {
         self.caller_sessions = Some(factory);
+        self
+    }
+
+    /// Asks `admit` before a new session of a caller is used (MCP-E3: the platform's session-open check). A refusal
+    /// closes the new session and refuses the statement; a caller's existing session is not asked again. With it,
+    /// a caller the guard did not identify (the start-up token of a server without authentication) runs nothing.
+    #[must_use]
+    pub fn with_session_admission(mut self, admit: Arc<SessionAdmission>) -> Self {
+        self.admission = Some(admit);
         self
     }
 
@@ -220,8 +242,9 @@ impl SessionSource {
             .collect())
     }
 
-    /// The session `caller` runs statements in, built on first use.
-    fn session_of(&self, caller: &Caller) -> Result<(String, Session), UiError> {
+    /// The session `caller` runs statements in, built on first use (and admitted, when
+    /// [`Self::with_session_admission`] is set, before anyone may use it).
+    async fn session_of(&self, caller: &Caller) -> Result<(String, Session), UiError> {
         let Some(who) = authenticated(caller) else {
             return Err(UiError::new(
                 "the caller's identity is not one this source knows",
@@ -233,19 +256,42 @@ impl SessionSource {
             ));
         };
         let key = self.owner_key(caller).unwrap_or_default();
+        if let Some(existing) = self.live_session(&key, who) {
+            return Ok((key, existing));
+        }
+        // Built and admitted without the lock: a racing first statement of the same caller builds its own, and the
+        // later insert keeps the first and closes the other.
+        let session = factory(who).map_err(ui_error)?;
+        if let Some(admit) = &self.admission
+            && let Err(e) = admit(who, session.id()).await
+        {
+            session.close();
+            return Err(ui_error(e));
+        }
         let mut sessions = lock(&self.sessions);
-        // A session's policy is fixed for its life: a caller whose role differs from the one its session was built
-        // with (a group claim that moved) gets a new session, as the Connect session manager gives. So does a
-        // caller whose session was ended (the Sessions page, an idle sweep): the editor keeps working.
         if let Some((role, s)) = sessions.get(&key)
             && *role == who.role
             && !s.is_closed()
         {
-            return Ok((key, s.clone()));
+            let kept = s.clone();
+            drop(sessions);
+            session.close();
+            return Ok((key, kept));
         }
-        let session = factory(who).map_err(ui_error)?;
         sessions.insert(key.clone(), (who.role, session.clone()));
         Ok((key, session))
+    }
+
+    /// `key`'s live session if it was built for `who`'s role. A session's policy is fixed for its life: a caller
+    /// whose role differs from the one its session was built with (a group claim that moved) gets a new session, as
+    /// the Connect session manager gives. So does a caller whose session was ended (the Sessions page, an idle
+    /// sweep): the editor keeps working.
+    fn live_session(&self, key: &str, who: &Authenticated) -> Option<Session> {
+        let sessions = lock(&self.sessions);
+        sessions
+            .get(key)
+            .filter(|(role, s)| *role == who.role && !s.is_closed())
+            .map(|(_, s)| s.clone())
     }
 }
 
@@ -824,12 +870,18 @@ impl UiSource for SessionSource {
             };
             let (owner, session, principal) = match caller {
                 Some(c) => {
-                    let (key, session) = self.session_of(c)?;
+                    let (key, session) = self.session_of(c).await?;
                     (
                         Some(key),
                         session,
                         authenticated(c).map(|a| a.principal.clone()),
                     )
+                }
+                // MCP-E3, fail closed: on a compute the platform runs, no statement runs unchecked.
+                None if self.admission.is_some() => {
+                    return Err(UiError::new(
+                        "the editor runs only an authenticated caller's statements on this compute",
+                    ));
                 }
                 None => (None, self.anonymous.clone(), None),
             };
