@@ -133,6 +133,49 @@ pub fn sdk_options(
     Ok(out)
 }
 
+/// The options and paths of an `open` request. The `path` and `paths` options, which is how a read's
+/// `load(paths)` names them (`paths` is a JSON array), reach the connector as `OpenRequest::paths`, after
+/// `paths`, the arguments of a write's `save`.
+///
+/// # Errors
+/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a secret reference, or a `paths` value that is not a JSON array
+/// of strings.
+pub fn open_arguments(
+    connector: &str,
+    options: &BTreeMap<String, OptionValue>,
+    mut paths: Vec<String>,
+) -> Result<(Options, Vec<String>), KrishivError> {
+    let is_path = |key: &str| key.eq_ignore_ascii_case("path") || key.eq_ignore_ascii_case("paths");
+    let mut rest = options.clone();
+    rest.retain(|key, _| !is_path(key));
+    let all = sdk_options(connector, options)?;
+    for key in ["path", "paths"] {
+        let value = match all.get(key) {
+            None => continue,
+            Some(SdkValue::Plain(v)) => v.clone(),
+            Some(SdkValue::Secret(v)) => v.expose().to_owned(),
+            Some(_) => {
+                return Err(KrishivConnectorInvalidOption {
+                    connector: connector.to_owned(),
+                    message: format!("option `{key}`: an unknown kind of value"),
+                }
+                .into());
+            }
+        };
+        if key == "path" {
+            paths.push(value);
+        } else {
+            let many: Vec<String> =
+                serde_json::from_str(&value).map_err(|_| KrishivConnectorInvalidOption {
+                    connector: connector.to_owned(),
+                    message: "option `paths` is not a JSON array of strings".to_owned(),
+                })?;
+            paths.extend(many);
+        }
+    }
+    Ok((sdk_options(connector, &rest)?, paths))
+}
+
 /// A connector's failure as a Krishiv error. The message is the connector's own text with
 /// every secret value of `options` removed (a connector may echo what it was given).
 #[must_use]
@@ -241,7 +284,8 @@ impl ConnectorResolver for ConnectorSchemas {
                     .collect();
                 Arc::new(arrow_schema::Schema::new(fields))
             });
-            let req = OpenRequest::analyze(opts.clone(), Vec::new(), user_schema);
+            let (request_options, paths) = open_arguments(name, options, Vec::new())?;
+            let req = OpenRequest::analyze(request_options, paths, user_schema);
             let table = connector
                 .open(&req)
                 .await

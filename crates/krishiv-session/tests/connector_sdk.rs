@@ -982,12 +982,10 @@ impl Connector for Both {
             opt("path").is_some(),
             opt("paths").is_some()
         ));
-        let id = if !req.paths.is_empty() {
-            99
-        } else if opt("path").is_some_and(|v| v.contains("\"a\"")) {
-            1
-        } else {
-            7
+        let id = match req.paths.as_slice() {
+            [p] if p == "a" => 1,
+            [p] if p == "b" => 99,
+            _ => 7,
         };
         let t = BothTable(Arc::clone(&self.0), id);
         Box::pin(async move { Ok(Arc::new(t) as Arc<dyn Table>) })
@@ -1089,8 +1087,7 @@ fn a_write_never_reads_its_own_target() {
     assert_eq!(*seen.lock().unwrap(), [7]);
 }
 
-/// `load(path)` of a registered connector reaches `open` as the `path` option, `load(paths)` as
-/// `paths`; a write of that read, to another path, writes what the read of the first path returned.
+/// The paths of `load` reach `open` of a registered connector as those of `save` do, not as options; a write of that read, to another path, writes what the read of the first path returned.
 #[test]
 fn a_loaded_path_is_read_and_a_write_to_another_path_never_reads_it() {
     let (seen, opens) = (Arc::default(), Arc::<Mutex<Vec<String>>>::default());
@@ -1103,12 +1100,16 @@ fn a_loaded_path_is_read_and_a_write_to_another_path_never_reads_it() {
     // The read served `a` (id 1); the target `b` (id 99) was only written to.
     assert_eq!(*seen.lock().unwrap(), [1]);
     let opened = opens.lock().unwrap().join(" | ");
-    assert!(opened.contains("path=true paths-option=false"), "{opened}");
+    for paths in [r#"["a"]"#, r#"["b"]"#] {
+        let request = format!("paths={paths} path=false paths-option=false");
+        assert!(opened.contains(&request), "{opened}");
+    }
 
     let many = s.read().format("both").load(["a", "c"]);
     block_on(many.collect()).unwrap();
     let opened = opens.lock().unwrap().join(" | ");
-    assert!(opened.contains("path=false paths-option=true"), "{opened}");
+    let request = r#"paths=["a", "c"] path=false paths-option=false"#;
+    assert!(opened.contains(request), "{opened}");
 }
 
 /// A view stored while the key was on is refused once it is off: its plan carries the connector

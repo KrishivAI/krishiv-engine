@@ -136,14 +136,16 @@ pub trait Write: Send + Sync {
         write_id: &'a str,
         msgs: Vec<Option<CommitMessage>>,
     ) -> BoxFuture<'a, Result<(), CommitError>>;
-    /// Undo the job after a failure. Called once per job. Calls to `abort_task` for attempts that lost to
-    /// another may follow it, and `msgs` may be empty (or hold only `None`) when no task finished.
+    /// Undo the job after a failure. Called once per job, and `msgs` may be empty (or hold only `None`) when
+    /// no task finished. `abort_task` may be called before, during or after it: for an attempt that lost to
+    /// another, and for a finished task whose message this call did not carry.
     fn abort<'a>(
         &'a self,
         write_id: &'a str,
         msgs: Vec<Option<CommitMessage>>,
     ) -> BoxFuture<'a, Result<(), ConnectorError>>;
-    /// Undo a task attempt that lost to another.
+    /// Undo one task attempt: one that lost to another, or a finished one whose message `abort` did not
+    /// carry. May run while `abort` does.
     fn abort_task<'a>(&'a self, msg: CommitMessage) -> BoxFuture<'a, Result<(), ConnectorError>>;
 }
 

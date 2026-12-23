@@ -50,17 +50,29 @@ pub enum OpenMode {
 }
 
 /// A request to open a table.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct OpenRequest {
     /// Analyze or execute.
     pub mode: OpenMode,
     /// The user's options, classified.
     pub options: Options,
-    /// A path argument (`load(path)`), if any.
+    /// The paths of `load(paths)` or `save(path)`, if any.
     pub paths: Vec<String>,
     /// A user-supplied schema, if any; the connector checks or adopts it.
     pub user_schema: Option<SchemaRef>,
+}
+
+/// Paths are counted, not printed: a URL path may carry a password.
+impl fmt::Debug for OpenRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenRequest")
+            .field("mode", &self.mode)
+            .field("options", &self.options)
+            .field("paths", &self.paths.len())
+            .field("user_schema", &self.user_schema)
+            .finish()
+    }
 }
 
 impl OpenRequest {

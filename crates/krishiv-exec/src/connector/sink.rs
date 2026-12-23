@@ -617,12 +617,15 @@ impl Sink for ConnectorSink {
                 let (aborted_tx, aborted_rx) = oneshot::channel::<()>();
                 let (job, shared, abort_id) =
                     (Arc::clone(&g.job), Arc::clone(&self.shared), id.clone());
+                // The query does not end while the abort runs, also when no task finished.
+                let in_flight = ctx.query().blocking_started();
                 drop(crate::console::spawn_named(
                     ctx.executor(),
                     ctx.query(),
                     ctx.query().class(),
                     &crate::console::io_task_name("connector-abort"),
                     Box::pin(async move {
+                        let _in_flight = in_flight;
                         let covered = job.abort_once(&shared, &abort_id, by_partition).await;
                         for s in settled {
                             let _ = s.send(covered);

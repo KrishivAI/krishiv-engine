@@ -6,7 +6,9 @@ use std::sync::{Arc, PoisonError};
 
 use krishiv_common::error::KrishivError;
 use krishiv_connector_sdk::{OpenMode, OpenRequest};
-use krishiv_exec::connector::{ConnectorRegistry, ConnectorTable, krishiv_error, sdk_options};
+use krishiv_exec::connector::{
+    ConnectorRegistry, ConnectorTable, krishiv_error, open_arguments, sdk_options,
+};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::{LogicalPlan, ReadSource};
 
@@ -51,7 +53,8 @@ impl QueryCatalog {
                     .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
                     .collect::<Vec<_>>(),
             ));
-            let mut req = OpenRequest::analyze(opts.clone(), Vec::new(), None);
+            let (request_options, paths) = open_arguments(name, options, Vec::new())?;
+            let mut req = OpenRequest::analyze(request_options, paths, None);
             req.mode = OpenMode::Execute {
                 schema,
                 snapshot: None,
