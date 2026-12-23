@@ -119,6 +119,42 @@ export * from "./generated/math.js";
 export * from "./generated/string.js";
 export * from "./generated/formats.js";
 export * from "./generated/misc.js";
+// ---- functions/lambda.d.ts
+import { Column } from "../dataframe.js";
+import type { ColumnOrName } from "./support.js";
+/**
+ * Spark's `transform`: the array with `f(element)` or `f(element, index)` of each element. The form follows
+ * `f.length`; pass `indexed` to choose it when `length` cannot say (`(x, i = lit(0)) => ...` has length 1).
+ */
+export declare function transform(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column;
+/** Spark's `exists`: whether `f(element)` holds for at least one element. */
+export declare function exists(column: ColumnOrName, f: (x: Column) => Column): Column;
+/** Spark's `forall`: whether `f(element)` holds for every element. */
+export declare function forall(column: ColumnOrName, f: (x: Column) => Column): Column;
+/** Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds; `indexed` as for `transform`. */
+export declare function filter(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column;
+/** Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given. */
+export declare function aggregate(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column;
+/** Spark's `reduce`, an alias of `aggregate`. */
+export declare function reduce(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column;
+/** Spark's `zip_with`: the arrays merged element by element with `f(left, right)`. */
+export declare function zipWith(left: ColumnOrName, right: ColumnOrName, f: (l: Column, r: Column) => Column): Column;
+/** Spark's `map_filter`: the entries for which `f(key, value)` holds. */
+export declare function mapFilter(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column;
+/** Spark's `map_zip_with`: the maps merged by key with `f(key, value1, value2)`. */
+export declare function mapZipWith(col1: ColumnOrName, col2: ColumnOrName, f: (k: Column, v1: Column, v2: Column) => Column): Column;
+/** Spark's `transform_keys`: the map with the keys `f(key, value)`. */
+export declare function transformKeys(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column;
+/** Spark's `transform_values`: the map with the values `f(key, value)`. */
+export declare function transformValues(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column;
+/** Spark's `array_sort`: ascending, nulls last, or by `comparator(left, right)` (a negative integer, 0 or a positive one). */
+export declare function arraySort(column: ColumnOrName, comparator?: (l: Column, r: Column) => Column): Column;
+/** Spark's `stack`: separates the columns after the first into that many rows (the first is a count). */
+export declare function stack(...cols: (ColumnOrName | number | bigint)[]): Column;
+/** Spark's `ln` for one argument; with two, `log(base, column)`. A number is a DOUBLE literal; a string names a column. */
+export declare function log(arg1: ColumnOrName | number, arg2?: ColumnOrName): Column;
+/** Spark's `unix_timestamp`: the current time in seconds, or `timestamp` parsed with `format`. */
+export declare function unixTimestamp(timestamp?: ColumnOrName, format?: string): Column;
 // ---- functions/generated/aggregate.d.ts
 import type { Column, Operand } from "../../dataframe.js";
 import type { ColumnOrName } from "../support.js";

@@ -113,3 +113,9 @@ describe.skipIf(!real)("on the engine (real addon)", () => {
     }
   });
 });
+
+it("transform and filter refuse a function of three parameters", () => {
+  const three = ((x: unknown, i: unknown, more: unknown) => x) as never;
+  expect(() => f.transform("a", three)).toThrow(/between 1 and 2 arguments, but takes 3/);
+  expect(() => f.filter("a", three)).toThrow(/between 1 and 2 arguments, but takes 3/);
+});

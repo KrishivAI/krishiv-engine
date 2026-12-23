@@ -13,15 +13,15 @@ let nextLambda = 0;
 const BASES = ["x", "y", "z"] as const;
 
 /** An arrow function of one to three parameters, as PySpark's lambdas are, as SQL's `x -> body`. */
-function lambda(f: (...args: Column[]) => Column, what: string, arity?: number): Column {
+function lambda(f: (...args: Column[]) => Column, what: string, arity?: number, most = 3): Column {
   if (typeof f !== "function") throw new TypeError(`${what}: expected a function, got ${typeof f}`);
   // A function that fixes its arity (map_filter takes two) builds that many parameters whatever `f.length` says, so
   // `k => k` still gives Spark the two it requires; transform and filter take one or two, so `f.length` decides
   // (a default-valued parameter does not count in `length`: write `(x, i) => ...`).
   const n = arity ?? f.length;
-  if (n < 1 || n > 3 || (arity !== undefined && f.length > arity)) {
+  if (n < 1 || n > most || (arity !== undefined && f.length > arity)) {
     throw new TypeError(
-      `[WRONG_NUM_ARGS_FOR_HIGHER_ORDER_FUNCTION] ${what}: the function should take between 1 and 3 arguments, but takes ${arity !== undefined ? f.length : n}.`,
+      `[WRONG_NUM_ARGS_FOR_HIGHER_ORDER_FUNCTION] ${what}: the function should take between 1 and ${most} arguments, but takes ${arity !== undefined ? f.length : n}.`,
     );
   }
   // Fresh names, so a lambda inside a lambda never captures its parent's variable.
@@ -46,7 +46,7 @@ function indexedArity(indexed: boolean | undefined): number | undefined {
  * `f.length`; pass `indexed` to choose it when `length` cannot say (`(x, i = lit(0)) => ...` has length 1).
  */
 export function transform(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column {
-  return s.call("transform", [s.name(column), lambda(f, "transform", indexedArity(indexed))]);
+  return s.call("transform", [s.name(column), lambda(f, "transform", indexedArity(indexed), 2)]);
 }
 
 /** Spark's `exists`: whether `f(element)` holds for at least one element. */
@@ -61,7 +61,7 @@ export function forall(column: ColumnOrName, f: (x: Column) => Column): Column {
 
 /** Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds; `indexed` as for `transform`. */
 export function filter(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column {
-  return s.call("filter", [s.name(column), lambda(f, "filter", indexedArity(indexed))]);
+  return s.call("filter", [s.name(column), lambda(f, "filter", indexedArity(indexed), 2)]);
 }
 
 /** Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given. */
