@@ -6,12 +6,13 @@
 //!   group or others. `krishiv.server.tls.minVersion`: `1.2` (default) or `1.3`.
 //! - Client certificates ([`MtlsConfig`]): rustls checks the chain against the client CA and
 //!   the validity dates at the handshake; with `optional` a client may present none.
-//! - [`ServerTls::reload`] re-reads the certificate and key (the binary calls it on `SIGHUP`):
+//! - [`ServerTls::reload`] re-reads the certificate and key (the binary calls it on `SIGHUP` and
+//!   when the files change):
 //!   new handshakes get the new material, connections already up keep theirs, and material that
 //!   fails to load leaves the old one serving.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use krishiv_common::error::KrishivError;
 use rustls::crypto::CryptoProvider;
@@ -35,6 +36,8 @@ const MAX_KEY_FILE_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 struct Current {
     key: RwLock<Arc<CertifiedKey>>,
+    /// Held for a whole reload, so one that read older files never replaces a newer one's result.
+    reloading: Mutex<()>,
 }
 
 impl ResolvesServerCert for Current {
@@ -73,6 +76,7 @@ impl ServerTls {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let current = Arc::new(Current {
             key: RwLock::new(Arc::new(load_key(cert_file, key_file, &provider)?)),
+            reloading: Mutex::new(()),
         });
         let versions: &[&rustls::SupportedProtocolVersion] = if tls.tls13_only {
             &[&rustls::version::TLS13]
@@ -128,11 +132,16 @@ impl ServerTls {
 
     /// Re-reads the certificate and key files. New handshakes get the new material; on an
     /// error the old material keeps serving. Blocking file I/O: an async caller (the `SIGHUP`
-    /// handler) runs it on a blocking thread.
+    /// handler, the file watch) runs it on a blocking thread. Concurrent reloads run in turn.
     ///
     /// # Errors
     /// As [`ServerTls::new`] for the certificate and key.
     pub fn reload(&self) -> Result<(), KrishivError> {
+        let _turn = self
+            .current
+            .reloading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = load_key(&self.cert_file, &self.key_file, &self.provider)?;
         let mut guard = self
             .current

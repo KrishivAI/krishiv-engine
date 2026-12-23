@@ -12,8 +12,9 @@
 //! certificates need TLS), uid 0 is refused without `--allow-root`, and
 //! core dumps are turned off unless `krishiv.server.allowCoreDumps`. With
 //! `krishiv.server.tls.certFile`/`keyFile` both listeners speak TLS; on
-//! SIGHUP (Unix) the certificate and key are read again, and a failed read
-//! keeps the old ones serving. On SIGTERM or SIGINT the server drains
+//! SIGHUP (Unix), and when their files change (`tls_watch`), the certificate
+//! and key are read again, and a failed read keeps the old ones serving.
+//! On SIGTERM or SIGINT the server drains
 //! (`/readyz` 503, new RPCs `UNAVAILABLE`), gives running queries
 //! `krishiv.server.shutdownTimeout`, closes every session, and returns; the
 //! engine runtime is dropped before `main` exits, which removes the spill
@@ -61,6 +62,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::stderr_report;
+use crate::tls_watch::TlsWatch;
 
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
@@ -408,7 +410,10 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     {
         builder = builder.config(IO_EGRESS_PRIVATE_ADDRESSES.key, "deny");
     }
-    let tls = ServerTls::new(&tls_config, &auth_config.mtls).map_err(|e| e.to_string())?;
+    let tls_watch = TlsWatch::before_load(&tls_config);
+    let tls = ServerTls::new(&tls_config, &auth_config.mtls)
+        .map_err(|e| e.to_string())?
+        .map(|tls| (tls, tls_watch));
     let auth = ServerAuth::new(&auth_config).map_err(|e| e.to_string())?;
     if host::is_root() && !args.allow_root {
         return Err("refusing to run as root; pass --allow-root to override".to_owned());
@@ -675,10 +680,11 @@ async fn run_listeners(
     config: &Config,
     startup_auth: Vec<(String, String)>,
     auth: ServerAuth,
-    tls: Option<ServerTls>,
+    tls: Option<(ServerTls, TlsWatch)>,
     connect_addr: SocketAddr,
     admin_addr: SocketAddr,
 ) -> Result<(), String> {
+    let (tls, tls_watch) = tls.unzip();
     // Read before anything listens, so a bad file stops the start; the statement routes'
     // `CorsLayer`.
     let statement_origins = statement_origins(config)?;
@@ -906,6 +912,10 @@ async fn run_listeners(
             Hangups::install(),
         ))
     });
+    let tls_watch = tls
+        .clone()
+        .zip(tls_watch)
+        .map(|(tls, watch)| tokio::spawn(watch.run(tls)));
     let (sc_suffix, http) = if tls.is_some() {
         ("/;use_ssl=true", "https")
     } else {
@@ -960,6 +970,9 @@ async fn run_listeners(
     }
     if let Some(reloads) = reloads {
         reloads.abort();
+    }
+    if let Some(tls_watch) = tls_watch {
+        tls_watch.abort();
     }
     // The admin listener stopped accepting with the same signal; requests in
     // flight get `ADMIN_DRAIN` to finish. Open event streams never end on

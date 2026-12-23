@@ -80,9 +80,10 @@ work, an admin may also write, create, drop and change the cluster. A caller wit
 TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others) turn on TLS for
 both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. The server refuses to start
 when the settings do not fit: a non-loopback address without an authentication method, a token or OIDC on a
-non-loopback address without TLS, or client certificates without TLS. On Unix, `SIGHUP` reloads the certificate and
-key; new connections get the new ones, open connections keep theirs, and a file that fails to load leaves the old
-pair serving.
+non-loopback address without TLS, or client certificates without TLS. The server looks at both files every 10 seconds
+and reloads them when they change, so a renewed certificate or an updated Kubernetes Secret needs no restart; on Unix,
+`SIGHUP` reloads them at once. New connections get the new certificate, open connections keep theirs, and a pair that
+fails to load leaves the old one serving and is tried again.
 
 Every refused request is counted on `/metrics`: `krishiv_auth_failed_total` (unauthenticated or throttled, by port and
 method) and `krishiv_auth_denied_total` (permission denied, by port and privilege). The `krishiv::auth` and
