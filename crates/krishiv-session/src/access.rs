@@ -421,6 +421,7 @@ fn log_denial_by(
         principal = %session.principal.name,
         acting_as = acting_as.as_deref(),
         delegated_by = session.principal.delegated_by.as_deref(),
+        actor = session.principal.actor.as_deref(),
         definer_for = session.principal.definer_for.as_deref(),
         client_user_id_unverified = client_user_id.as_deref(),
         statement_class = class.name(),
