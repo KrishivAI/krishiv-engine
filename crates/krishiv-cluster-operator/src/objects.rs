@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The objects one `KrishivCluster` asks for: a headless Service (the StatefulSet's `serviceName`, which cannot be
+//! changed later), a Service for clients, and a StatefulSet of one pod with a volume.
+
+use std::collections::BTreeMap;
+
+use k8s_openapi::api::apps::v1::{
+    StatefulSet, StatefulSetPersistentVolumeClaimRetentionPolicy, StatefulSetSpec,
+    StatefulSetUpdateStrategy,
+};
+use k8s_openapi::api::core::v1::{
+    Capabilities, Container, ContainerPort, EmptyDirVolumeSource, EnvFromSource, EnvVar,
+    HTTPGetAction, KeyToPath, PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSecurityContext,
+    PodSpec, PodTemplateSpec, Probe, ResourceRequirements, SeccompProfile, SecretEnvSource,
+    SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Volume, VolumeMount,
+    VolumeResourceRequirements,
+};
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, OwnerReference};
+use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
+use kube::Resource;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::crd::{KrishivCluster, KrishivClusterSpec};
+
+/// The value of the `app.kubernetes.io/managed-by` label.
+pub const MANAGER: &str = "krishiv-cluster-operator";
+/// The label with the cluster's name.
+pub const INSTANCE_LABEL: &str = "app.kubernetes.io/instance";
+/// The label [`MANAGER`] is the value of.
+pub const MANAGED_LABEL: &str = "app.kubernetes.io/managed-by";
+/// The label with a pod's role. It is in the StatefulSet's selector, which cannot change later, so that the selector
+/// never matches the pods of another role.
+const COMPONENT_LABEL: &str = "app.kubernetes.io/component";
+/// On a Service and a StatefulSet: the hash of what the operator last wrote.
+pub const HASH_ANNOTATION: &str = "cluster.krishiv.ai/hash";
+/// On a pod: the hash of the template it was made from.
+pub const TEMPLATE_ANNOTATION: &str = "cluster.krishiv.ai/template-hash";
+/// On a pod: the Krishiv version it runs.
+pub const VERSION_ANNOTATION: &str = "cluster.krishiv.ai/version";
+
+/// The Spark Connect and Flight SQL port.
+pub const CONNECT_PORT: i32 = 15002;
+/// The admin port: probes, metrics, admin API and console.
+pub const ADMIN_PORT: i32 = 8080;
+
+/// The name of the container that runs the server.
+pub const CONTAINER: &str = "krishiv";
+/// The image's user and group.
+const IMAGE_ID: i64 = 10001;
+const HOME: &str = "/var/lib/krishiv";
+const TLS_DIR: &str = "/var/lib/krishiv/tls";
+const TOKEN_DIR: &str = "/run/krishiv/auth";
+const SHUTDOWN_TIMEOUT: &str = "krishiv.server.shutdownTimeout";
+/// The image sets these itself, and stops doing so when one is on the command line.
+const RESERVED: [&str; 3] = [
+    "krishiv.auth.",
+    "krishiv.server.tls.",
+    "spark.connect.authenticate.",
+];
+/// The time a pod has past its drain grace. The server needs 15 seconds of it.
+const STOP_MARGIN: i64 = 30;
+
+/// A spec that cannot be run although the API server accepted it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SpecError {
+    /// A setting that is the operator's.
+    #[error("the setting `{0}` is set by the operator and cannot be in spec.settings")]
+    Reserved(String),
+    /// A key that is no setting.
+    #[error(
+        "`{0}` in spec.settings is not a setting name: it must start with `krishiv.` or `spark.` and hold no `=`"
+    )]
+    NotASetting(String),
+    /// An object that was not read from the API server.
+    #[error("the object has no name or uid")]
+    NoIdentity,
+}
+
+/// What should exist for one cluster.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Desired {
+    /// The headless Service.
+    pub nodes: Service,
+    /// The Service for clients.
+    pub client: Service,
+    /// The StatefulSet.
+    pub stateful_set: StatefulSet,
+    /// The value of [`TEMPLATE_ANNOTATION`] on a pod made from it.
+    pub template_hash: String,
+}
+
+/// The headless Service's name.
+#[must_use]
+pub fn nodes_name(cluster: &str) -> String {
+    format!("{cluster}-nodes")
+}
+
+/// The pod's name.
+#[must_use]
+pub fn pod_name(cluster: &str) -> String {
+    format!("{cluster}-0")
+}
+
+/// The objects of `cluster`. `image_repository` is used when the spec names no image.
+///
+/// # Errors
+/// A setting is refused, or the object has no identity.
+pub fn desired(cluster: &KrishivCluster, image_repository: &str) -> Result<Desired, SpecError> {
+    check_settings(&cluster.spec.settings)?;
+    let owner = cluster
+        .controller_owner_ref(&())
+        .ok_or(SpecError::NoIdentity)?;
+    let name = owner.name.clone();
+    let selector = BTreeMap::from([
+        ("app.kubernetes.io/name".to_owned(), CONTAINER.to_owned()),
+        (INSTANCE_LABEL.to_owned(), name.clone()),
+        (COMPONENT_LABEL.to_owned(), "coordinator".to_owned()),
+    ]);
+    let meta = Meta {
+        namespace: cluster.metadata.namespace.clone(),
+        labels: labels(&selector),
+        // The operator may not set `blockOwnerDeletion`: that needs the right to change the owner's finalizers.
+        owner: OwnerReference {
+            block_owner_deletion: None,
+            ..owner
+        },
+    };
+
+    let mut template = template(&cluster.spec, &selector, image_repository);
+    let template_hash = hash(&template);
+    let metadata = template.metadata.get_or_insert_default();
+    let annotations = metadata.annotations.get_or_insert_default();
+    annotations.insert(TEMPLATE_ANNOTATION.to_owned(), template_hash.clone());
+
+    let nodes = ServiceSpec {
+        cluster_ip: Some("None".to_owned()),
+        publish_not_ready_addresses: Some(true),
+        ..service(&selector)
+    };
+    let client = service(&selector);
+    let set = StatefulSetSpec {
+        replicas: Some(if cluster.spec.suspend {
+            0
+        } else {
+            cluster.spec.coordinators
+        }),
+        service_name: Some(nodes_name(&name)),
+        // No difference for one pod, but it cannot change later, and coordinators that wait for a quorum must start
+        // together.
+        pod_management_policy: Some("Parallel".to_owned()),
+        selector: LabelSelector {
+            match_labels: Some(selector.clone()),
+            ..LabelSelector::default()
+        },
+        template,
+        // The StatefulSet controller never replaces a pod by itself: that waits for a drain.
+        update_strategy: Some(StatefulSetUpdateStrategy {
+            type_: Some("OnDelete".to_owned()),
+            rolling_update: None,
+        }),
+        persistent_volume_claim_retention_policy: Some(
+            StatefulSetPersistentVolumeClaimRetentionPolicy {
+                when_deleted: Some("Retain".to_owned()),
+                when_scaled: Some("Retain".to_owned()),
+            },
+        ),
+        volume_claim_templates: Some(vec![claim(&cluster.spec, &selector)]),
+        ..StatefulSetSpec::default()
+    };
+    Ok(Desired {
+        nodes: Service {
+            metadata: meta.of(nodes_name(&name), hash(&nodes)),
+            spec: Some(nodes),
+            status: None,
+        },
+        client: Service {
+            metadata: meta.of(name.clone(), hash(&client)),
+            spec: Some(client),
+            status: None,
+        },
+        stateful_set: StatefulSet {
+            metadata: meta.of(name, hash(&set)),
+            spec: Some(set),
+            status: None,
+        },
+        template_hash,
+    })
+}
+
+fn check_settings(settings: &BTreeMap<String, String>) -> Result<(), SpecError> {
+    for key in settings.keys() {
+        if key == SHUTDOWN_TIMEOUT || RESERVED.iter().any(|r| key.starts_with(r)) {
+            return Err(SpecError::Reserved(key.clone()));
+        }
+        let known = key.starts_with("krishiv.") || key.starts_with("spark.");
+        if !known || key.contains('=') {
+            return Err(SpecError::NotASetting(key.clone()));
+        }
+    }
+    Ok(())
+}
+
+struct Meta {
+    namespace: Option<String>,
+    labels: BTreeMap<String, String>,
+    owner: OwnerReference,
+}
+
+impl Meta {
+    fn of(&self, name: String, hash: String) -> ObjectMeta {
+        ObjectMeta {
+            name: Some(name),
+            namespace: self.namespace.clone(),
+            labels: Some(self.labels.clone()),
+            annotations: Some(BTreeMap::from([(HASH_ANNOTATION.to_owned(), hash)])),
+            owner_references: Some(vec![self.owner.clone()]),
+            ..ObjectMeta::default()
+        }
+    }
+}
+
+fn labels(selector: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut labels = selector.clone();
+    labels.insert(MANAGED_LABEL.to_owned(), MANAGER.to_owned());
+    labels
+}
+
+/// A hash of the object's JSON. It only has to differ when the object differs.
+fn hash(value: &impl Serialize) -> String {
+    // These types hold string keys only, so they always serialize; an empty text would only cost a write.
+    let text = serde_json::to_vec(value).unwrap_or_default();
+    let digest = Sha256::digest(text);
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+fn service(selector: &BTreeMap<String, String>) -> ServiceSpec {
+    let port = |name: &str, port: i32| ServicePort {
+        name: Some(name.to_owned()),
+        port,
+        target_port: Some(IntOrString::String(name.to_owned())),
+        ..ServicePort::default()
+    };
+    ServiceSpec {
+        selector: Some(selector.clone()),
+        ports: Some(vec![
+            port("connect", CONNECT_PORT),
+            port("admin", ADMIN_PORT),
+        ]),
+        ..ServiceSpec::default()
+    }
+}
+
+fn claim(spec: &KrishivClusterSpec, selector: &BTreeMap<String, String>) -> PersistentVolumeClaim {
+    let size = BTreeMap::from([("storage".to_owned(), Quantity(spec.storage.size.clone()))]);
+    PersistentVolumeClaim {
+        metadata: ObjectMeta {
+            name: Some("data".to_owned()),
+            labels: Some(labels(selector)),
+            ..ObjectMeta::default()
+        },
+        spec: Some(PersistentVolumeClaimSpec {
+            access_modes: Some(vec!["ReadWriteOnce".to_owned()]),
+            storage_class_name: spec.storage.class_name.clone(),
+            resources: Some(VolumeResourceRequirements {
+                requests: Some(size),
+                limits: None,
+            }),
+            ..PersistentVolumeClaimSpec::default()
+        }),
+        status: None,
+    }
+}
+
+fn template(
+    spec: &KrishivClusterSpec,
+    selector: &BTreeMap<String, String>,
+    image_repository: &str,
+) -> PodTemplateSpec {
+    let drain = spec.drain_grace_seconds;
+    let version = BTreeMap::from([(VERSION_ANNOTATION.to_owned(), spec.version.clone())]);
+    PodTemplateSpec {
+        metadata: Some(ObjectMeta {
+            labels: Some(labels(selector)),
+            annotations: Some(version),
+            ..ObjectMeta::default()
+        }),
+        spec: Some(PodSpec {
+            containers: vec![container(spec, image_repository)],
+            volumes: Some(volumes(spec)),
+            security_context: Some(PodSecurityContext {
+                run_as_non_root: Some(true),
+                run_as_user: Some(IMAGE_ID),
+                run_as_group: Some(IMAGE_ID),
+                fs_group: Some(IMAGE_ID),
+                fs_group_change_policy: Some("OnRootMismatch".to_owned()),
+                seccomp_profile: Some(SeccompProfile {
+                    type_: "RuntimeDefault".to_owned(),
+                    localhost_profile: None,
+                }),
+                ..PodSecurityContext::default()
+            }),
+            termination_grace_period_seconds: Some(drain.saturating_add(STOP_MARGIN)),
+            automount_service_account_token: Some(false),
+            enable_service_links: Some(false),
+            ..PodSpec::default()
+        }),
+    }
+}
+
+fn container(spec: &KrishivClusterSpec, image_repository: &str) -> Container {
+    let image = spec.image.clone();
+    let mut args = vec![
+        "server".to_owned(),
+        "--conf".to_owned(),
+        format!("{SHUTDOWN_TIMEOUT}={}s", spec.drain_grace_seconds),
+    ];
+    for (key, value) in &spec.settings {
+        args.extend(["--conf".to_owned(), format!("{key}={value}")]);
+    }
+    // `$(NAME)` in an argument is replaced by Kubernetes; `$$` is a plain `$`.
+    let args = args.into_iter().map(|a| a.replace('$', "$$")).collect();
+    let env = |name: &str, value: &str| EnvVar {
+        name: name.to_owned(),
+        value: Some(value.to_owned()),
+        value_from: None,
+    };
+    let env_from = spec.environment_secrets.iter().map(|name| EnvFromSource {
+        secret_ref: Some(SecretEnvSource {
+            name: name.clone(),
+            optional: None,
+        }),
+        ..EnvFromSource::default()
+    });
+    let port = |name: &str, port: i32| ContainerPort {
+        name: Some(name.to_owned()),
+        container_port: port,
+        ..ContainerPort::default()
+    };
+    let mount = |name: &str, path: &str, read_only: bool| VolumeMount {
+        name: name.to_owned(),
+        mount_path: path.to_owned(),
+        read_only: read_only.then_some(true),
+        ..VolumeMount::default()
+    };
+    let amounts = BTreeMap::from([
+        ("cpu".to_owned(), Quantity(spec.resources.cpu.clone())),
+        ("memory".to_owned(), Quantity(spec.resources.memory.clone())),
+    ]);
+    Container {
+        name: CONTAINER.to_owned(),
+        image: Some(image.unwrap_or_else(|| format!("{image_repository}:{}", spec.version))),
+        args: Some(args),
+        env: Some(vec![
+            env("KRISHIV_AUTH_TOKEN_FILE", &format!("{TOKEN_DIR}/token")),
+            env("KRISHIV_TLS_DIR", TLS_DIR),
+        ]),
+        env_from: (!spec.environment_secrets.is_empty()).then(|| env_from.collect()),
+        ports: Some(vec![
+            port("connect", CONNECT_PORT),
+            port("admin", ADMIN_PORT),
+        ]),
+        resources: Some(ResourceRequirements {
+            requests: Some(amounts.clone()),
+            limits: Some(amounts),
+            ..ResourceRequirements::default()
+        }),
+        volume_mounts: Some(vec![
+            mount("data", "/data", false),
+            mount("home", HOME, false),
+            mount("tls", TLS_DIR, false),
+            mount("tmp", "/tmp", false),
+            mount("auth", TOKEN_DIR, true),
+        ]),
+        // Up to 5 minutes to start, then 30 seconds without an answer restart it.
+        startup_probe: Some(probe("/healthz", 2, 150)),
+        liveness_probe: Some(probe("/healthz", 10, 3)),
+        readiness_probe: Some(probe("/readyz", 5, 2)),
+        security_context: Some(SecurityContext {
+            allow_privilege_escalation: Some(false),
+            read_only_root_filesystem: Some(true),
+            capabilities: Some(Capabilities {
+                add: None,
+                drop: Some(vec!["ALL".to_owned()]),
+            }),
+            ..SecurityContext::default()
+        }),
+        ..Container::default()
+    }
+}
+
+fn probe(path: &str, period: i32, failures: i32) -> Probe {
+    Probe {
+        http_get: Some(HTTPGetAction {
+            path: Some(path.to_owned()),
+            port: IntOrString::String("admin".to_owned()),
+            scheme: Some("HTTPS".to_owned()),
+            ..HTTPGetAction::default()
+        }),
+        period_seconds: Some(period),
+        failure_threshold: Some(failures),
+        timeout_seconds: Some(3),
+        ..Probe::default()
+    }
+}
+
+fn volumes(spec: &KrishivClusterSpec) -> Vec<Volume> {
+    let empty = |name: &str, medium: Option<&str>| Volume {
+        name: name.to_owned(),
+        empty_dir: Some(EmptyDirVolumeSource {
+            medium: medium.map(str::to_owned),
+            size_limit: None,
+        }),
+        ..Volume::default()
+    };
+    vec![
+        // The server's state and its spill files.
+        empty("home", None),
+        // The generated key and the copied token never reach a disk.
+        empty("tls", Some("Memory")),
+        empty("tmp", None),
+        Volume {
+            name: "auth".to_owned(),
+            secret: Some(SecretVolumeSource {
+                secret_name: Some(spec.auth_secret.name.clone()),
+                items: Some(vec![KeyToPath {
+                    key: spec.auth_secret.key.clone(),
+                    path: "token".to_owned(),
+                    mode: None,
+                }]),
+                default_mode: Some(0o440),
+                optional: None,
+            }),
+            ..Volume::default()
+        },
+    ]
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    pub(crate) const REPOSITORY: &str = "registry.example/krishiv";
+
+    /// A cluster `a` as the API server returns it.
+    pub(crate) fn cluster() -> KrishivCluster {
+        serde_json::from_value(json!({
+            "apiVersion": "cluster.krishiv.ai/v1alpha1",
+            "kind": "KrishivCluster",
+            "metadata": {"name": "a", "namespace": "team", "uid": "uid-a", "generation": 3, "resourceVersion": "7"},
+            "spec": {
+                "version": "0.4.0",
+                "resources": {"cpu": "2", "memory": "8Gi"},
+                "storage": {"size": "10Gi"},
+                "authSecret": {"name": "a-token"},
+            },
+        }))
+        .unwrap()
+    }
+
+    /// The whole of what the operator writes. A change of the pod template makes every running pod outdated when the
+    /// operator is upgraded, so it must be deliberate. `KRISHIV_BLESS=1` writes the file.
+    #[test]
+    fn the_objects_are_the_golden_ones() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/objects.json");
+        let mut cluster = cluster();
+        cluster.spec.settings = [("krishiv.a".to_owned(), "$(B) $c".to_owned())].into();
+        cluster.spec.environment_secrets = vec!["store".to_owned()];
+        let all = desired(&cluster, REPOSITORY).unwrap();
+        let value = json!([all.nodes, all.client, all.stateful_set]);
+        let text = serde_json::to_string_pretty(&value).unwrap() + "\n";
+        if std::env::var_os("KRISHIV_BLESS").is_some() {
+            std::fs::write(path, &text).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
+
+    /// The API server refuses a change of these, and a volume that is lost with its set is a voter that is lost.
+    #[test]
+    fn the_fields_that_cannot_change_later_allow_more_coordinators() {
+        let set = desired(&cluster(), REPOSITORY).unwrap().stateful_set;
+        let set = set.spec.unwrap();
+        assert_eq!(set.pod_management_policy.as_deref(), Some("Parallel"));
+        let selector = set.selector.match_labels.unwrap();
+        assert_eq!(selector[COMPONENT_LABEL], "coordinator");
+        let kept = set.persistent_volume_claim_retention_policy.unwrap();
+        assert_eq!(kept.when_deleted.as_deref(), Some("Retain"));
+        assert_eq!(kept.when_scaled.as_deref(), Some("Retain"));
+    }
+
+    #[test]
+    fn suspend_changes_the_set_and_not_the_template() {
+        let mut cluster = cluster();
+        let running = desired(&cluster, REPOSITORY).unwrap();
+        cluster.spec.suspend = true;
+        let stopped = desired(&cluster, REPOSITORY).unwrap();
+        assert_eq!(running.template_hash, stopped.template_hash);
+        assert_ne!(running.stateful_set, stopped.stateful_set);
+        assert_eq!(stopped.stateful_set.spec.unwrap().replicas, Some(0));
+    }
+
+    #[test]
+    fn an_image_replaces_the_repository_and_the_version_stays() {
+        let mut cluster = cluster();
+        cluster.spec.image = Some("other/krishiv@sha256:0".to_owned());
+        let template = desired(&cluster, REPOSITORY).unwrap().stateful_set.spec;
+        let template = template.unwrap().template;
+        let image = template.spec.unwrap().containers[0].image.clone();
+        assert_eq!(image.as_deref(), Some("other/krishiv@sha256:0"));
+        let annotations = template.metadata.unwrap().annotations.unwrap();
+        assert_eq!(annotations[VERSION_ANNOTATION], "0.4.0");
+    }
+
+    #[test]
+    fn the_operators_settings_and_other_keys_are_refused() {
+        let refused = |key: &str| {
+            let mut cluster = cluster();
+            cluster.spec.settings = [(key.to_owned(), "x".to_owned())].into();
+            desired(&cluster, REPOSITORY).unwrap_err()
+        };
+        for key in [
+            "krishiv.auth.tokens.b.secret",
+            "krishiv.server.tls.certFile",
+            "spark.connect.authenticate.token",
+            SHUTDOWN_TIMEOUT,
+        ] {
+            assert_eq!(refused(key), SpecError::Reserved(key.to_owned()));
+        }
+        for key in ["--port", "krishiv.a=b"] {
+            assert_eq!(refused(key), SpecError::NotASetting(key.to_owned()));
+        }
+    }
+}

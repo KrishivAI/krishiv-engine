@@ -65,7 +65,7 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 | L4 | `krishiv-exec`, `krishiv-plan-codec`, `krishiv-state`, `krishiv-stream` |
 | L5 | `krishiv-session`, `krishiv-udf-pool` (the server's sandboxed Python UDF worker processes), `krishiv-shuffle`, `krishiv-scheduler`, `krishiv-connectors-{kafka,iceberg,delta,cdc}` |
 | L6 | `krishiv-connect`, `krishiv-flight-sql`, `krishiv-mcp`, `krishiv-server`, `krishiv-python`, `krishiv-ui-assets` |
-| L7 | `krishiv` (facade), `krishiv-cli`, `krishiv-bench-runner`; test crates `krishiv-testkit`, `krishiv-sim` |
+| L7 | `krishiv` (facade), `krishiv-cli`, `krishiv-bench-runner`, `krishiv-cluster-operator` (Kubernetes operator); test crates `krishiv-testkit`, `krishiv-sim` |
 
 `krishiv-scheduler` cuts a plan into stages at its exchanges and runs them as tasks in one process over
 `krishiv-shuffle`'s local shuffle (P2-T176 unit 1); the session still runs every query on one worker.

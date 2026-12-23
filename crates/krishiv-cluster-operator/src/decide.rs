@@ -1,0 +1,676 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What one pass does: a pure function of the cluster object, the objects it asks for and the objects that exist.
+//! Nothing is remembered between passes, so a restarted operator goes on from what it reads.
+
+use std::collections::BTreeMap;
+
+use k8s_openapi::api::apps::v1::StatefulSet;
+use k8s_openapi::api::core::v1::{Pod, Service};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, ObjectMeta, Time};
+use kube::ResourceExt;
+
+use crate::crd::{CoordinatorStatus, KrishivCluster, KrishivClusterStatus};
+use crate::objects::{
+    ADMIN_PORT, CONNECT_PORT, CONTAINER, Desired, HASH_ANNOTATION, SpecError, TEMPLATE_ANNOTATION,
+    VERSION_ANNOTATION, nodes_name, pod_name,
+};
+
+/// The condition that is true while the server answers.
+pub const READY: &str = "Ready";
+/// The condition that is true while the pod is not the one the spec asks for.
+pub const UPGRADING: &str = "Upgrading";
+/// The condition that is true when somebody has to act.
+pub const DEGRADED: &str = "Degraded";
+
+/// Reasons a container waits for that do not pass by themselves.
+const STUCK: [&str; 6] = [
+    "ImagePullBackOff",
+    "ErrImagePull",
+    "InvalidImageName",
+    "CreateContainerConfigError",
+    "CreateContainerError",
+    "CrashLoopBackOff",
+];
+
+/// The objects that exist under the cluster's names, whoever made them.
+#[derive(Debug, Clone, Default)]
+pub struct Seen {
+    /// The headless Service.
+    pub nodes: Option<Service>,
+    /// The Service for clients.
+    pub client: Option<Service>,
+    /// The StatefulSet.
+    pub stateful_set: Option<StatefulSet>,
+    /// The pod.
+    pub pod: Option<Pod>,
+}
+
+/// One write. None of them stops a running server, except a StatefulSet with `replicas: 0`, which `suspend` asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    /// Create this Service.
+    CreateService(Box<Service>),
+    /// Replace the Service with this one.
+    ReplaceService(Box<Service>),
+    /// Create this StatefulSet.
+    CreateStatefulSet(Box<StatefulSet>),
+    /// Replace the StatefulSet with this one.
+    ReplaceStatefulSet(Box<StatefulSet>),
+}
+
+/// When to look at a cluster again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// In a moment: something is on its way out.
+    Soon,
+    /// At the next event or resync.
+    Later,
+}
+
+/// What a pass does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decision {
+    /// The writes, each to another object.
+    pub steps: Vec<Step>,
+    /// The status to show.
+    pub status: KrishivClusterStatus,
+    /// When to look again.
+    pub again: Next,
+}
+
+/// Decides for `cluster`, which is not being deleted.
+#[must_use]
+pub fn decide(
+    cluster: &KrishivCluster,
+    desired: &Result<Desired, SpecError>,
+    seen: &Seen,
+    now: &Time,
+) -> Decision {
+    let conflict = conflict(cluster, seen);
+    let mut steps = Vec::new();
+    let mut again = Next::Later;
+    if conflict.is_none() {
+        if leaving(seen) {
+            again = Next::Soon;
+        } else {
+            steps = match desired {
+                Ok(desired) => writes(desired, seen),
+                // `suspend` stops the server also when the rest of the spec is refused.
+                Err(_) if cluster.spec.suspend => stop(seen).into_iter().collect(),
+                Err(_) => Vec::new(),
+            };
+        }
+    }
+
+    let pod = seen.pod.as_ref().filter(|_| conflict.is_none());
+    let name = cluster.name_any();
+    let namespace = cluster.namespace().unwrap_or_default();
+    let mut status = KrishivClusterStatus {
+        observed_generation: cluster.metadata.generation,
+        cluster_id: cluster.metadata.uid.clone(),
+        endpoint: Some(format!(
+            "sc://{name}.{namespace}.svc:{CONNECT_PORT}/;use_ssl=true"
+        )),
+        coordinators: pod.map(|p| coordinator(cluster, p)).into_iter().collect(),
+        conditions: Vec::new(),
+    };
+    let hash = desired.as_ref().ok().map(|d| d.template_hash.as_str());
+    let refused = desired.as_ref().err();
+    let refused = refused.map(|e| ("InvalidSpec".to_owned(), e.to_string()));
+    let ready = ready(cluster, pod, conflict.as_ref(), refused.as_ref());
+    set(&mut status, cluster, now, READY, ready);
+    set(
+        &mut status,
+        cluster,
+        now,
+        UPGRADING,
+        upgrading(cluster, pod, hash),
+    );
+    let problem = conflict.or(refused).or_else(|| pod.and_then(stuck));
+    let degraded = match problem {
+        Some((reason, message)) => (true, reason, message),
+        None => (false, "AsExpected".to_owned(), String::new()),
+    };
+    set(&mut status, cluster, now, DEGRADED, degraded);
+    Decision {
+        steps,
+        status,
+        again,
+    }
+}
+
+/// Shows that the API server refused a write.
+pub fn refused(
+    status: &mut KrishivClusterStatus,
+    cluster: &KrishivCluster,
+    now: &Time,
+    message: String,
+) {
+    let refused = (true, "WriteRefused".to_owned(), message);
+    set(status, cluster, now, DEGRADED, refused);
+}
+
+fn annotation<'a>(meta: &'a ObjectMeta, key: &str) -> Option<&'a String> {
+    meta.annotations.as_ref()?.get(key)
+}
+
+fn controller(meta: &ObjectMeta) -> Option<&str> {
+    let owners = meta.owner_references.as_ref()?;
+    let controller = owners.iter().find(|o| o.controller == Some(true))?;
+    Some(&controller.uid)
+}
+
+/// An object with one of our names that is not ours. It is never changed.
+fn conflict(cluster: &KrishivCluster, seen: &Seen) -> Option<(String, String)> {
+    let uid = cluster.metadata.uid.as_deref();
+    let services = [&seen.nodes, &seen.client];
+    let services = services
+        .into_iter()
+        .flatten()
+        .map(|s| ("Service", &s.metadata, uid));
+    let set = seen.stateful_set.as_ref();
+    let sets = set.map(|s| ("StatefulSet", &s.metadata, uid));
+    // Without a StatefulSet the pod is what a deleted one left, and goes away.
+    let pod = set.zip(seen.pod.as_ref());
+    let pod = pod.filter(|(_, p)| p.metadata.deletion_timestamp.is_none());
+    let pod = pod.map(|(s, p)| ("Pod", &p.metadata, s.metadata.uid.as_deref()));
+    let (kind, meta, _) = services
+        .chain(sets)
+        .chain(pod)
+        .find(|(_, meta, owner)| owner.is_none() || controller(meta) != *owner)?;
+    let name = meta.name.as_deref().unwrap_or_default();
+    let message = format!(
+        "the {kind} {name} exists and does not belong to this cluster: delete it, or use another cluster name"
+    );
+    Some(("Conflict".to_owned(), message))
+}
+
+/// Whether an object to write is being deleted.
+fn leaving(seen: &Seen) -> bool {
+    let set = seen.stateful_set.as_ref().map(|s| &s.metadata);
+    [&seen.nodes, &seen.client]
+        .into_iter()
+        .flatten()
+        .map(|s| &s.metadata)
+        .chain(set)
+        .any(|m| m.deletion_timestamp.is_some())
+}
+
+fn writes(desired: &Desired, seen: &Seen) -> Vec<Step> {
+    let mut steps = Vec::new();
+    for (want, have) in [
+        (&desired.nodes, &seen.nodes),
+        (&desired.client, &seen.client),
+    ] {
+        match have {
+            None => steps.push(Step::CreateService(Box::new(want.clone()))),
+            Some(have) if !same(&want.metadata, &have.metadata) => {
+                steps.push(Step::ReplaceService(Box::new(Service {
+                    metadata: merged(&want.metadata, &have.metadata),
+                    spec: want.spec.clone(),
+                    status: have.status.clone(),
+                })));
+            }
+            Some(_) => {}
+        }
+    }
+    let want = &desired.stateful_set;
+    let replicas = |s: &StatefulSet| s.spec.as_ref().and_then(|s| s.replicas);
+    match &seen.stateful_set {
+        None => steps.push(Step::CreateStatefulSet(Box::new(want.clone()))),
+        // `kubectl scale` changes the replicas and not the hash.
+        Some(have) if !same(&want.metadata, &have.metadata) || replicas(want) != replicas(have) => {
+            steps.push(Step::ReplaceStatefulSet(Box::new(StatefulSet {
+                metadata: merged(&want.metadata, &have.metadata),
+                spec: want.spec.clone(),
+                status: have.status.clone(),
+            })));
+        }
+        Some(_) => {}
+    }
+    steps
+}
+
+/// The StatefulSet as it is, with no pod.
+fn stop(seen: &Seen) -> Option<Step> {
+    let mut set = seen.stateful_set.clone()?;
+    let spec = set.spec.as_mut().filter(|s| s.replicas != Some(0))?;
+    spec.replicas = Some(0);
+    Some(Step::ReplaceStatefulSet(Box::new(set)))
+}
+
+fn same(want: &ObjectMeta, have: &ObjectMeta) -> bool {
+    annotation(want, HASH_ANNOTATION) == annotation(have, HASH_ANNOTATION)
+}
+
+/// The metadata of what exists, `resourceVersion` too, with our labels and annotations over it.
+fn merged(want: &ObjectMeta, have: &ObjectMeta) -> ObjectMeta {
+    let over = |have: &Option<BTreeMap<String, String>>,
+                want: &Option<BTreeMap<String, String>>| {
+        let mut all = have.clone().unwrap_or_default();
+        all.extend(want.clone().unwrap_or_default());
+        Some(all)
+    };
+    ObjectMeta {
+        labels: over(&have.labels, &want.labels),
+        annotations: over(&have.annotations, &want.annotations),
+        ..have.clone()
+    }
+}
+
+type State = (bool, String, String);
+
+fn coordinator(cluster: &KrishivCluster, pod: &Pod) -> CoordinatorStatus {
+    let name = pod.name_any();
+    let nodes = nodes_name(&cluster.name_any());
+    let namespace = cluster.namespace().unwrap_or_default();
+    let address = |port: i32| format!("{name}.{nodes}.{namespace}.svc:{port}");
+    CoordinatorStatus {
+        version: annotation(&pod.metadata, VERSION_ANNOTATION).cloned(),
+        process: process(pod),
+        ready: answers(pod),
+        connect_address: address(CONNECT_PORT),
+        admin_address: address(ADMIN_PORT),
+        name,
+    }
+}
+
+/// Which run of the server the pod holds now. A container that restarts keeps the pod's UID, so its count is
+/// part of it.
+fn process(pod: &Pod) -> Option<String> {
+    let mut containers = pod.status.as_ref()?.container_statuses.iter().flatten();
+    let server = containers.find(|c| c.name == CONTAINER)?;
+    server.state.as_ref()?.running.as_ref()?;
+    let uid = pod.metadata.uid.as_ref()?;
+    Some(format!("{uid}/{}", server.restart_count))
+}
+
+fn answers(pod: &Pod) -> bool {
+    pod.metadata.deletion_timestamp.is_none()
+        && condition(pod, "Ready").is_some_and(|c| c.status == "True")
+}
+
+type Problem = (String, String);
+
+fn ready(
+    cluster: &KrishivCluster,
+    pod: Option<&Pod>,
+    conflict: Option<&Problem>,
+    refused: Option<&Problem>,
+) -> State {
+    let state = |ready, reason: &str, message: String| (ready, reason.to_owned(), message);
+    if let Some((reason, message)) = conflict {
+        return state(false, reason, message.clone());
+    }
+    if cluster.spec.suspend {
+        return match pod {
+            Some(_) => state(false, "Stopping", "the server is stopping".to_owned()),
+            None => {
+                let why = cluster.spec.suspend_reason.as_ref();
+                let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
+                let message = format!("the server is stopped{why} and its volume is kept");
+                state(false, "Suspended", message)
+            }
+        };
+    }
+    if pod.is_some_and(answers) {
+        return state(true, "PodReady", String::new());
+    }
+    if let Some((reason, message)) = refused {
+        return state(false, reason, message.clone());
+    }
+    let secret = &cluster.spec.auth_secret;
+    let message = format!(
+        "waiting for the pod {}; it does not start without the key {} in the Secret {}",
+        pod_name(&cluster.name_any()),
+        secret.key,
+        secret.name
+    );
+    state(false, "Starting", message)
+}
+
+fn upgrading(cluster: &KrishivCluster, pod: Option<&Pod>, hash: Option<&str>) -> State {
+    let outdated = pod.zip(hash).is_some_and(|(pod, hash)| {
+        annotation(&pod.metadata, TEMPLATE_ANNOTATION).map(String::as_str) != Some(hash)
+    });
+    if outdated && !cluster.spec.suspend {
+        let message = format!(
+            "the running pod is from an earlier spec: delete the pod {} to apply this one",
+            pod_name(&cluster.name_any())
+        );
+        return (true, "PodOutdated".to_owned(), message);
+    }
+    (false, "AsExpected".to_owned(), String::new())
+}
+
+fn condition<'a>(pod: &'a Pod, kind: &str) -> Option<&'a k8s_openapi::api::core::v1::PodCondition> {
+    let conditions = pod.status.as_ref()?.conditions.as_ref()?;
+    conditions.iter().find(|c| c.type_ == kind)
+}
+
+/// Why the pod does not start by itself.
+fn stuck(pod: &Pod) -> Option<(String, String)> {
+    let containers = pod.status.as_ref()?.container_statuses.iter().flatten();
+    let mut waiting = containers.filter_map(|c| c.state.as_ref()?.waiting.as_ref());
+    let container = waiting.find_map(|w| {
+        let reason = w.reason.clone().filter(|r| STUCK.contains(&r.as_str()))?;
+        Some((reason, w.message.clone().unwrap_or_default()))
+    });
+    container.or_else(|| {
+        let scheduled = condition(pod, "PodScheduled").filter(|c| c.status == "False")?;
+        let reason = scheduled.reason.clone().filter(|r| r == "Unschedulable")?;
+        Some((reason, scheduled.message.clone().unwrap_or_default()))
+    })
+}
+
+/// Sets one condition. Its transition time is the old one unless its status changed.
+fn set(
+    status: &mut KrishivClusterStatus,
+    cluster: &KrishivCluster,
+    now: &Time,
+    kind: &str,
+    (on, reason, message): State,
+) {
+    let value = if on { "True" } else { "False" };
+    let old = cluster.status.iter().flat_map(|s| &s.conditions);
+    let since = old
+        .filter(|c| c.type_ == kind && c.status == value)
+        .map(|c| c.last_transition_time.clone())
+        .next();
+    status.conditions.retain(|c| c.type_ != kind);
+    status.conditions.push(Condition {
+        type_: kind.to_owned(),
+        status: value.to_owned(),
+        reason,
+        message,
+        observed_generation: cluster.metadata.generation,
+        last_transition_time: since.unwrap_or_else(|| now.clone()),
+    });
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use k8s_openapi::jiff::Timestamp;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::objects::desired;
+    use crate::objects::tests::{REPOSITORY, cluster};
+
+    pub(crate) fn at(second: i64) -> Time {
+        Time(Timestamp::from_second(second).unwrap())
+    }
+
+    /// Everything as it is after the writes for `cluster`, with a pod in `status`.
+    pub(crate) fn settled(cluster: &KrishivCluster, status: Value) -> Seen {
+        let mut all = desired(cluster, REPOSITORY).unwrap();
+        all.stateful_set.metadata.uid = Some("uid-set".to_owned());
+        all.stateful_set.metadata.resource_version = Some("5".to_owned());
+        let template = all.stateful_set.spec.clone().unwrap().template;
+        let mut pod = Pod {
+            metadata: template.metadata.unwrap(),
+            spec: template.spec,
+            status: Some(serde_json::from_value(status).unwrap()),
+        };
+        pod.metadata.name = Some("a-0".to_owned());
+        pod.metadata.uid = Some("uid-pod".to_owned());
+        pod.metadata.owner_references = Some(vec![
+            serde_json::from_value(json!({
+                "apiVersion": "apps/v1", "kind": "StatefulSet", "name": "a", "uid": "uid-set", "controller": true,
+            }))
+            .unwrap(),
+        ]);
+        Seen {
+            nodes: Some(all.nodes),
+            client: Some(all.client),
+            stateful_set: Some(all.stateful_set),
+            pod: Some(pod),
+        }
+    }
+
+    pub(crate) fn up() -> Value {
+        json!({
+            "conditions": [{"type": "Ready", "status": "True"}],
+            "containerStatuses": [{
+                "name": "krishiv", "image": "i", "imageID": "", "ready": true, "restartCount": 2,
+                "state": {"running": {}},
+            }],
+        })
+    }
+
+    fn run(cluster: &KrishivCluster, seen: &Seen) -> Decision {
+        decide(cluster, &desired(cluster, REPOSITORY), seen, &at(100))
+    }
+
+    fn shown<'a>(status: &'a KrishivClusterStatus, kind: &str) -> (&'a str, &'a str) {
+        let mut conditions = status.conditions.iter();
+        let c = conditions.find(|c| c.type_ == kind).unwrap();
+        (&c.status, &c.reason)
+    }
+
+    #[test]
+    fn a_new_cluster_gets_its_three_objects() {
+        let cluster = cluster();
+        let d = run(&cluster, &Seen::default());
+        let all = desired(&cluster, REPOSITORY).unwrap();
+        let steps = [
+            Step::CreateService(Box::new(all.nodes)),
+            Step::CreateService(Box::new(all.client)),
+            Step::CreateStatefulSet(Box::new(all.stateful_set)),
+        ];
+        assert_eq!(d.steps, steps);
+        assert_eq!(shown(&d.status, READY), ("False", "Starting"));
+        assert_eq!(d.status.coordinators, []);
+        assert_eq!(d.status.cluster_id.as_deref(), Some("uid-a"));
+        assert_eq!(d.status.observed_generation, Some(3));
+    }
+
+    #[test]
+    fn a_settled_cluster_is_ready_and_nothing_is_written() {
+        let cluster = cluster();
+        let d = run(&cluster, &settled(&cluster, up()));
+        assert_eq!(d.steps, []);
+        assert_eq!(d.again, Next::Later);
+        assert_eq!(shown(&d.status, READY), ("True", "PodReady"));
+        assert_eq!(shown(&d.status, UPGRADING), ("False", "AsExpected"));
+        assert_eq!(shown(&d.status, DEGRADED), ("False", "AsExpected"));
+        let coordinator = CoordinatorStatus {
+            name: "a-0".to_owned(),
+            version: Some("0.4.0".to_owned()),
+            process: Some("uid-pod/2".to_owned()),
+            ready: true,
+            connect_address: "a-0.a-nodes.team.svc:15002".to_owned(),
+            admin_address: "a-0.a-nodes.team.svc:8080".to_owned(),
+        };
+        assert_eq!(d.status.coordinators, [coordinator]);
+        let endpoint = "sc://a.team.svc:15002/;use_ssl=true";
+        assert_eq!(d.status.endpoint.as_deref(), Some(endpoint));
+    }
+
+    #[test]
+    fn suspend_scales_to_zero_and_keeps_what_others_added() {
+        let mut cluster = cluster();
+        let mut seen = settled(&cluster, up());
+        let set = seen.stateful_set.as_mut().unwrap();
+        let labels = set.metadata.labels.as_mut().unwrap();
+        labels.insert("team".to_owned(), "x".to_owned());
+        cluster.spec.suspend = true;
+        let d = run(&cluster, &seen);
+        let [Step::ReplaceStatefulSet(set)] = d.steps.as_slice() else {
+            panic!("{:?}", d.steps);
+        };
+        assert_eq!(set.spec.as_ref().unwrap().replicas, Some(0));
+        assert_eq!(set.metadata.resource_version.as_deref(), Some("5"));
+        assert_eq!(set.metadata.labels.as_ref().unwrap()["team"], "x");
+        assert_eq!(shown(&d.status, READY), ("False", "Stopping"));
+
+        let mut stopped = settled(&cluster, up());
+        stopped.pod = None;
+        cluster.spec.suspend_reason = Some("IdleStop".to_owned());
+        let d = run(&cluster, &stopped);
+        assert_eq!(d.steps, []);
+        assert_eq!(shown(&d.status, READY), ("False", "Suspended"));
+        assert!(d.status.conditions[0].message.contains("(IdleStop)"));
+        assert_eq!(shown(&d.status, DEGRADED), ("False", "AsExpected"));
+    }
+
+    #[test]
+    fn a_scaled_set_is_scaled_back() {
+        let cluster = cluster();
+        let mut seen = settled(&cluster, up());
+        let set = seen.stateful_set.as_mut().unwrap();
+        set.spec.as_mut().unwrap().replicas = Some(3);
+        assert_eq!(run(&cluster, &seen).steps.len(), 1);
+    }
+
+    #[test]
+    fn a_new_version_is_written_and_the_running_pod_is_outdated() {
+        let mut cluster = cluster();
+        let seen = settled(&cluster, up());
+        cluster.spec.version = "0.4.1".to_owned();
+        let d = run(&cluster, &seen);
+        assert!(matches!(d.steps.as_slice(), [Step::ReplaceStatefulSet(_)]));
+        assert_eq!(shown(&d.status, UPGRADING), ("True", "PodOutdated"));
+        assert_eq!(shown(&d.status, READY), ("True", "PodReady"));
+        assert_eq!(d.status.coordinators[0].version.as_deref(), Some("0.4.0"));
+    }
+
+    #[test]
+    fn a_server_that_does_not_run_has_no_process() {
+        let cluster = cluster();
+        let mut status = up();
+        status["containerStatuses"][0]["state"] = json!({"terminated": {"exitCode": 1}});
+        status["conditions"][0]["status"] = json!("False");
+        let d = run(&cluster, &settled(&cluster, status));
+        assert_eq!(d.status.coordinators[0].process, None);
+        assert!(!d.status.coordinators[0].ready);
+    }
+
+    #[test]
+    fn nothing_is_written_while_another_owners_object_has_a_name() {
+        let cluster = cluster();
+        let all = settled(&cluster, up());
+        let foreign = |change: &dyn Fn(&mut Seen)| {
+            let mut seen = all.clone();
+            // Something to write, so that writing nothing means something.
+            seen.nodes = None;
+            change(&mut seen);
+            let d = run(&cluster, &seen);
+            assert_eq!(d.steps, []);
+            assert_eq!(shown(&d.status, DEGRADED), ("True", "Conflict"));
+            assert_eq!(shown(&d.status, READY), ("False", "Conflict"));
+            // A pod may still run, so a stopped cluster does not claim to be stopped.
+            let mut stopped = cluster.clone();
+            stopped.spec.suspend = true;
+            let d = run(&stopped, &seen);
+            assert_eq!(d.steps, []);
+            assert_eq!(shown(&d.status, READY), ("False", "Conflict"));
+        };
+        foreign(&|s| s.client.as_mut().unwrap().metadata.owner_references = None);
+        foreign(&|s| s.stateful_set.as_mut().unwrap().metadata.owner_references = None);
+        foreign(&|s| s.pod.as_mut().unwrap().metadata.owner_references = None);
+        // An earlier cluster of the same name is another owner.
+        foreign(&|s| {
+            let owners = &mut s.client.as_mut().unwrap().metadata.owner_references;
+            owners.as_mut().unwrap()[0].uid = "uid-old".to_owned();
+        });
+    }
+
+    #[test]
+    fn an_object_being_deleted_is_waited_for() {
+        let mut cluster = cluster();
+        let mut seen = settled(&cluster, up());
+        let set = seen.stateful_set.as_mut().unwrap();
+        set.metadata.deletion_timestamp = Some(at(1));
+        cluster.spec.version = "0.4.1".to_owned();
+        let d = run(&cluster, &seen);
+        assert_eq!((d.steps, d.again), (vec![], Next::Soon));
+    }
+
+    #[test]
+    fn a_refused_setting_leaves_the_server_running() {
+        let mut cluster = cluster();
+        let seen = settled(&cluster, up());
+        cluster.spec.settings = [("krishiv.auth.x".to_owned(), "y".to_owned())].into();
+        let d = run(&cluster, &seen);
+        assert_eq!(d.steps, []);
+        assert_eq!(shown(&d.status, DEGRADED), ("True", "InvalidSpec"));
+        assert_eq!(shown(&d.status, READY), ("True", "PodReady"));
+
+        let d = run(&cluster, &Seen::default());
+        assert_eq!(d.steps, []);
+        assert_eq!(shown(&d.status, READY), ("False", "InvalidSpec"));
+    }
+
+    #[test]
+    fn suspend_stops_a_server_whose_new_spec_is_refused() {
+        let mut cluster = cluster();
+        let mut seen = settled(&cluster, up());
+        cluster.spec.settings = [("krishiv.auth.x".to_owned(), "y".to_owned())].into();
+        cluster.spec.suspend = true;
+        let d = run(&cluster, &seen);
+        let mut want = seen.stateful_set.clone().unwrap();
+        want.spec.as_mut().unwrap().replicas = Some(0);
+        assert_eq!(d.steps, [Step::ReplaceStatefulSet(Box::new(want.clone()))]);
+        assert_eq!(shown(&d.status, READY), ("False", "Stopping"));
+
+        seen.stateful_set = Some(want);
+        seen.pod = None;
+        let d = run(&cluster, &seen);
+        assert_eq!(d.steps, []);
+        assert_eq!(shown(&d.status, READY), ("False", "Suspended"));
+        assert_eq!(shown(&d.status, DEGRADED), ("True", "InvalidSpec"));
+        assert_eq!(run(&cluster, &Seen::default()).steps, []);
+    }
+
+    #[test]
+    fn a_pod_that_cannot_start_says_why() {
+        let cluster = cluster();
+        let degraded = |status| {
+            let d = run(&cluster, &settled(&cluster, status));
+            let mut conditions = d.status.conditions.into_iter();
+            let c = conditions.find(|c| c.type_ == DEGRADED).unwrap();
+            (c.status, c.reason, c.message)
+        };
+        let waiting = |reason: &str| {
+            json!({"containerStatuses": [{
+                "name": "krishiv", "image": "i", "imageID": "", "ready": false, "restartCount": 0,
+                "state": {"waiting": {"reason": reason, "message": "why"}},
+            }]})
+        };
+        let text = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
+        assert_eq!(
+            degraded(waiting("ImagePullBackOff")),
+            text("True", "ImagePullBackOff", "why")
+        );
+        assert_eq!(
+            degraded(waiting("ContainerCreating")),
+            text("False", "AsExpected", "")
+        );
+        let unscheduled = json!({"conditions": [
+            {"type": "PodScheduled", "status": "False", "reason": "Unschedulable", "message": "no node"},
+        ]});
+        assert_eq!(
+            degraded(unscheduled),
+            text("True", "Unschedulable", "no node")
+        );
+    }
+
+    #[test]
+    fn a_transition_time_changes_only_with_the_status() {
+        let mut cluster = cluster();
+        let mut old = run(&cluster, &Seen::default()).status;
+        for c in &mut old.conditions {
+            c.last_transition_time = at(1);
+        }
+        cluster.status = Some(old);
+        let d = run(&cluster, &settled(&cluster, up()));
+        let since = |kind: &str| {
+            let mut conditions = d.status.conditions.iter();
+            let found = conditions.find(|c| c.type_ == kind).unwrap();
+            found.last_transition_time.clone()
+        };
+        assert_eq!(since(READY), at(100));
+        assert_eq!(since(DEGRADED), at(1));
+    }
+}

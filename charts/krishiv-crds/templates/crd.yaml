@@ -1,0 +1,25 @@
+{{- /*
+SPDX-License-Identifier: Apache-2.0
+
+The definition is a template, not a file under crds/, because Helm never upgrades what is under crds/.
+A definition older than the one in the cluster is refused: it would drop fields that stored objects use.
+That needs `helm install` or `helm upgrade`: `helm template` and tools built on it cannot look at the cluster. The
+operator checks the revision again when it starts.
+The definition stays when the release is uninstalled, because deleting it deletes every KrishivCluster. To install the
+chart again, use the same release name and namespace: Helm refuses objects of another release.
+*/ -}}
+{{- $text := .Files.Get "files/krishivclusters.yaml" }}
+{{- $crd := fromYaml $text }}
+{{- if not (hasKey $crd.metadata.annotations "krishiv.ai/crd-revision") }}
+{{- fail "files/krishivclusters.yaml has no krishiv.ai/crd-revision annotation" }}
+{{- end }}
+{{- $new := index $crd.metadata.annotations "krishiv.ai/crd-revision" | int }}
+{{- $old := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" $crd.metadata.name }}
+{{- if $old }}
+{{- $oldRev := index ($old.metadata.annotations | default dict) "krishiv.ai/crd-revision" | default "0" | int }}
+{{- if gt $oldRev $new }}
+{{- fail (printf "the cluster's %s is at revision %d, newer than this chart's %d: upgrade with the newer krishiv-crds chart" $crd.metadata.name $oldRev $new) }}
+{{- end }}
+{{- end }}
+---
+{{ $text }}
