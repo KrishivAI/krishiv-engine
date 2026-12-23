@@ -13,6 +13,8 @@ mod acceptance_catalog_ddl;
 #[expect(clippy::unwrap_used, clippy::panic, reason = "test support")]
 mod common;
 mod file_url;
+#[path = "lambda_builders.rs"]
+mod lambda_builders;
 mod literal_path;
 mod vector_support;
 
@@ -728,6 +730,8 @@ mod top_k_by_window;
 mod tpch_q1;
 #[path = "tracing_spans.rs"]
 mod tracing_spans;
+#[path = "try_variant_names.rs"]
+mod try_variant_names;
 #[path = "tuples_and_int_binary.rs"]
 mod tuples_and_int_binary;
 #[path = "udaf.rs"]
