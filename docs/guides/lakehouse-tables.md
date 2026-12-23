@@ -195,6 +195,7 @@ with `storage = allowed-prefixes`, as in the [declaration above](#declare-a-cata
 default for `iceberg-rest`): the engine then asks the catalog for credentials that write, before it reads a file. A
 table that asks for remote signing is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
 
+<!-- no-run: needs a configured Iceberg REST catalog named lake -->
 ```sql
 CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);
 CALL lake.system.rewrite_data_files(table => 'sales.orders');

@@ -417,6 +417,7 @@ jobs:
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
           uv run --frozen --no-sync pytest -q
+          ./package_check.sh
       # The generator scripts are not a package; they use the python/ tool environment
       # and their own tests/scripts/pyproject.toml configuration.
       - name: tests/scripts/ (ruff, ty)
@@ -1558,12 +1559,13 @@ jobs:
         env:
           PY: ${{ matrix.python }}
         run: .github/scripts/quickstart-test.sh dist "$PY"
-      # P3-T074: the docs quickstart and migration guide and the sample notebooks, run the same way.
+      # P3-T074: the examples of every docs page and the sample notebooks, run the same way. A block that
+      # cannot run says why (`<!-- no-run: reason -->`); a broken example fails this job.
       - name: Docs examples and notebooks (clean venv, built wheel)
         if: matrix.coverage
         env:
           PY: ${{ matrix.python }}
-        run: .github/scripts/docs-examples-test.sh dist "$PY"
+        run: .github/scripts/docs-examples-test.sh dist "$PY" --all
       # Python diff coverage is a merge gate (this job is part of the required
       # `wheels-ok`): at least 90% of the executable lines a PR adds under
       # python/krishiv must run in the pytest run above, counted as coverage.py
