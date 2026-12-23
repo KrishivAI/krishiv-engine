@@ -41,7 +41,12 @@ def is_loopback(host: str) -> bool:
 
 def parse(url: str) -> Url:
     """The parts of ``url``. Messages never repeat the URL: it can hold a token."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise InterfaceError(
+            "the URL cannot be parsed (for example, unbalanced brackets around an IPv6 host)"
+        ) from None
     if parts.scheme not in ("krishiv", "krishivs"):
         raise InterfaceError("a Krishiv URL starts with krishiv:// or krishivs://")
     if parts.fragment:

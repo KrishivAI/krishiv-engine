@@ -11,7 +11,15 @@ from pathlib import Path
 from typing import Any
 
 from krishiv.dbapi import _values
-from krishiv.dbapi._errors import DatabaseError, Error, InterfaceError, OperationalError, ProgrammingError, from_adbc
+from krishiv.dbapi._errors import (
+    DatabaseError,
+    Error,
+    InterfaceError,
+    OperationalError,
+    ProgrammingError,
+    from_adbc,
+    part_way,
+)
 from krishiv.dbapi._url import Url, is_loopback, quoted, use_statement
 
 #: A statement after this many idle seconds first checks that the server session is the same one.
@@ -113,11 +121,13 @@ class RemoteBackend:
             row = cursor.fetchone()
         return None if row is None else row[0]
 
-    def check_session(self) -> None:
+    own_session = True
+
+    def check_session(self, now: bool = False) -> None:
         """Fails, and closes the connection, when the server no longer has this connection's session."""
         if self._closed:
             raise InterfaceError("the connection is closed")
-        if not (self._check_due or time.monotonic() - self._last_success > _CHECK_AFTER_SECONDS):
+        if not (now or self._check_due or time.monotonic() - self._last_success > _CHECK_AFTER_SECONDS):
             return
         try:
             self._command(f"SELECT current_catalog(), current_schema() FROM {self._marker}")
@@ -196,8 +206,7 @@ class _Statement:
                     for _ in self.run(sql, values or None)[2]:
                         pass
                 except DatabaseError as e:
-                    message = f"{e} ({done} of {len(rows)} parameter lists had run)"
-                    raise type(e)(message, e.error_class, e.sqlstate) from e
+                    raise part_way(e, f"{done} of {len(rows)} parameter lists had run", done > 0) from e
             return
         chunks = [_values.parameter_batch(rows[i : i + _MANY_CHUNK]) for i in range(0, len(rows), _MANY_CHUNK)]
         cursor = self._new_cursor()
@@ -206,8 +215,9 @@ class _Statement:
                 with self._tracked():
                     cursor.executemany(sql, chunk)
             except DatabaseError as e:
-                message = f"{e} (at least {index * _MANY_CHUNK} of {len(rows)} parameter lists had run)"
-                raise type(e)(message, e.error_class, e.sqlstate) from e
+                note = f"at least {index * _MANY_CHUNK} of {len(rows)} parameter lists had run"
+                # The server runs a chunk's lists one by one, so part of the failed chunk may have run.
+                raise part_way(e, note, index > 0 or chunk.num_rows > 1) from e
 
     def cancel(self) -> None:
         cursor = self._cursor

@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import subprocess
+import threading
 from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
@@ -55,12 +56,16 @@ class _Server:
         self._child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.address = ""
         assert self._child.stdout is not None
+        # A server that never prints its ready line would block the read: kill it, so the loop ends.
+        watchdog = threading.Timer(120, self._child.kill)
+        watchdog.start()
         for line in self._child.stdout:
             if line.startswith("krishiv server: Spark Connect on sc://"):
                 self.address = line.strip().removeprefix("krishiv server: Spark Connect on sc://")
                 self.address = self.address.split(";")[0].rstrip("/")
             if line.strip() == "krishiv server: Arrow Flight SQL on the same port":
                 break
+        watchdog.cancel()
         assert self.address, "the server did not start with Flight SQL"
         self.port = int(self.address.rsplit(":", 1)[1])
 
@@ -130,19 +135,20 @@ def test_schema_and_conf(server: _Server) -> None:
     with _connect(server, schema="dbapi_ns", conf={"spark.sql.shuffle.partitions": "3"}) as c:
         assert _all(c, "SELECT current_schema()") == [("dbapi_ns",)]
         assert _all(c, "SET spark.sql.shuffle.partitions") == [("spark.sql.shuffle.partitions", "3")]
-    with pytest.raises(dbapi.Error):
-        _connect(server, catalog="no_such_catalog")
+    # `USE dbapi_ns` succeeds as a schema, so only the driver's catalog check refuses it.
+    with pytest.raises(dbapi.ProgrammingError, match="there is no catalog named 'dbapi_ns'"):
+        _connect(server, catalog="dbapi_ns")
 
 
 def test_authentication(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KRISHIV_TOKEN", _TOKEN)
-    with pytest.raises(dbapi.Error):
+    with pytest.raises(dbapi.OperationalError, match="No authentication token"):
         _all(dbapi.connect(f"krishiv://localhost:{server.port}"), "SELECT 1")
     with dbapi.connect(f"krishiv://localhost:{server.port}", token_from_env=True) as c:
         assert _all(c, "SELECT 1") == [(1,)]
     with dbapi.connect(f"krishiv://token:{_TOKEN}@localhost:{server.port}") as c:
         assert _all(c, "SELECT 1") == [(1,)]
-    with pytest.raises(dbapi.Error) as caught:
+    with pytest.raises(dbapi.OperationalError, match="Invalid authentication token") as caught:
         _all(_connect(server, token="0" * 64), "SELECT 1")
     assert "0" * 64 not in str(caught.value)
     with pytest.raises(dbapi.Error, match=r"(?i)plaintext"):
@@ -162,12 +168,12 @@ def test_a_reset_session_is_noticed(server: _Server) -> None:
     with _connect(server) as c:
         # RESET restores configuration only: the session and its marker view stay.
         c.cursor().execute("RESET")
-        c._backend._check_due = True
+        c._backend.failed(dbapi.OperationalError("a failed statement"))
         assert _all(c, "SELECT 1") == [(1,)]
         # A lost session has no marker view; dropping it stands in for a server restart.
         c.cursor().execute(f"DROP VIEW {c._backend._marker}")
-        c._backend._check_due = True
-        with pytest.raises(dbapi.OperationalError):
+        c._backend._last_success -= 3600
+        with pytest.raises(dbapi.OperationalError, match="server session was reset"):
             _all(c, "SELECT 1")
 
 
@@ -177,7 +183,7 @@ def test_tls(tmp_path: Path) -> None:
         url = f"krishivs://token:{_TOKEN}@localhost:{s.port}"
         with dbapi.connect(url, tls_root_certs=str(_FIXTURES / "ca.pem")) as c:
             assert _all(c, "SELECT 1") == [(1,)]
-        with pytest.raises(dbapi.Error):
+        with pytest.raises(dbapi.OperationalError, match="certificate"):
             _all(dbapi.connect(url), "SELECT 1")
     finally:
         s.stop()
@@ -191,3 +197,14 @@ def test_executemany_binds_lists_of_differing_types(server: _Server) -> None:
         assert sorted(_all(c, "SELECT a FROM dbapi_mixed"), key=str) == [("1",), ("a",), ("true",), (None,)]
         with pytest.raises(dbapi.ProgrammingError, match="differ in length"):
             cursor.executemany("SELECT ?", [(), (1,)])
+
+
+def test_int_parameters_and_check_session(server: _Server) -> None:
+    with _connect(server) as c:
+        assert c.own_session
+        assert _all(c, "SELECT id FROM range(5) ORDER BY id LIMIT ?", (2,)) == [(0,), (1,)]
+        c.check_session()
+        # A lost session has no marker view; check_session looks at once, unlike a statement.
+        c.cursor().execute(f"DROP VIEW {c._backend._marker}")
+        with pytest.raises(dbapi.OperationalError):
+            c.check_session()

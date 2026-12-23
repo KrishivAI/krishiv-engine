@@ -12,7 +12,7 @@ from typing import Any
 
 from krishiv import _native
 from krishiv.dbapi import _values
-from krishiv.dbapi._errors import DatabaseError, InterfaceError, ProgrammingError, from_engine
+from krishiv.dbapi._errors import DatabaseError, InterfaceError, ProgrammingError, from_engine, part_way
 from krishiv.dbapi._url import use_statement
 from krishiv.errors import PySparkException
 from krishiv.sql.session import SparkSession
@@ -71,6 +71,10 @@ class EmbeddedBackend:
     def __init__(self, url: str, catalog: str | None, schema: str | None, settings: dict[str, str]) -> None:
         with _engine_errors():
             self.session = _open(url, catalog, schema, settings)
+        self.own_session = bool(settings) or catalog is not None or schema is not None
+
+    def check_session(self, now: bool = False) -> None:
+        """The engine is this process: its session cannot be lost."""
 
     def statement(self) -> _Statement:
         return _Statement(self)
@@ -120,8 +124,7 @@ class _Statement:
                 for _ in batches:
                     pass
             except DatabaseError as e:
-                message = f"{e} ({done} of {len(rows)} parameter lists had run)"
-                raise type(e)(message, e.error_class, e.sqlstate) from e
+                raise part_way(e, f"{done} of {len(rows)} parameter lists had run", done > 0) from e
 
     def _raise_stream(self, stream: Any, error: Exception) -> None:
         # The C stream carries only an Arrow error message: raise the engine's own error if that was the cause.
