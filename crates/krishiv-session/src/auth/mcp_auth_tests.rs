@@ -420,6 +420,30 @@ async fn a_revocation_holds_at_once_and_after_a_restart() {
     assert!(call(&auth, &bob.token).await.is_ok());
 }
 
+/// `krishiv.mcp.issuer.previousKeyFile` keeps the tokens of the replaced key valid; without it they are refused.
+#[tokio::test]
+async fn a_token_of_the_previous_key_signs_in_only_while_that_key_is_configured() {
+    let setup = Setup::new();
+    let old = setup.auth();
+    let token = old.mint("root", "alice", Role::Viewer, None).unwrap().token;
+    drop(old);
+
+    create_key_file(&setup.dir.path().join("new.pem")).unwrap();
+    let (new, previous) = (setup.path("new.pem"), setup.path("key.pem"));
+    let rotated = [
+        ("krishiv.mcp.issuer.keyFile", new.as_str()),
+        ("krishiv.mcp.issuer.previousKeyFile", previous.as_str()),
+    ];
+    let auth = setup.try_auth(&rotated, &[]).unwrap();
+    assert_eq!(call(&auth, &token).await.unwrap().principal, "alice");
+    let fresh = auth.mint("root", "bob", Role::Viewer, None).unwrap().token;
+    drop(auth);
+
+    let auth = setup.try_auth(&rotated[..1], &[]).unwrap();
+    assert!(call(&auth, &token).await.is_err());
+    assert_eq!(call(&auth, &fresh).await.unwrap().principal, "bob");
+}
+
 #[tokio::test]
 async fn without_a_local_issuer_nothing_is_signed() {
     let setup = Setup::new();
