@@ -113,7 +113,7 @@ impl Table for Sinkhole {
             partition,
             fail: self.fail_write,
             fail_finish: self.fail_at == "finish",
-            dies: self.fail_at == "dies" && partition == 0,
+            dies: self.fail_at.starts_with("dies") && partition == 0,
             stall: self.fail_at == "stall",
         };
         let fail = self.fail_at == "task_writer";
@@ -172,13 +172,13 @@ impl Write for Job {
         _: Vec<Option<CommitMessage>>,
     ) -> BoxFuture<'a, Result<(), ConnectorError>> {
         self.0.push(format!("abort {write_id}"));
-        if self.1 != "dies" {
+        if !self.1.starts_with("dies") {
             return Box::pin(async { Ok(()) });
         }
-        // The abort outlasts the query's cancel.
-        let log = Arc::clone(&self.0);
+        // The abort takes a while; under "dies" it also outlasts the query's cancel.
+        let (log, cancelled) = (Arc::clone(&self.0), self.1 == "dies");
         Box::pin(async move {
-            while log.count("cancelled") == 0 {
+            while cancelled && log.count("cancelled") == 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -590,6 +590,15 @@ fn a_commit_outlives_a_cancel_and_a_late_failure_still_aborts() {
 
 /// A cancel while the job abort runs must not make the finished tasks undo their parts: the
 /// abort already has their messages (`abort_task` is only for attempts that lost to another).
+#[test]
+fn a_failed_write_returns_only_after_the_job_abort() {
+    let (log, out, _) = run_at(false, "dies-uncancelled", Some("w-11"));
+    assert!(out.is_err());
+    assert_eq!(log.count("abort finished"), 1);
+    assert_eq!(log.count("abort_task"), 0);
+    assert_eq!(log.count("commit"), 0);
+}
+
 #[test]
 #[expect(
     clippy::disallowed_methods,

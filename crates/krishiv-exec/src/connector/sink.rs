@@ -24,7 +24,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::RecordBatch;
-use arrow_cast::cast::{CastOptions, cast_with_options};
 use arrow_schema::DataType;
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
@@ -42,6 +41,7 @@ use krishiv_types::batch::Batch;
 use tokio::sync::{OnceCell, mpsc, oneshot};
 
 use super::scan::{ReadHost, Shared};
+use crate::carrier::recarried_array;
 use crate::context::{InFlight, TaskContext};
 use crate::error::{Result, internal};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus};
@@ -121,24 +121,17 @@ impl ConnectorSink {
     /// one (the frame was checked by `check_frame`, so no value changes), and no null in a column declared
     /// `NOT NULL`.
     fn conform(&self, batch: &RecordBatch) -> Result<RecordBatch> {
-        let options = CastOptions {
-            safe: false,
-            ..CastOptions::default()
-        };
         let mut columns = Vec::with_capacity(batch.num_columns());
         for (column, field) in batch.columns().iter().zip(self.table_schema.fields()) {
-            let column = if column.data_type() == field.data_type() {
-                Arc::clone(column)
-            } else {
-                cast_with_options(column, field.data_type(), &options).map_err(|e| {
-                    self.shared.error(&ConnectorError::io(format!(
-                        "column `{}` ({}) does not convert to the table's {}: {e}",
-                        field.name(),
-                        column.data_type(),
-                        field.data_type()
-                    )))
-                })?
-            };
+            // Not `arrow_cast`: a cast to a type known only at run time links Arrow's whole cast table.
+            let column = recarried_array(column, field.data_type()).map_err(|e| {
+                self.shared.error(&ConnectorError::io(format!(
+                    "column `{}` ({}) does not convert to the table's {}: {e}",
+                    field.name(),
+                    column.data_type(),
+                    field.data_type()
+                )))
+            })?;
             if !field.is_nullable() && column.null_count() > 0 {
                 return Err(NotNullAssertViolation {
                     walked_type_path: format!("\n{}\n", field.name()),
@@ -619,6 +612,9 @@ impl Sink for ConnectorSink {
                 // which `abort_once` marks done before it awaits.
                 // The `settled` senders go with it: a cancel that drops this future must not make
                 // the waiting tasks undo their parts (`None`) while the job abort still runs.
+                // The error is returned only after the abort: a one-shot process exits on it, and
+                // the staged data must be gone by then. A cancel drops only the receiver.
+                let (aborted_tx, aborted_rx) = oneshot::channel::<()>();
                 let (job, shared, abort_id) =
                     (Arc::clone(&g.job), Arc::clone(&self.shared), id.clone());
                 drop(crate::console::spawn_named(
@@ -631,8 +627,11 @@ impl Sink for ConnectorSink {
                         for s in settled {
                             let _ = s.send(covered);
                         }
+                        let _ = aborted_tx.send(());
                     }),
                 ));
+                // A dropped sender (the abort task died) leaves nothing to wait for.
+                let _ = aborted_rx.await;
                 return Err(e);
             }
             // Settled before the request leaves: if this future is dropped while `commit` is
