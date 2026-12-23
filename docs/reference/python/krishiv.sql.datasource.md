@@ -15,10 +15,12 @@ reads with `spark.read.format(name)` and writes with `df.write.format(name)`.
 How it runs here:
 
 * The schema is fixed when `load` is called (Spark's `create_data_source` step).
-* The reader's `partitions()` and `read()` run when the query's scan runs (planning and `EXPLAIN` read nothing),
-  once per scan, so a source that lists files sees new ones on the next action (Spark plans the read per execution).
-  Partitions are read in parallel, one task each, on threads of this process; a pure-Python `read` still
-  shares the interpreter lock. Rows come in partition order and `spark_partition_id()` is the position in the list.
+* The reader's `partitions()` runs once per `load`, when the first scan runs (planning and `EXPLAIN` read
+  nothing). Every scan without pushed filters shares that list, in later actions and within one query, as in Spark: a
+  source that lists files sees new ones after a new `load`. A scan with pushed filters plans its own read, so a
+  filtered DataFrame used twice in one query plans twice. `read()` runs on every scan. Partitions are read in
+  parallel, one task each, on threads of this process; a pure-Python `read` still shares the interpreter lock. Rows
+  come in partition order and `spark_partition_id()` is the position in the list.
 * The reader is pickled before `partitions()` runs and each partition is read by its own copy, as in Spark: state
   set in `partitions()` or by another partition's `read` is not seen. A reader or partition that does not
   pickle fails the query.
