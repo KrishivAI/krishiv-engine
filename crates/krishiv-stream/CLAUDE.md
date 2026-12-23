@@ -33,7 +33,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
   of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
   a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
-  restores, more tasks, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
+  restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
   `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
