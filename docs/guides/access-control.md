@@ -62,20 +62,23 @@ cached tables. No SQL statement declares a filter or a mask; they come only from
 The service combines its own rules first and sends one answer per table. Under `roles+external` both must still allow.
 
 **What an expression may use.** The table's own columns, literals and built-in deterministic functions, `current_user()`
-included. Subqueries, aggregates, window functions and user-defined functions are refused. A mask keeps its column's
-type. The expressions need a Spark 4.2 or later profile.
+included. Subqueries, aggregates, window functions and user-defined functions are refused, and so are
+`current_catalog()`, `current_schema()`, `current_database()` and `current_path()`, which the reader sets with `USE` and
+`SET PATH`. A mask keeps its column's type. The expressions need a Spark 4.2 or later profile.
 
 A name in an expression that is no column of the table, for example because the column was renamed, denies the read. A
 session variable or a function parameter of the reader never answers it. The expressions run with the reader's session
 settings, such as the time zone and the ANSI mode, so write them so that these do not change the answer: compare with
-typed literals, not with `current_date()`.
+typed literals, not with `current_date()`, and avoid arithmetic that can overflow. With ANSI mode off an overflow wraps
+around instead of failing, so a filter such as `a * 2 < 100` can admit a row it should hide.
 
 **What is refused**, with `KRISHIV_INSUFFICIENT_PERMISSIONS` and no text of the policy:
 
 - reading the table when the policy cannot be applied as written: it does not parse, names a column the table does not
   have, changes a column's type, or uses something from the list above;
 - any write by a statement that reads a filtered or masked table: `INSERT`, `CREATE TABLE AS SELECT`, `MERGE`, a
-  DataFrame write, a checkpoint;
+  DataFrame write, a checkpoint. This is no copy protection: a reader can still keep the values they may see, for
+  example in a session variable, and write those;
 - the table's Delta change data feed (`table_changes`, or a read with `readChangeFeed` or `readChangeData`): its
   rows are past versions of rows, which the filter does not reach;
 - a query in which the filter or a mask raises an error, such as a failed cast. The error can hold a value of a hidden

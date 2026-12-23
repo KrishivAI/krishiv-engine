@@ -1366,6 +1366,16 @@ impl Resolver<'_> {
                 } else {
                     None
                 };
+                // The reader sets these with `USE` and `SET PATH`, so an access policy that
+                // asks for one would let the reader choose its answer: the read is refused.
+                if self.in_policy && session_value_early.is_some() {
+                    return Err(AnalysisError::new(
+                        krishiv_common::error::KrishivUnsupportedFeature {
+                            feature: "this row filter or column mask".to_owned(),
+                        },
+                        Origin::UNKNOWN,
+                    ));
+                }
                 let plain_args: Vec<Arc<Expr>> =
                     call_kids[..n].iter().map(|k| Arc::clone(&k.expr)).collect();
                 let zipped = !zip_names.is_empty();

@@ -324,6 +324,43 @@ fn a_session_variable_cannot_answer_a_name_the_policy_holds() {
     )
     .unwrap();
     assert_denied(&s, "SELECT a FROM t", "st.lim");
+    let s = session(policy(None, &[("b", "st.lim")]));
+    run(
+        &s,
+        "DECLARE VARIABLE st STRUCT<lim: INT> DEFAULT named_struct('lim', 0)",
+    )
+    .unwrap();
+    assert_denied(&s, "SELECT a FROM t", "mask st.lim");
+}
+
+#[test]
+fn a_policy_cannot_ask_for_the_catalog_schema_or_path_the_reader_chose() {
+    // `USE` and `SET PATH` set these, so the reader would pick the policy's answer.
+    for call in [
+        "current_schema()",
+        "current_database()",
+        "current_catalog()",
+        "current_path()",
+        "system.builtin.current_schema()",
+        "CURRENT_SCHEMA()",
+        "current_schema",
+        "current_database",
+        "current_catalog",
+        "current_path",
+    ] {
+        let filter: &'static str = Box::leak(format!("{call} <> '' OR a > 1").into_boxed_str());
+        let mask: &'static str =
+            Box::leak(format!("CASE WHEN {call} <> '' THEN b ELSE 0 END").into_boxed_str());
+        for p in [policy(Some(filter), &[]), policy(None, &[("b", mask)])] {
+            assert_denied(&session(p), "SELECT a FROM t", call);
+        }
+    }
+    // The reader's own query still may.
+    let s = session(policy(Some("a > 1"), &[]));
+    assert_eq!(
+        ints(&run(&s, "SELECT a FROM t WHERE current_schema() <> ''").unwrap()),
+        [2, 3]
+    );
 }
 
 #[test]
@@ -340,6 +377,8 @@ fn a_parameter_of_the_readers_function_cannot_answer_a_name_the_policy_holds() {
         policy(None, &[("a", "lim")]),
         policy(Some("a > f.lim"), &[]),
         policy(Some("a > g.lim"), &[]),
+        policy(None, &[("a", "f.lim")]),
+        policy(None, &[("a", "g.lim")]),
     ] {
         // The functions exist before the policy: creating one reads the table too.
         let later = Arc::new(Later {
@@ -365,6 +404,7 @@ fn a_script_local_cannot_answer_a_name_the_policy_holds() {
         policy(Some("a > lim"), &[]),
         policy(None, &[("a", "lim")]),
         policy(Some("a > l.lim"), &[]),
+        policy(None, &[("a", "l.lim")]),
     ] {
         let s = session(p);
         assert_denied(
