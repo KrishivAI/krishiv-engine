@@ -258,6 +258,30 @@ fn only_the_columns_a_scan_reads_are_remapped() {
     assert_eq!(one.columns(), &whole.columns()[..1]);
 }
 
+/// A damaged chunk fails the scans that read its column, and no other.
+#[test]
+fn a_damaged_column_the_scan_does_not_read_is_no_error() {
+    let env = Env::new();
+    let mut bytes = fixture("v1.lzo.parquet");
+    let good = env.put("good.parquet", bytes.clone());
+    let (meta, ..) = planned(&env, &good).unwrap();
+    let footer = meta.reader.metadata();
+    let (start, len) = footer.row_group(0).columns().last().unwrap().byte_range();
+    let (start, len) = (
+        usize::try_from(start).unwrap(),
+        usize::try_from(len).unwrap(),
+    );
+    bytes[start..start + len].fill(0xff);
+    let bad = env.put("bad.parquet", bytes);
+    assert!(read(&env, &bad).is_err());
+    let mut req = ScanRequest::all(Arc::clone(&meta.schema));
+    req.projection.truncate(1);
+    assert_eq!(
+        joined(&read_as(&env, &bad, &req).unwrap().batches),
+        joined(&read_as(&env, &good, &req).unwrap().batches)
+    );
+}
+
 /// A column read only to filter rows, by a predicate or a runtime filter, is
 /// remapped with the projected ones.
 #[test]
@@ -271,7 +295,8 @@ fn a_column_only_a_filter_reads_is_remapped() {
     id.projection.truncate(1);
     id.row_filter = RowFilterPolicy::On;
 
-    // Few enough rows (13) that no batch is dense and passed whole.
+    // Keeps 13 rows, all in the last batch: a batch that keeps over 1% of its
+    // rows would pass whole.
     let mut by_predicate = id.clone();
     by_predicate.predicate = Some(PushdownExpr::cmp(
         column.clone(),
