@@ -78,6 +78,17 @@ service AdminService {
 
   // Changes the session defaults of new sessions, all or none. Needs `Manage` on the cluster.
   rpc SetConfigDefaults(SetConfigDefaultsRequest) returns (SetConfigDefaultsResponse);
+
+  // Refuses token ids and principals from now on, on every surface of this server. It does not reach
+  // other servers: call each. Needs `Manage` on the cluster; the caller's own principal is refused.
+  rpc RevokeCredentials(RevokeCredentialsRequest) returns (RevokeCredentialsResponse);
+
+  // Takes token ids and principals off the revocation list. A static token that leaked must leave the
+  // configuration first: lifting its principal accepts it again. Needs `Manage` on the cluster.
+  rpc LiftRevocation(LiftRevocationRequest) returns (LiftRevocationResponse);
+
+  // The revocation list: ids, names and times, never a token. Needs `Monitor`.
+  rpc ListRevocations(ListRevocationsRequest) returns (ListRevocationsResponse);
 }
 
 message GetVersionRequest {}
@@ -394,4 +405,57 @@ message SetConfigDefaultsResponse {
   // The keys set and unset.
   int32 set_count = 1;
   int32 unset_count = 2;
+}
+
+message RevokeCredentialsRequest {
+  // Token ids (the `jti` claim). An entry stays for the longest time a token can be valid.
+  repeated string token_ids = 1;
+  // Principals: their signed tokens issued up to now, and their static tokens, client certificates and
+  // act-as assertions, which carry no issue time, until the entry ends or is lifted.
+  repeated string principals = 2;
+  // When the entries of `principals` end for credentials without an issue time. Unset: no end.
+  google.protobuf.Timestamp until = 3;
+  // Also ends the open sessions of `principals` and their queries, as `KillSession` does. Refused
+  // without `principals`: a session does not record the token that opened it.
+  bool end_live_work = 4;
+  string request_id = 5;
+}
+
+message RevokeCredentialsResponse {
+  // The token ids and principals named, whether or not they were revoked before.
+  int32 revoked_count = 1;
+  int64 sessions_ended = 2;
+  int64 queries_cancelled = 3;
+}
+
+message LiftRevocationRequest {
+  repeated string token_ids = 1;
+  repeated string principals = 2;
+  string request_id = 3;
+}
+
+message LiftRevocationResponse {
+  // The entries that were on the list.
+  int32 lifted_count = 1;
+}
+
+message ListRevocationsRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+
+message ListRevocationsResponse {
+  // Token ids first, then principals, each by name.
+  repeated Revocation revocations = 1;
+  string next_page_token = 2;
+}
+
+// One entry of the revocation list.
+message Revocation {
+  // `token_id` or `principal`.
+  string kind = 1;
+  string name = 2;
+  google.protobuf.Timestamp revoked = 3;
+  // When the entry ends; unset when it stays until it is lifted.
+  google.protobuf.Timestamp until = 4;
 }
