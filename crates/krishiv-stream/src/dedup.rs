@@ -13,9 +13,10 @@
 //! Writes stay in the [`Overlay`] until a checkpoint barrier commits them, so between checkpoints an evicted entry may
 //! still be in the committed state; `evicted_us` tells it from a live one.
 //!
-//! A task restores from one snapshot that covers all its key groups, so a query can restart with as many tasks or more,
-//! each owning part of an old task's groups. With fewer tasks the restart fails with an error: a
-//! [`StateBackend`] opens one snapshot, so the state of several old tasks cannot be put together.
+//! A task restores from one snapshot that covers all its key groups, so a query can restart with as many tasks or with
+//! a multiple of them, each owning part of one old task's groups. With any other number (fewer tasks, or 3 to 4) a new
+//! task spans the groups of several old ones and the restart fails with an error: a [`StateBackend`] opens one
+//! snapshot, so their state cannot be put together.
 //!
 //! [`lower`] makes the operator's [`StreamDedupSpec`] from its plan node.
 
