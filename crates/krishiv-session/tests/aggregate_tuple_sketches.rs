@@ -329,10 +329,9 @@ fn sketches_cross_between_spark_and_krishiv() -> R {
         own.insert(name.clone(), serde_json::Value::String(hex));
     }
     let own = serde_json::Value::Object(own);
-    // The input of the reverse step (Spark reads Krishiv's bytes), `gen.py`'s second argument.
+    // The input of the reverse step (Spark reads Krishiv's bytes), `gen.py`'s second argument. The checks still run.
     if let Ok(path) = std::env::var("KRISHIV_TUPLE_INTEROP_DUMP") {
         std::fs::write(path, serde_json::to_string_pretty(&own)?)?;
-        return Ok(());
     }
     let kept = interop_json("krishiv-compact.json")?;
     let reverse = interop_json("reverse.json")?;

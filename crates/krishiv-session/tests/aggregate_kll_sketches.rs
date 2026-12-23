@@ -319,10 +319,9 @@ fn sketches_cross_between_spark_and_krishiv() -> R {
         .remove(0);
         own.insert(name.clone(), serde_json::Value::String(hex));
     }
-    // The input of the reverse step (Spark reads Krishiv's bytes), `gen.py`'s second argument.
+    // The input of the reverse step (Spark reads Krishiv's bytes), `gen.py`'s second argument. The checks still run.
     if let Ok(path) = std::env::var("KRISHIV_KLL_INTEROP_DUMP") {
         std::fs::write(path, serde_json::to_string_pretty(&own)?)?;
-        return Ok(());
     }
     let kept = interop_json("krishiv-compact.json")?;
     let before = interop_json("krishiv-compact-0.6.json")?;
@@ -364,7 +363,21 @@ fn sketches_cross_between_spark_and_krishiv() -> R {
         )?
         .remove(0);
         let rows_in = f["rows"].as_i64().ok_or("rows")?;
-        let exact = strings(&f["ranks"])?;
+        let (exact, exact_quantiles) = (strings(&f["ranks"])?, strings(&f["quantiles"])?);
+        // The rows themselves, in order: they are distinct, so a value's true rank is its position. A merge of two
+        // sketches of the same rows doubles every value and leaves the ranks alone.
+        let mut values = rows(
+            &s,
+            &format!(
+                "SELECT CAST({} AS DOUBLE) FROM range(0, {rows_in})",
+                field(f, "expr")?
+            ),
+        )?
+        .iter()
+        .map(|v| v.parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()?;
+        values.sort_by(f64::total_cmp);
+        let count = f64::from(u32::try_from(values.len())?);
         for (what, got, n) in [
             ("fresh", answers(&s, &ty, &fresh, &ranks, &probes)?, rows_in),
             (
@@ -389,16 +402,33 @@ fn sketches_cross_between_spark_and_krishiv() -> R {
             ),
         ] {
             assert_eq!(got[0], n.to_string(), "{name}: {what}: n");
-            for (g, w) in got[1 + ranks.len()..].iter().zip(&exact) {
-                let off = (g.parse::<f64>()? - w.parse::<f64>()?).abs();
+            let (quantiles, got_ranks) = got[1..].split_at(ranks.len());
+            if small {
+                // Nothing is dropped, so every answer is exact, also after a merge.
+                assert_eq!(quantiles, exact_quantiles, "{name}: {what}: quantiles");
+                assert_eq!(got_ranks, exact, "{name}: {what}: ranks");
+                continue;
+            }
+            for (q, rank) in quantiles.iter().zip(&ranks) {
+                let q = q.parse::<f64>()?;
+                let at = values.partition_point(|v| *v <= q);
+                let real = f64::from(u32::try_from(at)?) / count;
                 assert!(
-                    off <= if small && n == rows_in {
-                        0.0
-                    } else {
-                        RANK_ERROR
-                    },
-                    "{name}: {what}: rank {g}, Spark's {w}"
+                    (real - rank).abs() <= RANK_ERROR,
+                    "{name}: {what}: the quantile {q} of rank {rank} has rank {real}"
                 );
+            }
+            // The two ends are kept exactly.
+            for (q, end) in [
+                (quantiles.first(), values.first()),
+                (quantiles.last(), values.last()),
+            ] {
+                let q = q.ok_or("a quantile")?.parse::<f64>()?;
+                assert_eq!(Some(&q), end, "{name}: {what}: an end");
+            }
+            for (g, w) in got_ranks.iter().zip(&exact) {
+                let off = (g.parse::<f64>()? - w.parse::<f64>()?).abs();
+                assert!(off <= RANK_ERROR, "{name}: {what}: rank {g}, Spark's {w}");
             }
         }
     }

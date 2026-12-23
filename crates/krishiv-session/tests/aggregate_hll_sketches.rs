@@ -244,7 +244,8 @@ fn spark_written_estimation_mode_sketches_agree_with_krishivs() -> R {
     let own_sketch = |expr: &str| {
         format!("(SELECT hll_sketch_agg(v) FROM (SELECT {expr} AS v FROM range(0, {n})))")
     };
-    // The reverse step (Spark reads Krishiv's bytes) is `gen.py`'s second argument; this writes its input.
+    // The reverse step (Spark reads Krishiv's bytes) is `gen.py`'s second argument; this writes its input. The
+    // checks still run.
     if let Ok(path) = std::env::var("KRISHIV_HLL_INTEROP_DUMP") {
         let mut dump = serde_json::Map::new();
         for (name, expr) in INTEROP_SRC {
@@ -252,7 +253,6 @@ fn spark_written_estimation_mode_sketches_agree_with_krishivs() -> R {
             dump.insert(name.to_owned(), serde_json::Value::String(hex));
         }
         std::fs::write(path, serde_json::to_string(&dump)?)?;
-        return Ok(());
     }
     for (name, expr) in INTEROP_SRC {
         let want = fx["sketches"][name]["estimate"]
