@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from krishiv.errors import PySparkException
+from krishiv.errors import AnalysisException, PySparkException
 from krishiv.sql import SparkSession
 
 REST_URI = os.environ.get("ICEBERG_REST_URI")
@@ -210,6 +210,7 @@ def test_reader_snapshot_options_on_a_rest_table_are_refused(stub_uri: str, key:
         with pytest.raises(PySparkException) as e:
             s.read.option(key, "1").table("lake.rc.t").collect()
         if key.endswith("AsOf"):
+            assert type(e.value) is AnalysisException
             assert e.value.getCondition() == "UNSUPPORTED_FEATURE.TIME_TRAVEL", e.value
         else:
             assert e.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE", e.value
