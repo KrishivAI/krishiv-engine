@@ -15,6 +15,15 @@ is skipped; one alone is `UNABLE_TO_INFER_SCHEMA`. A stripe whose writer time zo
 A read schema with a narrower decimal than the file's is refused with `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`
 (Spark rounds the value HALF_UP).
 
+Files from outside are read within limits: a batch holds at most 256 MiB together with the stripe's string
+dictionaries (a row larger than that, or dictionaries that alone pass 256 MiB, is
+`KRISHIV_ROW_TOO_LARGE_TO_READ`), and a footer may inflate, and decode to structs and strings, to 16 MiB plus
+32 bytes per stored byte each, within 256 MiB (past that it is the same error). The footer's statistics hold the
+whole smallest and largest string of a column when pyarrow or another ORC C++ writer wrote the file, so such values
+up to about 8 MB each are read; Spark's writer cuts them at 1,024 bytes. While a footer decodes, the memory taken can be about twice that plus the decompressed footer. A scan's memory
+reservation follows each batch after it is decoded, so a scan of crafted files can hold up to 256 MiB a stream above
+its reserved share.
+
 <!-- no-run: needs the reader's own events.orc -->
 ```python
 df = spark.read.format("orc").load("events.orc")
