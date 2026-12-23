@@ -717,6 +717,9 @@ pub(crate) struct QueryRow {
     /// The advisor's hints for a finished query; `None` for one that did not finish or ran with
     /// `krishiv.advisor.enabled=false` (`Some` of none: finished, nothing to say).
     pub(crate) hints: Option<Arc<[HintRow]>>,
+    /// How the columns this statement wrote follow from what it read; `None` for one that wrote nothing,
+    /// failed, or ran with `krishiv.lineage.columns.enabled=false`.
+    pub(crate) column_lineage: Option<Arc<crate::table_commands::column_mapping::WriteLineage>>,
     /// The `seq` of the next query event of this row (P3 E9).
     pub(crate) event_seq: u64,
 }
@@ -1016,6 +1019,7 @@ impl QueryLog {
             workers: None,
             cancel_reason: None,
             hints: None,
+            column_lineage: None,
             event_seq: 0,
         }
     }
@@ -1465,6 +1469,10 @@ impl QueryRow {
                     .map(|h| size_of::<HintRow>() + h.message.len())
                     .sum::<usize>()
             })
+            + self.column_lineage.as_deref().map_or(
+                0,
+                crate::table_commands::column_mapping::WriteLineage::heap_bytes,
+            )
             + operators
     }
 }

@@ -1928,6 +1928,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+pub(crate) mod column_mapping;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;

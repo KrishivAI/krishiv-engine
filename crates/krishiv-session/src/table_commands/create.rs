@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Creating, dropping, truncating and analyzing tables, and row-level changes.
 
+use super::column_mapping::{Assigned, write_lineage};
 use super::*;
 
 /// How many times `DROP TABLE` runs again when the name changes under it.
@@ -585,6 +586,19 @@ impl Session {
         } else {
             df.clone()
         };
+        let (df, row) = df.for_write();
+        let lineage = write_lineage(&env, &analysis.analyzed, || {
+            let output = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+            let columns = table.columns.iter().filter_map(|c| {
+                let ordinal = output.iter().position(|o| o.name == c.name)?;
+                let gets = Assigned::Output {
+                    ordinal,
+                    cast: false,
+                };
+                Some((c.name.clone(), gets))
+            });
+            columns.collect()
+        });
         // A managed table's directory is made here, exclusively: that creation is the proof that this
         // statement owns it (a concurrent CTAS of the same table loses it and fails with
         // `LOCATION_ALREADY_EXISTS`), and the guard removes it again if the statement fails or is
@@ -724,6 +738,7 @@ impl Session {
                 Some(r) => self.replace_entry(&r.old, table)?,
                 None => self.add_table(table, mode, true).await?,
             }
+            self.record_lineage(row.id(), lineage);
             return Ok(());
         }
         if replace.is_some() {
@@ -738,6 +753,8 @@ impl Session {
         };
         let key =
             super::explicit_key(&table.options, |v: &String| Some(v.as_str())).map(str::to_owned);
+        // A row admitted before the table was looked up is the one this write runs as.
+        let admitted = pre.as_ref().map(|p| p.id().to_owned());
         let dirs = self
             .write_table_rows(&table, &df, write_mode, key.as_deref(), None, pre)
             .await?;
@@ -752,6 +769,7 @@ impl Session {
         self.add_table(table, mode, true).await?;
         // `RepairTableCommand`: the partitions written, with their file statistics.
         self.register_partitions(&name, &dirs, true);
+        self.record_lineage(admitted.or_else(|| row.id()), lineage);
         Ok(())
     }
 

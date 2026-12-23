@@ -634,6 +634,11 @@ impl Admitted {
         }
     }
 
+    /// The row's id.
+    pub(crate) fn id(&self) -> &str {
+        &self.log_id
+    }
+
     /// The row id and the permit, for the run that now owns them.
     pub(crate) fn into_parts(mut self) -> (String, Permit) {
         self.armed = false;
