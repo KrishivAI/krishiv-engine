@@ -182,7 +182,8 @@ impl Expander<'_> {
                     Some(_) => Some(
                         krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into(),
                     ),
-                    None => super::declared::option_travel_refusal(options, || relation_id),
+                    None => super::declared::option_travel_refusal(options, || relation_id)
+                        .or_else(|| super::declared::option_feed_refusal(options)),
                 };
                 if refusal(String::new()).is_none() {
                     return Ok(());
@@ -213,8 +214,11 @@ impl Expander<'_> {
                     .any(|c| same_name(c, bare, self.case_sensitive));
                 let temporary =
                     self.view_namespace.is_none() && self.catalog.exists(bare, self.case_sensitive);
-                // A `WITH` definition refuses the clause; options on one are not a travel.
-                if (!cte && !temporary) || (cte && time_travel.is_none()) {
+                // A `WITH` definition refuses the clause and a change feed range; other
+                // options on one are not a travel.
+                let dropped = time_travel.is_none()
+                    && super::declared::option_feed_refusal(options).is_none();
+                if (!cte && !temporary) || (cte && dropped) {
                     return Ok(());
                 }
                 return refusal(quote(bare)).map_or(Ok(()), Err);
@@ -752,7 +756,8 @@ impl Expander<'_> {
                 }
                 .into(),
             ),
-            None => super::declared::option_travel_refusal(options, relation_id),
+            None => super::declared::option_travel_refusal(options, relation_id)
+                .or_else(|| super::declared::option_feed_refusal(options)),
         };
         if let Some(error) = refused {
             // Spark's `failTimeTravel` names the view in full. Raised once the reads are authorized

@@ -119,3 +119,17 @@ fn a_user_schema_with_table_is_refused() {
         );
     }
 }
+
+#[test]
+fn change_feed_option_without_a_range_on_a_temporary_source_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    let path = dir.path().join("pq");
+    let sql = format!(
+        "CREATE TEMPORARY VIEW tf USING parquet OPTIONS (path '{}')",
+        path.display()
+    );
+    block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
+    let got = rows(&s.read().option("readChangeFeed", "true").table("tf")).unwrap();
+    assert_eq!(got, 2);
+}

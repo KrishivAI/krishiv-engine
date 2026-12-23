@@ -201,6 +201,23 @@ pub(super) fn option_travel_refusal(
     })
 }
 
+/// The refusal of change feed read options that bound a range on a view or a `WITH`
+/// definition (`table_changes` rides on them): inlining it would drop them and answer with the
+/// view's own rows. Without a range a view drops them, as Spark does.
+pub(super) fn option_feed_refusal(
+    options: &std::collections::BTreeMap<String, OptionValue>,
+) -> Option<KrishivError> {
+    #[cfg(feature = "delta")]
+    if crate::delta::names_change_range(options.keys())
+        && !matches!(crate::delta::reads_change_feed(options), Ok(false))
+    {
+        return Some(unsupported("a change data feed read of a view"));
+    }
+    #[cfg(not(feature = "delta"))]
+    let _ = options;
+    None
+}
+
 /// `name` as Spark prints a relation: each part back-quoted, joined by dots.
 pub(crate) fn relation_id(name: &[String]) -> String {
     name.iter()

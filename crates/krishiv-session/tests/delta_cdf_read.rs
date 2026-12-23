@@ -617,6 +617,37 @@ fn delta_cdf_views_over_table_changes() {
     }
 }
 
+/// A feed read with a range over a view or a `WITH` definition is refused, never answered with
+/// the view's own rows; without a range a view drops the option, as Spark does.
+#[test]
+fn delta_cdf_over_a_view_is_refused() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    run(&s, "CREATE VIEW pv AS SELECT * FROM t");
+    run(&s, "CREATE TEMPORARY VIEW tv AS SELECT * FROM t");
+    run(&s, "CREATE GLOBAL TEMPORARY VIEW gv AS SELECT * FROM t");
+    for text in [
+        "SELECT * FROM table_changes('pv', 0)",
+        "SELECT * FROM table_changes('tv', 0)",
+        "SELECT * FROM table_changes('global_temp.gv', 0)",
+        "SELECT * FROM tv WITH ('readChangeFeed' = 'true', 'startingVersion' = '0')",
+        "WITH c AS (SELECT * FROM t) SELECT * FROM table_changes('c', 0)",
+    ] {
+        let error = sql_error(&s, text).to_string();
+        assert!(
+            error.contains("a change data feed read of a view"),
+            "{text}: {error}"
+        );
+    }
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM tv WITH ('readChangeFeed' = 'true')"
+        ),
+        count(&s, "SELECT count(*) FROM t")
+    );
+}
+
 /// A call or a feed read inside a subquery expression (`IN`, `EXISTS`, scalar) is the read it
 /// stands for; a table read both ways across the query is the documented refusal.
 #[test]
