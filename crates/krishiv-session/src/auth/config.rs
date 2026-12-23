@@ -18,6 +18,8 @@
 //! krishiv.auth.clientCa                = file:/path               (PEM; with client certificates)
 //! krishiv.auth.mtls.principalFrom      = san-uri | san-dns | cn   (default san-uri)
 //! krishiv.auth.mtls.userPrincipals     = alice, bob               (certificate principals that are users)
+//! krishiv.auth.program.trustedRoles    = platformd/statements     (program certificates that are service principals)
+//! krishiv.auth.program.confirmedRoles  = krishiv-dataplane/platform-mcp (programs whose user the platform confirms)
 //! krishiv.auth.roles.{viewer,operator,admin} = a, b               (certificate principal names; ADR 0046 §6)
 //! krishiv.auth.oidc.*                  (OIDC access tokens; see `oidc_config.rs`)
 //! krishiv.auth.principals.<name>.*     (rights by principal name; see `principals.rs`)
