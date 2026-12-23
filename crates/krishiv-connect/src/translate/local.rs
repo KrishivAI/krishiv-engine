@@ -9,6 +9,9 @@
 //! again with [`LocalRelations::resolved`], which hands the translator the n-th relation for the
 //! n-th request. A plan without local relations needs the first translation only. Translation
 //! visits the relations in a fixed order, so the n-th request of both passes is the same relation.
+//!
+//! Everything else the host must run before the plan is complete uses the same pass: catalog calls,
+//! statistics, a pivot's values and the Python data sources a plan reads.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -48,6 +51,9 @@ pub enum LocalRequest {
         /// Which statistics.
         call: StatisticsCall,
     },
+    /// A read of a registered Python data source: the host creates it (client code) and answers the
+    /// name of the table that scans it.
+    DataSource(super::data_source::DataSourceRead),
     /// A pivot without values: the host runs Spark's `collectPivotValues` over the pivot's input
     /// (`select(col).distinct().limit(max + 1).sort(col)`) and answers the values.
     PivotValues {
@@ -98,6 +104,8 @@ pub enum Built {
     Relation(LocalRelation),
     /// The values of a [`LocalRequest::PivotValues`], sorted.
     PivotValues(Vec<Literal>),
+    /// The name parts of the table that scans a [`LocalRequest::DataSource`].
+    Table(Vec<String>),
 }
 
 /// Where the translator gets its local relations from.
@@ -177,6 +185,35 @@ impl LocalRelations {
             }
             Mode::Resolved(built) => match built.get(ordinal) {
                 Some(Built::Relation(r)) => Ok(r.clone()),
+                _ => Err(no_answer(ordinal)),
+            },
+        }
+    }
+
+    /// The name parts of the table that scans the Python data source of the `ordinal`-th request.
+    pub(super) fn data_source(
+        &self,
+        ordinal: usize,
+        request: impl FnOnce() -> Result<LocalRequest, KrishivError>,
+    ) -> Result<Vec<String>, KrishivError> {
+        match &self.0 {
+            Mode::None => Err(KrishivUnsupportedFeature {
+                feature: "a read of a Python data source, without a host that creates it \
+                          (TranslateConf::local_relations)"
+                    .to_owned(),
+            }
+            .into()),
+            Mode::Collect(requests) => {
+                let request = request()?;
+                requests
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(request);
+                // Never resolved: the first pass's plan is dropped when there were requests.
+                Ok(vec![String::new()])
+            }
+            Mode::Resolved(built) => match built.get(ordinal) {
+                Some(Built::Table(name)) => Ok(name.clone()),
                 _ => Err(no_answer(ordinal)),
             },
         }

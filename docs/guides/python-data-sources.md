@@ -97,7 +97,10 @@ given. `write` must return a `WriterCommitMessage` (or a subclass); anything els
 
 ## Limits
 
-- Embedded sessions only. A Spark Connect client cannot register or use a Python data source yet.
+- A Spark Connect client can register a source and read from it with `spark.read.format(...)`. Its class runs on the
+  server's Python UDF workers, so the server needs them and the user needs the privilege to run Python UDFs. Writing
+  through a source works in embedded sessions only.
+- SQL cannot name a Python source: `CREATE TABLE ... USING` with its name raises `DATA_SOURCE_NOT_FOUND`.
 - Batch only. `streamReader` and `streamWriter` raise `NOT_IMPLEMENTED`; the streaming classes arrive after 0.3.
 - Partitions are read in parallel on threads of the calling process, so a `read` in pure Python shares the interpreter
   lock; one that waits on I/O or runs native code gains the most. Rows come in partition order.

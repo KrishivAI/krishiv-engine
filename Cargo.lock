@@ -3441,6 +3441,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-plan",
  "krishiv-session",
+ "krishiv-sql",
  "krishiv-types",
  "krishiv-udf-pool",
  "krishiv-udf-sandbox",

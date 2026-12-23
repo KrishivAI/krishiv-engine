@@ -32,6 +32,7 @@ krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = ["unstable-ir", "tls"] }
+krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-pool = { path = "../krishiv-udf-pool", version = "=0.3.0" }
 getrandom.workspace = true

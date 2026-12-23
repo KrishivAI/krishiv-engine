@@ -15,6 +15,7 @@
 #![cfg(target_os = "linux")]
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     clippy::print_stderr,
     reason = "integration-test helpers are outside #[test] fns; the skip note"
 )]
@@ -50,6 +51,9 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tonic::Code;
 use tonic::transport::Channel;
+
+#[path = "udf/data_source.rs"]
+mod data_source;
 
 const SESSION: &str = "5b2d9a3e-1c4f-4e8a-9d6b-7f0e3a2c1b94";
 /// Erin's session: a session id belongs to the principal that made it.

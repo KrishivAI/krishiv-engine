@@ -11,7 +11,7 @@
 //! | Connect | IR |
 //! |---|---|
 //! | `Read.named_table` | `Read` (table, options) |
-//! | `Read.data_source` | `Read` (files: format, paths, options) |
+//! | `Read.data_source` | `Read` (files: format, paths, options; a registered Python data source: the table the host answers) |
 //! | `SQL` | `Sql` (query, parameters) |
 //! | `Project`, `Filter`, `Sort`, `Limit`, `Offset` | `Project`, `Filter`, `Sort`, `Limit`, `Offset` |
 //! | `Tail` | `Tail` |
@@ -76,6 +76,7 @@
 
 mod cached;
 mod catalog;
+mod data_source;
 mod errors;
 mod expression;
 mod literal;
@@ -99,11 +100,13 @@ pub use write::{WriteSpec, WriteTarget, WriteV2Spec, write_spec, write_v2_spec};
 
 pub use cached::{CACHED_REMOTE_NAMESPACE, CachedRemoteIds, cached_remote_table};
 pub use catalog::{CatalogCall, CreateTable, catalog_call};
+pub use data_source::{DataSourceRead, PythonDataSource, python_data_source};
 pub use local::{Built, LocalRelations, LocalRequest, StatisticsCall, cached_request};
 pub use schema::{parse_datatype_string, parse_local_schema, parse_table_schema, parse_user_type};
 
 use krishiv_common::error::{FailedToParseTooComplex, KrishivError};
 use krishiv_plan::{Expr, MAX_DEPTH, Plan};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::proto::v4_3 as pb;
@@ -131,6 +134,9 @@ pub struct TranslateConf {
     pub cached_remote: CachedRemoteIds,
     /// The session's `${name}` substitution of SQL text.
     pub variables: Variables,
+    /// The lower-cased names of the Python data sources the session registered: a read of one is a
+    /// [`LocalRequest::DataSource`] for the host. Empty by default.
+    pub python_sources: Arc<BTreeSet<String>>,
 }
 
 /// The session's `${name}` substitution, applied to the text of a `SQL` relation and of an
@@ -214,6 +220,7 @@ impl Default for TranslateConf {
             local_relations: LocalRelations::default(),
             cached_remote: CachedRemoteIds::default(),
             variables: Variables::default(),
+            python_sources: Arc::default(),
         }
     }
 }
