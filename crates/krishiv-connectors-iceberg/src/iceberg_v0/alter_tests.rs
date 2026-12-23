@@ -781,6 +781,37 @@ fn a_variant_column_is_not_added() {
     }
 }
 
+/// Iceberg 1.12.0 widens no `date`, whatever the format version: the change is refused before any request.
+#[test]
+fn a_date_column_does_not_become_a_timestamp() {
+    let day = TableChange::AddColumn {
+        path: vec!["day".to_owned()],
+        data_type: DataType::Date,
+        declared: None,
+        nullable: true,
+        comment: None,
+        position: None,
+        default: None,
+    };
+    for (to, name) in [
+        (DataType::Timestamp, "timestamptz"),
+        (DataType::TimestampNtz, "timestamp"),
+    ] {
+        let table = Memory::new(base());
+        run(&table, std::slice::from_ref(&day)).unwrap();
+        let before = table.requests();
+        let change = TableChange::UpdateColumnType {
+            path: vec!["day".to_owned()],
+            data_type: to,
+            declared: None,
+        };
+        let e = run(&table, &[change]).unwrap_err().to_string();
+        let expected = format!("Cannot change column type: day: date -> {name}");
+        assert!(e.contains(&expected), "{e}");
+        assert_eq!(table.requests(), before, "{name}");
+    }
+}
+
 /// A retry property that is not a number fails other writes, not the statement that removes it.
 #[test]
 fn an_invalid_retry_property_can_be_removed() {

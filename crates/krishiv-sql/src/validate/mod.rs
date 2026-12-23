@@ -39,6 +39,7 @@
 //! evaluates them while parsing (`INVALID_INLINE_TABLE.FAILED_SQL_EXPRESSION_EVALUATION`),
 //! which needs expression evaluation.
 
+mod alter;
 mod analyze;
 mod helpers;
 pub(crate) mod interval;
@@ -65,10 +66,9 @@ use self::keys::{
 };
 use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
-    AlterTableColumnDescriptorDuplicate, CreateTableColumnDescriptorDuplicate,
-    DescribeJsonNotExtended, DuplicateClauses, DuplicatedCteNames, FeatureNotEnabled,
-    IdentityColumnsDuplicatedSequenceGeneratorOption, IdentityColumnsIllegalStep,
-    IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
+    CreateTableColumnDescriptorDuplicate, DescribeJsonNotExtended, DuplicateClauses,
+    DuplicatedCteNames, FeatureNotEnabled, IdentityColumnsDuplicatedSequenceGeneratorOption,
+    IdentityColumnsIllegalStep, IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
     InsertReplaceWhereTableAliasNotAllowed, InvalidBucketCount,
     InvalidInlineTableNumColumnsMismatch, InvalidParameterValueDatetimeUnit, InvalidSetSyntax,
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
@@ -88,18 +88,17 @@ use krishiv_common::error::{
 pub(crate) use self::types::data_type;
 use crate::ParserOptions;
 use crate::ast::{
-    AlterColumnAction, AlterNamespaceAction, AlterTable, AlterTableAction, AlterView,
-    AlterViewAction, CacheKind, ChangeColumnAction, ColumnConstraintKind, ColumnDef, ColumnName,
-    CreateFunction, CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike, DdlName,
-    Delete, Describe, DescribeKind, Expr, ExprKind, FileFormat, FileFormatKind, FrameBoundKind,
-    FromClause, Function, FunctionBodyKind, FunctionReturnsKind, GeneratedKind, GroupBy, GroupItem,
-    GroupItemKind, GroupWith, GroupingSet, Insert, InsertClause, Join, JoinConstraint, Literal,
-    Merge, MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind, ObjectName,
-    PartitionFieldKind, PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind,
-    SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind,
-    SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind, TableElement,
-    TableFactor, TableFactorKind, TableOption, TemporalClause, Truncate, Update, UpdateAssignment,
-    WindowRef, WindowSpec, With,
+    AlterNamespaceAction, CacheKind, ColumnConstraintKind, ColumnDef, ColumnName, CreateFunction,
+    CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike, DdlName, Delete, Describe,
+    DescribeKind, Expr, ExprKind, FileFormat, FileFormatKind, FrameBoundKind, FromClause, Function,
+    FunctionBodyKind, FunctionReturnsKind, GeneratedKind, GroupBy, GroupItem, GroupItemKind,
+    GroupWith, GroupingSet, Insert, InsertClause, Join, JoinConstraint, Literal, Merge,
+    MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind, ObjectName, PartitionFieldKind,
+    PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind, SchemaBindingClause,
+    Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind, SortItem, Span,
+    Statement, StructField, TableAlias, TableConstraintKind, TableElement, TableFactor,
+    TableFactorKind, TableOption, TemporalClause, Truncate, Update, UpdateAssignment, WindowRef,
+    WindowSpec, With,
 };
 use crate::error::{self, ParseError};
 use crate::lexer::tokenize;
@@ -742,137 +741,6 @@ impl Checker<'_> {
             init.iter().map(|w| quote(w)).collect::<Vec<_>>().join("."),
             v.span,
         ))
-    }
-
-    /// An `ALTER TABLE`: its name, then its action's expressions.
-    fn alter_table(&self, a: &AlterTable) -> R {
-        self.ddl_name(&a.table)?;
-        match &a.action {
-            AlterTableAction::AddColumns(columns, _) => columns.iter().try_for_each(|c| {
-                // A repeated `FIRST`/`AFTER` is the only descriptor `ADD COLUMNS` can repeat; Spark reports it
-                // at the column, with its own class.
-                if let Some(option) = c.duplicate_descriptor {
-                    self.column_name(&c.name)?;
-                    return Err(at(
-                        AlterTableColumnDescriptorDuplicate {
-                            r#type: "ADD".to_owned(),
-                            column_name: self.column_label(&c.name),
-                            option_name: option.to_owned(),
-                        },
-                        c.span,
-                    ));
-                }
-                self.column_def(c, a.span)
-            }),
-            AlterTableAction::DropColumns(columns) => {
-                columns.iter().try_for_each(|c| self.column_name(c))
-            }
-            AlterTableAction::RenameColumn { from, to, .. } => {
-                self.column_name(from)?;
-                self.column_name(to)
-            }
-            AlterTableAction::RenameTo { name, .. } => self.rename_target(name),
-            AlterTableAction::ChangeColumn { name, action, .. } => {
-                self.column_name(name)?;
-                match action {
-                    ChangeColumnAction::Type(t) => data_type(t, self.opts),
-                    ChangeColumnAction::After(c) => self.column_name(c),
-                    ChangeColumnAction::Hive {
-                        data_type: t,
-                        position,
-                        ..
-                    } => {
-                        data_type(t, self.opts)?;
-                        match position.as_deref() {
-                            Some(ChangeColumnAction::After(c)) => self.column_name(c),
-                            _ => Ok(()),
-                        }
-                    }
-                    _ => Ok(()),
-                }
-            }
-            AlterTableAction::AlterColumn { name, action, .. } => {
-                self.column_name(name)?;
-                match action {
-                    AlterColumnAction::SetDefault(e) => self.expr(e),
-                    _ => Ok(()),
-                }
-            }
-            AlterTableAction::SetTblProperties(properties) => {
-                self.property_list(properties, true, a.span)?;
-                self.option_values(properties)?;
-                reserved_table_properties(properties, a.span)
-            }
-            AlterTableAction::SetSerdeProperties(properties) => {
-                self.property_list(properties, true, a.span)?;
-                self.option_values(properties)
-            }
-            AlterTableAction::SetPartitionSerdeProperties {
-                partition,
-                properties,
-                ..
-            } => {
-                // Spark 4.2.0 reads the properties before the partition spec.
-                self.property_list(properties, true, a.span)?;
-                self.partition_values(Some(partition))?;
-                self.option_values(properties)
-            }
-            AlterTableAction::UnsetTblProperties { keys, .. } => {
-                self.property_list(keys, false, a.span)?;
-                self.option_values(keys)?;
-                reserved_table_properties(keys, a.span)
-            }
-            AlterTableAction::AddPartition { parts, .. } => {
-                parts
-                    .iter()
-                    .try_for_each(|p| self.partition_values(Some(&p.spec)))?;
-                parts.iter().try_for_each(|p| non_optional(&p.spec))
-            }
-            AlterTableAction::DropPartition { specs, .. } => {
-                specs
-                    .iter()
-                    .try_for_each(|s| self.partition_values(Some(s)))?;
-                specs.iter().try_for_each(non_optional)
-            }
-            AlterTableAction::RenamePartition { from, to, .. } => {
-                self.partition_values(Some(from))?;
-                non_optional(from)?;
-                self.partition_values(Some(to))?;
-                non_optional(to)
-            }
-            AlterTableAction::SetPartitionLocation { partition, .. } => {
-                self.partition_values(Some(partition))?;
-                non_optional(partition)
-            }
-            AlterTableAction::CommentOnColumns { columns, .. } => {
-                columns.iter().try_for_each(|(c, _)| self.column_name(c))
-            }
-            AlterTableAction::SetLocation(_)
-            | AlterTableAction::SetComment(_)
-            | AlterTableAction::RecoverPartitions
-            | AlterTableAction::CreateRef(_)
-            | AlterTableAction::DropRef { .. } => Ok(()),
-        }
-    }
-
-    /// An `ALTER VIEW`: its name, then its action's query, if any.
-    fn alter_view(&self, a: &AlterView) -> R {
-        self.ddl_name(&a.name)?;
-        match &a.action {
-            AlterViewAction::SetQuery { query, .. } => self.query(query),
-            AlterViewAction::SetTblProperties(properties) => {
-                self.property_list(properties, true, a.span)?;
-                self.option_values(properties)?;
-                reserved_table_properties(properties, a.span)
-            }
-            AlterViewAction::UnsetTblProperties { keys, .. } => {
-                self.property_list(keys, false, a.span)?;
-                self.option_values(keys)?;
-                reserved_table_properties(keys, a.span)
-            }
-            AlterViewAction::SetSchemaBinding(b) => self.schema_binding(b),
-            AlterViewAction::RenameTo { .. } => Ok(()),
-        }
     }
 
     /// A `WITH SCHEMA ...` clause: `FEATURE_NOT_ENABLED` unless
