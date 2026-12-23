@@ -289,7 +289,8 @@ pub(crate) fn next_batch(
             let Some(&next) = segments.iter().find(|n| **n > cursor.segment) else {
                 return Ok(None);
             };
-            gaps.lost_segments += 1;
+            // Every number between the cursor and the next kept segment was removed.
+            gaps.lost_segments += next.saturating_sub(cursor.segment).max(1);
             cursor.segment = next;
             cursor.offset = 0;
             continue;
@@ -514,6 +515,10 @@ impl<T: Transport> Sender<T> {
     }
 
     fn state(&mut self, healthy: bool, what: &str) {
+        if !healthy {
+            // New events keep arriving during an outage: the lag grows with them.
+            self.lag();
+        }
         if self.healthy != Some(healthy) {
             self.healthy = Some(healthy);
             if healthy {
@@ -798,6 +803,8 @@ impl Signal {
     }
 
     fn stop(&self) {
+        // Under the lock, so a sender between its check and its wait cannot miss the wake-up.
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         self.stop.store(true, Ordering::Release);
         self.wake.notify_all();
     }
@@ -860,8 +867,11 @@ impl HttpSink {
         let thread = match spawned {
             Ok(t) => Some(t),
             Err(e) => {
-                tracing::warn!(error = %e, "the event HTTP sender did not start");
-                None
+                return Err(bad(
+                    "krishiv.experimental.events.http",
+                    "true",
+                    format!("the sender thread did not start: {e}"),
+                ));
             }
         };
         Ok(Self {

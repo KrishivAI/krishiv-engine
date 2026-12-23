@@ -595,6 +595,10 @@ fn the_settings_need_the_gate_the_endpoint_the_token_file_and_the_event_file() {
             all[skip].0
         );
     }
+    let mut with_ca = all.to_vec();
+    with_ca.push(("krishiv.events.http.caFile", "/etc/ca.pem"));
+    let s = Settings::from_config(&config(&with_ca)).unwrap().unwrap();
+    assert_eq!(s.ca_file, Some(PathBuf::from("/etc/ca.pem")));
     let mut with_kinds = all.to_vec();
     with_kinds.push(("krishiv.events.http.kinds", "all"));
     assert_eq!(
