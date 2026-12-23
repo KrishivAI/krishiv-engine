@@ -20,8 +20,8 @@ timestamps and the app ids in snapshot summaries are Spark's).
 
 ## Regenerating
 
-No Docker on the lane hosts, so the metastore is the standalone one inside Spark's own jars (Hive
-2.3.10, Derby):
+The metastore is the standalone one inside Spark's own jars (Hive 2.3.10, Derby). These goldens were made without
+Docker, by the steps below; `tests/scripts/metastore_interop.sh` runs the same metastore in a container:
 
 1. Create the lock tables once: `TxnDbUtil.setConfValues(conf); TxnDbUtil.prepDb(conf)` against the
    Derby URL (for example from `jshell` with Spark's `jars/*` on the class path). Running the server
@@ -36,10 +36,25 @@ No Docker on the lane hosts, so the metastore is the standalone one inside Spark
    tests/scripts/gen_iceberg_hms_fixtures.py thrift://127.0.0.1:19083 file:///<wh> <out>`, then copy
    `<out>` and `<wh>/db1.db/t/metadata/*.metadata.json` here with the warehouse root replaced.
 
-## Interop against a real metastore (run by hand)
+## Interop against a real metastore and a Glue emulator
 
-`tests/scripts/iceberg_hms_interop.py ... create` (Spark makes `interop.k` with two rows), then
-`KRISHIV_HMS_INTEROP_URI=thrift://127.0.0.1:19083 KRISHIV_HMS_INTEROP_WAREHOUSE=<warehouse dir> cargo nextest run -p
-krishiv-catalogs --features hive-session -E 'test(a_real_metastore_takes_an_append)'` (Krishiv appends `(7, krishiv)`
-under the metastore's lock), then `... read`. Run 2026-12-10 against the standalone Hive 2.3.10 metastore above: Spark
-read `[(1, a), (2, b), (7, krishiv)]`, 3 snapshots, and its own append after it landed.
+The nightly job `metastore-interop` runs `tests/scripts/metastore_interop.sh all DIR`: all the steps below.
+
+`tests/scripts/metastore_interop.sh start DIR` starts one container of the Spark 4.1 image with the standalone Hive
+2.3.10 metastore above and moto's Glue server, lets Spark make the tables, and prints the `KRISHIV_*_INTEROP_*`
+variables to export. The metastore holds `interop.r` (Iceberg), `interop.p` (`USING parquet`), `interop.s` (`STORED AS
+PARQUET`) and `interop.k` (the append test's own); Glue holds `interop.r`. With the variables set:
+
+```text
+cargo nextest run -p krishiv-catalogs --features hive-session,glue-session \
+  -E 'test(a_real_metastore) | test(a_glue_emulator)'
+tests/scripts/metastore_interop.sh append-check DIR   # Spark reads Krishiv's append, then appends itself
+tests/scripts/metastore_interop.sh stop DIR
+```
+
+- `a_real_metastore_gives_sparks_rows_past_a_dead_uri`: the rows Spark reads, with a dead address in the `uri` list.
+- `a_glue_emulator_gives_sparks_rows`: the same through Glue. moto does not check request signatures.
+- `a_real_metastore_takes_an_append`: Krishiv appends `(7, krishiv)` under the metastore's lock. `append-check`
+  then has Spark read `[(1, a), (2, b), (7, krishiv)]` from 3 snapshots and append a row of its own.
+
+Last run by hand 2026-12-23: the three tests and `append-check` passed.

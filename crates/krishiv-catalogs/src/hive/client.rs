@@ -32,6 +32,7 @@ use super::types::{Database, Table, read_fields, read_strings};
 
 /// How to reach a metastore and how much to trust what it sends.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HmsConfig {
     /// Each metastore's `host:port`. A connection tries them in a random order until one answers,
     /// as Spark's Hive client does (4.2.0, run 2026-12-22).

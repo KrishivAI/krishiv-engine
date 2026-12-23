@@ -1,12 +1,16 @@
 ---
-description: "The AWS Glue Data Catalog: what it reads, how to declare it, and why no 0.3 artifact serves it."
+description: "The AWS Glue Data Catalog: what it reads, how to declare it, and which builds have it."
 ---
 
 # AWS Glue
 
-**Source: no artifact serves it in 0.3. Sink: no.** The crate `krishiv-catalogs` has a read-only AWS Glue Data Catalog client (the `glue` feature:
-the Glue JSON API signed with Signature Version 4, no AWS SDK). A `krishiv server` built from source with the `catalog-glue` feature serves declared
-`glue` catalogs; no release artifact enables it yet, and a server or session without it refuses to start naming the type.
+**Source: yes, in a declared catalog. Sink: Iceberg tables only, with `option.write = true`.** Iceberg, Delta and unpartitioned Parquet tables are read; Delta and
+Parquet tables are read-only, and `CREATE`, `ALTER` and `DROP` are refused. The client speaks
+the Glue JSON API signed with Signature Version 4, with no AWS SDK.
+
+**Where it is built.** The Python wheels, the CLI release binaries and the container image enable `catalog-glue` (the `glue` feature of the `krishiv` facade, part
+of `full`). `cargo install krishiv-cli` and the npm addon do not; see [Packaging](../reference/packaging.md). A build without it refuses to start on
+a declaration of this type and names the type.
 
 ```text
 krishiv.catalog.lake.type                    = glue

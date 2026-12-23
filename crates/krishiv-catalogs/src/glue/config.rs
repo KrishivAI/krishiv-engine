@@ -86,6 +86,7 @@ impl GlueLimits {
 
 /// What signs the requests of one catalog.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum GlueCredentials {
     /// Declared keys, the same for every request.
     Static(AwsKeys),
@@ -95,6 +96,7 @@ pub enum GlueCredentials {
 
 /// One Glue Data Catalog as its declaration describes it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct GlueConfig {
     /// The AWS region (`us-east-1`); it names the default endpoint and is part of every signature.
     pub region: String,
