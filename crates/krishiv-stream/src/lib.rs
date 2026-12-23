@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ack;
+pub mod aggregate;
 pub mod checkpoint_file;
 pub mod checkpoint_log;
 pub mod checkpoint_root;

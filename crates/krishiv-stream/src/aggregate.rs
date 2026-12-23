@@ -1,0 +1,700 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `StreamAggregate`: a grouped or global aggregate of a stream, in update and complete mode.
+//!
+//! One state row a group, the grouping keys as they first arrived and the aggregates' partial states, under the
+//! `norm v1` bytes of the keys. A batch is aggregated on its own and its partial states are folded into the stored
+//! ones, so a sum of floating point numbers adds in Spark's order: the stored sum, then the batch's own.
+//!
+//! A batch emits nothing. The barrier does: in update mode the groups the epoch touched, whether or not their result
+//! changed, in complete mode every group. An aggregate without grouping keys has its one group, on the task that owns
+//! the empty key's key group, before any row arrives (`count` 0, the other aggregates `NULL`).
+//!
+//! State grows with the number of groups: nothing is evicted here.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Bound, Range};
+use std::sync::Arc;
+
+use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
+use arrow_schema::SchemaRef;
+use bytes::Bytes;
+use futures::future::BoxFuture;
+use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
+use krishiv_exec::aggregate::AggregateSpec;
+use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
+use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
+use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len, prefix_successor};
+use krishiv_exec::rows::row_value::{decode_rows, encode_row};
+use krishiv_exec::{LocalState, OperatorOutput, Result};
+use krishiv_kernels::hash::routing::EMPTY_KEY_GROUP;
+use krishiv_memory::Reservation;
+use krishiv_state::key::{encode_key, group_start, key_group_of};
+use krishiv_state::{
+    KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
+};
+use krishiv_types::DataType;
+use krishiv_types::batch::Batch;
+use krishiv_types::stream::EpochId;
+
+use crate::columns::key_column;
+use crate::context::StreamTaskContext;
+use crate::join::overlay::{Overlay, Span};
+use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+
+pub mod lower;
+
+/// The read epoch of an operator's own lookups: everything committed.
+const LAST_COMMIT: EpochId = EpochId(u64::MAX);
+
+/// The first byte of every value: no time-to-live (S14).
+const NO_TTL: u8 = 0x00;
+
+/// The most groups one step of a barrier emits.
+const OUTPUT_ROWS: usize = 8_192;
+
+/// The state bytes after which one step of a barrier stops.
+const STEP_BYTES: usize = 1 << 20;
+
+/// What a touched group's key costs in the set of touched groups; its bytes are the overlay's.
+const TOUCHED_BYTES: usize = 64;
+
+/// What a barrier emits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamAggregateOutput {
+    /// The groups the epoch touched.
+    Update,
+    /// Every group.
+    Complete,
+}
+
+/// What a [`StreamAggregate`] is made from.
+#[derive(Debug, Clone)]
+pub struct StreamAggregateSpec {
+    /// The operator's id, which names its state.
+    pub operator: StateOperatorId,
+    /// The aggregate, with final output.
+    pub aggregate: AggregateSpec,
+    /// The types of the grouping keys, in the order of `aggregate.group_by`.
+    pub key_types: Vec<DataType>,
+    /// What a barrier emits.
+    pub output: StreamAggregateOutput,
+    /// Where the state lives.
+    pub backend: Arc<dyn StateBackend>,
+    /// The snapshots of the checkpoint the query starts from; empty for a new query.
+    pub restore: Vec<StateSnapshot>,
+}
+
+/// The streaming aggregate operator.
+#[derive(Debug)]
+pub struct StreamAggregate {
+    spec: StreamAggregateSpec,
+    keyed: KeyedAggregate,
+    encoder: NormKeyEncoder,
+}
+
+/// One task's state.
+struct Task {
+    groups: Range<u32>,
+    handle: Box<dyn StateHandle>,
+    /// The state rows written since the last checkpoint.
+    overlay: Overlay,
+    /// Holds the bytes of `overlay` and `touched`.
+    memory: Reservation,
+    /// Holds what one step needs while it runs.
+    scratch: Scratch,
+    epoch: Option<EpochId>,
+    cursor: Option<Cursor>,
+    /// The groups the epoch touched; their state rows are in `overlay`, which only a checkpoint empties.
+    touched: BTreeSet<Bytes>,
+    /// Whether the group of an aggregate without grouping keys is known to exist.
+    seeded: bool,
+    emission: Option<Emission>,
+}
+
+/// A prefetched batch.
+struct Cursor {
+    num_rows: usize,
+    /// The committed state rows of the batch's groups that `overlay` does not hold.
+    found: BTreeMap<Bytes, Option<Bytes>>,
+}
+
+/// How far a barrier has emitted.
+enum Emission {
+    /// The last touched group emitted.
+    Update(Option<Bytes>),
+    /// The key group being read, and the key to go on from inside it.
+    Complete(u32, Option<Bytes>),
+}
+
+/// The memory of one step.
+struct Scratch {
+    memory: Reservation,
+    /// The bytes the last refused request lacked.
+    refused: usize,
+}
+
+impl Scratch {
+    /// Raises the held bytes to `total`; `false` when the pool refuses.
+    fn hold(&mut self, total: usize) -> bool {
+        let more = total.saturating_sub(self.memory.size());
+        if more == 0 || self.memory.try_grow(more).is_ok() {
+            return true;
+        }
+        self.refused = more;
+        false
+    }
+
+    fn release(&mut self) {
+        self.memory.shrink(self.memory.size());
+    }
+}
+
+impl Task {
+    fn settle_memory(&mut self) {
+        let held = self.overlay.held_bytes() + self.touched.len() * TOUCHED_BYTES;
+        self.memory.shrink(self.memory.size().saturating_sub(held));
+    }
+
+    fn owns_empty_key(&self) -> bool {
+        self.groups.contains(&EMPTY_KEY_GROUP)
+    }
+}
+
+impl StreamAggregate {
+    /// Checks `spec` and makes the operator.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the spec contradicts itself, or a grouping key's type has no state key.
+    pub fn new(spec: StreamAggregateSpec) -> Result<Self> {
+        if spec.key_types.len() != spec.aggregate.group_by.len() {
+            return Err(internal(format!(
+                "a stream aggregate has {} grouping keys and {} key types",
+                spec.aggregate.group_by.len(),
+                spec.key_types.len()
+            )));
+        }
+        let keyed = KeyedAggregate::new(spec.aggregate.clone())?;
+        let encoder = NormKeyEncoder::new(&spec.key_types)?;
+        Ok(Self {
+            spec,
+            keyed,
+            encoder,
+        })
+    }
+
+    fn state_name(&self) -> String {
+        self.encoder.state_name("agg")
+    }
+
+    async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
+        let namespace = StateNamespace {
+            query: ctx.query,
+            operator: self.spec.operator,
+            name: self.state_name().into(),
+        };
+        let groups = ctx.key_groups.clone();
+        let from = self.spec.restore.iter().find(|s| {
+            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
+        });
+        if from.is_none() && !self.spec.restore.is_empty() {
+            return Err(internal(format!(
+                "no snapshot of the stream aggregate state `{}` covers key groups {}..{}",
+                namespace.name, groups.start, groups.end
+            )));
+        }
+        let handle = self
+            .spec
+            .backend
+            .open(&namespace, groups.clone(), from)
+            .await?;
+        Ok(Task {
+            groups,
+            handle,
+            overlay: Overlay::default(),
+            memory: ctx.exec.consumer().reservation(),
+            scratch: Scratch {
+                memory: ctx.exec.consumer().reservation(),
+                refused: 0,
+            },
+            epoch: None,
+            cursor: None,
+            touched: BTreeSet::new(),
+            seeded: false,
+            emission: None,
+        })
+    }
+
+    /// The state key of each of the `num_rows` rows of the grouping keys `columns`.
+    fn state_keys(
+        &self,
+        columns: &[ArrayRef],
+        num_rows: usize,
+        groups: &Range<u32>,
+    ) -> Result<Vec<Bytes>> {
+        let name = self.state_name();
+        let norm = self.encoder.encode(columns, num_rows)?;
+        let key_groups = self.encoder.key_groups(columns, num_rows)?;
+        norm.iter()
+            .zip(key_groups)
+            .map(|(norm, group)| {
+                let group = u32::from(group);
+                if !groups.contains(&group) {
+                    return Err(internal(format!(
+                        "a row of key group {group} reached the wrong stream aggregate task"
+                    )));
+                }
+                let key = encode_key(key_group(group)?, norm);
+                check_state_key_len(key.len(), self.spec.operator.0, &name)?;
+                Ok(key)
+            })
+            .collect()
+    }
+
+    /// Reads the state rows of the groups of `batch`.
+    async fn look_up(&self, batch: &Batch, task: &mut Task) -> Result<()> {
+        if task.epoch.is_none() {
+            return Err(internal(
+                "a batch reached a stream aggregate before its epoch",
+            ));
+        }
+        if !batch.is_unweighted() {
+            return Err(internal("a stream aggregate reads append-only input"));
+        }
+        let data = batch.data();
+        let input = &self.spec.aggregate.input;
+        if data.num_columns() != input.fields().len() {
+            return Err(internal(format!(
+                "a stream aggregate of {} columns was given {}",
+                input.fields().len(),
+                data.num_columns()
+            )));
+        }
+        let num_rows = batch.num_rows();
+        let wanted = if self.spec.key_types.is_empty() {
+            if num_rows == 0 && !task.owns_empty_key() {
+                Vec::new()
+            } else {
+                self.state_keys(&[], 1, &task.groups)?
+            }
+        } else {
+            let columns = (self.spec.aggregate.group_by.iter())
+                .map(|&ordinal| key_column(data, ordinal, None))
+                .collect::<Result<Vec<_>>>()?;
+            self.state_keys(&columns, num_rows, &task.groups)?
+        };
+        let wanted: BTreeSet<Bytes> = (wanted.into_iter())
+            .filter(|key| task.overlay.get(key).is_none())
+            .collect();
+        let found = read(task.handle.as_mut(), wanted).await?;
+        task.cursor = Some(Cursor { num_rows, found });
+        Ok(())
+    }
+
+    /// Folds the prefetched `batch` into the state rows of its groups.
+    fn fold(&self, batch: &Batch, task: &mut Task) -> Result<OperatorOutput> {
+        let cursor = (task.cursor.as_ref())
+            .filter(|cursor| cursor.num_rows == batch.num_rows())
+            .ok_or_else(|| internal("a batch of a stream aggregate was not prefetched"))?;
+        if self.spec.key_types.is_empty() && !task.groups.contains(&EMPTY_KEY_GROUP) {
+            // An empty batch: `look_up` refused any other.
+            task.cursor = None;
+            return Ok(OperatorOutput::NeedMoreInput(None));
+        }
+        let folded = self.fold_rows(
+            batch,
+            cursor,
+            &task.overlay,
+            &task.groups,
+            &mut task.scratch,
+        );
+        let Some(rows) = folded? else {
+            return Ok(OperatorOutput::NeedMemory {
+                bytes: task.scratch.refused,
+            });
+        };
+        let bytes = rows
+            .iter()
+            .map(|(key, value)| Overlay::entry_bytes(key, value) + TOUCHED_BYTES)
+            .sum();
+        if task.memory.try_grow(bytes).is_err() {
+            return Ok(OperatorOutput::NeedMemory { bytes });
+        }
+        task.cursor = None;
+        for (key, value) in rows {
+            task.touched.insert(key.clone());
+            task.overlay.put(key, value);
+        }
+        task.settle_memory();
+        Ok(OperatorOutput::NeedMoreInput(None))
+    }
+
+    /// The new state rows of the groups of `batch`; `None` when `scratch` was refused.
+    fn fold_rows(
+        &self,
+        batch: &Batch,
+        cursor: &Cursor,
+        overlay: &Overlay,
+        groups: &Range<u32>,
+        scratch: &mut Scratch,
+    ) -> Result<Option<Vec<(Bytes, Bytes)>>> {
+        let read: usize = cursor.found.values().flatten().map(Bytes::len).sum();
+        let Some(new) = (self.keyed).partial(batch, &mut |total| scratch.hold(read + total))?
+        else {
+            return Ok(None);
+        };
+        if new.num_rows() == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let columns = &new.columns()[..self.keyed.keys()];
+        let keys = self.state_keys(columns, new.num_rows(), groups)?;
+        let mut stored = Vec::new();
+        for key in &keys {
+            let value = match overlay.get(key) {
+                Some(value) => value,
+                None => (cursor.found.get(key))
+                    .ok_or_else(|| internal("a group of a stream aggregate was not looked up"))?
+                    .as_ref(),
+            };
+            stored.extend(value.map(|value| (key, value)));
+        }
+        let held = read + new.get_array_memory_size();
+        let Some(stored) = self.decode(&stored, held, scratch)? else {
+            return Ok(None);
+        };
+        let held = held + stored.get_array_memory_size();
+        let merged = (self.keyed).merge(&stored, &new, &mut |total| scratch.hold(held + total))?;
+        let Some(merged) = merged else {
+            return Ok(None);
+        };
+        // The rows' bytes, about as large as the columns they come from.
+        if !scratch.hold(held + 2 * merged.get_array_memory_size()) {
+            return Ok(None);
+        }
+        keys.into_iter()
+            .enumerate()
+            .map(|(row, key)| {
+                let mut value = vec![NO_TTL];
+                encode_row(merged.columns(), row, &mut value).map_err(|e| {
+                    internal(format!(
+                        "a row of stream aggregate state has no encoding: {e}"
+                    ))
+                })?;
+                Ok((key, Bytes::from(value)))
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
+    }
+
+    /// The state rows of `entries`, over `held` bytes the step already holds; `None` when `scratch` was refused.
+    fn decode(
+        &self,
+        entries: &[(&Bytes, &Bytes)],
+        held: usize,
+        scratch: &mut Scratch,
+    ) -> Result<Option<RecordBatch>> {
+        let schema = self.keyed.state_schema();
+        let Some((first, _)) = entries.first() else {
+            return Ok(Some(RecordBatch::new_empty(Arc::clone(schema))));
+        };
+        let bytes: usize = entries.iter().map(|(_, value)| value.len()).sum();
+        if !scratch.hold(held + bytes) {
+            return Ok(None);
+        }
+        let values = entries
+            .iter()
+            .map(|(_, value)| match value.split_first() {
+                Some((&NO_TTL, row)) => Ok(row),
+                _ => Err(corrupt("a stream aggregate value has an unknown header")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let columns = decode_rows(schema.fields(), &values).map_err(|e| {
+            let group = key_group_of(first).map_or(0, KeyGroup::get);
+            e.into_state_corrupt(self.spec.operator.0, &self.state_name(), group)
+        })?;
+        let options = RecordBatchOptions::new().with_row_count(Some(entries.len()));
+        let rows = RecordBatch::try_new_with_options(Arc::clone(schema), columns, &options)
+            .map_err(|e| {
+                corrupt(format!(
+                    "stream aggregate rows do not fit their schema: {e}"
+                ))
+            })?;
+        Ok(scratch
+            .hold(held + rows.get_array_memory_size())
+            .then_some(rows))
+    }
+
+    /// The results of `entries`; `None` when `scratch` was refused.
+    fn results(
+        &self,
+        entries: &[(&Bytes, &Bytes)],
+        held: usize,
+        scratch: &mut Scratch,
+    ) -> Result<Option<Batch>> {
+        let Some(states) = self.decode(entries, held, scratch)? else {
+            return Ok(None);
+        };
+        let held = held + states.get_array_memory_size();
+        let output = (self.keyed).finish(&states, &mut |total| scratch.hold(held + total))?;
+        Ok(output.map(Batch::new))
+    }
+
+    /// Makes the group of an aggregate without grouping keys when no state row of it exists; `false` when memory is
+    /// short.
+    async fn seed(&self, task: &mut Task) -> Result<bool> {
+        if task.seeded || !self.spec.key_types.is_empty() || !task.owns_empty_key() {
+            return Ok(true);
+        }
+        let key = (self.state_keys(&[], 1, &task.groups)?.pop())
+            .ok_or_else(|| internal("the empty key has no state key"))?;
+        if task.overlay.get(&key).is_none() {
+            let found = read(task.handle.as_mut(), BTreeSet::from([key])).await?;
+            if found.values().all(Option::is_none) {
+                let input = Arc::clone(&self.spec.aggregate.input);
+                let empty = Batch::new(RecordBatch::new_empty(input));
+                task.cursor = Some(Cursor { num_rows: 0, found });
+                let folded = self.fold(&empty, task);
+                task.scratch.release();
+                task.cursor = None;
+                if matches!(folded?, OperatorOutput::NeedMemory { .. }) {
+                    return Ok(false);
+                }
+            }
+        }
+        task.seeded = true;
+        Ok(true)
+    }
+
+    async fn barrier(&self, frame: BarrierFrame, task: &mut Task) -> Result<EmitStep> {
+        if task.emission.is_none() {
+            if task.cursor.is_some() {
+                return Err(internal(
+                    "a barrier reached a stream aggregate inside a batch",
+                ));
+            }
+            if task.epoch != Some(frame.epoch) {
+                return Err(internal(format!(
+                    "a barrier of epoch {} reached a stream aggregate in {:?}",
+                    frame.epoch.0, task.epoch
+                )));
+            }
+            if !self.seed(task).await? {
+                return Ok(EmitStep::NeedMemory);
+            }
+            task.emission = Some(match self.spec.output {
+                StreamAggregateOutput::Update => Emission::Update(None),
+                StreamAggregateOutput::Complete => Emission::Complete(task.groups.start, None),
+            });
+        }
+        let step = match &task.emission {
+            Some(Emission::Complete(group, from)) => {
+                let (group, from) = (*group, from.clone());
+                self.emit_all(group, from, task).await
+            }
+            Some(Emission::Update(after)) => {
+                let after = after.clone();
+                self.emit_touched(after, task)
+            }
+            None => Ok(None),
+        };
+        task.scratch.release();
+        if let Some(step) = step? {
+            return Ok(step);
+        }
+        task.emission = None;
+        task.touched.clear();
+        if frame.kind == BarrierKind::EpochOnly {
+            task.settle_memory();
+            return Ok(EmitStep::Done(None));
+        }
+        task.overlay.drain_into(task.handle.as_mut());
+        let snapshot = task.handle.commit_epoch(frame.epoch).await?;
+        task.settle_memory();
+        Ok(EmitStep::Done(Some(vec![snapshot])))
+    }
+
+    /// The next touched groups after `after`; `None` when there are no more.
+    fn emit_touched(&self, after: Option<Bytes>, task: &mut Task) -> Result<Option<EmitStep>> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let mut entries = Vec::new();
+        let mut bytes = 0;
+        for key in task.touched.range((from, Bound::Unbounded)) {
+            let value = (task.overlay.get(key).flatten())
+                .ok_or_else(|| internal("a touched group of a stream aggregate has no state"))?;
+            bytes += value.len();
+            entries.push((key, value));
+            if entries.len() == OUTPUT_ROWS || bytes >= STEP_BYTES {
+                break;
+            }
+        }
+        let Some(last) = entries.last().map(|(key, _)| Bytes::clone(key)) else {
+            return Ok(None);
+        };
+        let Some(batch) = self.results(&entries, 0, &mut task.scratch)? else {
+            return Ok(Some(EmitStep::NeedMemory));
+        };
+        task.emission = Some(Emission::Update(Some(last)));
+        Ok(Some(EmitStep::Batch(batch)))
+    }
+
+    /// The next groups of the whole state, from `from` in key group `group`; `None` when there are no more.
+    async fn emit_all(
+        &self,
+        mut group: u32,
+        mut from: Option<Bytes>,
+        task: &mut Task,
+    ) -> Result<Option<EmitStep>> {
+        let mut entries = Vec::new();
+        let mut bytes = 0;
+        while group < task.groups.end && entries.len() < OUTPUT_ROWS && bytes < STEP_BYTES {
+            let first = group_start(key_group(group)?);
+            let to = after(&first)?;
+            let start = from.take().unwrap_or(first);
+            let span = Span {
+                from: &start,
+                to: &to,
+                committed_from: &start,
+            };
+            let chunk = (task.overlay)
+                .read(task.handle.as_ref(), LAST_COMMIT, span, STEP_BYTES - bytes)
+                .await?;
+            bytes += chunk.read;
+            entries.extend(chunk.entries);
+            from = chunk.next;
+            // A chunk is limited by bytes only: the rows over a batch are read again by the next step.
+            if let Some((key, _)) = entries.get(OUTPUT_ROWS) {
+                from = Some(key.clone());
+                entries.truncate(OUTPUT_ROWS);
+            }
+            if from.is_none() {
+                group += 1;
+            }
+        }
+        if entries.is_empty() {
+            if group >= task.groups.end {
+                return Ok(None);
+            }
+            task.emission = Some(Emission::Complete(group, from));
+            return Ok(Some(EmitStep::Continue));
+        }
+        let rows: Vec<_> = entries.iter().map(|(key, value)| (key, value)).collect();
+        let Some(batch) = self.results(&rows, bytes, &mut task.scratch)? else {
+            return Ok(Some(EmitStep::NeedMemory));
+        };
+        task.emission = Some(Emission::Complete(group, from));
+        Ok(Some(EmitStep::Batch(batch)))
+    }
+}
+
+impl StreamStateOp for StreamAggregate {
+    fn schema(&self) -> SchemaRef {
+        Arc::clone(self.keyed.output_schema())
+    }
+
+    fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
+        Box::pin(async move { Ok(Box::new(self.start(ctx).await?) as LocalState) })
+    }
+
+    fn prefetch<'a>(
+        &'a self,
+        _input: u32,
+        batch: &'a Batch,
+        _budget: usize,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+        Box::pin(async move {
+            self.look_up(batch, task_of(local)?).await?;
+            Ok(PrefetchStep::Ready)
+        })
+    }
+
+    fn process(
+        &self,
+        _input: u32,
+        batch: &Batch,
+        local: &mut LocalState,
+    ) -> Result<OperatorOutput> {
+        let task = task_of(local)?;
+        let output = self.fold(batch, task);
+        task.scratch.release();
+        output
+    }
+
+    fn emit<'a>(
+        &'a self,
+        trigger: &'a EmitTrigger,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<EmitStep>> {
+        Box::pin(async move {
+            let task = task_of(local)?;
+            match trigger {
+                EmitTrigger::EpochStart(epoch) => task.epoch = Some(epoch.epoch),
+                EmitTrigger::Barrier(frame) => return self.barrier(*frame, task).await,
+                // Without a window no group leaves at a watermark.
+                EmitTrigger::Watermark(_) | EmitTrigger::ProcessingTime { .. } => {}
+            }
+            Ok(EmitStep::Done(None))
+        })
+    }
+
+    /// Nothing: the writes since the last checkpoint must stay readable, and are written out by the next one.
+    fn spill<'a>(
+        &'a self,
+        _ctx: &'a StreamTaskContext,
+        _target: usize,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<usize>> {
+        Box::pin(async { Ok(0) })
+    }
+}
+
+/// The committed values of `keys`. A handle is not `Sync`, so the future may hold it only by `&mut`.
+async fn read(
+    handle: &mut dyn StateHandle,
+    keys: BTreeSet<Bytes>,
+) -> Result<BTreeMap<Bytes, Option<Bytes>>> {
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let refs: Vec<KeyRef<'_>> = keys.iter().map(|key| KeyRef(key)).collect();
+    let read = handle.multi_get(&refs, LAST_COMMIT);
+    let values = read.await?;
+    if values.len() != keys.len() {
+        return Err(internal(format!(
+            "a state read of {} keys returned {} values",
+            keys.len(),
+            values.len()
+        )));
+    }
+    Ok(keys.into_iter().zip(values).collect())
+}
+
+fn task_of(local: &mut LocalState) -> Result<&mut Task> {
+    local
+        .downcast_mut::<Task>()
+        .ok_or_else(|| internal("a stream aggregate was given another operator's state"))
+}
+
+fn key_group(group: u32) -> Result<KeyGroup> {
+    KeyGroup::new(group).ok_or_else(|| internal(format!("{group} is not a key group")))
+}
+
+/// The first key after every key that starts with `prefix`.
+fn after(prefix: &[u8]) -> Result<Bytes> {
+    prefix_successor(prefix)
+        .map(Bytes::from)
+        .ok_or_else(|| internal("a key group has no end"))
+}
+
+fn internal(message: impl Into<String>) -> KrishivError {
+    InternalError {
+        message: message.into(),
+    }
+    .into()
+}
+
+fn corrupt(message: impl Into<String>) -> KrishivError {
+    KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(message))
+}
+
+#[cfg(test)]
+mod tests;

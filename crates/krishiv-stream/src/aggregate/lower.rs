@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+//! From a stream aggregate's plan node to the operator's spec.
+
+use std::sync::Arc;
+
+use arrow_schema::SchemaRef;
+use krishiv_exec::Result;
+use krishiv_exec::aggregate::{AggregateOutput, AggregateSpec, MomentRules, UdafEnv};
+use krishiv_exec::physical::StreamAggregatePlan;
+use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_types::DataType;
+
+use super::{StreamAggregateOutput, StreamAggregateSpec, internal};
+
+/// How a query evaluates its aggregate functions: what the plan node does not carry.
+#[derive(Debug, Clone, Default)]
+pub struct StreamAggregateEval {
+    /// Whether an overflow is an error (`spark.sql.ansi.enabled`).
+    pub ansi: bool,
+    /// The rules of the variance family.
+    pub moments: MomentRules,
+    /// The query's user-defined aggregate functions.
+    pub udafs: Option<UdafEnv>,
+}
+
+/// The spec of the aggregate `plan` over rows of the schema `input`.
+///
+/// # Errors
+/// An internal error for a plan the planner must not make: a DISTINCT aggregate, a partial output, or a grouping
+/// key that is not a column of the input. An error when a key's type has no Spark type.
+pub fn aggregate_spec(
+    plan: &StreamAggregatePlan,
+    input: SchemaRef,
+    output: StreamAggregateOutput,
+    eval: StreamAggregateEval,
+    backend: Arc<dyn StateBackend>,
+    restore: Vec<StateSnapshot>,
+) -> Result<StreamAggregateSpec> {
+    let aggregate = &plan.aggregate;
+    if aggregate.distinct.contains(&true) {
+        return Err(internal("a stream aggregate has no DISTINCT functions"));
+    }
+    if !matches!(aggregate.output, AggregateOutput::Final) {
+        return Err(internal("a stream aggregate returns final values"));
+    }
+    let key_types = aggregate
+        .group_by
+        .iter()
+        .map(|&ordinal| {
+            let field = input.fields().get(ordinal).ok_or_else(|| {
+                internal(format!(
+                    "grouping key {ordinal} of a stream aggregate is not a column of its input"
+                ))
+            })?;
+            DataType::from_arrow_field(field)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(StreamAggregateSpec {
+        operator: StateOperatorId(plan.operator_id.0),
+        aggregate: AggregateSpec {
+            input,
+            group_by: aggregate.group_by.clone(),
+            aggregates: aggregate.aggregates.clone(),
+            output: AggregateOutput::Final,
+            ansi: eval.ansi,
+            spill: None,
+            require_unit_weights: false,
+            moments: eval.moments,
+            unsorted_map_keys_from: aggregate.unsorted_map_keys_from.unwrap_or(usize::MAX),
+            udafs: eval.udafs,
+        },
+        key_types,
+        output,
+        backend,
+        restore,
+    })
+}
+
+#[cfg(test)]
+mod tests;
