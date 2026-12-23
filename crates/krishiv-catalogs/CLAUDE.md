@@ -7,184 +7,30 @@
 External catalogs behind `krishiv_plan`'s `Catalog` trait: the embedded SQLite catalog (read-write), the Hive metastore, Iceberg REST, Unity Catalog and AWS Glue (read-only). A catalog is
 input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it returns is checked before anything reads it.
 
+**Before you change a file, read its full entry in `MAP.md`** (`grep -n '<file name>' crates/krishiv-catalogs/MAP.md`):
+the entries hold rules and limits that the lines here leave out. Add or change an entry there, and its line here.
+
 ## Layout
-- `src/location.rs` the locations a catalog returns: `LocationPolicy`, `RemoteLocationPolicy` (object-store schemes only; no
-  `file://`, no credentials in the URL, no `..`), `check_location` (raises `KRISHIV_CATALOG_LOCATION_REFUSED`, which names the
-  catalog and the table and never the location, and logs a catalog fault on `krishiv::catalog`; it is not an authorization
-  denial). `ServerLocations` (a server's declared `iceberg-rest` catalog with `storage = allowed-prefixes`) adds `file://`
-  locations under `krishiv.io.local.allowedRoots` (whole components, no `..` or `%`, the longest existing part
-  canonical and under a root too; no roots = refused as `RemoteLocationPolicy` does): a catalog whose tables lie on a
-  local mount the server shares. Object-store `allowedPrefixes` and the egress policy join through the trait when
-  they exist.
-- HMS egress (P3-T067 §5.2 S10): `HmsConfig::egress` (an `EgressScope` of `krishiv-store`) makes `HmsClient` dial only the
-  resolved addresses the rule allows for the declared host (exempt by name); `None` is no rule (embedded).
-- `src/hive/` (feature `hive`; the plain `thrift` runtime, default features off) the Hive metastore: `types.rs` the structs of
-  `hive_metastore.thrift` by field id (read-only; unknown or mistyped fields are skipped, a list or map of the wrong element
-  type is refused), `limits.rs` the budget of one call (a deadline for the whole call, bytes read, decoded elements, longest
-  string; `thrift` bounds none of these as a total), `client.rs` `HmsClient` (blocking, buffered binary; a guarded socket
-  spends the deadline and the byte budget on every read, so a server that trickles bytes cannot hold a call; the type
-  readers spend the element budget before they allocate; a missing table is `None`, `MetaException` an error; no SASL, no
-  framed transport), `catalog.rs` `HiveCatalog` (a read-only `Catalog`: a table Spark wrote takes its schema from
-  `spark.sql.sources.schema[.part.N]` and its partition columns from `numPartCols`/`partCol.N`, any other from the
-  metastore's columns, partition columns last; a damaged Spark schema property is a catalog fault, never the placeholder
-  columns; `sd.location` and the serde `path` go through `check_location`; a failure is `KRISHIV_CATALOG_FAILURE`, a limit
-  `KRISHIV_CATALOG_LIMIT_EXCEEDED`, both naming the catalog and table with the detail in the log, cut short; the connection is
-  dropped on a failure), `test_server.rs` a fake metastore over real Thrift binary (tests only). Writes (IF-2 PR 3, design
-  `0.4-hms-glue.md` §4): `value.rs` `TValue`, a Thrift value of any shape read and written field for field (budgeted, depth
-  bounded, strings as bytes) so an `alter_table` sends back every field it did not change; `write.rs` the write calls
-  (`get_table_value`, `create_database`/`drop_database`, `create_table`/`drop_table`, `alter_table_with_environment_context`,
-  `lock`/`check_lock`/`unlock`/`heartbeat`; ids identical in Hive 2.3.10, 3.1.3 and 4.0.0; a declared exception other than
-  `MetaException` is `HmsError::Refused`), `fake_metastore.rs` a stateful fake (tests only: applies DDL and alters, Hive 4's
-  `expected_parameter_*` check, scripted lock waits, lost answers, stale reads).
-- `src/iceberg_rest/` (feature `iceberg-rest`; PR-17, decision 8: Krishiv's own client, not `iceberg-catalog-rest`, which follows a
-  server's `uri` override with the caller's token) the Iceberg REST read client, wire forms from the spec and the Java client at
-  `apache-iceberg-1.12.0`: `config.rs` the declaration (`RestConfig`: URI, warehouse, `RestAuth` none/static token/OAuth2 client
-  credentials (`RestAuth` itself lives in `auth/tokens.rs`), `RestLimits`, the OneLake form, `http://` only when allowed, S3 Tables refused); the transport, `auth` and `delegated` are the crate-level `http/` and `auth/` below, re-exported here under their old names (`iceberg_rest::delegated` stays public). `auth/delegated.rs` (P3-T067 §3.3,
-  PR-58b) `auth = delegated`: `RestCaller` (identity key, principal, `delegated_by`, `SubjectToken`) taken by the
-  `*_as` client calls; `forward` sends the caller's token only when its validated `aud` names the catalog's audience
-  and never a signed assertion; `exchange` is RFC 8693 (subject, actor = the catalog's client-credentials token or
-  none, audience, scope), cached per (identity key, claims fingerprint) inside the catalog's own source (a token
-  without `expires_in` lives no longer than its subject token, at most a day, and serves only a caller whose subject
-  token is valid), a refused subject token remembered 30 s by its whole-token fingerprint, `maxExchangesPerMinute`
-  per (principal, claims) and `maxDistinctExchangesPerMinute` per principal, the principal keyed without groups
-  (`IdentityKey::limit_key`) and charged only for a request sent to the IdP (`KRISHIV_CATALOG_LIMIT_EXCEEDED`), one
-  `krishiv::audit` record per attempt (a failed actor fetch included); no user token, an expired one or an IdP
-  400/401/403 for the subject is `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE` (the OAuth `error` code only), never a
-  fallback to the server identity; `invalid_client`/`unauthorized_client` or an actor that cannot be fetched is the
-  catalog's failure, never remembered against the user, and a failed actor fetch is repeated from memory for 30 s;
-  the actor token goes to the token endpoint only, never to the catalog; `/v1/config` is read with the catalog's own
-  token in every other mode and kept per catalog, and on a delegated catalog with the caller's own delegated token,
-  kept per (principal without groups, claims), least recently used out past 4,096; `delegated_tests.rs` with a scripted token endpoint, `encode.rs` RFC 3986 path segments, namespace separator,
-  `prefix`/separator safety, `types.rs` the response bodies from `serde_json::Value` (catalog, table and credential
-  `config` values become `SecretString`s; `read-restrictions` fail closed), `error.rs` `RestError` (`From<HttpError>`, variant for variant) -> `KRISHIV_CATALOG_FAILURE`/
-  `KRISHIV_CATALOG_LIMIT_EXCEEDED` (server messages and `error_description` stay out of the error; the text says the kind: HTTP status, an `ErrorModel.type` only if it is a spec name, timeout, connection, a client that could not be built (no TLS roots named), an egress refusal (the request host or the resolver's)), `client.rs` `RestClient`
-  (`/v1/config` once, fetched outside the lock, only `prefix` and `namespace-separator` taken, `uri` ignored; one deadline per
-  call, a paged listing included; page/entry caps, a repeated or over-4-KiB token stops it; empty/`.`/`..` names and any path
-  the URL parser rewrites refused; a 404 is "absent" only with a `NoSuch*` error model; credential prefixes as full URL,
-  bucket or bare scheme; `load_table` checks every returned location and refuses read restrictions and server-side planning;
-  `load_credentials` only when advertised; `load_table_snapshots_as` sends `snapshots=all|refs`; `commit_table_as` (PR-36c part 2) one JSON `POST .../tables/{t}` with the same token, egress client and `X-Iceberg-Access-Delegation` as `load_table`, resent once only after a 401 with a renewable token, never after a 5xx or a timeout, body capped at `max_response_bytes` before sending, a 200's locations checked (a refused one is a failure after sending), `CommitReply` (status, `Retry-After`, body) or `CommitFailure { sent }` from `transport.rs`'s `call_tracked` (unsent only for an egress refusal, a request never built or connected, no token); `commit_tests.rs`), `http_test_server.rs` (crate level, aliased as `test_server` here) a fake HTTP/1.1 server (tests only).
-- `src/http/` and `src/auth/` (features `iceberg-rest` or `unity`; design `0.4-unity.md` §3.1) the layer the REST catalogs share:
-  `http/transport.rs` async `reqwest` on a thread of its own (named by the catalog) with a current-thread runtime (the caller blocks on a `std`
-  channel with the exact deadline, so dropping or calling inside a runtime never panics; no redirects, no ambient proxy,
-  `Accept-Encoding: identity` and any other encoding refused, body capped while read; GET or POST with a form or JSON body; `call_tracked`
-  says whether a failed request may have been sent), `http/body.rs` Java `URLEncoder` form bodies, the JSON depth pre-scan and
-  `parse_limited`, `http/error.rs` `HttpError` (what the layer fails with; each catalog converts it, a status answer stays a response);
-  `auth/tokens.rs` `RestAuth` and `Tokens`, the token source per request (static, or client-credentials reused until a tenth of its
-  lifetime is left, the lifetime capped at a day, a 401 dropping only the token it refused; the default endpoint and scope come from the
-  catalog), `auth/delegated.rs` (described under `iceberg_rest`), `auth/oauth.rs` the token response and the OAuth `error` code.
-- `src/iceberg_sql/` (feature `sqlite`; IF-2a PR 1; no new dependency, the `rusqlite` of `sqlite`) Iceberg's JDBC ("SQL") catalog on a SQLite file, the one
-  PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read: `mod.rs` `IcebergSqlCatalog` (`open` / `open_read_only` / `open_in_memory`; namespaces as levels
-  joined with `.`, a level with `.` refused, existence by a property row or a table at or below it, matched in Rust and never with `LIKE`; the reserved
-  `exists` property written on create and hidden; tables create / register / load / list / drop / rename; `commit` the compare-and-swap `UPDATE` of
-  `metadata_location`, zero rows a `KRISHIV_ICEBERG_COMMIT_CONFLICT`; one `BEGIN IMMEDIATE` transaction per change, reads in one transaction, journal
-  mode left as the file has it), `schema.rs` the two tables (made as Java's V0 when missing, checked otherwise, never altered; a V1 file's `iceberg_type`
-  skips views and is written `TABLE`; both sources cited), `uri.rs` `sqlite_path` (SQLAlchemy's `sqlite:///path`; memory, drivers, query, fragment and
-  `%` refused), `tests.rs` (a PyIceberg-made file, two writers and eight racing threads, odd names, missing and read-only files).
-- `src/sqlite/` (feature `sqlite`; PB-07, ADR 0014 item 6, ADR 0037 `per_query`; `rusqlite` with the bundled C amalgamation, default features off) the embedded catalog:
-  `mod.rs` `SqliteCatalog` (`Catalog` + `CatalogWrite`, `open` / `open_in_memory`, `table_details`, `list_namespaces`, `list_tables`; one connection behind a
-  mutex, WAL, `synchronous=FULL`, a 10 s busy timeout; one `BEGIN IMMEDIATE` transaction per change, which bumps the epoch only when it changes
-  something, so a killed process leaves the catalog as it was and two processes take turns; `epoch()` reads the file, so another process's change moves
-  it; one-part namespaces, `default` exists and is not droppable, names `[A-Za-z0-9_]+` stored folded; a table's version is the epoch of the change
-  that made it what it is, no history, so `time_travel` is off and a load at another version finds nothing; no staging, R1 is open), `store.rs` the
-  schema (`PRAGMA user_version` = format version 2, a version 1 file gains `python_functions` when opened, a newer file is refused), rows and their JSON columns (types as Spark catalog strings read back by
-  `parse_data_type`), `functions.rs` Python UDFs per tenant (P3-T072c: `put_python_function` / `drop_python_function` / `python_function` / `python_functions`, payload capped at 8 MiB, 256 functions and 64 MiB of payload per tenant (checked in the write transaction), one row per (tenant, folded name), `StoredPythonFunction`, no payload in `Debug`), `write.rs` the write half (the shared `apply_changes` for `alter_table`, same error classes as `StoreCatalog`), `tests.rs` the shared
-  contract suite (`krishiv_plan::analyzer::contract`, in memory and on a file) plus a restart, two connections, threads, two processes and a `kill -9`
-  mid-DDL (the test binary re-run as the child). One folding rule, stored in the file (`settings` table; opening it with the other `case_sensitive` is refused; the query's `NameForm` is ignored); `table_details(id, policy)` checks the stored location; `single_part_namespace()` is true; `epoch()` never goes backwards or repeats, also after a read fault. ADR 0028 numbers of `--features sqlite`: 4 new runtime crates (rusqlite 0.43, libsqlite3-sys 0.40 with the bundled SQLite C amalgamation, fallible-iterator, fallible-streaming-iterator; vcpkg is a build-script dependency of libsqlite3-sys), none in the default build; clean build of rusqlite + libsqlite3-sys alone (dev profile, 4 jobs) 29.5 s wall, 24.6 s user, which is the added clean-build time (measured in a scratch crate, not the whole workspace; the release-profile number is not measured). It never touches a table's files: `drop_table` removes the row, `purge` has nothing to purge.
-- `src/unity/` (feature `unity`; PR-16, design `P3-lakehouse.md` §3; no new external dependency: `reqwest`/`serde_json`/`url` and `krishiv-store` as `iceberg_rest`; it shares `http/` with it, and either feature builds alone) the Unity Catalog read-only client for the OSS UC REST API (v0.7.0, `/api/2.1/unity-catalog`): `config.rs` `UnityConfig` (server URI, one UC catalog, `auth` the shared `RestAuth` (UC-5, `0.4-unity.md` §2: none, static token, client-credentials with the scope `all-apis` by default and a required token endpoint (the refusal names Spark's `auth.oauth.uri`), delegated with the exchange at the server's own control-plane `/api/1.0/unity-control/auth/tokens` unless `tokenEndpoint` is set; only that own exchange (`UnityConfig::own_exchange`) speaks Unity Catalog's form (`ExchangeForm::UnityControl`: `requested_token_type` and `subject_token_type` access token, no `audience`, no actor; an `actorToken` is refused at declaration), a declared `tokenEndpoint` gets RFC 8693's form and may take an actor (review 58e797d8d F3)), `http://` only when allowed (token endpoints too), `egress` the policy connector, `None` = no rule) and `UnityLimits` (timeout, bytes, depth, listing entries/pages, columns), requests on the shared `http/` client (thread `krishiv-unity`), `error.rs` `UnityError` (`From<HttpError>`; token refusals and delegation as Iceberg REST's: `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`, an exchange limit `KRISHIV_CATALOG_LIMIT_EXCEEDED`) -> `KRISHIV_CATALOG_FAILURE`/`KRISHIV_CATALOG_LIMIT_EXCEEDED` (server messages never in the error text; a client that could not be built (no TLS roots named) and an egress refusal, the request host's or the resolver's, are told as such, as in `iceberg_rest`; Glue's `GlueError` the same), `credentials.rs` (UC-3, `0.4-unity.md` §4.1) the `temporary-table-credentials` body (`table_id`, `UcOperation` READ/READ_WRITE) and answer (`UcTemporaryCredentials`: one of AWS/Azure SAS/GCP token as `SecretString`s moved out of the parsed body, no secret in `Debug`; all kinds empty = `UcCredential::None`, the `file:` answer; two kinds a protocol fault; `parse_delta` the Delta REST API's `DeltaCredentialsResponse` into the same answer: exactly one `storage-credentials` entry for the asked operation), `client.rs` `UnityClient` (`catalogs`, `schemas`, paged `tables`, `tables/{full_name}` (its `table_id` kept on `UcTable`), `temporary_table_credentials_as` (POST JSON, an unusable `table_id` refused before any request, the body wiped once parsed), `delta_table_credentials_as` (`GET /delta/v1/catalogs/{c}/schemas/{s}/tables/{t}/credentials?operation=`, unusable names refused before any request), with `*_as(RestCaller)` forms for a delegated catalog; the bearer from the shared `Tokens` per request, a 401 to a renewable token dropping it and resending once; one deadline per call; repeated or over-4-KiB page token, page and entry caps; names that would reshape a URL are refused or absent; a 404 is "absent" only for the exact v0.7.0 codes `TABLE_NOT_FOUND`/`SCHEMA_NOT_FOUND`; `CATALOG_NOT_FOUND`, bare `NOT_FOUND`, `ENDPOINT_NOT_FOUND` and the rest are failures), `catalog.rs` `UnityCatalog` (a read-only `Catalog`: no write half, so `capabilities().writes` is false and the capability check raises `UNSUPPORTED_FEATURE.CATALOG_OPERATION`; only `MANAGED`/`EXTERNAL` tables are read (a view or other type is `UNSUPPORTED_FEATURE.TABLE_OPERATION`, before the location check); `DELTA`/`PARQUET`/`CSV` give `UnityFormat` + a location through `check_location`, every other format, Iceberg included, is `UNSUPPORTED_FEATURE.TABLE_OPERATION`; columns from `type_text` by `position`, partitions by `partition_index`, width counted with nested fields), `tests.rs` recorded-shape responses from a fake server (`src/http_test_server.rs`, shared with `iceberg_rest` tests) incl. the read half of the shared contract suite, `auth_tests.rs` client-credentials, the 401 retry and the delegated exchange against a scripted token endpoint. Unity's Iceberg REST endpoint (`/api/2.1/unity-catalog/iceberg`, always registered at v0.7.0: `server.iceberg-table.enabled` gates only native Iceberg table writes) is read by declared catalogs only (`declared/unity_iceberg.rs`); the 404 codes against a live server are unverified until the acceptance has run: `fixture_tests.rs` (only when `KRISHIV_UNITY_URL` is set), started by `tests/scripts/unity_catalog_fixture.sh` (digest-pinned OSS UC v0.7.0, nightly job `unity-catalog-fixture`).
-- `src/glue/` (feature `glue`; PR-17 leftover, design `P3-lakehouse.md` §2.3; no AWS SDK: `reqwest`/`serde_json`/`url`/`sha2` and `krishiv-store`, no code shared with the other clients) the AWS Glue Data Catalog read-only client: `config.rs` `GlueConfig` (region, endpoint override (path-less), `GlueCredentials`: static keys, or `krishiv-store`'s `AwsCredentialChain`, whose keys the transport thread fetches before each request; optional catalog id, `http://` only when allowed, `egress`) and `GlueLimits`, `sigv4.rs` Signature Version 4 for one JSON POST on `sha2` + a small HMAC (checked against RFC 4231 and AWS's `get-vanilla` vector; signed headers `content-type;host;x-amz-date;[x-amz-security-token;]x-amz-target`), `transport.rs` the Unity transport shape but POST with sensitive auth headers, `error.rs` `GlueError` (server text never in an error), `client.rs` `GlueClient` (`GetDatabases`, paged `GetTables`, `GetTable`, JSON 1.1 `X-Amz-Target: AWSGlue.*`; absence is only `EntityNotFoundException` on `GetTable`), `catalog.rs` `GlueCatalog` (read-only `Catalog`, names folded to lower case; format from `Parameters`: `table_type=ICEBERG` (location = `metadata_location`), `spark.sql.sources.provider` delta/parquet/csv, else Hive input format/serde parquet or OpenCSV; views and anything else `UNSUPPORTED_FEATURE.TABLE_OPERATION`; partition keys last), `tests.rs` a fake server replaying Glue-shaped answers (the labelled recorded-fixture path: LocalStack serves Glue only in its paid tier, so there is no Docker acceptance).
-- `src/declared.rs` (feature `session`, P3-T067 §2.3, PR-58b) `IcebergRestFactory`, the session registry's `iceberg-rest` factory: a
-  `RestClient` per declared catalog (auth none/token/client-credentials with `audience`, or delegated; a `token =
-  file:` is a `RestAuth::Reread` source read again for every request, one retry after a 401; `option.actAsUser`
-  (auth = token only) sends `x-krishiv-act-as-user` with the caller's `IdentityKey::name`, refuses a call with no end
-  user before sending, and keys the metadata cache per user as a delegated catalog does; the built
-  `CallerCatalog` maps each call's `CatalogCaller` to a `RestCaller`; `option.prefix` refused at startup), its
-  requests on a `PolicyConnector` scoped to the catalog's declared hosts with no redirects. `transport.rs` builds no
-  `reqwest::Client` of its own: `PolicyConnector::catalog_client` (krishiv-store) and a host check before every request.
-  `declared/table.rs` `RestCatalog` (`load_table` / `load_declared`: the `metadata` of the `loadTable` answer parsed by
-  `krishiv-connectors-iceberg` (`IcebergMetadata`), its schema the columns (Iceberg `doc` the comment), the snapshot read the
-  version; the answer is cached 30 s per table and identity key (the caller's on a `delegated` catalog, the catalog's
-  otherwise; `refresh` drops every identity's entry and moves `epoch`); `list_namespaces`/`list_tables` with the caller's
-  token; `RestTable::open` (`DeclaredTable`) opens the scan through `IcebergTable::from_metadata` and
-  `IcebergTableProvider::open` on a blocking thread, with the query's I/O and paths (the session confines them in server
-  mode, ADR 0046 §3a); a response asking for remote signing is refused at open; table `config`
-  signer and refresh-endpoint keys are dropped, never followed or sent anywhere; its `token` is kept only with a vended
-  answer); `declared/vended.rs` (§4.1, §4.3,
-  §4.4, unit 3) `storage = vended`: `VendedCache` (per process, per catalog instance, identity key and table, `krishiv.catalog.vended.maxEntries`
-  LRU, only credential keys kept; an entry is dropped at its answer's expiry (earliest credential expiry, else
-  fetched + `vendedDefaultTtl`) in `get` and `put`; a `RestCatalog` drops its instance's entries when dropped and the
-  instance is remembered as dead, so nothing is kept for it later and two runtimes declaring one
-  name never share an answer; a `loadTable` answer replaces the held one only when fetched later, under one lock; the
-  table `token` of a `loadTable` answer is kept with it and is the bearer of that table's `loadCredentials` and reload
-  only, a 401 or 419 falling back to the caller's token), `VendedSource` (the cached credential while it outlives the refresh
-  skew, else `loadCredentials` with the same caller or a table reload (endpoint not advertised, or a 404); a second
-  fetch while the cache still holds the answer it served means the store refused it, so it refreshes; a refreshed answer that narrows the prefix below the scope's root serves the scope with the one credential of the prefixes inside it, refused when they differ), one store scope per vended prefix through `ScanInputs::stores`,
-  `VendedPaths` (a location outside every scope, or no credential, is `KRISHIV_CATALOG_LOCATION_REFUSED` before any
-  request: no ambient fallback), the §4.4 block-cache scope; the cache key carries the operation (`VendedOp`: an answer for a read never serves a write; an Iceberg procedure asks `ReadWrite` through `loadCredentials` with `X-Krishiv-Access: write` before it opens a file, `declared/vended_write_tests.rs`; a scan is `Read`); `declared/unity_vended.rs` (features `session` + `unity`, design `0.4-unity.md` §4.2) `UnityRefetch`, the `VendedFetch` of a Unity table (an `EXTERNAL` table: `temporary-table-credentials` for its `table_id` and operation, no `table_id` sends nothing and is refused; a `MANAGED` table (type compared ignoring case): the Delta REST API's table `credentials` by name, which a delta-api-only server serves too, `0.4-unity.md` §0.4, §4.3 v3; a 400 on either is the generic failure), one answer mapped to one credential whose prefix is the answer's `url` under the Iceberg keys (`s3.*`, `adls.sas-token.<host of the url>`, `gcs.oauth2.token`, `expiration_time` as each kind's expiry key); a `url` that is not the table location or a prefix of it, or no credential on anything but `file:`, is `KRISHIV_CATALOG_LOCATION_REFUSED`; no credential on `file:` is the empty answer (the session's own paths read it); a held answer serves only the location it was fetched for (`VendedFetch::serves`: a name created again fetches anew) and `REFRESH TABLE` drops a Unity table's answers (both spellings of the name); `VendedRead::paths` (vended.rs) is the one path builder both catalogs use; tests `declared/unity_vended_tests.rs` (fake UC server, refresh by `VendedClock`), `declared/unity_vended_read_tests.rs` (Parquet and Delta on the S3 stand-in read through a session, every request signed with the vended key, no credential call at load, no `expiration_time` refetched after `vendedDefaultTtl`, a managed table read through the Delta API credential on a delta-api-only server, no `table_id`, `file:`); `iceberg_rest/vended.rs` prefix forms (full URL on
-  segments, bucket, scheme family), the Iceberg 1.12.0 credential keys and their expiries; `EmbeddedLocations` (embedded use
-  also accepts absolute `file:` locations). Writes (PR-36c part 2): `option.write = true` (default `false`, read-only; anything but true/false refused at startup) gives a table loaded at its current version a `RestCommitter` (the connector's `RestCommitTransport` over `commit_table_as` and an uncached `snapshots=all|refs` load, for the caller that loaded it, on the blocking pool), so its provider writes; the session routes `INSERT`, the DataFrame appends and `DELETE`/`UPDATE` to it (W1 steps 2-3; `MERGE INTO` an Iceberg table is refused until it is built). Tests: `declared/tests.rs` (names, auth), `declared/read_tests.rs` (a table the
-  connector's `testing::write_table` wrote, served by the fake REST server), `declared/write_tests.rs` (appends over loopback HTTP into a fake catalog applying requests: committed and read back by SQL, a lost 200 probed, a 409 rebased, read-only by default), `declared/dml_tests.rs` (`DELETE`/`UPDATE` through SQL: a metadata-only `delete` commit, copy-on-write rewrites, the `MERGE` and read-only refusals); `declared/vended_read_tests.rs`: a table
-  `testing::write_table_with` wrote to `s3://bucket/wh` with a writer key on `src/s3_test_server.rs` (a loopback S3 stand-in, tests only:
-  PUT/GET range/ListObjectsV2 (one page)/HEAD/DELETE in memory, `put` without a request, records each request's SigV4 key id, `deny` (403 `AccessDenied`) and `expire`
-  (403 `ExpiredToken`; a bare 403 on HEAD, as real S3) per key id), read by a session with no S3 key:
-  every request signed with the vended key, a credential inside the refresh skew replaced through `loadCredentials`
-  (with the table token) or a table reload, a key storage refuses as expired mid-read refreshed and never served
-  again, a path read never signed with the vended key (`vended_prefix_does_not_open_path_reads`), remote signing
-  refused, `vended_secrets_never_shown`; time moves by the cache's `VendedClock` (`VendedCache::with_clock`, the test factory `ClockedFactory`), never by sleeping). Feature `testing` exports the stand-in and `write_s3_table` for other crates' tests
-  (krishiv-connect-server `tests/delegated_catalog.rs`: `vended_blocks_not_shared_across_delegated_users`, `catalog_mode_matrix`).
-- `src/declared/sql.rs` (features `session` + `sqlite`; IF-2a PR 1) `IcebergSqlFactory`, the `sql` factory (`CatalogType::Sqlite`, also
-  spelled `sqlite`, Spark's `type = jdbc`): `uri` `sqlite:///path` or `jdbc:sqlite:path` (`iceberg_sql::sqlite_path`), in server mode
-  absolute and under `allowedRoots`; `option.catalogName` (default the declared name); no `auth`, no vended storage. The file opens
-  on the first call (retried after a failure), each call reads it afresh (no metadata cache, so another writer's commit is seen next
-  query); the metadata file is read from local disk only (a bare absolute path or `file:`; an object store is
-  `KRISHIV_UNSUPPORTED_FEATURE`), through the location policy (`EmbeddedLocations` / `ServerLocations`) and capped at
-  `max_response_bytes`; scans open through `table.rs`'s shared `open_iceberg`; no committer yet (PR question 2). `sql_tests.rs`.
-- `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
-  registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` is ignored (as Spark), `storage = vended` (UC-3) builds a
-  `VendedRead` per loaded table (keyed as Iceberg REST's, with the catalog's `Instance`) whose first answer is fetched at the first open, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with
-  no cache, time travel refused by name. `declared/unity_scan.rs` `UnityScan` (the `DeclaredTable`): `DELTA` through
-  `krishiv-connectors-delta` at the latest version (no snapshot cache; log columns other than UC's are refused; catalog-managed tables by
-  the connector's gate), unpartitioned `PARQUET` as a `FileTable`; CSV, partitioned Parquet and locations with glob characters are
-  `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Locations are placed by the query's (confined) paths, or with `storage = vended` by the vended paths (kept on the scan while the query holds it: they own the query's store registry). A scan's provider is read-only (`unity_scan.rs` `ReadOnly`: a `READ` answer never serves a write). Writes (UC-6,
-  `0.4-unity.md` §5): `option.write = true` (default `false`; anything but true/false refused at startup) and
-  `DeclaredTable::open_for_write` (krishiv-session; Iceberg procedures open their tables with it, the DML write path not yet, IS-0) open an
-  `EXTERNAL` Delta table with a `READ_WRITE` answer (`storage = vended`; its own cache key) or the query's paths, written
-  and committed to `_delta_log` by `krishiv-connectors-delta` (UC tracks an external table by location only; a
-  catalog-managed protocol is the connector's refusal); managed tables (UC-7), tables without a `table_type`, Parquet and
-  CSV are `UNSUPPORTED_FEATURE.TABLE_OPERATION` by name before any credential call; without `option.write` a write target
-  opens as a scan, so the write is refused for the missing capability. `declared/unity_tests.rs` against the fake
-  server, `declared/unity_read_tests.rs` end to end through a session, `declared/unity_write_tests.rs` (writes at the
-  provider: the vended write key on every request of the write, `READ` then `READ_WRITE` asked, read back by a session;
-  `allowed-prefixes` on a local table; the refusals; read-only without the option).
-- `src/declared/hive_commit.rs` (feature `hive-session`, IF-2 PR 3) `HmsPointerStore`, the connector's `PointerStore` over
-  `HiveCatalog`'s pool, from Iceberg 1.12.0's `HiveTableOperations`/`MetastoreLock`/`HMSTablePropertyHelper`: lock mode
-  (`lock` EXCLUSIVE TABLE, `check_lock` backoff, pointer check, heartbeat past its interval, alter with `DO_NOT_UPDATE_STATS`,
-  `unlock` always) or no-lock mode (Hive 4 `expected_parameter_*`), chosen by the base's `engine.hive.lock-enabled`, else
-  `option.lock-enabled`, else lock; Hive 4's "has been modified" refusal is `Conflict`, any other answer after the alter
-  was sent `Unknown`, anything before it `Failed`; the table sent back is the one read with `sd` and `parameters` replaced
-  as Java sets them (Hive types per `HiveSchemaUtil` with a Hive 2.3 client, JSON values in Java's key order, a snapshot
-  summary's keys sorted); a landed or unknown swap drops the declared catalog's cached answer. Tests
-  `declared/hive_commit_tests.rs` (Spark 4.1 goldens `tests/fixtures/iceberg-hms/spark-4.1/`, both modes, every answer) and
-  `declared/hive_write_tests.rs` (appends end to end through a declared catalog over the stateful fake). No DDL from the
-  session yet (declared catalogs have no DDL surface); no `show_locks` lookup of a lost `lock` answer.
-- `src/declared/glue_commit.rs` (feature `glue-session`, IF-2 PR 4) `GluePointerStore`, the connector's `PointerStore` over
-  `GlueCatalog`'s client (`glue/write.rs`: `GetTable` with every field, `UpdateTable`, `CreateTable`/`DeleteTable`,
-  `CreateDatabase`/`DeleteDatabase`), from Iceberg 1.12.0's `GlueTableOperations`/`IcebergToGlueConverter`: `GetTable`,
-  pointer check, `UpdateTable` at the table's `VersionId` with `SkipArchive`; `ConcurrentModificationException` is
-  `Conflict`, another 4xx or an unsent request `Failed`, anything else after sending `Unknown`; the `TableInput` is Java's
-  (existing parameters plus the pointer keys, `Description` from `comment`, columns of the current then the older schemas
-  with `iceberg.field.*` parameters and kept comments, `AdditionalLocations` sorted). Tests `declared/glue_commit_tests.rs`
-  (the stateful `FakeGlue`, versioned) and `declared/glue_write_tests.rs` (appends end to end). No DDL from the session yet.
-- `src/declared/hive.rs` / `glue.rs` (features `hive-session` / `glue-session`; design `0.4-hms-glue.md` §2, IF-2 PR 1; `krishiv-cli` features `catalog-hive` / `catalog-glue`) `HiveFactory` (`uri` one or more `thrift://host:port`, comma-separated, port required, tried in random order per connection as Hive does; `option.requestTimeout`; the `HmsConfig` egress scope of the declared host) and `GlueFactory` (`option.region` required, `option.endpoint`, `option.catalogId`, `option.accessKeyId` plain or a reference, `option.secretAccessKey` / `option.sessionToken` references only; none of the three = the credentials of the process, some of them = refused); both: `auth` other than `none` refused at startup; Hive: `option.write = true` gives its Iceberg tables an
-  `HmsPointerStore` (`option.lock-enabled`, `option.engine.hive.enabled`, true/false); Glue: `option.write = true` gives its Iceberg tables a `GluePointerStore` (`option.glue.skip-archive`, true/false, default true). `declared/metastore.rs` `MetastoreDeclared<M: Metastore>`, the one `CallerCatalog` of both (every caller is the server: one answer per table kept `METADATA_TTL`, an answer fetched across a `REFRESH` not kept, `refresh` drops both spellings (Unicode lower case, as the keys are folded) and moves the epoch; a client's `UNSUPPORTED_FEATURE.TABLE_OPERATION` / `KRISHIV_UNSUPPORTED_FEATURE` at load becomes `KRISHIV_CATALOG_TABLE_UNSUPPORTED`, the class the analyzer shows) and `MetastoreScan`. A load inside a query (`CallerCatalog::load_declared_with`, the query's confined `ScanInputs`) reads the table's own schema on the I/O runtime's blocking pool, as Spark does: an Iceberg table's metadata file (`IcebergTable::load_with_config` from the `metadata_location`; Hive: checked by the location rules here; Glue: by its client), whose current schema is the analyzer's columns (names as written, Iceberg types, `doc` as comment; the loaded table kept and opened at the scan), and a Delta table's log (`open_delta` at load; the provider kept), whose schema is the columns; the metastore's answer stays cached, the file is read per load. A load with no query (a listing) gives the metastore's columns, and a scan opened from it re-reads the Iceberg schema and refuses one that differs. Unpartitioned Parquet through `declared/file_scan.rs`; CSV refused. Glue leaves out the columns of earlier Iceberg schemas (`iceberg.field.current = false`). A Glue `http://` `option.endpoint` needs `allowInsecure` in server mode (the declaration parse refuses it first; the factory again). Hive maps a Spark data source table at the serde `path` (`HiveTable::data_path`), as Spark's `restoreDataSourceTable`. `declared/file_scan.rs` the Delta and Parquet opens Unity, Hive and Glue share (`source` names the catalog in a refusal). Tests `declared/hive_tests.rs` (a fake thrift metastore: Iceberg by its metadata file, an evolved schema (camelCase, `timestamp` NTZ, a required struct field) read with the file's columns, a Spark-registered Delta table at its serde `path`, the cache and `REFRESH`, Parquet, the refusals), `declared/glue_tests.rs` (a fake Glue server, signed requests, the evolved schema beside a non-current column, the `http://` endpoint rule, refusals), `declared/metastore_test_tables.rs` and `declared/delta_test_tables.rs` (the shared test tables).
-- `src/declared/unity_iceberg.rs` (UC-4, `0.4-unity.md` §0.2) the `ICEBERG` tables of a declared `unity` catalog: UC is asked what the table
-  is, then a read-only `RestCatalog` over `<uri>/api/2.1/unity-catalog/iceberg` (warehouse = the UC catalog; same auth, egress and storage mode;
-  `RestClient::for_unity` gives Unity's token-exchange form and scope) loads it, with its 30 s metadata cache, vended credentials and time travel
-  by snapshot id; `invalidate`/`refresh`/`epoch` of the declared catalog are that cache's. The two clients each fetch and cache their own tokens, so
-  delegated exchange limits apply to each (the doubling is in the config reference of those keys). Iceberg metadata tables (`cat.s.t.files`) are refused by name with `KRISHIV_CATALOG_TABLE_UNSUPPORTED` when UC says the parent is an Iceberg table (any other parent: not found). Tests `declared/unity_iceberg_tests.rs`.
-- `declared/unity.rs` DDL (UC-8, `design/0.4-unity-uc8-ddl.md`): with `option.write = true` the built catalog has a write half (`CallerCatalog::as_write` -> `CallerWrite`, which `DeclaredCatalog` in krishiv-session exposes as `Catalog::as_write` with `capabilities().namespaces/writes`): `CREATE SCHEMA` (comment only; a location, properties or a nested name refused), `DROP SCHEMA` (without CASCADE a schema with tables is `SCHEMA_NOT_EMPTY`, checked by listing; CASCADE sends `force=true`), `CREATE TABLE` of an `EXTERNAL` table (a LOCATION through `check_location`; no location = managed = refused by name (UC-7); partitions, table properties and formats other than Parquet/CSV refused by name (`USING delta`, written or taken from `spark.sql.sources.default`, is refused by the session: no `_delta_log` is written); `IF NOT EXISTS` is `false` on a 409; a DDL future dropped while its request runs drops the table's cached answers and moves the epoch anyway, since the request may still complete), `DROP TABLE` (EXTERNAL only: the table is read first and a managed one refused without deleting; a missing one is `false`); `alter_*` and `rename_table` are refused by name. Each write is one request (`UnityClient::*_as`, never resent after a 5xx or timeout); the declared catalog's epoch moves only after a change that happened, and a table change drops its vended answers. Tests `declared/unity_ddl_tests.rs` (fake server). The server's write error codes and column `type_json` are unverified against a live server until step G's goldens exist.
-- Not here yet: scans of declared Unity CSV and partitioned Parquet tables (wait for Spark goldens), distributed reads of declared tables (refused by the session), a fuzz
-  target for the Unity Catalog response parsers (§5.6; the REST one is `fuzz/fuzz_targets/iceberg_rest_response.rs` over `iceberg_rest/fuzz_entry.rs`, seeds `fuzz/seeds/iceberg_rest_response/`), the T021 decision on `MANAGED` Delta tables of a UC server (they may be catalog-managed: UC-ratified commits not yet in `_delta_log`, so a by-path read can be stale; `UnityTable` says so), session DDL on declared Hive catalogs, the Docker acceptance against a real metastore, a first run of the Unity Catalog one
-  (the default port, transport and SASL are settings and unverified until then; the Hive write path was run against a standalone Hive 2.3.10 metastore only, for the goldens).
+One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
+
+- `src/location.rs` the locations a catalog returns
+- HMS egress: `HmsConfig::egress` makes `HmsClient` dial only the resolved addresses the rule allows for the declared host
+- `src/hive/` the Hive metastore: `types.rs` the structs of `hive_metastore.thrift` by field id, `limits.rs` the budget of one call
+- `src/iceberg_rest/` the Iceberg REST read client, wire forms from the spec and the Java client at `apache-iceberg-1.12.0`
+- `src/http/` and `src/auth/` the layer the REST catalogs share
+- `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read
+- `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns
+- `src/unity/` the Unity Catalog read-only client for the OSS UC REST API
+- `src/glue/` the AWS Glue Data Catalog read-only client
+- `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
+- `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
+- `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
+- `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool
+- `src/declared/glue_commit.rs` `GluePointerStore`, the connector's `PointerStore` over `GlueCatalog`'s client
+- `src/declared/hive.rs` / `glue.rs` `HiveFactory` and `GlueFactory`
+- `src/declared/unity_iceberg.rs` the `ICEBERG` tables of a declared `unity` catalog
+- `declared/unity.rs` DDL: with `option.write = true` the built catalog has a write half
+- Not here yet: scans of declared Unity CSV and partitioned Parquet tables, distributed reads of declared tables, a fuzz target for the Unity Catalog response parsers (only the Iceberg REST one exists: `fuzz/fuzz_targets/iceberg_rest_response.rs`)
 
 ## Invariants
 - A refusal of a catalog-supplied location is a catalog fault, never `KRISHIV_INSUFFICIENT_PERMISSIONS`.
