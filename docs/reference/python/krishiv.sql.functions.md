@@ -1317,7 +1317,7 @@ Calls the registry function `from_csv`.
 ### `from_json`
 
 ```python
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None=None) -> Column
 ```
 
 Calls the registry function `from_json`.
@@ -1341,7 +1341,7 @@ Calls the registry function `from_utc_timestamp`.
 ### `from_xml`
 
 ```python
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None=None) -> Column
 ```
 
 Calls the registry function `from_xml`.

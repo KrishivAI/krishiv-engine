@@ -248,6 +248,8 @@ mod file_bool_options;
 mod from_corrupt_badrecord;
 #[path = "from_corrupt_goldens.rs"]
 mod from_corrupt_goldens;
+#[path = "from_schema_goldens.rs"]
+mod from_schema_goldens;
 #[path = "full_outer_join.rs"]
 mod full_outer_join;
 #[path = "function_call_forms.rs"]

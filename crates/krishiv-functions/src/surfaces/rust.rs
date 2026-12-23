@@ -180,6 +180,7 @@ impl Conv {
             Kind::Column
             | Kind::ColumnOrName
             | Kind::ColumnOrLiteral(Ty::Str | Ty::Any)
+            | Kind::Schema { .. }
             | Kind::Literal(Ty::Any) => Self::Column,
             Kind::ColumnOrNameOrLiteral(Ty::Int) | Kind::ColumnOrLiteral(Ty::Int) => {
                 Self::Trait("IntOrColumn")
