@@ -150,7 +150,16 @@ impl Resolver<'_> {
             return Err(unsupported("views", p.origin));
         }
         let parts = meta.ident.parts();
-        let qual: Arc<[String]> = Arc::from(parts.clone());
+        // The table behind a local Arrow DataFrame has a generated name that means nothing to
+        // the user: its columns are bare, as Spark's local relation's are.
+        let local = parts
+            .last()
+            .is_some_and(|n| n.starts_with(crate::ARROW_TABLE_PREFIX));
+        let qual: Arc<[String]> = if local {
+            no_qual()
+        } else {
+            Arc::from(parts.clone())
+        };
         let mut out = Vec::new();
         for c in &meta.columns {
             let col = BoundColumn {

@@ -225,6 +225,9 @@ pub use select_generators::{select_with_generators, with_column_generator};
 pub const UNNEST_FUNCTION: &str = "__krishiv_unnest";
 /// As [`UNNEST_FUNCTION`], for `UNNEST(arrays) WITH ORDINALITY`.
 pub const UNNEST_ORDINALITY_FUNCTION: &str = "__krishiv_unnest_ordinality";
+/// The name prefix of the temporary table behind a local Arrow DataFrame (Python's
+/// `createDataFrame`). Its columns take no qualifier, so no message names the table.
+pub const ARROW_TABLE_PREFIX: &str = "__krishiv_arrow_";
 /// The qualifier prefix of the columns a select-list generator adds: an
 /// unqualified `*` skips them (the generator's own star reads them).
 pub const GENERATE_QUALIFIER_PREFIX: &str = "__krishiv_generate_";
