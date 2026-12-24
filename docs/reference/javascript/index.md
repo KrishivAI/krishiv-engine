@@ -188,6 +188,14 @@ Spark's `aes_encrypt`.
 aesEncrypt(input: ColumnOrName, key: ColumnOrName, mode?: ColumnOrName, padding?: ColumnOrName, iv?: ColumnOrName, aad?: ColumnOrName): Column
 ```
 
+### `aggregate`
+
+Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given.
+
+```ts
+aggregate(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column
+```
+
 ### `anyValue`
 
 Spark's `any_value`.
@@ -346,6 +354,14 @@ Spark's `array_size`.
 
 ```ts
 arraySize(col: ColumnOrName): Column
+```
+
+### `arraySort`
+
+Spark's `array_sort`: ascending, nulls last, or by `comparator(left, right)` (a negative integer, 0 or a positive one).
+
+```ts
+arraySort(column: ColumnOrName, comparator?: (l: Column, r: Column) => Column): Column
 ```
 
 ### `arraysOverlap`
@@ -1128,6 +1144,14 @@ Spark's `every`.
 every(col: ColumnOrName): Column
 ```
 
+### `exists`
+
+Spark's `exists`: whether `f(element)` holds for at least one element.
+
+```ts
+exists(column: ColumnOrName, f: (x: Column) => Column): Column
+```
+
 ### `exp`
 
 Spark's `exp`.
@@ -1176,6 +1200,14 @@ Spark's `factorial`.
 factorial(col: ColumnOrName): Column
 ```
 
+### `filter`
+
+Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds; `indexed` as for `transform`.
+
+```ts
+filter(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column
+```
+
 ### `findInSet`
 
 Spark's `find_in_set`.
@@ -1214,6 +1246,14 @@ Spark's `floor`.
 
 ```ts
 floor(col: ColumnOrName, scale?: Column | number | bigint): Column
+```
+
+### `forall`
+
+Spark's `forall`: whether `f(element)` holds for every element.
+
+```ts
+forall(column: ColumnOrName, f: (x: Column) => Column): Column
 ```
 
 ### `formatNumber`
@@ -1864,6 +1904,14 @@ Spark's `locate`.
 locate(substr: string, str: ColumnOrName, pos?: number | bigint): Column
 ```
 
+### `log`
+
+Spark's `ln` for one argument; with two, `log(base, column)`. A number is a DOUBLE literal; a string names a column.
+
+```ts
+log(arg1: ColumnOrName | number, arg2?: ColumnOrName): Column
+```
+
 ### `log10`
 
 Spark's `log10`.
@@ -2008,6 +2056,14 @@ Spark's `map_entries`.
 mapEntries(col: ColumnOrName): Column
 ```
 
+### `mapFilter`
+
+Spark's `map_filter`: the entries for which `f(key, value)` holds.
+
+```ts
+mapFilter(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column
+```
+
 ### `mapFromArrays`
 
 Spark's `map_from_arrays`.
@@ -2038,6 +2094,14 @@ Spark's `map_values`.
 
 ```ts
 mapValues(col: ColumnOrName): Column
+```
+
+### `mapZipWith`
+
+Spark's `map_zip_with`: the maps merged by key with `f(key, value1, value2)`.
+
+```ts
+mapZipWith(col1: ColumnOrName, col2: ColumnOrName, f: (k: Column, v1: Column, v2: Column) => Column): Column
 ```
 
 ### `mask`
@@ -2450,6 +2514,14 @@ Spark's `rank`.
 
 ```ts
 rank(): Column
+```
+
+### `reduce`
+
+Spark's `reduce`, an alias of `aggregate`.
+
+```ts
+reduce(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column
 ```
 
 ### `regexp`
@@ -2906,6 +2978,14 @@ Spark's `sqrt`.
 
 ```ts
 sqrt(col: ColumnOrName): Column
+```
+
+### `stack`
+
+Spark's `stack`: separates the columns after the first into that many rows (the first is a count).
+
+```ts
+stack(...cols: (ColumnOrName | number | bigint)[]): Column
 ```
 
 ### `startswith`
@@ -3392,6 +3472,30 @@ Spark's `to_xml`.
 
 ```ts
 toXml(col: ColumnOrName, options?: Record<string, string>): Column
+```
+
+### `transform`
+
+Spark's `transform`: the array with `f(element)` or `f(element, index)` of each element. The form follows `f.length`; pass `indexed` to choose it when `length` cannot say (`(x, i = lit(0)) => ...` has length 1).
+
+```ts
+transform(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column
+```
+
+### `transformKeys`
+
+Spark's `transform_keys`: the map with the keys `f(key, value)`.
+
+```ts
+transformKeys(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column
+```
+
+### `transformValues`
+
+Spark's `transform_values`: the map with the values `f(key, value)`.
+
+```ts
+transformValues(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column
 ```
 
 ### `translate`
@@ -3898,6 +4002,14 @@ Spark's `unix_seconds`.
 unixSeconds(col: ColumnOrName): Column
 ```
 
+### `unixTimestamp`
+
+Spark's `unix_timestamp`: the current time in seconds, or `timestamp` parsed with `format`.
+
+```ts
+unixTimestamp(timestamp?: ColumnOrName, format?: string): Column
+```
+
 ### `upper`
 
 Spark's `upper`.
@@ -4200,6 +4312,14 @@ Spark's `zeroifnull`.
 
 ```ts
 zeroifnull(col: ColumnOrName): Column
+```
+
+### `zipWith`
+
+Spark's `zip_with`: the arrays merged element by element with `f(left, right)`.
+
+```ts
+zipWith(left: ColumnOrName, right: ColumnOrName, f: (l: Column, r: Column) => Column): Column
 ```
 
 ## Interfaces
