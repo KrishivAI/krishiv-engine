@@ -1,5 +1,6 @@
 ---
 description: "Delta Lake error classes (names starting DELTA_): SQLSTATE and message of each."
+hide: true
 ---
 
 # Delta Lake error classes
