@@ -1484,6 +1484,10 @@ impl QueryRow {
             + opt(&self.text)
             + opt(&self.error_class)
             + opt(&self.error_message)
+            + location_bytes_heap(&self.bytes_by_location)
+            + self.sampled.as_deref().map_or(0, |s| {
+                size_of_val(s) + location_bytes_heap(&s.bytes_by_location)
+            })
             + self.hints.as_deref().map_or(0, |h| {
                 h.iter()
                     .map(|h| size_of::<HintRow>() + h.message.len())
@@ -1491,6 +1495,18 @@ impl QueryRow {
             })
             + operators
     }
+}
+
+/// The heap a row's per-location counts hold.
+fn location_bytes_heap(entries: &[krishiv_io::LocationBytes]) -> usize {
+    entries
+        .iter()
+        .map(|e| {
+            size_of_val(e)
+                + e.location.as_ref().map_or(0, String::len)
+                + e.region.as_ref().map_or(0, String::len)
+        })
+        .sum()
 }
 
 impl crate::table_commands::TableName {

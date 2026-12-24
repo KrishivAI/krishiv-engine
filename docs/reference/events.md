@@ -24,7 +24,7 @@ A write whose commit fails after its result stream ended gets a second `finished
 Every event has `schema` (`krishiv.event.v1`), `minor`, `seq` (bus-wide: one counter per runtime, so interleaved queries see gaps and a reused operation id never repeats a `seq`; order the events of a query by `seq`), `emitted_at_ms`, `kind` and
 `query` (`query_id`, `session_id`, `principal`, `delegated_by`, `actor`, `compute_id`, `trace_id`, `tags`, and `stage_id`, `task_id`,
 `attempt`, `worker_id`: always null in 0.3, where every event is about the whole query and comes from one process).
-Consumers ignore unknown members and unknown kinds: minor versions only add (minor 1: `usage.planning_ns`; minor 2: `actor` in `query` and `usage`, the agent that runs the query for the principal, null without one).
+Consumers ignore unknown members and unknown kinds: minor versions only add (minor 1: `usage.planning_ns`; minor 2: `actor` in `query` and `usage`, the agent that runs the query for the principal, null without one; minor 3: `progress` events and `usage.bytes_by_location`).
 
 ## Usage record
 

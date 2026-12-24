@@ -129,23 +129,51 @@ pub(crate) fn by_location(
 
 /// Raises the end figures of `row` to those of `sample`, its last `progress` event: consumers
 /// keep the latest record of a query, which never goes down. A figure the end leaves out stays
-/// out.
+/// out. The end figures are read before the row's lock is taken, so a sample taken in between
+/// can be above them; a raise is logged at debug level, as one that is large or repeats means a
+/// counter is wrong.
 pub(crate) fn not_below(row: &mut QueryRow, sample: &LiveUsage) {
     let signed = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     let nanos = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
-    let raise = |end: &mut Option<i64>, sampled: i64| *end = end.map(|v| v.max(sampled));
+    let id = &row.id;
+    let raise = |name: &str, end: &mut Option<i64>, sampled: i64| {
+        if let Some(value) = end.filter(|v| *v < sampled) {
+            tracing::debug!(query = %id, name, value, sampled, "end figure raised to its sample");
+            *end = Some(sampled);
+        }
+    };
     let counters = sample.counters;
     if let Some(elapsed) = counters.elapsed {
-        raise(&mut row.wall_ns, nanos(elapsed));
+        raise("wall_ns", &mut row.wall_ns, nanos(elapsed));
     }
-    raise(&mut row.cpu_ns, nanos(counters.busy));
-    raise(&mut row.peak_memory_bytes, signed(counters.peak_memory));
+    raise("cpu_ns", &mut row.cpu_ns, nanos(counters.busy));
+    raise(
+        "peak_memory_bytes",
+        &mut row.peak_memory_bytes,
+        signed(counters.peak_memory),
+    );
     if let Some(read) = sample.bytes_read {
-        raise(&mut row.bytes_read, signed(read));
+        raise("bytes_read", &mut row.bytes_read, signed(read));
     }
-    raise(&mut row.bytes_written, signed(sample.bytes_written));
-    raise(&mut row.files_written, signed(sample.files_written));
-    raise(&mut row.spill_bytes, signed(counters.spill_bytes));
-    raise(&mut row.spill_files, signed(counters.spill_files));
+    raise(
+        "bytes_written",
+        &mut row.bytes_written,
+        signed(sample.bytes_written),
+    );
+    raise(
+        "files_written",
+        &mut row.files_written,
+        signed(sample.files_written),
+    );
+    raise(
+        "spill_bytes",
+        &mut row.spill_bytes,
+        signed(counters.spill_bytes),
+    );
+    raise(
+        "spill_files",
+        &mut row.spill_files,
+        signed(counters.spill_files),
+    );
     LocationBytes::raise_to(&mut row.bytes_by_location, &sample.bytes_by_location);
 }

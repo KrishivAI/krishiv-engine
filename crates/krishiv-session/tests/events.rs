@@ -268,7 +268,12 @@ fn progress(all: &[QueryEvent]) -> Vec<(u64, UsageRecord)> {
 
 /// Waits for two samples; the test runner's own timeout bounds a sampler that never sends them.
 fn wait_for_two_samples(sink: &Collect) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while progress(&sink.0.lock().unwrap()).len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no two samples in 60 s"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }

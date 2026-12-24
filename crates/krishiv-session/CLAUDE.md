@@ -43,6 +43,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/view_session_refs.rs` the objects of the session a permanent view may not reference
 - `src/dataframe.rs` DataFrame transformations and async actions
 - `src/functions/generated/` the generated builders, re-exported from `functions`
+- `src/progress.rs` `progress` samples of running queries (`LiveProbe`, `LiveUsage`, the sampler thread)
 - `src/query_fold.rs` the bookkeeping around one running query
 - `src/admission.rs` the admission seam: `AdmissionController::admit(&QueryRequest) -> Permit` asked once per query in `run_on_query_logged`
 - `src/store_catalog.rs` `StoreCatalog`: the in-memory `CatalogStore` as a `krishiv_plan` `Catalog` and `CatalogWrite`
