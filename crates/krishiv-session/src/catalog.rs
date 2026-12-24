@@ -68,6 +68,7 @@ pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 use self::file_tables::{FileScanOf, reference_key};
 pub(crate) use self::scans::reads_source;
 pub(crate) use self::scans::reads_stored_table;
+pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
 pub(crate) use self::session_catalog::TempRename;
@@ -1076,6 +1077,10 @@ impl QueryCatalog {
         // Only a catalog table over a Delta log has a feed; its options are checked here
         // (`readChangeFeed`'s value) as the read will be.
         if !crate::delta::is_delta(&effective) {
+            // Without a range this is a reader option Spark ignores, not `table_changes`.
+            if !crate::delta::names_change_range(options.keys()) {
+                return Ok(meta);
+            }
             return Err(unsupported(&format!(
                 "a change data feed read of {key}, which is not a Delta table"
             )));
@@ -1296,7 +1301,22 @@ impl Catalog for QueryCatalog {
                 return Ok(meta);
             };
             #[cfg(feature = "delta")]
-            if self.delta.feed_reads.options(None, &id.name).is_some() {
+            // Without a range the options are ignored by a source that is not Delta, as Spark does.
+            if self
+                .delta
+                .feed_reads
+                .options(None, &id.name)
+                .is_some_and(|options| {
+                    crate::delta::names_change_range(options.keys())
+                        || matches!(
+                            &*table,
+                            TempTable::Files {
+                                source: ReadSource::Files { format, .. },
+                                ..
+                            } if format.eq_ignore_ascii_case("delta")
+                        )
+                })
+            {
                 // A permanent table an earlier lookup of this query cached under its bare name.
                 if matches!(
                     &*table,
