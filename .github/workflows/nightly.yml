@@ -114,14 +114,16 @@ jobs:
         if: always()
         # No log means an earlier step failed before nextest ran; that failure is the job's.
         run: if [ -f "$RUNNER_TEMP/nextest.log" ]; then cargo xtask quarantine --flaky "$RUNNER_TEMP/nextest.log"; fi
+      # The ADBC and Superset runs are uv scripts (drivers from PyPI).
+      - uses: $/.github/actions/setup-uv
       # Needs Java 21 or Docker and the network (the driver jar), so it is ignored in the
       # workspace run above (P3-T101 note §17). The Java toolcache is removed above; the
-      # script falls back to Docker. jdbc_flight_sql_tpch_all also needs tpchgen-cli, which the runner lacks (run
-      # 45574109863 failed there with "tpchgen-cli runs"), so it stays a manual run.
-      - name: Flight SQL JDBC end to end
+      # script falls back to Docker. The two `_tpch_all` tests also need tpchgen-cli, which the runner lacks (run
+      # 45574109863 failed there with "tpchgen-cli runs"), so they stay manual runs.
+      - name: Flight SQL drivers end to end (JDBC, ADBC, Superset)
         run: >-
           cargo nextest run -p krishiv-cli --features flight-sql --locked --test flight_sql
-          --run-ignored only -E 'test(jdbc) and not test(jdbc_flight_sql_tpch_all)'
+          --run-ignored only -E '(test(jdbc) or test(adbc) or test(superset)) and not test(_tpch_all)'
       - name: doctests (all features)
         run: cargo test --workspace --doc --all-features --locked
       - name: docs (all features)
