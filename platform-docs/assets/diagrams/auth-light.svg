@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-labelledby="title desc">
+<title id="title">How a request is decided in the Krishiv Platform</title>
+<desc id="desc">On the left, who calls. A person signs in with a password and a passkey, or with single sign-on, and gets a session; from it they can make personal and CLI tokens. A service principal has a service token. An agent has a credential of its own, drawn dashed because it cannot sign in yet. All of them call platformd, which takes three steps: the caller, the token's limits, and the access decision from roles, grants and ownership. The answer is allowed, 403 when the verb is missing, or 404 when the object is hidden. platformd writes changes, sign-ins and refusals to the audit log.</desc>
+<style>
+  text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #202326; }
+  .t { font-size: 15px; font-weight: 600; text-anchor: middle; }
+  .s { font-size: 13px; fill: #565c64; text-anchor: middle; }
+  .z { font-size: 14px; font-weight: 600; fill: #8a6a12; }
+  .n { font-size: 13px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
+  .zone { fill: #f7f6f2; stroke: #c9c5b8; stroke-width: 1.5; }
+  .box { fill: #ffffff; stroke: #c9c5b8; stroke-width: 1.5; }
+  .key { fill: #ffffff; stroke: #8a6a12; stroke-width: 2; }
+  .num { fill: #8a6a12; }
+  .arrow { fill: none; stroke: #565c64; stroke-width: 1.5; }
+  .dash { stroke-dasharray: 5 4; }
+  .head { fill: #565c64; }
+</style>
+<defs>
+  <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
+</defs>
+<rect width="960" height="520" fill="#ffffff"/>
+<rect class="zone" x="20" y="20" width="184" height="372" rx="10"/>
+<text class="z" x="36" y="44">Who calls</text>
+<rect class="zone" x="240" y="20" width="216" height="372" rx="10"/>
+<text class="z" x="256" y="44">What proves it</text>
+<rect class="zone" x="496" y="20" width="240" height="372" rx="10"/>
+<text class="z" x="512" y="44">platformd</text>
+<rect class="zone" x="776" y="20" width="160" height="372" rx="10"/>
+<text class="z" x="792" y="44">Answer</text>
+<rect class="box" x="34" y="60" width="156" height="88" rx="6"/>
+<text class="t" x="112" y="109">Person</text>
+<rect class="box" x="34" y="172" width="156" height="88" rx="6"/>
+<text class="t" x="112" y="212">Service principal</text>
+<text class="s" x="112" y="230">a program</text>
+<rect class="box dash" x="34" y="284" width="156" height="88" rx="6"/>
+<text class="t" x="112" y="324">Agent</text>
+<text class="s" x="112" y="342">cannot sign in yet</text>
+<rect class="box" x="256" y="60" width="184" height="88" rx="6"/>
+<text class="t" x="348" y="91">Session or token</text>
+<text class="s" x="348" y="109">password and passkey,</text>
+<text class="s" x="348" y="127">or single sign-on</text>
+<rect class="box" x="256" y="172" width="184" height="88" rx="6"/>
+<text class="t" x="348" y="203">Service token</text>
+<text class="s" x="348" y="221">made by an</text>
+<text class="s" x="348" y="239">administrator</text>
+<rect class="box dash" x="256" y="284" width="184" height="88" rx="6"/>
+<text class="t" x="348" y="315">Agent credential</text>
+<text class="s" x="348" y="333">made by an</text>
+<text class="s" x="348" y="351">administrator</text>
+<path class="arrow" d="M190 104 L254 104" marker-end="url(#a)"/>
+<path class="arrow" d="M190 216 L254 216" marker-end="url(#a)"/>
+<path class="arrow dash" d="M190 328 L254 328" marker-end="url(#a)"/>
+<rect class="box" x="512" y="60" width="208" height="88" rx="6"/>
+<text class="t" x="616" y="100">Caller</text>
+<text class="s" x="616" y="118">active principals only</text>
+<circle class="num" cx="532" cy="80" r="11"/>
+<text class="n" x="532" y="84.5">1</text>
+<path class="arrow" d="M616 148 L616 170" marker-end="url(#a)"/>
+<rect class="box" x="512" y="172" width="208" height="88" rx="6"/>
+<text class="t" x="616" y="212">Token limits</text>
+<text class="s" x="616" y="230">scope and workspaces</text>
+<circle class="num" cx="532" cy="192" r="11"/>
+<text class="n" x="532" y="196.5">2</text>
+<path class="arrow" d="M616 260 L616 282" marker-end="url(#a)"/>
+<rect class="key" x="512" y="284" width="208" height="88" rx="6"/>
+<text class="t" x="616" y="324">Access decision</text>
+<text class="s" x="616" y="342">roles, grants, ownership</text>
+<circle class="num" cx="532" cy="304" r="11"/>
+<text class="n" x="532" y="308.5">3</text>
+<path class="arrow" d="M440 216 L476 216 L476 104"/>
+<path class="arrow dash" d="M440 328 L476 328 L476 216"/>
+<path class="arrow" d="M440 104 L510 104" marker-end="url(#a)"/>
+<rect class="box" x="792" y="60" width="128" height="88" rx="6"/>
+<text class="t" x="856" y="100">Allowed</text>
+<text class="s" x="856" y="118">the request runs</text>
+<rect class="box" x="792" y="172" width="128" height="88" rx="6"/>
+<text class="t" x="856" y="203">403</text>
+<text class="s" x="856" y="221">seen, but the</text>
+<text class="s" x="856" y="239">verb is missing</text>
+<rect class="box" x="792" y="284" width="128" height="88" rx="6"/>
+<text class="t" x="856" y="315">404</text>
+<text class="s" x="856" y="333">hidden, or</text>
+<text class="s" x="856" y="351">not there</text>
+<path class="arrow" d="M720 328 L756 328 L756 104"/>
+<path class="arrow" d="M756 104 L790 104" marker-end="url(#a)"/>
+<path class="arrow" d="M756 216 L790 216" marker-end="url(#a)"/>
+<path class="arrow" d="M756 328 L790 328" marker-end="url(#a)"/>
+<rect class="box" x="496" y="432" width="240" height="64" rx="6"/>
+<text class="t" x="616" y="460">Audit log</text>
+<text class="s" x="616" y="478">changes, sign-ins and refusals</text>
+<path class="arrow" d="M616 392 L616 430" marker-end="url(#a)"/>
+</svg>

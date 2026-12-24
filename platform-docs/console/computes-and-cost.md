@@ -1,0 +1,137 @@
+---
+description: "The console's Computes, Compute policies, Usage and Budgets pages: create and run a compute, limit what people may create, see who used what, and get an alert when a month's use passes an amount."
+---
+
+# Computes and cost
+
+A compute is a Krishiv engine that runs your statements. **Computes** in the console shows the ones you may use,
+**Usage** shows what ran on them, and **Budgets** compares a month's use with an amount you set.
+
+## The list of computes
+
+Each row shows the compute's state, its size, how many queries run and wait, when it stops by itself, its engine
+version and this month's use. You can filter by name, state and kind. A compute you may not use is not in the list.
+
+| State | What it means |
+|---|---|
+| Running | It takes queries |
+| Starting, Queued | It was asked to start; a queued one waits for its turn |
+| Upgrading | It is moving to another engine version |
+| Stopping | It takes no new queries, and those that run may finish |
+| Stopped | It uses no machine |
+| Failed, restarting | The engine stopped by itself and is being started again |
+| Failed | The engine stopped by itself. Its page says why |
+| Unreachable | A server you registered yourself does not answer. Its page gives the reason, for example a refused connection or certificate |
+
+## Create a compute
+
+Creating one needs `CREATE COMPUTE` on the workspace, which the roles operator and admin have. You own what you create.
+A new compute is stopped until you start it.
+
+| Setting | Values |
+|---|---|
+| Name | 1 to 63 lower-case letters, digits and dashes, starting with a letter and not ending with a dash. `default` is taken by the compute that setup made |
+| Size | XS (4 CPU cores, 16 GiB of memory), S (8, 32), M (16, 64), L (32, 128) or XL (64, 256) |
+| Stops when idle | After 15 minutes, 30 minutes (the default) or 1 hour, or never |
+| Engine version | A channel (stable, long-term support or preview), or a version you pin, such as `0.4` or `0.4.0` |
+| Limits | Queries at once, memory for each query and time for each query. Empty means the engine's default |
+| Runs as | A local process or a Docker container, as far as the install offers them |
+
+On an install on one machine a size is a plan and not a limit: the engine keeps its queries within 80% of the size's
+memory, but nothing stops its process from using more. See [What an install starts](../reference/install.md).
+
+You can edit these later, except the name, the size and **Runs as**. A new engine version or new limits are used from
+the next restart. If someone else changed the compute while you were typing, the console keeps both changes, and asks
+you about a setting you both changed.
+
+To change the size, the console names the command `krishiv compute resize`. The command line tool does not have this
+command yet. The API does: `POST /api/v1/w/{ws}/computes/{compute}:resize`.
+
+## Start, stop and delete
+
+| Action | Needs | What happens |
+|---|---|---|
+| Start | `RUN` | The compute starts |
+| Stop | `MANAGE` | Running queries get up to 5 minutes to finish. It then stays stopped until someone chooses **Start** |
+| Edit | `MANAGE` | The new settings are saved. A new engine version or new limits wait for the next restart |
+| Delete | `MANAGE` | You type the name to confirm. Running queries get up to 5 minutes to finish, and the name is free at once |
+
+A query still running after those 5 minutes is ended.
+
+A compute that stopped by itself because it was idle starts again on the next query. One that a person stopped does
+not.
+
+A start can be refused, for example because the install has no room for one more compute, or because the engine failed
+several times in a row. The console gives the reason.
+
+The **Connect** panel on a compute's page has the settings for PySpark, JDBC, Flight SQL and MCP. On an install on one
+machine, drivers cannot reach a compute yet; see [What an install starts](../reference/install.md).
+
+The [access model](../reference/identity/access.md) explains the verbs and roles.
+
+## Compute policies
+
+A policy limits the computes that a team, a person or a service principal may own. Workspace admins set them under
+**Settings**, **Compute policies**. Someone without a policy is not restricted.
+
+A policy can limit:
+
+- the sizes, as a list or as a largest size
+- the shortest and longest time before an idle compute stops, and whether it may be set to never stop
+- how many computes one owner has at once
+- the kinds of work: SQL, notebooks, batch jobs, pipelines and agents
+
+Each team, person or service principal has at most one policy. When several could apply:
+
+- A person's own policy replaces those of their teams.
+- Among the policies of their teams, one that allows the compute is enough. It must allow all of it: the size from one
+  policy and the idle stop from another do not add up.
+- The number of computes is the highest that any of those team policies gives. If one of them gives no number, there is
+  no limit.
+
+A policy applies when a compute is created or changed. **Computes outside their policy** lists those that were there
+before it. They keep running until someone changes or stops them.
+
+## Usage
+
+**Usage** shows the queries that ended in a period and how long the computes ran: the last 7 or 30 days, this month or
+last month, in UTC. Workspace admins see everyone's use. Others see their own queries, and the unused time of the
+computes that their teams own.
+
+You can group by person, agent, job, compute, team, day or cost tag. An organization admin declares the cost tags, up
+to 10, with `PUT /api/v1/org/cost-tags`.
+
+- **Compute hours and core hours** count the time a compute ran, shared among the queries that ran on it. Time without
+  a query is shown as free compute time, and time that belongs to no known query as not attributed.
+- Hours are kept for 35 days. For a period that starts earlier the page shows the queries without hours, and it cannot
+  group them by team or cost tag.
+- The figures of the last hours can still change.
+
+> **Draft.** Cost needs a rate for each compute size, and `platformd` has no setting for rates yet. Until then the
+> pages show hours and no cost, and a budget can only be in core hours.
+
+## Budgets
+
+**Budgets**, on the Usage page, sets an amount for each calendar month (UTC) and shows how much of it is used. A budget
+only alerts: it never stops a compute or a query. Workspace admins make and change budgets. Others see those of their
+own teams.
+
+| Setting | Values |
+|---|---|
+| For | The workspace, a team, a compute or a cost tag |
+| Unit | Core hours or cost |
+| Amount | A whole number from 1 to 5,000,000,000 |
+| Alerts at | 1 to 5 percentages of the amount, each from 1 to 1,000 |
+| Also alert | When the month is forecast to end over the amount, or when a day's use is more than twice what is usual for that weekday (the median of the four weeks before) and more than 1% of the amount |
+
+What a budget is for and its unit cannot be changed later. Make a new budget instead.
+
+| State | What it means |
+|---|---|
+| Under | The use is below the amount, and the forecast is too |
+| On its way over | The forecast for the end of the month is over the amount |
+| Over | The use has passed the amount |
+| Not known | The use cannot be worked out, and the page says what is missing |
+
+> **Draft.** Alerts are shown on the budget's page, for this month and the last. They are not sent anywhere yet: there
+> are no notification destinations, so look at the page to see them.

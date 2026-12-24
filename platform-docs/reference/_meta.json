@@ -1,0 +1,10 @@
+{
+  "install": "What an install starts",
+  "api": "Platform API",
+  "iceberg-rest": "Iceberg REST catalog",
+  "identity": "Identity and access",
+  "jobs": "Jobs",
+  "reverse-proxy": "Behind a reverse proxy",
+  "tenancy": "Tenancy",
+  "system": "System tables"
+}

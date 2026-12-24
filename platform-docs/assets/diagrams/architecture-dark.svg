@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 564" width="960" height="564" role="img" aria-labelledby="title desc">
+  <title id="title">Architecture of the Krishiv Data Platform</title>
+  <desc id="desc">Browsers, API clients and agents call platformd. platformd keeps its state in PostgreSQL, runs statements on computes, and signs URLs for the object store. Computes read tables in the storage root.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #eceded; }
+    .t { font-size: 15px; font-weight: 600; }
+    .s { font-size: 13px; fill: #a9b0b9; }
+    .z { font-size: 14px; font-weight: 600; fill: #d4af37; }
+    .n { font-size: 13px; font-weight: 700; fill: #0f1113; }
+    .zone { fill: #16191c; stroke: #454b53; stroke-width: 1.5; }
+    .box { fill: #202326; stroke: #454b53; stroke-width: 1.5; }
+    .key { fill: #202326; stroke: #d4af37; stroke-width: 2; }
+    .num { fill: #d4af37; }
+    .arrow { fill: none; stroke: #a9b0b9; stroke-width: 1.5; }
+    .dash { stroke-dasharray: 5 4; }
+    .head { fill: #a9b0b9; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M10 0 L0 5 L10 10 z"/></marker>
+  </defs>
+  <rect width="960" height="564" fill="#0f1113"/>
+  <rect class="box" x="40" y="24" width="240" height="64" rx="6"/>
+  <text class="t" x="160.0" y="52" text-anchor="middle">AI agents</text>
+  <text class="s" x="160.0" y="71" text-anchor="middle">MCP</text>
+  <rect class="box" x="320" y="24" width="240" height="64" rx="6"/>
+  <text class="t" x="440.0" y="52" text-anchor="middle">Scripts and the CLI</text>
+  <text class="s" x="440.0" y="71" text-anchor="middle">REST API</text>
+  <rect class="box" x="640" y="24" width="240" height="64" rx="6"/>
+  <text class="t" x="760.0" y="52" text-anchor="middle">Browser</text>
+  <text class="s" x="760.0" y="71" text-anchor="middle">Krishiv Console</text>
+  <path class="arrow" d="M160 88 L160 150" marker-end="url(#a)"/>
+  <path class="arrow" d="M440 88 L440 150" marker-end="url(#a)"/>
+  <path class="arrow" d="M700 88 L700 118 L560 118 L560 150" marker-end="url(#a)"/>
+  <rect class="zone" x="40" y="152" width="580" height="196" rx="10"/>
+  <text class="z" x="56" y="176" text-anchor="start">platformd: the control plane</text>
+  <rect class="box" x="60" y="190" width="260" height="62" rx="6"/>
+  <text class="t" x="190.0" y="217" text-anchor="middle">Console, REST API, MCP</text>
+  <text class="s" x="190.0" y="236" text-anchor="middle">one address</text>
+  <rect class="box" x="340" y="190" width="260" height="62" rx="6"/>
+  <text class="t" x="470.0" y="217" text-anchor="middle">Sign-in and access</text>
+  <text class="s" x="470.0" y="236" text-anchor="middle">every request is checked</text>
+  <rect class="box" x="60" y="268" width="260" height="62" rx="6"/>
+  <text class="t" x="190.0" y="295" text-anchor="middle">Catalog</text>
+  <text class="s" x="190.0" y="314" text-anchor="middle">Apache Iceberg tables, volumes</text>
+  <rect class="box" x="340" y="268" width="260" height="62" rx="6"/>
+  <text class="t" x="470.0" y="295" text-anchor="middle">Compute manager</text>
+  <text class="s" x="470.0" y="314" text-anchor="middle">starts, watches, stops</text>
+  <rect class="key" x="700" y="210" width="200" height="80" rx="6"/>
+  <text class="t" x="800.0" y="237" text-anchor="middle">PostgreSQL</text>
+  <text class="s" x="800.0" y="256" text-anchor="middle">people, grants, catalog,</text>
+  <text class="s" x="800.0" y="275" text-anchor="middle">query history, audit</text>
+  <path class="arrow" d="M620 250 L700 250" marker-end="url(#a)" marker-start="url(#b)"/>
+  <rect class="key" x="330" y="440" width="280" height="100" rx="6"/>
+  <text class="t" x="470.0" y="477" text-anchor="middle">Computes</text>
+  <text class="s" x="470.0" y="496" text-anchor="middle">one or more Krishiv engines,</text>
+  <text class="s" x="470.0" y="515" text-anchor="middle">each with its own size</text>
+  <path class="arrow" d="M470 348 L470 440" marker-end="url(#a)"/>
+  <text class="s" x="482" y="390" text-anchor="start">statements, over TLS</text>
+  <text class="s" x="482" y="408" text-anchor="start">rows come back</text>
+  <rect class="key" x="40" y="440" width="200" height="100" rx="6"/>
+  <text class="t" x="140.0" y="477" text-anchor="middle">Storage root</text>
+  <text class="s" x="140.0" y="496" text-anchor="middle">data and metadata files</text>
+  <text class="s" x="140.0" y="515" text-anchor="middle">of managed tables</text>
+  <path class="arrow" d="M330 490 L240 490" marker-end="url(#a)" marker-start="url(#b)"/>
+  <path class="arrow" d="M140 348 L140 440" marker-end="url(#a)"/>
+  <text class="s" x="152" y="390" text-anchor="start">table commits</text>
+  <rect class="key" x="700" y="440" width="200" height="100" rx="6"/>
+  <text class="t" x="800.0" y="477" text-anchor="middle">Object storage</text>
+  <text class="s" x="800.0" y="496" text-anchor="middle">the files of volumes</text>
+  <text class="s" x="800.0" y="515" text-anchor="middle">(S3 protocol)</text>
+  <path class="arrow" d="M620 330 L660 330 L660 470 L700 470" marker-end="url(#a)"/>
+  <path class="arrow" d="M880 56 L930 56 L930 490 L900 490" marker-end="url(#a)" marker-start="url(#b)"/>
+  <text class="s" x="918" y="390" text-anchor="end">files, by a signed URL</text>
+</svg>
