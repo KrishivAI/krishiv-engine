@@ -36,6 +36,9 @@ use krishiv_types::batch::Batch;
 /// The catalog's name.
 pub(crate) const SYSTEM: &str = "system";
 
+/// The one schema under `system` that another catalog answers (`krishiv.system.catalog`, E10).
+pub(crate) const JOBS: &str = "jobs";
+
 /// The schema version of every table in this unit (`krishiv.schema.version`).
 const SCHEMA_VERSION: &str = "1";
 
@@ -1335,7 +1338,6 @@ pub(crate) fn provider(
 }
 
 /// The `system` catalog: metadata only; the rows come from [`provider`].
-#[derive(Debug)]
 pub(crate) struct SystemCatalog {
     /// The query's `MONITOR` decision, made when a per-principal table loads.
     monitor: Arc<Monitor>,
@@ -1344,6 +1346,16 @@ pub(crate) struct SystemCatalog {
     /// The session catalog of the query, asked first for a bare name: a temporary table or view of the
     /// session wins over a system table of the same name, as it does over any table.
     temps: Option<Arc<crate::catalog::QueryCatalog>>,
+    /// The catalog that answers the three-part `system.jobs` names, when the principal sees one.
+    records: Option<Arc<dyn Catalog>>,
+}
+
+impl std::fmt::Debug for SystemCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystemCatalog")
+            .field("records", &self.records.as_ref().map(|c| c.name()))
+            .finish_non_exhaustive()
+    }
 }
 
 impl SystemCatalog {
@@ -1359,6 +1371,7 @@ impl SystemCatalog {
             monitor: Arc::clone(&sources.monitor),
             advice: Arc::clone(&sources.advice),
             temps: None,
+            records: sources.catalogs.records(),
         }
     }
 }
@@ -1369,7 +1382,7 @@ impl Catalog for SystemCatalog {
     }
 
     fn epoch(&self) -> u64 {
-        0
+        self.records.as_ref().map_or(0, |records| records.epoch())
     }
 
     fn load_table<'a>(
@@ -1395,7 +1408,24 @@ impl Catalog for SystemCatalog {
                     return Ok(None);
                 }
             }
-            // Two-part names only: `system.<table>`, with no namespace.
+            // Three parts, `system.jobs.<table>`: the records, which the named catalog holds. The
+            // table found is that catalog's, so its grants decide who reads it.
+            if let [schema] = id.namespace.as_slice() {
+                let Some(records) = self
+                    .records
+                    .as_ref()
+                    .filter(|_| schema.eq_ignore_ascii_case(JOBS) && !form.temporary_only)
+                else {
+                    return Ok(None);
+                };
+                let held = TableIdent {
+                    catalog: records.name().to_owned(),
+                    namespace: vec![JOBS.to_owned()],
+                    name: id.name.clone(),
+                };
+                return records.load_table(&held, version, form).await;
+            }
+            // Two-part names: `system.<table>`, with no namespace.
             if !id.namespace.is_empty() {
                 return Ok(None);
             }
