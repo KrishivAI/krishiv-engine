@@ -407,6 +407,21 @@ async fn replacing_a_cached_view_by_a_file_view_uncaches_it() {
     .await;
     assert!(!s.catalog().is_cached("low").await.expect("isCached"));
     assert_eq!(ints(&s, "SELECT * FROM low").await, [5]);
+    // A second file view that differs only in case is its own entry.
+    let upper = dir.path().join("g.csv");
+    std::fs::write(&upper, "6\n").expect("write");
+    run(
+        &s,
+        &format!(
+            "CREATE TEMPORARY VIEW LOW (a INT) USING csv OPTIONS (path '{}')",
+            upper.display()
+        ),
+    )
+    .await;
+    assert_eq!(
+        ints(&s, "SELECT a.a + b.a * 10 FROM low a, LOW b").await,
+        [65]
+    );
 }
 
 #[tokio::test]
