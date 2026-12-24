@@ -96,6 +96,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python artifacts in server mode](../concepts/known-differences.md#python-artifacts-in-server-mode) |
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
+| [Bytes of a shredded `VARIANT` read back](../concepts/known-differences.md#bytes-of-a-shredded-variant-read-back) |
 | [Variant fields read in the scan, and which partitions raise](../concepts/known-differences.md#variant-fields-read-in-the-scan-and-which-partitions-raise) |
 | [Temporary views whose names differ only in case](../concepts/known-differences.md#temporary-views-whose-names-differ-only-in-case) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
@@ -111,6 +112,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [SQL function bodies and the ANSI mode they were created under](../concepts/known-differences.md#sql-function-bodies-and-the-ansi-mode-they-were-created-under) |
 | [`EXPLAIN` of a cached relation](../concepts/known-differences.md#explain-of-a-cached-relation) |
 | [The relation cache is per session](../concepts/known-differences.md#the-relation-cache-is-per-session) |
+| [Writes into temporary views](../concepts/known-differences.md#writes-into-temporary-views) |
 | [Checkpoint files and where a checkpoint lives](../concepts/known-differences.md#checkpoint-files-and-where-a-checkpoint-lives) |
 | [`${env:NAME}` and `${system:NAME}` in a server's SQL stay as written](../concepts/known-differences.md#envname-and-systemname-in-a-servers-sql-stay-as-written) |
 | [`${key}` of an unset typed Spark key under the 3.5 profile](../concepts/known-differences.md#key-of-an-unset-typed-spark-key-under-the-35-profile) |
@@ -138,6 +140,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 | [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
+| [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
+| [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
 
 ## Where it runs
 

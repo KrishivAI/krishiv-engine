@@ -96,6 +96,18 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE" : {
+    "message" : [
+      "Cannot open a session on compute <computeId>: the platform's access check did not answer. Retry in a moment; if it keeps failing, tell the platform's operator."
+    ],
+    "sqlState" : "08004"
+  },
+  "KRISHIV_COMPUTE_RUN_REQUIRED" : {
+    "message" : [
+      "Cannot open a session on compute <computeId>: opening one needs the RUN privilege on it. Ask an administrator of the compute to grant RUN."
+    ],
+    "sqlState" : "42501"
+  },
   "KRISHIV_CONCURRENT_COMMIT" : {
     "message" : [
       "The write to <root> conflicts with a commit made after it started (log version <version>). Another writer changed the directory; retry the write."
@@ -103,11 +115,47 @@
     "sqlState" : "40001",
     "audience" : "operator"
   },
+  "KRISHIV_CONNECTOR_CANCELLED" : {
+    "message" : [
+      "The connector <connector> stopped because the query was cancelled."
+    ],
+    "sqlState" : "57014"
+  },
+  "KRISHIV_CONNECTOR_INVALID_OPTION" : {
+    "message" : [
+      "The connector <connector> rejected its options: <message>"
+    ],
+    "sqlState" : "42000"
+  },
+  "KRISHIV_CONNECTOR_IO" : {
+    "message" : [
+      "The connector <connector> failed while reading or writing: <message>"
+    ],
+    "sqlState" : "58030"
+  },
+  "KRISHIV_CONNECTOR_NOT_FOUND" : {
+    "message" : [
+      "The connector <connector> did not find what was asked for: <message>"
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_CONNECTOR_UNAVAILABLE" : {
+    "message" : [
+      "The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE" : {
     "message" : [
       "The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode)."
     ],
     "sqlState" : "22003"
+  },
+  "KRISHIV_EXPERIMENTAL_FEATURE_DISABLED" : {
+    "message" : [
+      "The feature <feature> is experimental and off. Set \"<key>\" to \"true\" to use it."
+    ],
+    "sqlState" : "0A000"
   },
   "KRISHIV_FILE_CHANGED_DURING_READ" : {
     "message" : [
@@ -643,6 +691,12 @@
       "The role <role> does not exist. Create it with CREATE ROLE first."
     ],
     "sqlState" : "42704"
+  },
+  "KRISHIV_ROW_TOO_LARGE_TO_READ" : {
+    "message" : [
+      "Reading the <format> file <path> needs more than <limit> bytes decoded at once for one row, for one stripe's string dictionaries or for the file footer, which Krishiv does not decode. The file is corrupt or crafted, or holds values too large to read; Spark reads single values up to 2 GiB. Split large values into smaller rows; for dictionaries, write smaller stripes or turn dictionary encoding off."
+    ],
+    "sqlState" : "54000"
   },
   "KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE" : {
     "message" : [

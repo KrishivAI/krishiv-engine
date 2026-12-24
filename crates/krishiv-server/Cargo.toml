@@ -17,6 +17,7 @@ arrow-array = { workspace = true, optional = true }
 arrow-cast = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-connect-server = { path = "../krishiv-connect-server", version = "=0.3.0", optional = true }
 krishiv-access-proto = { path = "../krishiv-access-proto", version = "=0.3.0", optional = true }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0", optional = true }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", optional = true }
@@ -27,6 +28,7 @@ futures = { workspace = true, features = ["alloc"] }
 prost = { workspace = true, features = ["derive", "std"], optional = true }
 prost-reflect = { workspace = true, features = ["serde"], optional = true }
 prost-types = { workspace = true, features = ["std"], optional = true }
+reqwest = { workspace = true, features = ["rustls"], optional = true }
 tonic = { workspace = true, features = ["server", "router", "codegen"], optional = true }
 tonic-prost = { workspace = true, optional = true }
 getrandom.workspace = true
@@ -63,13 +65,16 @@ access-external = [
     "tonic/tls-aws-lc",
     "tonic/tls-native-roots",
 ]
+# The platform's session-open check (MCP-E3, SES-E1a): `access_check::HttpAccessCheck`, a JSON client
+# of `platformd`'s `access:check` over reqwest and rustls, for `krishiv-connect-server`'s gate.
+access-check = ["dep:krishiv-connect-server", "dep:reqwest", "tokio/fs"]
 # The admin listener over TLS (`tls::serve_capped_tls`, P3-T002 design §3.5).
 tls = ["dep:tokio-rustls", "krishiv-session?/tls"]
 
 [dev-dependencies]
 # Turns on `session` for this package's own test targets, so the UI page tests (`tests/ui_pages.rs`) run
 # under default features too (the coverage gate runs them; without this they were compiled out).
-krishiv-server = { path = ".", features = ["session", "access-external"] }
+krishiv-server = { path = ".", features = ["session", "access-external", "access-check"] }
 krishiv-session = { path = "../krishiv-session" }
 # The end-to-end test of the `external` provider builds sessions through `provider_sessions`.
 krishiv-connect-server = { path = "../krishiv-connect-server" }

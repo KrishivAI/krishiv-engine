@@ -230,6 +230,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.optimizer.joinEnumerator", &JOIN_ENUMERATOR),
     ("krishiv.optimizer.joinPruneFirst", &JOIN_PRUNE_FIRST),
     (
+        "krishiv.platform.accessCheck.url",
+        &PLATFORM_ACCESS_CHECK_URL,
+    ),
+    (
         "krishiv.server.readiness.timeout",
         &SERVER_READINESS_TIMEOUT,
     ),
@@ -291,6 +295,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &EXEC_JOIN_SMJ_BUFFER_BYTES,
     ),
     ("krishiv.exec.targetPartitionBytes", &TARGET_PARTITION_BYTES),
+    (
+        "krishiv.experimental.connectorSdk",
+        &EXPERIMENTAL_CONNECTOR_SDK,
+    ),
     (
         "krishiv.flightSql.maxSchemaTables",
         &FLIGHT_SQL_MAX_SCHEMA_TABLES,
@@ -463,6 +471,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &IO_TEXT_COMPRESSION_SUFFIXES,
     ),
     ("krishiv.optimizer.semiAntiJoinOrder", &SEMI_ANTI_JOIN_ORDER),
+    (
+        "krishiv.platform.accessCheck.caFile",
+        &PLATFORM_ACCESS_CHECK_CA_FILE,
+    ),
     (
         "krishiv.python.worker.maxPerSession",
         &PYTHON_WORKER_MAX_PER_SESSION,
@@ -670,6 +682,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.optimizer.rollupFinalizePerSet",
         &ROLLUP_FINALIZE_PER_SET,
+    ),
+    (
+        "krishiv.platform.accessCheck.tokenFile",
+        &PLATFORM_ACCESS_CHECK_TOKEN_FILE,
     ),
     (
         "krishiv.runtimeFilter.adaptive.minRows",

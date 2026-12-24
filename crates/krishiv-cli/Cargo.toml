@@ -89,6 +89,7 @@ server = [
     "krishiv-server/admin-api",
     "krishiv-server/tls",
     "krishiv-server/access-external",
+    "krishiv-server/access-check",
     "dep:krishiv-session",
     "krishiv-session/tls",
     # OIDC access tokens and signed act-as assertions (`krishiv.auth.oidc.*`, `krishiv.auth.impersonation.assertion.*`).
@@ -139,4 +140,4 @@ telemetry-otlp = ["krishiv/telemetry-otlp", "dep:krishiv-session"]
 # Cloud object stores (S3, GCS, Azure). Opt-in so the default build stays
 # inside the dependency and binary-size budgets.
 cloud = ["krishiv/cloud"]
-full = ["krishiv/full", "catalog-iceberg-rest"]
+full = ["krishiv/full", "catalog-iceberg-rest", "catalog-unity"]
