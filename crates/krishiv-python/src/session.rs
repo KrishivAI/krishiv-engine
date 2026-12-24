@@ -368,8 +368,14 @@ impl PySession {
         Ok(entry.version)
     }
 
-    fn table(&self, name: &str) -> PyDataFrame {
-        PyDataFrame::new(self.inner.table(name))
+    /// `options` are `spark.read`'s for this table, in the order they were set.
+    #[pyo3(signature = (name, options = Vec::new()))]
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts an owned Vec")]
+    fn table(&self, name: &str, options: Vec<(String, String)>) -> PyDataFrame {
+        let reader = options
+            .iter()
+            .fold(self.inner.read(), |r, (k, v)| r.option(k, v));
+        PyDataFrame::new(reader.table(name))
     }
 
     /// Drops the temporary table or view `name`; whether it existed. The
