@@ -27,6 +27,7 @@
   "dbt": "Use dbt with Krishiv",
   "metric-views": "Metric views",
   "time-types": "The TIME type",
+  "langchain-llamaindex": "LangChain and LlamaIndex",
   "python-data-sources": "Python data sources",
   "metadata-answers": "Counts and bounds from table metadata",
   "delta-dml": "Changing rows in a Delta table",

@@ -1,0 +1,90 @@
+name: LangChain and LlamaIndex
+
+# integrations/{langchain,llama-index-readers,llama-index-tools}-krishiv against `krishiv server` (each run.sh),
+# with the models scripted. Weekly, because an engine change can move the result, and on pull requests that touch
+# the packages or krishiv.dbapi. One job: the server and the wheel are built once for all three.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - integrations/langchain-krishiv/**
+      - integrations/llama-index-*-krishiv/**
+      - python/krishiv/dbapi/**
+      - .github/workflows/langchain-llamaindex.yml
+  schedule:
+    # As connect-clients.yml: hours late is expected, and the guard keeps it out of the working day.
+    - cron: "41 21 * * 3"
+
+concurrency:
+  group: langchain-llamaindex-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # A scheduled run that GitHub delayed into the working day exits at once, so it never holds the runners
+  # the PR checks need. A manual run is not guarded. Window: scheduled runs may start 18:00-06:00 UTC.
+  # The window bounds the start only: a run that starts at 05:59 may still run into the morning (up to
+  # its job limit).
+  guard:
+    # A draft builds nothing; `ready_for_review` starts the run.
+    if: github.repository == 'KrishivAI/krishiv-engine' && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    # The guard reads the clock only: no token scopes.
+    permissions: {}
+    outputs:
+      go: ${{ steps.g.outputs.go }}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - id: g
+        run: |
+          hour=$((10#$(date -u +%H)))
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$hour" -ge 6 ] && [ "$hour" -lt 18 ]; then
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "A scheduled run that starts at $hour:xx UTC is outside the night window (18:00-06:00): skipped." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+  agents:
+    if: needs.guard.outputs.go == 'true'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: $/.github/actions/setup-mold
+      - name: Build the server
+        run: cargo build -p krishiv-cli --features server,delta,flight-sql --locked
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      # `krishiv.dbapi` is not in a released wheel yet, so the packages run against this checkout's.
+      - name: Build the wheel
+        working-directory: python
+        run: uvx --from maturin==1.16.0 maturin build --locked --out "$RUNNER_TEMP/wheel"
+      - name: Run the packages against the server
+        run: |
+          for package in langchain-krishiv llama-index-readers-krishiv llama-index-tools-krishiv; do
+            project="integrations/$package"
+            uv sync --frozen --no-install-package krishiv --project "$project"
+            uv pip install --python "$project/.venv" "$(ls "$RUNNER_TEMP"/wheel/*.whl)"
+            "$project/run.sh" --server-bin target/debug/krishiv
+          done
