@@ -232,11 +232,9 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                     stack.push(Frame::Exit(p, Exit::Linear(children.len())));
                     stack.extend(children.into_iter().rev().map(Frame::Enter));
                 }
-                // `classify` accepts them, but ΔQ has no node: the subset inlines every deterministic definition
-                // (review 00698d643 N2).
-                PlanNode::WithCte { .. } | PlanNode::CteRef(_) => return other("cte"),
-                // Only eager aggregation makes one, which the subset leaves off.
-                PlanNode::PartialAggregate { .. } => return other("partial_aggregate"),
+                // The rest includes `WITH` references and partial aggregates, which `classify`
+                // accepts but ΔQ has no node for: the subset inlines every deterministic definition
+                // (review 00698d643 N2) and leaves eager aggregation off.
                 _ => return other("unresolved_or_unknown_operator"),
             },
             Frame::Exit(p, exit) => {

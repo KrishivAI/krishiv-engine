@@ -120,6 +120,18 @@ http = { version = "1", default-features = false }
 # until 0.13.4 (the lock has 0.13.5 through iceberg's apache-avro 0.21), so
 # turning it on is now a plain feature decision.
 apache-avro = { version = "=0.22.0", default-features = false, features = ["bzip", "snappy"] }
+# Excel workbooks (IO-XL): .xlsx/.xlsm/.xls cell values in pure Rust (MIT), no
+# Office or LibreOffice; macros are never run (calamine does not execute them).
+calamine = { version = "=0.40.0", default-features = false }
+# The container of .xls files (MIT), already in the tree through calamine, which opens them with it: the reader counts a
+# workbook's cells before calamine parses them (`krishiv-io` `excel/xls_cost.rs`). Keep calamine's version.
+cfb = { version = "=0.17.0", default-features = false }
+# The zip reader calamine opens .xlsx/.xlsm packages with, pinned exactly: `krishiv-io` `excel/zip_guard.rs` proves
+# what a package can hold by reading the archive as zip 9.10.0 reads it (which end record and directory, ZIP64 values,
+# entry names), so a bump is behaviour to review, not a lock refresh (review of #1315 at 5e8ce8b25, P2). Keep
+# calamine's major. Not used in code: listed only to hold the version (cargo-machete ignores it in krishiv-io).
+# calamine 0.40.0 parses parts with quick-xml 0.42, which `excel/markup.rs` mirrors: a calamine bump rereads both.
+zip = { version = "=9.10.0", default-features = false }
 # Implementing `object_store::ObjectStore` (an `async_trait` trait) for store
 # wrappers; already in the tree through object_store itself.
 async-trait = { version = "0.1.89", default-features = false }
@@ -149,8 +161,8 @@ napi-derive = { version = "3.7.2", default-features = false }
 napi-build = { version = "2.7.0", default-features = false }
 hashbrown = { version = "0.17", default-features = false }
 foldhash = { version = "0.2", default-features = false }
-# Theta sketches of Iceberg Puffin NDV (P3-T024) and the T086 sketch functions; owner approved 0.6.0 pinned exactly (needs-owner, 2026-11-12). Features are additive per crate.
-datasketches = { version = "=0.6.0", default-features = false, features = ["theta"] }
+# Theta sketches of Iceberg Puffin NDV (P3-T024) and the T086 sketch functions; pinned exactly: Spark-readable bytes depend on it (owner approved 0.7 on 2026-12-09). Features are additive per crate.
+datasketches = { version = "=0.7.1", default-features = false, features = ["theta"] }
 # Digests of the md5/sha1/sha2 SQL functions (kernels); sha2 also checksums interoperability fixtures.
 md5 = { package = "md-5", version = "0.11", default-features = false }
 sha1 = { version = "0.11", default-features = false }
@@ -169,6 +181,7 @@ crossbeam-channel = { version = "0.5.17", default-features = false }
 parking_lot = { version = "0.12", default-features = false }
 bytes = { version = "1.12", default-features = false }
 futures = { version = "0.3.34", default-features = false }
+futures-core = { version = "0.3.34", default-features = false }
 roaring = { version = "0.11", default-features = false }
 smallvec = { version = "1.16", default-features = false }
 lz4_flex = { version = "0.14", default-features = false }

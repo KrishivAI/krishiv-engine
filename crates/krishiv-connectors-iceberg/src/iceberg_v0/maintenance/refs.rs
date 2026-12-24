@@ -493,6 +493,7 @@ impl EmptyAppend {
                 write_id: &write_id,
                 query_id: None,
                 idempotency_key: None,
+                extra: &[],
             },
             cx.clock.now_ms(),
             cx.max_metadata_bytes,

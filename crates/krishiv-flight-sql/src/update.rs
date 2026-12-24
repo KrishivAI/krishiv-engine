@@ -83,7 +83,7 @@ impl FlightSqlServer {
     ) -> Result<Response<DoPutStream>, Status> {
         check_statement_bytes(&command.query, self.inner.config.max_statement_bytes)?;
         let cookieless = matches!(session_cookie(metadata), SessionCookie::Absent);
-        let mut call = self.call_session(metadata, caller)?;
+        let mut call = self.call_session(metadata, caller).await?;
         let sql: Arc<str> = Arc::from(command.query.as_str());
         let (count, changed) = self.run_update(&call, &sql, metadata).await?;
         let mut response = Response::new(update_result(count));
