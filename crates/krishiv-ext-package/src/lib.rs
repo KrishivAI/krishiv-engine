@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Extension packages of Krishiv: the `.kext` file, its manifest, the allow list of publishers and the local store.
+//!
+//! [`check`] is the one way from bytes to a [`CheckedPackage`], and [`Store`] repeats it on every load. This crate
+//! holds no signature verifier: until a [`VerifyBundle`] is linked, [`NoVerifier`] refuses every signed package.
+#![forbid(unsafe_code)]
+
+mod archive;
+mod check;
+mod digest;
+mod error;
+mod manifest;
+mod store;
+#[cfg(test)]
+mod tests;
+mod trust;
+
+pub use check::{
+    CheckedPackage, DEFAULT_MAX_PACKAGE_BYTES, NoVerifier, Request, VerifyBundle, check,
+};
+pub use digest::Digest;
+pub use error::{ExtensionError, Mismatch, Refusal};
+pub use manifest::{ApiVersion, Capability, HOST_API, Manifest, Provides, Runtime};
+pub use store::Store;
+pub use trust::{GITHUB_ISSUER, Publisher, Signer, TrustPolicy};

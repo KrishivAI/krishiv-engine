@@ -209,6 +209,22 @@ SQLSTATE `0A000`.
 The feature <feature> is experimental and off. Set "<key>" to "true" to use it.
 ~~~
 
+## KRISHIV_EXTENSION_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The extension <extension> was refused: <reason>.
+~~~
+
+## KRISHIV_EXTENSION_NOT_AVAILABLE
+
+SQLSTATE `42704`.
+
+~~~text
+The extension <extension> is not available: <reason>.
+~~~
+
 ## KRISHIV_FILE_CHANGED_DURING_READ
 
 SQLSTATE `KD001`. Only operators see its details: a server sends a client the message with its values replaced.

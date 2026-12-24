@@ -1,0 +1,32 @@
+# krishiv-ext-package
+
+**Layer:** L2 (depends on `krishiv-common` only among Krishiv crates; `cargo xtask layering`).
+No crate uses it yet: the signature verifier, the SQL commands and the WebAssembly host come in later changes.
+
+## Purpose
+Extension packages (ADR 0064): the `.kext` file, its manifest, the allow list of publishers and the local store.
+
+## Key files
+Paths are relative to this crate.
+- `src/check.rs` `check`: the one way from bytes to a `CheckedPackage`, in a fixed order; the trait `VerifyBundle`
+- `src/trust.rs` `TrustPolicy`, allow-list entries (`Publisher`) and `Signer`, the identity a bundle proves
+- `src/manifest.rs` `krishiv-extension.toml`, `HOST_API`, names, versions and capabilities
+- `src/archive.rs` the strict in-memory ZIP reader
+- `src/store.rs` `Store`: `<home>/extensions/v1/wasm/<name>/<version>/<sha256>.kext` and its bundle
+- `src/error.rs` `ExtensionError` (`KRISHIV_EXTENSION_INVALID`, `KRISHIV_EXTENSION_NOT_AVAILABLE`), one `Refusal` per check
+
+## Invariants
+- Fails closed: a missing bundle, a missing verifier or any doubt is a refusal. Only `TrustPolicy::embedded` can allow
+  unsigned packages; `TrustPolicy::server` has no such option.
+- Nothing inside a package is parsed before its signature and publisher are checked. (An allowed unsigned package has
+  neither.)
+- `Store::load` repeats every check with the policy of now. The folder is not trusted.
+- Packages are never unpacked to disk. The ZIP reader refuses what it does not need instead of skipping it.
+- A repository is matched by its number too: a name can be registered again by someone else.
+- The manifest asks for capabilities; it never grants them.
+
+## ADRs (in `../krishiv-internal/adr/`)
+0064, 0028, 0029
+
+## Tests
+`cargo nextest run -p krishiv-ext-package` · `cargo clippy -p krishiv-ext-package --all-targets -- -D warnings`
