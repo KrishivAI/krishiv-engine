@@ -40,7 +40,7 @@ impl RestClient {
             caller,
             namespace,
             None,
-            Some(body.to_string().into_bytes()),
+            Some(body.to_string().as_bytes()),
             |c, server| c.url(server, &["namespaces"]),
         )
     }
@@ -58,7 +58,7 @@ impl RestClient {
             caller,
             namespace,
             None,
-            Some(body.to_string().into_bytes()),
+            Some(body.to_string().as_bytes()),
             |c, server| {
                 let ns = namespace_path(namespace, &server.separator);
                 c.url(server, &["namespaces", &ns, "properties"])
@@ -90,7 +90,7 @@ impl RestClient {
             caller,
             namespace,
             Some(table),
-            Some(body.to_string().into_bytes()),
+            Some(body.to_string().as_bytes()),
             |c, server| {
                 let ns = namespace_path(namespace, &server.separator);
                 c.url(server, &["namespaces", &ns, "tables"])
@@ -124,7 +124,7 @@ impl RestClient {
         caller: &RestCaller,
         namespace: &[String],
         table: Option<&str>,
-        body: Option<Vec<u8>>,
+        body: Option<&[u8]>,
         url: impl FnOnce(&Self, &Server) -> Result<Url, RestError>,
     ) -> Result<Ddl, KrishivError> {
         let deadline = self.deadline();
@@ -140,7 +140,7 @@ impl RestClient {
                 let mut request = Request::get(url.clone());
                 request.post = body.is_some();
                 request.delete = body.is_none();
-                request.json.clone_from(&body);
+                request.json = body.map(<[u8]>::to_vec);
                 request.headers.extend(headers.clone());
                 request.bearer.clone_from(&bearer);
                 let mut response = self.http.call(request, deadline)?;
