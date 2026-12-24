@@ -171,6 +171,9 @@ pub(crate) struct Cursor {
     pub(crate) ring: String,
     pub(crate) segment: u64,
     pub(crate) offset: u64,
+    /// Hash of the segment's first line (at most 64 bytes), set once a line of it was sent. A segment number reused after
+    /// the files were deleted has another first line: the cursor then starts a new ring instead of skipping events.
+    pub(crate) head: Option<String>,
 }
 
 impl Cursor {
@@ -194,6 +197,7 @@ impl Cursor {
             ring,
             segment,
             offset: 0,
+            head: None,
         }
     }
 
@@ -214,6 +218,7 @@ impl Cursor {
             ring: v.get("ring")?.as_str()?.to_owned(),
             segment: v.get("segment")?.as_u64()?,
             offset: v.get("offset")?.as_u64()?,
+            head: v.get("head").and_then(|h| h.as_str()).map(str::to_owned),
         })
     }
 
@@ -229,6 +234,7 @@ impl Cursor {
             "ring": self.ring,
             "segment": self.segment,
             "offset": self.offset,
+            "head": self.head,
         });
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(body.to_string().as_bytes())?;
@@ -261,6 +267,8 @@ pub(crate) struct Gaps {
     pub(crate) lost_segments: u64,
     /// Unterminated tails of closed segments, skipped.
     pub(crate) skipped_tails: u64,
+    /// Lines longer than the largest request body, skipped (they could never be sent).
+    pub(crate) oversized: u64,
 }
 
 /// The next batch after `cursor` (moved past segments that are gone or finished), at most `max_events` lines.
@@ -293,6 +301,7 @@ pub(crate) fn next_batch(
             gaps.lost_segments += next.saturating_sub(cursor.segment).max(1);
             cursor.segment = next;
             cursor.offset = 0;
+            cursor.head = None;
             continue;
         }
         let path = segment_file(prefix, cursor.segment);
@@ -303,12 +312,34 @@ pub(crate) fn next_batch(
             cursor.offset = len;
         }
         cursor.offset = line_start(&mut file, cursor.offset)?;
+        if cursor.offset > 0 {
+            let now = segment_head(&mut file)?;
+            match (&cursor.head, now) {
+                (Some(saved), Some(now)) if *saved != now => {
+                    // The segment number was reused by new files: this is another life of the directory.
+                    *cursor = Cursor::fresh(cursor.segment);
+                    continue;
+                }
+                (None, now) => cursor.head = now,
+                _ => {}
+            }
+        }
         file.seek(SeekFrom::Start(cursor.offset))?;
         let mut raw = Vec::new();
-        file.take((MAX_BODY as u64).saturating_add(1))
+        (&mut file)
+            .take((MAX_BODY as u64).saturating_add(1))
             .read_to_end(&mut raw)?;
         let is_newest = cursor.segment == newest;
         let (body, events, lines, used) = cut_lines(&raw, kinds, max_events);
+        if used == 0 && raw.len() > MAX_BODY && !raw.contains(&b'\n') {
+            // One line is longer than a request body can be: skip it once its end is written.
+            let Some(end) = line_end(&mut file, cursor.offset)? else {
+                return Ok(None);
+            };
+            gaps.oversized += 1;
+            cursor.offset = end;
+            continue;
+        }
         if used == 0 {
             if is_newest {
                 return Ok(None);
@@ -321,6 +352,7 @@ pub(crate) fn next_batch(
             let Some(next) = next else { return Ok(None) };
             cursor.segment = next;
             cursor.offset = 0;
+            cursor.head = None;
             continue;
         }
         return Ok(Some(Batch {
@@ -351,6 +383,50 @@ fn line_start(file: &mut std::fs::File, offset: u64) -> std::io::Result<u64> {
         None if from == 0 => 0,
         None => offset,
     })
+}
+
+/// Hash of the first line of the segment, at most its first 64 bytes; `None` while the line is shorter and unfinished.
+fn segment_head(file: &mut std::fs::File) -> std::io::Result<Option<String>> {
+    let mut buf = [0_u8; 64];
+    file.seek(SeekFrom::Start(0))?;
+    let mut got = 0;
+    while got < buf.len() {
+        let n = file.read(&mut buf[got..])?;
+        if n == 0 {
+            break;
+        }
+        got += n;
+    }
+    let cut = match buf[..got].iter().position(|b| *b == b'\n') {
+        Some(i) => i + 1,
+        None if got == buf.len() => got,
+        None => return Ok(None),
+    };
+    let digest = Sha256::digest(&buf[..cut]);
+    Ok(Some(digest.iter().take(8).fold(
+        String::new(),
+        |mut s, b| {
+            s.push_str(&format!("{b:02x}"));
+            s
+        },
+    )))
+}
+
+/// The offset after the next newline at or past `from`; `None` when the file has none yet.
+fn line_end(file: &mut std::fs::File, from: u64) -> std::io::Result<Option<u64>> {
+    file.seek(SeekFrom::Start(from))?;
+    let mut buf = vec![0_u8; 64 << 10];
+    let mut at = from;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if let Some(i) = buf[..n].iter().position(|b| *b == b'\n') {
+            return Ok(Some(at + i as u64 + 1));
+        }
+        at += n as u64;
+    }
 }
 
 /// The whole lines at the start of `raw`: the wanted ones as a body, the count of events, the count of lines
@@ -549,6 +625,9 @@ impl<T: Transport> Sender<T> {
     }
 
     fn advance(&mut self, to: (u64, u64)) {
+        if self.cursor.segment != to.0 {
+            self.cursor.head = None;
+        }
         self.cursor.segment = to.0;
         self.cursor.offset = to.1;
         if let Err(e) = self.cursor.save(&self.settings.prefix) {
@@ -575,6 +654,12 @@ impl<T: Transport> Sender<T> {
             tracing::warn!(
                 segments = gaps.lost_segments,
                 "event segments were removed before they were sent"
+            );
+        }
+        if gaps.oversized > 0 {
+            tracing::warn!(
+                lines = gaps.oversized,
+                "event lines over 4 MiB were skipped by the HTTP sender"
             );
         }
         if gaps.skipped_tails > 0 {
@@ -832,7 +917,15 @@ impl HttpSink {
     /// # Errors
     /// The HTTP client cannot be built.
     pub(crate) fn start(settings: Settings) -> Result<Self, KrishivError> {
-        let transport = Reqwest::new(&settings)?;
+        // reqwest's blocking client panics (debug builds) when built inside an async runtime: build it on a thread of its own.
+        let transport = std::thread::scope(|scope| scope.spawn(|| Reqwest::new(&settings)).join())
+            .map_err(|_| {
+                bad(
+                    "krishiv.experimental.events.http",
+                    "true",
+                    "the HTTP client could not be built".to_owned(),
+                )
+            })??;
         Self::start_with(settings, transport)
     }
 

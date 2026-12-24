@@ -339,7 +339,12 @@ fn ten_refused_lines_stop_the_sender_at_the_fourth() {
     assert_eq!(sender.counters.rejected.load(Ordering::Relaxed), 3);
     // The first line and three refused ones are behind the cursor; the fourth is held.
     let held_at = sender.cursor().offset;
-    assert!(held_at < text.len() as u64);
+    let fourth = text
+        .match_indices('\n')
+        .nth(3)
+        .map(|(i, _)| i as u64 + 1)
+        .unwrap();
+    assert_eq!(held_at, fourth);
     assert!(matches!(sender.step(), Step::Backoff(_)));
     assert_eq!(sender.cursor().offset, held_at);
     assert_eq!(sender.counters.rejected.load(Ordering::Relaxed), 3);
@@ -355,7 +360,7 @@ fn a_segment_rotated_away_before_it_was_sent_is_counted_as_lost() {
     env.segment(3, &lines("finished", 2));
     env.segment(4, &lines("finished", 1));
     step_until_idle(&mut sender);
-    assert_eq!(sender.counters.lost_segments.load(Ordering::Relaxed), 1);
+    assert_eq!(sender.counters.lost_segments.load(Ordering::Relaxed), 2);
     assert_eq!(sender.counters.sent.load(Ordering::Relaxed), 3);
     assert_eq!(sender.cursor().segment, 4);
 }
@@ -367,6 +372,7 @@ fn an_emptied_directory_with_an_old_cursor_starts_again_with_a_new_ring() {
         ring: "oldring".to_owned(),
         segment: 9,
         offset: 123,
+        head: None,
     }
     .save(&env.prefix)
     .unwrap();
@@ -766,4 +772,49 @@ fn a_ca_file_that_is_missing_or_not_pem_refuses_startup() {
     std::fs::write(env.dir.path().join("bad.pem"), "no certificates here").unwrap();
     settings.ca_file = Some(env.dir.path().join("bad.pem"));
     assert!(Reqwest::new(&settings).is_err());
+}
+
+#[test]
+fn a_reused_segment_number_with_new_files_starts_a_new_ring() {
+    let env = Env::new();
+    env.segment(1, &lines("finished", 3));
+    let script = Script::default();
+    let mut sender = env.sender(&script);
+    step_until_idle(&mut sender);
+    let old_ring = sender.cursor().ring.clone();
+    let offset = sender.cursor().offset;
+    drop(sender);
+    // The files were deleted and the writer started again at the same number, with other lines and a longer file.
+    env.segment(
+        1,
+        &format!(
+            "{{\"kind\":\"started\",\"n\":99}}\n{}",
+            lines("finished", 5)
+        ),
+    );
+    assert!(
+        std::fs::metadata(segment_file(&env.prefix, 1))
+            .unwrap()
+            .len()
+            > offset
+    );
+    let script = Script::default();
+    let mut sender = env.sender(&script);
+    step_until_idle(&mut sender);
+    assert_ne!(sender.cursor().ring, old_ring);
+    assert_eq!(script.seen()[0].from, "1:0");
+}
+
+#[test]
+fn a_line_over_the_body_limit_is_skipped_and_counted() {
+    let env = Env::new();
+    let huge = format!(
+        "{{\"kind\":\"finished\",\"pad\":\"{}\"}}\n",
+        "x".repeat(MAX_BODY + 10)
+    );
+    env.segment(1, &format!("{huge}{}", lines("finished", 2)));
+    let script = Script::default();
+    let mut sender = env.sender(&script);
+    step_until_idle(&mut sender);
+    assert_eq!(sender.counters.sent.load(Ordering::Relaxed), 2);
 }

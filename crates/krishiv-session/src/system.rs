@@ -1489,6 +1489,15 @@ impl QueryRow {
                     .map(|h| size_of::<HintRow>() + h.message.len())
                     .sum::<usize>()
             })
+            + self
+                .bytes_by_location
+                .iter()
+                .map(|l| {
+                    size_of::<krishiv_io::LocationBytes>()
+                        + l.location.as_ref().map_or(0, String::len)
+                        + l.region.as_ref().map_or(0, String::len)
+                })
+                .sum::<usize>()
             + operators
     }
 }
