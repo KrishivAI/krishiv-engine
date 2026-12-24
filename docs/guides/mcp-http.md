@@ -45,6 +45,10 @@ krishiv.mcp.audience          krishiv:engine:<name>:mcp
 krishiv.mcp.revocation.file   /var/lib/krishiv/mcp-revoked.json
 ```
 
+Keep the revocation file in a directory that belongs to the account the server runs as and that no other account can
+write to. The server checks the file's own permissions, not its directory's: someone who can write to the directory can
+replace the file and so undo a revocation.
+
 Choose an audience that nothing else uses. The server refuses to start if it equals `krishiv.auth.oidc.audience`.
 
 It also needs an issuer: your OIDC provider, the server's own, or both. With `krishiv.auth.oidc.issuer` set, tokens
@@ -118,6 +122,14 @@ next request on. A call that is already running may finish.
 The server has one list for all its endpoints. `--principal` therefore also refuses the principal's static token, client
 certificate and older OpenID Connect tokens on Spark Connect, Flight SQL and the HTTP endpoints. See
 [Revoke a credential](single-node-server-security.md#revoke-a-credential).
+
+**An `mcp-revoke --principal` entry ends by itself**, after the longest time a token can live plus twice the allowance
+for clock differences. From then on the principal's static token and client certificate work again. If one of those
+leaked, use `POST /api/admin/v1/revocations` without `until`, which holds until you lift it, and remove the static
+token or the certificate from the server's configuration.
+
+The commands do not stop you from revoking the `jti` of the token you are using yourself. The file's format is named
+`krishiv-mcp-revocations`, also when `krishiv.auth.revocation.file` names it.
 
 After `--principal`, a new token for the same principal works only once the allowance for clock differences has passed.
 Until then `mcp-token` refuses to mint one, with `KRISHIV_ADMIN_PRECONDITION_FAILED` and the time to wait.

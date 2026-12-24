@@ -20,6 +20,7 @@ use super::mcp::McpCaller;
 use super::secret_ref::invalid;
 use crate::durable_file;
 
+/// Names the format, not the surface: the list covers every one, and files written before it did keep opening.
 const FORMAT_NAME: &str = "krishiv-mcp-revocations";
 
 /// The current version of the file format. Version 1 had no end on a principal's entry.

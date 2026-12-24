@@ -14,10 +14,12 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
 use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
 use krishiv_exec::python_udtf::{UdtfAnalysis, UdtfAnalyzeSpec};
-use krishiv_plan::PythonEvalType;
+use krishiv_plan::analyzer::{PolicyVersion, RowColumnPolicy};
+use krishiv_plan::{Expr, ExprNode, FunctionCall, PythonEvalType};
 use krishiv_session::{
-    AllowAll, ArgField, EngineRuntime, InvokeContext, Principal, PrincipalKind, PythonUdfDef,
-    PythonUdtfDef, ReturnField, ScalarUdf, Session, Signature, UdfArg, UdfError,
+    AccessDecision, AccessPolicy, AllowAll, ArgField, EngineRuntime, InvokeContext, Principal,
+    PrincipalKind, Privilege, PythonUdfDef, PythonUdtfDef, ReturnField, ScalarUdf, Securable,
+    Session, Signature, UdfArg, UdfError,
 };
 use krishiv_types::{DataType, StructField, StructType};
 
@@ -386,5 +388,71 @@ fn variables_are_left_as_written() {
     for session in [caller.clone_session().unwrap(), caller] {
         assert!(!session.substitutes_variables());
         assert_eq!(text(&session), "${env:PATH}");
+    }
+}
+
+/// Reads of a table go through a row filter, or a mask of `id`, that calls `secret_fn`.
+struct CallsAUserFunction {
+    masked: bool,
+}
+
+impl AccessPolicy for CallsAUserFunction {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        _: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let call = Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
+            name: "secret_fn".to_owned(),
+            qualifier: Vec::new(),
+            arg_names: Vec::new(),
+            args: vec![Arc::new(Expr::column(["id"]))],
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+        })));
+        let decision = if privilege != Privilege::Select {
+            AccessDecision::Allow
+        } else if self.masked {
+            AccessDecision::AllowWith(RowColumnPolicy {
+                column_masks: [("id".to_owned(), call)].into(),
+                ..RowColumnPolicy::default()
+            })
+        } else {
+            AccessDecision::AllowWith(RowColumnPolicy {
+                row_filter: Some(call),
+                ..RowColumnPolicy::default()
+            })
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// Row filters and masks are not applied yet, so the read is refused whole. When they are, a filter
+/// that calls a user function must still be refused here, without its name.
+#[test]
+fn a_row_filter_or_mask_that_calls_a_user_function_is_refused() {
+    let (base, _, _dir) = sessions();
+    for sql in [
+        "CREATE FUNCTION secret_fn(x BIGINT) RETURNS BOOLEAN RETURN x > 1",
+        "CREATE TABLE guarded AS SELECT id FROM range(3)",
+    ] {
+        run(&base, sql).unwrap();
+    }
+    for masked in [false, true] {
+        let caller = base.new_built_ins_only_session_as_with_profile(
+            Principal::new("mia", PrincipalKind::User),
+            Arc::new(CallsAUserFunction { masked }),
+            base.spark_profile(),
+        );
+        let e = run(&caller, "SELECT id FROM guarded").unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+        assert!(!e.to_string().contains("secret_fn"), "{e}");
     }
 }

@@ -474,7 +474,7 @@ async fn every_token_problem_gets_the_same_bytes() {
 }
 
 #[tokio::test]
-async fn method_origin_body_and_host_are_checked_after_the_token() {
+async fn method_origin_body_and_host_are_checked() {
     let server = Server::start(&[]).await;
     let token = server.token("ann");
     let bearer = format!("Bearer {token}");
@@ -498,6 +498,9 @@ async fn method_origin_body_and_host_are_checked_after_the_token() {
     assert_eq!(reply.status, 413, "{reply:?}");
 
     let rebound = ("Host", "evil.example");
+    // Before the token: no answer says whether a token was good to a page that rebinds a name.
+    let reply = server.send("POST", "/mcp", &[rebound], "").await;
+    assert_eq!(reply.status, 421, "{reply:?}");
     assert_eq!(
         server
             .mcp(&token, "tools/list", "", &[rebound])

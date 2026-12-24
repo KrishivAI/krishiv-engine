@@ -21,6 +21,13 @@ pub type OpenSession = dyn Fn(Principal, Role) -> Result<Session, KrishivError> 
 /// How long the tools of a caller that sends nothing are kept, and with them its query history.
 const IDLE: Duration = Duration::from_secs(60 * 60);
 
+/// How often idle callers are looked for.
+const SWEEP: Duration = Duration::from_secs(60);
+
+/// The most callers whose tools are kept: one more drops those of the caller longest without a call.
+/// Its running calls finish, and its next call starts a new query history.
+const MAX_CALLERS: usize = 1024;
+
 /// Whose tools they are: another role or other groups are another caller, so a query history never
 /// crosses a change of rights.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -48,12 +55,47 @@ struct Kept {
     used: Instant,
 }
 
+/// The callers' tools, and when idle ones were last looked for.
+#[derive(Default)]
+struct Callers {
+    kept: HashMap<Key, Kept>,
+    swept: Option<Instant>,
+}
+
+impl Callers {
+    fn tools(&mut self, key: Key, now: Instant, make: impl FnOnce() -> Tools) -> Arc<Tools> {
+        let due = |at: Instant| now.saturating_duration_since(at) >= SWEEP;
+        if self.swept.is_none_or(due) {
+            self.swept = Some(now);
+            self.kept
+                .retain(|_, k| now.saturating_duration_since(k.used) < IDLE);
+        }
+        if let Some(entry) = self.kept.get_mut(&key) {
+            entry.used = now;
+            return Arc::clone(&entry.tools);
+        }
+        if self.kept.len() >= MAX_CALLERS {
+            let oldest = self.kept.iter().min_by_key(|(_, k)| k.used);
+            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
+                self.kept.remove(&oldest);
+            }
+        }
+        let tools = Arc::new(make());
+        let entry = Kept {
+            tools: Arc::clone(&tools),
+            used: now,
+        };
+        self.kept.insert(key, entry);
+        tools
+    }
+}
+
 /// The query tools of every caller. Each call runs in a new session, opened for the token's
 /// principal, that allows reads only.
 pub struct SessionTools {
     sessions: Arc<OpenSession>,
     limits: SessionLimits,
-    kept: Mutex<HashMap<Key, Kept>>,
+    callers: Mutex<Callers>,
 }
 
 impl std::fmt::Debug for SessionTools {
@@ -78,19 +120,15 @@ impl SessionTools {
                 max_cost: limits.max_cost,
                 running: count(limits.concurrent),
             },
-            kept: Mutex::default(),
+            callers: Mutex::default(),
         }
     }
 
     fn of(&self, caller: &McpCaller, now: Instant) -> Arc<Tools> {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|_, k| now.saturating_duration_since(k.used) < IDLE);
-        let entry = kept.entry(Key::of(caller)).or_insert_with(|| Kept {
-            tools: Arc::new(Tools::over_sessions(self.source(caller), self.limits)),
-            used: now,
-        });
-        entry.used = now;
-        Arc::clone(&entry.tools)
+        let mut callers = self.callers.lock().unwrap_or_else(PoisonError::into_inner);
+        callers.tools(Key::of(caller), now, || {
+            Tools::over_sessions(self.source(caller), self.limits)
+        })
     }
 
     fn source(&self, caller: &McpCaller) -> SessionSource {
@@ -110,5 +148,64 @@ impl PrincipalTools for SessionTools {
     ) -> BoxFuture<'a, Answer> {
         let tools = self.of(caller, Instant::now());
         Box::pin(async move { tools.call(name, args).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_common::error::InternalError;
+
+    use super::*;
+
+    fn key(principal: &str) -> Key {
+        Key {
+            principal: principal.to_owned(),
+            role: Role::Operator,
+            groups: Vec::new(),
+        }
+    }
+
+    fn tools() -> Tools {
+        let limits = SessionLimits {
+            max_rows: 1,
+            max_bytes: 1,
+            max_seconds: 1.0,
+            max_cost: None,
+            running: 1,
+        };
+        Tools::over_sessions(
+            Arc::new(|| {
+                Err(InternalError {
+                    message: "no session".to_owned(),
+                }
+                .into())
+            }),
+            limits,
+        )
+    }
+
+    #[test]
+    fn a_full_map_drops_the_caller_longest_without_a_call() {
+        let mut callers = Callers::default();
+        let start = Instant::now();
+        let first = callers.tools(key("0"), start, tools);
+        for n in 1..MAX_CALLERS {
+            callers.tools(key(&n.to_string()), start + Duration::from_millis(1), tools);
+        }
+        let later = start + Duration::from_secs(1);
+        assert!(Arc::ptr_eq(&first, &callers.tools(key("0"), later, tools)));
+        callers.tools(key("one more"), later, tools);
+        assert_eq!(callers.kept.len(), MAX_CALLERS);
+        assert!(Arc::ptr_eq(&first, &callers.tools(key("0"), later, tools)));
+    }
+
+    #[test]
+    fn idle_callers_are_dropped_at_the_next_sweep() {
+        let mut callers = Callers::default();
+        let start = Instant::now();
+        callers.tools(key("ann"), start, tools);
+        callers.tools(key("bo"), start + IDLE, tools);
+        assert_eq!(callers.kept.len(), 1);
+        assert!(callers.kept.contains_key(&key("bo")));
     }
 }

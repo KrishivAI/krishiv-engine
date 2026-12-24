@@ -499,15 +499,16 @@ impl ServerAuth {
     ) -> bool {
         let refused = self.revocations.refuses(shown, unix_now());
         if refused {
+            let (listener, peer) = (credentials.surface.as_str(), credentials.peer);
             tracing::info!(
                 target: "krishiv::audit",
-                listener = credentials.surface.as_str(),
+                listener,
                 caller = %shown.principal,
                 method = method.as_str(),
                 decision = "denied",
                 reason_code = "revoked",
                 jti = shown.token_id,
-                remote_addr = %credentials.peer,
+                remote_addr = %peer,
                 "revoked credential"
             );
         }

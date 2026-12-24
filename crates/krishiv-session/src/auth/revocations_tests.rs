@@ -85,6 +85,21 @@ fn a_revoked_principal_loses_every_token_issued_up_to_the_skew() {
     assert!(!list.is_revoked(&caller("b", "x", T as f64)));
 }
 
+/// The entry `mcp-revoke` makes ends, so it holds back a static token or a certificate only that long; one made
+/// without an end holds until it is lifted.
+#[test]
+fn an_mcp_revocation_of_a_principal_ends_for_its_static_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = open(&file(&dir), T);
+    assert!(!list.refuses(timeless("a"), T));
+    list.revoke(Revoke::Principal("a"), T).unwrap();
+    assert!(list.refuses(timeless("a"), T));
+    assert!(list.refuses(timeless("a"), T + KEPT - 1));
+    assert!(!list.refuses(timeless("a"), T + KEPT));
+    list.revoke_all(&[Revoke::Principal("b")], None, T).unwrap();
+    assert!(list.refuses(timeless("b"), T + 100 * KEPT));
+}
+
 #[test]
 fn a_new_token_waits_until_the_revocation_no_longer_covers_it() {
     let dir = tempfile::tempdir().unwrap();

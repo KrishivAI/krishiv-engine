@@ -49,10 +49,12 @@ POST /api/admin/v1/revocations
 
 - `principals` refuses every token issued to the principal up to now, and the principal's static token and client
   certificate. It also refuses acting for that principal. A token issued later works again, where "later" allows for
-  clock differences: the token must be issued more than `krishiv.auth.oidc.clockSkew` plus one second after the
-  revocation (about a minute with the default), so a new sign-in right after it is still refused. A static token and a
-  certificate carry no issue time, so they stay refused until the entry ends (`until`) or is lifted.
-- `tokenIds` refuses single tokens by their `jti`.
+  clock differences: the token must be issued more than the allowed clock difference plus one second after the
+  revocation (about a minute with the defaults), so a new sign-in right after it is still refused. The allowed
+  difference is the larger of the ones set for OpenID Connect (`krishiv.auth.oidc.clockSkew`) and for assertions. A
+  static token and a certificate carry no issue time, so they stay refused until the entry ends (`until`) or is
+  lifted.
+- `tokenIds` refuses single tokens by their `jti`. The server does not check whether one is your own.
 - `endLiveWork` also ends the open sessions of the principals and cancels their queries. Without it, sessions that are
   already open go on.
 
@@ -60,7 +62,8 @@ The caller gets the usual answer for a wrong credential; the audit log has the r
 lists the entries and `POST /revocations:lift` removes them. You cannot revoke your own principal.
 
 Set `krishiv.auth.revocation.file` to keep the list across restarts. Without it, a restart accepts the credentials
-again. If `krishiv.mcp.revocation.file` is also set, both must name the same file. **A leaked static token must be
+again. Keep the file in a directory that only the server's account can write to: the server does not check the
+directory. If `krishiv.mcp.revocation.file` is also set, both must name the same file. **A leaked static token must be
 removed from the server's configuration before you lift its entry.**
 
 Each server has its own list. If you run several, send the call to each one.
