@@ -94,6 +94,29 @@ impl DataFrameReader {
     /// ```
     #[must_use]
     pub fn load<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        // A registered connector (IE-11d) answers to its name. As in Spark its paths are the
+        // `path` option (one path) or `paths` (a JSON array), so two reads of different paths
+        // are different reads.
+        if self.session.state.connectors.get(&self.format).is_ok() {
+            let mut options = self.options;
+            let paths: Vec<String> = paths.into_iter().map(|p| p.as_ref().to_owned()).collect();
+            match paths.as_slice() {
+                [] => {}
+                [one] => {
+                    options.insert("path".to_owned(), OptionValue::from_user("path", one));
+                }
+                many => {
+                    let json = serde_json::to_string(many).unwrap_or_default();
+                    options.insert("paths".to_owned(), OptionValue::from_user("paths", &json));
+                }
+            }
+            let mut source = ReadSource::connector(self.format.to_lowercase(), options);
+            if let Some(schema) = self.schema {
+                source = source.with_schema(schema);
+            }
+            let plan = LogicalPlan::new(PlanNode::Read(source));
+            return DataFrame::new(self.session, Arc::new(plan));
+        }
         let mut plan = read_files(&self.format, typed_paths(paths), self.options);
         if let PlanNode::Read(ReadSource::Files { schema, .. }) = &mut plan.node {
             *schema = self.schema;
