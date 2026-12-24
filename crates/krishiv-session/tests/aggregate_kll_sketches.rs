@@ -242,3 +242,195 @@ fn an_empty_input_sketch_keeps_its_k_through_a_merge() -> R {
     assert_eq!(got, ["true"]);
     Ok(())
 }
+
+fn interop_json(file: &str) -> R<serde_json::Value> {
+    let path = format!(
+        "{}/../../tests/spark-golden/functions/kll_interop/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+}
+
+fn strings(v: &serde_json::Value) -> R<Vec<String>> {
+    v.as_array()
+        .ok_or("an array")?
+        .iter()
+        .map(|x| Ok(x.as_str().ok_or("a string")?.to_owned()))
+        .collect()
+}
+
+/// `gen.py`'s `answers`: n, the quantile of each rank and the rank of each probe value, each printed as a string.
+fn answers(s: &Session, ty: &str, hex: &str, ranks: &[f64], probes: &[String]) -> R<Vec<String>> {
+    let b = format!("unhex('{hex}')");
+    let mut cols = vec![format!("CAST(kll_sketch_get_n_{ty}({b}) AS STRING)")];
+    cols.extend(
+        ranks
+            .iter()
+            .map(|r| format!("CAST(kll_sketch_get_quantile_{ty}({b}, {r:?}D) AS STRING)")),
+    );
+    cols.extend(
+        probes
+            .iter()
+            .map(|p| format!("CAST(kll_sketch_get_rank_{ty}({b}, CAST('{p}' AS {ty})) AS STRING)")),
+    );
+    Ok(rows(s, &format!("SELECT {}", cols.join(", ")))?
+        .remove(0)
+        .split('|')
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The same answers as `gen.py` recorded them.
+fn recorded(v: &serde_json::Value) -> R<Vec<String>> {
+    let mut out = vec![v["n"].as_str().ok_or("n")?.to_owned()];
+    out.extend(strings(&v["quantiles"])?);
+    out.extend(strings(&v["ranks"])?);
+    Ok(out)
+}
+
+/// Spark 4.2.0's bytes answer in Krishiv exactly as they do in Spark, and Krishiv's bytes answer in Spark exactly as
+/// they do in Krishiv (`tests/spark-golden/functions/kll_interop/`). Above `k` a sketch keeps a random half of each
+/// full level, so two sketches of the same rows are compared by rank error, not by bytes.
+#[test]
+fn sketches_cross_between_spark_and_krishiv() -> R {
+    // Three times the 1.33% normalized rank error of the default k (200): the random levels must not fail the test.
+    const RANK_ERROR: f64 = 0.04;
+    let s = Session::new()?;
+    let fx = interop_json("fixture.json")?;
+    let ranks: Vec<f64> = fx["ranks"]
+        .as_array()
+        .ok_or("ranks")?
+        .iter()
+        .filter_map(serde_json::Value::as_f64)
+        .collect();
+    let sketches = fx["sketches"].as_object().ok_or("sketches")?;
+    let field = |v: &serde_json::Value, k: &str| -> R<String> {
+        Ok(v[k].as_str().ok_or("a string field")?.to_owned())
+    };
+    let mut own = serde_json::Map::new();
+    for (name, f) in sketches {
+        let (ty, expr, n) = (field(f, "type")?, field(f, "expr")?, &f["rows"]);
+        let hex = rows(
+            &s,
+            &format!(
+                "SELECT hex(kll_sketch_agg_{ty}(v)) FROM (SELECT {expr} AS v FROM range(0, {n}, 1, 1))"
+            ),
+        )?
+        .remove(0);
+        own.insert(name.clone(), serde_json::Value::String(hex));
+    }
+    // The input of the reverse step (Spark reads Krishiv's bytes), `gen.py`'s second argument. The checks still run.
+    if let Ok(path) = std::env::var("KRISHIV_KLL_INTEROP_DUMP") {
+        std::fs::write(path, serde_json::to_string_pretty(&own)?)?;
+    }
+    let kept = interop_json("krishiv-compact.json")?;
+    let before = interop_json("krishiv-compact-0.6.json")?;
+    let reverse = interop_json("reverse.json")?;
+    for (name, f) in sketches {
+        let (ty, spark_hex) = (field(f, "type")?, field(f, "hex")?);
+        let probes = strings(&f["probes"])?;
+        assert_eq!(
+            answers(&s, &ty, &spark_hex, &ranks, &probes)?,
+            recorded(f)?,
+            "{name}: Spark's bytes"
+        );
+        let kept_hex = field(&kept, name)?;
+        let back = &reverse["krishiv_read_by_spark"][name];
+        assert_eq!(
+            answers(&s, &ty, &kept_hex, &ranks, &probes)?,
+            recorded(back)?,
+            "{name}: Krishiv's bytes in Spark"
+        );
+        let fresh = field(&serde_json::Value::Object(own.clone()), name)?;
+        let small = name.ends_with("_small");
+        if small {
+            // Below k nothing is dropped: the bytes are a function of the rows.
+            assert_eq!(
+                fresh, kept_hex,
+                "{name}: Krishiv's bytes changed; see the README"
+            );
+        }
+        let merged = rows(
+            &s,
+            &format!("SELECT hex(kll_sketch_merge_{ty}(unhex('{fresh}'), unhex('{spark_hex}')))"),
+        )?
+        .remove(0);
+        // A sketch stored by a Krishiv built on datasketches 0.6.0 still reads and merges.
+        let old = field(&before, name)?;
+        let old_merged = rows(
+            &s,
+            &format!("SELECT hex(kll_sketch_merge_{ty}(unhex('{old}'), unhex('{fresh}')))"),
+        )?
+        .remove(0);
+        let rows_in = f["rows"].as_i64().ok_or("rows")?;
+        let (exact, exact_quantiles) = (strings(&f["ranks"])?, strings(&f["quantiles"])?);
+        // The rows themselves, in order: they are distinct, so a value's true rank is its position. A merge of two
+        // sketches of the same rows doubles every value and leaves the ranks alone.
+        let mut values = rows(
+            &s,
+            &format!(
+                "SELECT CAST({} AS DOUBLE) FROM range(0, {rows_in})",
+                field(f, "expr")?
+            ),
+        )?
+        .iter()
+        .map(|v| v.parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()?;
+        values.sort_by(f64::total_cmp);
+        let count = f64::from(u32::try_from(values.len())?);
+        for (what, got, n) in [
+            ("fresh", answers(&s, &ty, &fresh, &ranks, &probes)?, rows_in),
+            (
+                "from 0.6",
+                answers(&s, &ty, &old, &ranks, &probes)?,
+                rows_in,
+            ),
+            (
+                "from 0.6, merged",
+                answers(&s, &ty, &old_merged, &ranks, &probes)?,
+                2 * rows_in,
+            ),
+            (
+                "merged",
+                answers(&s, &ty, &merged, &ranks, &probes)?,
+                2 * rows_in,
+            ),
+            (
+                "merged in Spark",
+                recorded(&back["merged_with_spark"])?,
+                2 * rows_in,
+            ),
+        ] {
+            assert_eq!(got[0], n.to_string(), "{name}: {what}: n");
+            let (quantiles, got_ranks) = got[1..].split_at(ranks.len());
+            if small {
+                // Nothing is dropped, so every answer is exact, also after a merge.
+                assert_eq!(quantiles, exact_quantiles, "{name}: {what}: quantiles");
+                assert_eq!(got_ranks, exact, "{name}: {what}: ranks");
+                continue;
+            }
+            for (q, rank) in quantiles.iter().zip(&ranks) {
+                let q = q.parse::<f64>()?;
+                let at = values.partition_point(|v| *v <= q);
+                let real = f64::from(u32::try_from(at)?) / count;
+                assert!(
+                    (real - rank).abs() <= RANK_ERROR,
+                    "{name}: {what}: the quantile {q} of rank {rank} has rank {real}"
+                );
+            }
+            // The two ends are kept exactly.
+            for (q, end) in [
+                (quantiles.first(), values.first()),
+                (quantiles.last(), values.last()),
+            ] {
+                let q = q.ok_or("a quantile")?.parse::<f64>()?;
+                assert_eq!(Some(&q), end, "{name}: {what}: an end");
+            }
+            for (g, w) in got_ranks.iter().zip(&exact) {
+                let off = (g.parse::<f64>()? - w.parse::<f64>()?).abs();
+                assert!(off <= RANK_ERROR, "{name}: {what}: rank {g}, Spark's {w}");
+            }
+        }
+    }
+    Ok(())
+}

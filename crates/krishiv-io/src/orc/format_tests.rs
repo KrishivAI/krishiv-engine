@@ -428,3 +428,127 @@ fn the_decode_estimate_is_reserved_apart_from_the_stripe_bytes() {
     // Row counts only: nothing is decoded.
     assert_eq!(decode_estimates(&env, &file, &[]), [0; 6]);
 }
+
+const UNION: &[u8] = include_bytes!(
+    "../../../../tests/fixtures/orc/apache-orc/TestOrcFile.testUnionAndTimestamp.orc"
+);
+
+fn varint(mut n: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(b);
+            return out;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn field_varint(tag: u64, v: u64) -> Vec<u8> {
+    [varint(tag << 3), varint(v)].concat()
+}
+
+fn field_bytes(tag: u64, b: &[u8]) -> Vec<u8> {
+    [varint((tag << 3) | 2), varint(b.len() as u64), b.to_vec()].concat()
+}
+
+/// A ZLIB file whose footer inflates to `mib` MiB of empty stripe entries (two bytes each),
+/// from a few kilobytes (review of b59ea8cc3, P1; Fable's `gen_footer_bomb.py`).
+fn footer_bomb(mib: usize) -> Vec<u8> {
+    use std::io::Write as _;
+    const BLOCK: usize = (1 << 23) - 2;
+    let head = [
+        field_varint(1, 3),
+        field_varint(2, 0),
+        field_bytes(4, &field_varint(1, 12)),
+        field_varint(6, 0),
+    ]
+    .concat();
+    let mut footer = head.clone();
+    footer.extend(std::iter::repeat_n([0x1a_u8, 0x00], ((mib << 20) - head.len()) / 2).flatten());
+    let mut stored = Vec::new();
+    for part in footer.chunks(BLOCK) {
+        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        z.write_all(part).unwrap();
+        let z = z.finish().unwrap();
+        stored.extend_from_slice(&(u32::try_from(z.len()).unwrap() << 1).to_le_bytes()[..3]);
+        stored.extend(z);
+    }
+    let ps = [
+        field_varint(1, stored.len() as u64),
+        field_varint(2, 1),
+        field_varint(3, BLOCK as u64),
+        field_bytes(4, &[varint(0), varint(12)].concat()),
+        field_varint(5, 0),
+        field_bytes(8000, b"ORC"),
+    ]
+    .concat();
+    let ps_len = u8::try_from(ps.len()).unwrap();
+    [b"ORC".to_vec(), stored, ps, vec![ps_len]].concat()
+}
+
+#[test]
+fn a_footer_that_inflates_far_past_its_bytes_is_refused() {
+    let env = Env::new();
+    for mib in [16, 64] {
+        let bytes = footer_bomb(mib);
+        assert!(
+            bytes.len() < 70 << 10,
+            "{mib} MiB from {} bytes",
+            bytes.len()
+        );
+        let file = env.put(&format!("footer{mib}.orc"), &bytes);
+        let e = env.metadata(&file).expect_err("refused");
+        assert!(e.to_string().contains("footer"), "{e}");
+    }
+}
+
+#[test]
+fn a_union_without_variants_is_an_error_not_a_panic() {
+    let env = Env::new();
+    // Fable's mutation: the union type's `subtypes` tag becomes another field.
+    let mut bytes = UNION.to_vec();
+    assert_eq!(bytes[21217], 0x12);
+    bytes[21217] = 0x1a;
+    let file = env.put("union-no-variants.orc", &bytes);
+    let e = env.metadata(&file).expect_err("refused");
+    // Before the fix the footer read and the first batch panicked.
+    assert!(e.to_string().contains("CANNOT_READ_FILE_FOOTER"), "{e}");
+}
+
+#[test]
+fn a_footer_that_inflates_well_reads_and_one_past_its_limit_is_a_resource_limit() {
+    use super::reader::metadata::tail_tests::file_with_footer_padding;
+    let env = Env::new();
+    // Review of c9dac0d71, P1: a footer of a few kilobytes that holds 2 MiB (long string
+    // statistics written by pyarrow) was refused as corrupt.
+    let file = env.put("long-statistics.orc", &file_with_footer_padding(2 << 20));
+    env.metadata(&file).expect("an honest footer reads");
+    let file = env.put("footer-past-limit.orc", &file_with_footer_padding(17 << 20));
+    let e = env.metadata(&file).expect_err("refused").to_string();
+    assert!(e.contains("KRISHIV_ROW_TOO_LARGE_TO_READ"), "{e}");
+}
+
+const LIST_BOMB: &[u8] =
+    include_bytes!("../../../../tests/fixtures/orc/crafted/list-length-bomb.orc");
+
+#[test]
+fn a_list_longer_than_a_batch_may_take_is_refused_before_it_is_allocated() {
+    let env = Env::new();
+    let file = env.put("list-bomb.orc", LIST_BOMB);
+    let meta = env.metadata(&file).unwrap();
+    let req = ScanRequest::all(meta.schema());
+    let e = env
+        .scan_split(&file, &req, ByteRange::whole(file.size))
+        .expect_err("refused");
+    // Before the fix: one row whose batch held 1,073,743,016 bytes behind a 1.5 MB share. The
+    // decoder's reason is `stripe_tests::a_list_bomb_is_refused_before_its_child_allocates`;
+    // the one row alone passes the batch limit, and the error names the limit.
+    assert!(
+        e.to_string().contains("KRISHIV_ROW_TOO_LARGE_TO_READ"),
+        "{e}"
+    );
+    assert!(e.to_string().contains("268435456"), "{e}");
+}
