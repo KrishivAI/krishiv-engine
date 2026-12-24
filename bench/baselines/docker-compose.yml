@@ -86,6 +86,57 @@ services:
     volumes:
       - kafka-data:/var/lib/kafka/data
 
+  # Nexmark (`krishiv-nexmark`): one broker and one engine under test with 4 CPUs and 8 GiB. No host port for
+  # the broker: the harness uses `docker exec`, and Spark reaches it by service name.
+  nexmark-kafka:
+    profiles: ["nexmark"]
+    image: apache/kafka:4.0.0
+    container_name: krishiv-bench-nexmark-kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://nexmark-kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    mem_limit: 4g
+
+  nexmark-spark:
+    profiles: ["nexmark"]
+    image: ${SPARK_IMAGE:-apache/spark:4.2.0@sha256:fc64959c04bd87b0ac686be9aaa9008b69cdb1afc695400528279c8b01f43d89}
+    container_name: krishiv-bench-nexmark-spark
+    user: root
+    entrypoint: []
+    command:
+      - /opt/spark/sbin/start-connect-server.sh
+      - --wait
+      - --master
+      - local[2]
+      - --driver-memory
+      - 6g
+      - --packages
+      - org.apache.spark:spark-sql-kafka-0-10_2.13:4.2.0
+      - --conf
+      - spark.jars.ivy=/tmp/ivy
+      - --conf
+      - spark.default.parallelism=2
+      - --conf
+      - spark.sql.shuffle.partitions=2
+      - --conf
+      - spark.local.dir=/tmp/spark
+      - --conf
+      - spark.connect.grpc.binding.port=15002
+    ports:
+      - "127.0.0.1:${NEXMARK_CONNECT_PORT:-15012}:15002"
+    volumes:
+      - ${KRISHIV_DATA:-${HOME}/krishiv-data}:/data:ro
+    cpus: 4
+    mem_limit: 8g
+
 volumes:
   spark-tmp:
   minio-data:
