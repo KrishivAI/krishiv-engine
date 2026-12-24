@@ -14,9 +14,12 @@ workspace = true
 [dependencies]
 arrow-buffer.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net"] }
+tokio-rustls.workspace = true
 
 [dev-dependencies]
+rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
