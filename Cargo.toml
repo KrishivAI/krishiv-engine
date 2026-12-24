@@ -184,6 +184,8 @@ futures = { version = "0.3.34", default-features = false }
 futures-core = { version = "0.3.34", default-features = false }
 roaring = { version = "0.11", default-features = false }
 smallvec = { version = "1.16", default-features = false }
+# Half-precision floats (Zarr `float16`); already linked through the Arrow crates.
+half = { version = "2.7", default-features = false }
 lz4_flex = { version = "0.14", default-features = false }
 # Hadoop text codecs of the CSV, JSON and text sources (T081a). flate2 and snap are
 # already built for parquet; bzip2 default feature = pure-Rust libbz2-rs-sys (no C; do not enable bzip2-sys).

@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Short constructors for the errors of this crate, all [`FormatError`]s.
+
+use krishiv_common::error::KrishivUnsupportedFeature;
+use krishiv_io::FormatError;
+
+/// Longest name from a file repeated in an error.
+const MAX_NAME: usize = 64;
+
+/// The metadata of a store cannot be decoded.
+pub(crate) fn bad_metadata(reason: impl Into<String>) -> FormatError {
+    FormatError::CorruptFooter(reason.into())
+}
+
+/// A chunk or shard cannot be decoded.
+pub(crate) fn bad_chunk(reason: impl Into<String>) -> FormatError {
+    FormatError::Corrupt(reason.into())
+}
+
+/// The store uses something this reader does not support.
+pub(crate) fn unsupported(feature: impl Into<String>) -> FormatError {
+    FormatError::Other(
+        KrishivUnsupportedFeature {
+            feature: feature.into(),
+        }
+        .into(),
+    )
+}
+
+/// `name`, which comes from a file, made safe to print: cut to 64 characters,
+/// without control characters.
+pub(crate) fn printable(name: &str) -> String {
+    name.chars()
+        .take(MAX_NAME)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}

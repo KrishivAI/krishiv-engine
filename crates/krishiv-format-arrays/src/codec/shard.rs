@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `sharding_indexed`: a stored chunk that holds inner chunks and an index of
+//! where each one is.
+
+use std::ops::Range;
+
+use krishiv_io::FormatResult;
+use serde_json::{Map, Value};
+
+use super::{CodecChain, big_endian, stage};
+use crate::assemble::{ArrayBuilder, Elements};
+use crate::dtype::ElementType;
+use crate::error::{bad_chunk, bad_metadata, unsupported};
+use crate::grid::{ChunkGrid, advance};
+use crate::json;
+
+/// An index entry of a chunk that is not stored: both numbers are this.
+const MISSING: u64 = u64::MAX;
+/// Bytes per index entry: the offset and the length.
+const ENTRY: u64 = 16;
+
+/// How a shard is cut into inner chunks.
+#[derive(Debug, Clone)]
+pub struct Sharding {
+    grid: ChunkGrid,
+    inner: CodecChain,
+    index_big_endian: bool,
+    index_checksum: bool,
+    index_at_start: bool,
+}
+
+/// Where the inner chunks of one shard are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardIndex {
+    counts: Vec<u64>,
+    chunks: Vec<Option<Range<u64>>>,
+}
+
+impl ShardIndex {
+    /// Inner chunks along each dimension.
+    #[must_use]
+    pub fn counts(&self) -> &[u64] {
+        &self.counts
+    }
+
+    /// The bytes of the shard that hold the inner chunk at `index`; `None`
+    /// when it is not stored, or outside the shard.
+    #[must_use]
+    pub fn chunk(&self, index: &[u64]) -> Option<Range<u64>> {
+        if index.len() != self.counts.len() {
+            return None;
+        }
+        let mut place = 0_u64;
+        for (i, n) in index.iter().zip(&self.counts) {
+            if i >= n {
+                return None;
+            }
+            place = place.checked_mul(*n)?.checked_add(*i)?;
+        }
+        self.chunks.get(usize::try_from(place).ok()?)?.clone()
+    }
+}
+
+impl Sharding {
+    /// The configuration of the codec, for shards of `shape`.
+    pub(super) fn from_v3(
+        config: &Map<String, Value>,
+        element: &ElementType,
+        fill: &[u8],
+        shape: &[u64],
+    ) -> FormatResult<Self> {
+        let inner_shape = json::lengths("chunk_shape", json::member(config, "chunk_shape")?)?;
+        let grid = ChunkGrid::new(shape.to_vec(), inner_shape)?;
+        let mut pairs = shape.iter().zip(grid.chunk_shape());
+        if !pairs.all(|(n, inner)| n.is_multiple_of(*inner)) {
+            return Err(bad_metadata("a Zarr shard is not a whole number of chunks"));
+        }
+        let codecs = json::member(config, "codecs")?;
+        let inner = CodecChain::from_v3(codecs, element, fill, grid.chunk_shape())?;
+        let index_at_start = match config.get("index_location").map(Value::as_str) {
+            None | Some(Some("end")) => false,
+            Some(Some("start")) => true,
+            Some(_) => return Err(bad_metadata("invalid Zarr `index_location`")),
+        };
+        let index_codecs = json::member(config, "index_codecs")?.as_array();
+        let mut index_codecs = index_codecs.map(Vec::as_slice).unwrap_or_default().iter();
+        let refused = || unsupported("Zarr shard index codecs other than `bytes` and `crc32c`");
+        let first = index_codecs.next().ok_or_else(refused)?;
+        let (name, bytes) = json::named("index_codecs", first)?;
+        if name != "bytes" {
+            return Err(refused());
+        }
+        let index_checksum = match index_codecs.next() {
+            None => false,
+            Some(codec) if json::named("index_codecs", codec)?.0 == "crc32c" => true,
+            Some(_) => return Err(refused()),
+        };
+        if index_codecs.next().is_some() {
+            return Err(refused());
+        }
+        Ok(Self {
+            index_big_endian: big_endian(&bytes, true)?,
+            grid,
+            inner,
+            index_checksum,
+            index_at_start,
+        })
+    }
+
+    /// The shape of the inner chunks.
+    #[must_use]
+    pub fn chunk_shape(&self) -> &[u64] {
+        self.grid.chunk_shape()
+    }
+
+    /// The codecs of the inner chunks.
+    #[must_use]
+    pub fn codecs(&self) -> &CodecChain {
+        &self.inner
+    }
+
+    /// The bytes of the index in a shard of `shard_len` bytes.
+    ///
+    /// # Errors
+    /// The shard is shorter than its index.
+    pub fn index_range(&self, shard_len: u64) -> FormatResult<Range<u64>> {
+        let checksum = if self.index_checksum { 4 } else { 0 };
+        let chunks = (self.grid.counts().iter()).try_fold(1_u64, |n, c| n.checked_mul(*c));
+        let start = chunks
+            .and_then(|n| n.checked_mul(ENTRY)?.checked_add(checksum))
+            .and_then(|len| Some((len, shard_len.checked_sub(len)?)));
+        match start {
+            Some((len, _)) if self.index_at_start => Ok(0..len),
+            Some((_, start)) => Ok(start..shard_len),
+            None => Err(bad_chunk("a Zarr shard is shorter than its index")),
+        }
+    }
+
+    /// Reads the index from `bytes`, the [`Self::index_range`] of a shard of
+    /// `shard_len` bytes.
+    ///
+    /// # Errors
+    /// The index is damaged, or puts a chunk outside the shard.
+    pub fn index(&self, bytes: &[u8], shard_len: u64) -> FormatResult<ShardIndex> {
+        let bad = || bad_chunk("the index of a Zarr shard is damaged");
+        let range = self.index_range(shard_len)?;
+        if u64::try_from(bytes.len()).ok() != Some(range.end - range.start) {
+            return Err(bad());
+        }
+        let entries = if self.index_checksum {
+            stage::checked(bytes)?
+        } else {
+            bytes
+        };
+        let number = |b: &[u8; 8]| {
+            if self.index_big_endian {
+                u64::from_be_bytes(*b)
+            } else {
+                u64::from_le_bytes(*b)
+            }
+        };
+        let (numbers, _) = entries.as_chunks::<8>();
+        let (pairs, _) = numbers.as_chunks::<2>();
+        let chunks = pairs.iter().map(|[offset, len]| {
+            let (offset, len) = (number(offset), number(len));
+            if offset == MISSING && len == MISSING {
+                return Ok(None);
+            }
+            let end = offset.checked_add(len).filter(|end| *end <= shard_len);
+            Ok(Some(offset..end.ok_or_else(bad)?))
+        });
+        Ok(ShardIndex {
+            chunks: chunks.collect::<FormatResult<_>>()?,
+            counts: self.grid.counts(),
+        })
+    }
+
+    /// The elements of the whole shard `bytes` of `shape`.
+    pub(super) fn decode(
+        &self,
+        bytes: &[u8],
+        shape: &[usize],
+        limit: usize,
+    ) -> FormatResult<Elements> {
+        let bad = || bad_chunk("a Zarr shard is damaged");
+        let len = u64::try_from(bytes.len()).map_err(|_| bad())?;
+        let slice = |range: Range<u64>| {
+            let start = usize::try_from(range.start).ok()?;
+            bytes.get(start..usize::try_from(range.end).ok()?)
+        };
+        let index = slice(self.index_range(len)?).ok_or_else(bad)?;
+        let index = self.index(index, len)?;
+        let inner_shape = self.chunk_shape();
+        let part_shape: Vec<usize> = inner_shape
+            .iter()
+            .filter_map(|n| usize::try_from(*n).ok())
+            .collect();
+        let (element, fill) = (self.inner.element(), self.inner.fill());
+        let mut out = ArrayBuilder::new(shape.to_vec(), element.size(), fill.to_vec())?;
+        if index.chunks.is_empty() {
+            return out.finish();
+        }
+        // Values of any length may repeat one stored range: count what they add up to.
+        let mut left = limit;
+        let mut at = vec![0_u64; index.counts.len()];
+        loop {
+            if let Some(range) = index.chunk(&at) {
+                let stored = slice(range).ok_or_else(bad)?;
+                let part = self.inner.decode(stored, inner_shape, left)?;
+                if let Elements::Variable { bytes, .. } = &part {
+                    left = (left.checked_sub(bytes.len()))
+                        .ok_or_else(|| super::too_large("sharding_indexed", limit))?;
+                }
+                let origin: Vec<usize> = (at.iter().zip(&part_shape))
+                    .filter_map(|(i, n)| usize::try_from(*i).ok()?.checked_mul(*n))
+                    .collect();
+                out.paste(&origin, &part_shape, part)?;
+            }
+            if !advance(&mut at, &index.counts) {
+                return out.finish();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::CodecChain;
+    use crate::assemble::Elements;
+    use crate::dtype::ElementType;
+
+    fn chain(location: &str) -> CodecChain {
+        let codecs = json!([{"name": "sharding_indexed", "configuration": {
+            "chunk_shape": [2],
+            "codecs": ["bytes"],
+            "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}, "crc32c"],
+            "index_location": location,
+        }}]);
+        CodecChain::from_v3(&codecs, &ElementType::UInt8, &[9], &[6]).unwrap()
+    }
+
+    /// Three inner chunks, the second one missing; `base` is where data starts.
+    fn index(base: u64) -> Vec<u8> {
+        let numbers = [base + 2, 2, u64::MAX, u64::MAX, base, 2];
+        let mut out: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+        out.extend(krishiv_common::checksum::crc32c(&out).to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn whole_and_partial_reads() {
+        let data = [5, 6, 1, 2];
+        let want = Elements::Fixed(vec![1, 2, 9, 9, 5, 6]);
+        let at_end = [&data[..], &index(0)].concat();
+        let at_start = [&index(52)[..], &data].concat();
+        assert_eq!(chain("end").decode(&at_end, &[6], 6).unwrap(), want);
+        assert_eq!(chain("start").decode(&at_start, &[6], 6).unwrap(), want);
+
+        let chain = chain("end");
+        let sharding = chain.sharding().unwrap();
+        assert_eq!(sharding.index_range(56).unwrap(), 4..56);
+        let index = sharding.index(&index(0), 56).unwrap();
+        assert_eq!(index.counts(), [3]);
+        let chunks = [0, 1, 2, 3].map(|i| index.chunk(&[i]));
+        assert_eq!(chunks, [Some(2..4), None, Some(0..2), None]);
+        assert_eq!(
+            sharding.codecs().decode(&[1, 2], &[2], 2).unwrap(),
+            Elements::Fixed(vec![1, 2])
+        );
+    }
+
+    #[test]
+    fn damaged_shards_are_errors() {
+        let c = chain("end");
+        let mut shard = [&[5, 6, 1, 2][..], &index(0)].concat();
+        assert!(c.decode(&shard[1..], &[6], 6).is_err());
+        assert!(c.decode(&[0; 10], &[6], 6).is_err());
+        shard[4] ^= 1;
+        assert!(c.decode(&shard, &[6], 6).is_err());
+        // A chunk past the end of the shard, with a good checksum.
+        assert!(c.decode(&index(60), &[6], 6).is_err());
+    }
+}
