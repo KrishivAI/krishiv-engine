@@ -83,6 +83,7 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
         let _ = r.register(Arc::new(crate::xml_format::XmlFormat));
         let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
+        let _ = r.register(Arc::new(crate::image_source::ImageFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
         let _ = r.register(Arc::new(crate::excel::ExcelFormat));
         r
@@ -207,6 +208,7 @@ mod tests {
                 "binaryFile",
                 "csv",
                 "excel",
+                "image",
                 "json",
                 "orc",
                 "parquet",

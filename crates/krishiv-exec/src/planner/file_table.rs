@@ -313,9 +313,10 @@ impl TableProvider for FileTable {
     }
 
     /// Parquet files declare each row group's row count, so a scan that
-    /// reads no column still returns every row.
+    /// reads no column still returns every row; the `image` source is one row a file, whose
+    /// bytes it opens only for a query that reads the image (or drops invalid files).
     fn reads_rows_without_columns(&self) -> bool {
-        self.scan.format().name() == "parquet"
+        matches!(self.scan.format().name(), "parquet" | "image")
     }
 
     /// The format says whether its decoder reads variant extractions
