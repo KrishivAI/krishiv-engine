@@ -1383,7 +1383,7 @@
      "sql": "ALTER TABLE cat.db.t ADD COLUMN data string",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[FIELD_ALREADY_EXISTS] Cannot add column, because `data` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nAddColumns [qualifiedcoltype(None, data, StringType, true, None, None, None)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "message": "[FIELD_ALREADY_EXISTS] Cannot add column, because `data` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nAddColumns [qualifiedcoltype(None, data, StringType, true, None, None, None)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
       "condition": "FIELD_ALREADY_EXISTS",
       "sqlstate": "42710"
      },
@@ -1469,7 +1469,7 @@
      "sql": "ALTER TABLE cat.db.t ADD COLUMN DATA string",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[FIELD_ALREADY_EXISTS] Cannot add column, because `DATA` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nAddColumns [qualifiedcoltype(None, DATA, StringType, true, None, None, None)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "message": "[FIELD_ALREADY_EXISTS] Cannot add column, because `DATA` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nAddColumns [qualifiedcoltype(None, DATA, StringType, true, None, None, None)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
       "condition": "FIELD_ALREADY_EXISTS",
       "sqlstate": "42710"
      },
@@ -1555,7 +1555,7 @@
      "sql": "ALTER TABLE cat.db.t ADD COLUMNS (c1 int, c1 string)",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[COLUMN_ALREADY_EXISTS] The column `c1` already exists. Choose another name or rename the existing column. SQLSTATE: 42711;\nAddColumns [qualifiedcoltype(None, c1, IntegerType, true, None, None, None), qualifiedcoltype(None, c1, StringType, true, None, None, None)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "message": "[COLUMN_ALREADY_EXISTS] The column `c1` already exists. Choose another name or rename the existing column. SQLSTATE: 42711;\nAddColumns [qualifiedcoltype(None, c1, IntegerType, true, None, None, None), qualifiedcoltype(None, c1, StringType, true, None, None, None)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
       "condition": "COLUMN_ALREADY_EXISTS",
       "sqlstate": "42711"
      },
@@ -7824,7 +7824,7 @@
      "sql": "ALTER TABLE cat.db.t RENAME COLUMN data TO n",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[FIELD_ALREADY_EXISTS] Cannot rename column, because `n` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nRenameColumn resolvedfieldname(StructField(data,StringType,true)), n\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "message": "[FIELD_ALREADY_EXISTS] Cannot rename column, because `n` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nRenameColumn resolvedfieldname(StructField(data,StringType,true)), n\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
       "condition": "FIELD_ALREADY_EXISTS",
       "sqlstate": "42710"
      },
@@ -7910,7 +7910,7 @@
      "sql": "ALTER TABLE cat.db.t RENAME COLUMN data TO data",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[FIELD_ALREADY_EXISTS] Cannot rename column, because `data` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nRenameColumn resolvedfieldname(StructField(data,StringType,true)), data\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "message": "[FIELD_ALREADY_EXISTS] Cannot rename column, because `data` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nRenameColumn resolvedfieldname(StructField(data,StringType,true)), data\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
       "condition": "FIELD_ALREADY_EXISTS",
       "sqlstate": "42710"
      },
@@ -7996,7 +7996,7 @@
      "sql": "ALTER TABLE cat.db.t RENAME COLUMN data TO DATA",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[FIELD_ALREADY_EXISTS] Cannot rename column, because `DATA` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nRenameColumn resolvedfieldname(StructField(data,StringType,true)), DATA\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "message": "[FIELD_ALREADY_EXISTS] Cannot rename column, because `DATA` already exists in \"STRUCT<id: BIGINT NOT NULL, data: STRING, n: INT, f: FLOAT, d: DECIMAL(9,2), ts: TIMESTAMP>\". SQLSTATE: 42710; line 1 pos 0;\nRenameColumn resolvedfieldname(StructField(data,StringType,true)), DATA\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
       "condition": "FIELD_ALREADY_EXISTS",
       "sqlstate": "42710"
      },
@@ -9952,7 +9952,7 @@
      "sql": "ALTER TABLE cat.db.t ALTER COLUMN d TYPE decimal(8,2)",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[NOT_SUPPORTED_CHANGE_COLUMN] ALTER TABLE ALTER/CHANGE COLUMN is not supported for changing `cat`.`db`.`t`'s column `d` with type \"DECIMAL(9,2)\" to `d` with type \"DECIMAL(8,2)\". SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(d,DecimalType(9,2),true)), Some(DecimalType(8,2)), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "message": "[NOT_SUPPORTED_CHANGE_COLUMN] ALTER TABLE ALTER/CHANGE COLUMN is not supported for changing `cat`.`db`.`t`'s column `d` with type \"DECIMAL(9,2)\" to `d` with type \"DECIMAL(8,2)\". SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(d,DecimalType(9,2),true)), Some(DecimalType(8,2)), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
       "condition": "NOT_SUPPORTED_CHANGE_COLUMN",
       "sqlstate": "0A000"
      },
@@ -10126,7 +10126,7 @@
      "sql": "ALTER TABLE cat.db.t ALTER COLUMN id TYPE int",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[NOT_SUPPORTED_CHANGE_COLUMN] ALTER TABLE ALTER/CHANGE COLUMN is not supported for changing `cat`.`db`.`t`'s column `id` with type \"BIGINT\" to `id` with type \"INT\". SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(id,LongType,false)), Some(IntegerType), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "message": "[NOT_SUPPORTED_CHANGE_COLUMN] ALTER TABLE ALTER/CHANGE COLUMN is not supported for changing `cat`.`db`.`t`'s column `id` with type \"BIGINT\" to `id` with type \"INT\". SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(id,LongType,false)), Some(IntegerType), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
       "condition": "NOT_SUPPORTED_CHANGE_COLUMN",
       "sqlstate": "0A000"
      },
@@ -10517,8 +10517,390 @@
      "sql": "ALTER TABLE cat.db.t ALTER COLUMN p TYPE struct<x: int>",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[CANNOT_UPDATE_FIELD.STRUCT_TYPE] Cannot update `cat`.`db`.`t` field `p` type: Update a struct by updating its fields. SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(p,StructType(StructField(x,IntegerType,true),StructField(y,IntegerType,true)),true)), Some(StructType(StructField(x,IntegerType,true))), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, p#N, l#N, m#N, e#N]\n",
+      "message": "[CANNOT_UPDATE_FIELD.STRUCT_TYPE] Cannot update `cat`.`db`.`t` field `p` type: Update a struct by updating its fields. SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(p,StructType(StructField(x,IntegerType,true),StructField(y,IntegerType,true)),true)), Some(StructType(StructField(x,IntegerType,true))), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, p#N, l#N, m#N, e#N]\n",
       "condition": "CANNOT_UPDATE_FIELD.STRUCT_TYPE",
+      "sqlstate": "0A000"
+     },
+     "committed": false
+    }
+   ]
+  },
+  {
+   "id": "type.array",
+   "setup": [
+    "CREATE TABLE cat.db.t (id bigint, p struct<x: int, y: int>, l array<struct<a: int>>, m map<string, struct<v: int>>, e array<int>) USING iceberg"
+   ],
+   "before": {
+    "format-version": 2,
+    "last-column-id": 13,
+    "current-schema-id": 0,
+    "schemas": [
+     {
+      "type": "struct",
+      "schema-id": 0,
+      "fields": [
+       {
+        "id": 1,
+        "name": "id",
+        "required": false,
+        "type": "long"
+       },
+       {
+        "id": 2,
+        "name": "p",
+        "required": false,
+        "type": {
+         "type": "struct",
+         "fields": [
+          {
+           "id": 6,
+           "name": "x",
+           "required": false,
+           "type": "int"
+          },
+          {
+           "id": 7,
+           "name": "y",
+           "required": false,
+           "type": "int"
+          }
+         ]
+        }
+       },
+       {
+        "id": 3,
+        "name": "l",
+        "required": false,
+        "type": {
+         "type": "list",
+         "element-id": 8,
+         "element": {
+          "type": "struct",
+          "fields": [
+           {
+            "id": 9,
+            "name": "a",
+            "required": false,
+            "type": "int"
+           }
+          ]
+         },
+         "element-required": false
+        }
+       },
+       {
+        "id": 4,
+        "name": "m",
+        "required": false,
+        "type": {
+         "type": "map",
+         "key-id": 10,
+         "key": "string",
+         "value-id": 11,
+         "value": {
+          "type": "struct",
+          "fields": [
+           {
+            "id": 12,
+            "name": "v",
+            "required": false,
+            "type": "int"
+           }
+          ]
+         },
+         "value-required": false
+        }
+       },
+       {
+        "id": 5,
+        "name": "e",
+        "required": false,
+        "type": {
+         "type": "list",
+         "element-id": 13,
+         "element": "int",
+         "element-required": false
+        }
+       }
+      ]
+     }
+    ],
+    "default-spec-id": 0,
+    "partition-specs": [
+     {
+      "spec-id": 0,
+      "fields": []
+     }
+    ],
+    "last-partition-id": 999,
+    "default-sort-order-id": 0,
+    "sort-orders": [
+     {
+      "order-id": 0,
+      "fields": []
+     }
+    ],
+    "properties": {
+     "write.parquet.compression-codec": "zstd"
+    },
+    "snapshots": 0
+   },
+   "steps": [
+    {
+     "sql": "ALTER TABLE cat.db.t ALTER COLUMN e TYPE array<bigint>",
+     "error": {
+      "class": "ExtendedAnalysisException",
+      "message": "[CANNOT_UPDATE_FIELD.ARRAY_TYPE] Cannot update `cat`.`db`.`t` field `e` type: Update the element by updating `e`.element. SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(e,ArrayType(IntegerType,true),true)), Some(ArrayType(LongType,true)), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, p#N, l#N, m#N, e#N]\n",
+      "condition": "CANNOT_UPDATE_FIELD.ARRAY_TYPE",
+      "sqlstate": "0A000"
+     },
+     "committed": false
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t ALTER COLUMN id TYPE array<bigint>",
+     "error": {
+      "class": "ExtendedAnalysisException",
+      "message": "[CANNOT_UPDATE_FIELD.ARRAY_TYPE] Cannot update `cat`.`db`.`t` field `id` type: Update the element by updating `id`.element. SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(id,LongType,true)), Some(ArrayType(LongType,true)), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, p#N, l#N, m#N, e#N]\n",
+      "condition": "CANNOT_UPDATE_FIELD.ARRAY_TYPE",
+      "sqlstate": "0A000"
+     },
+     "committed": false
+    }
+   ]
+  },
+  {
+   "id": "type.map",
+   "setup": [
+    "CREATE TABLE cat.db.t (id bigint, p struct<x: int, y: int>, l array<struct<a: int>>, m map<string, struct<v: int>>, e array<int>) USING iceberg"
+   ],
+   "before": {
+    "format-version": 2,
+    "last-column-id": 13,
+    "current-schema-id": 0,
+    "schemas": [
+     {
+      "type": "struct",
+      "schema-id": 0,
+      "fields": [
+       {
+        "id": 1,
+        "name": "id",
+        "required": false,
+        "type": "long"
+       },
+       {
+        "id": 2,
+        "name": "p",
+        "required": false,
+        "type": {
+         "type": "struct",
+         "fields": [
+          {
+           "id": 6,
+           "name": "x",
+           "required": false,
+           "type": "int"
+          },
+          {
+           "id": 7,
+           "name": "y",
+           "required": false,
+           "type": "int"
+          }
+         ]
+        }
+       },
+       {
+        "id": 3,
+        "name": "l",
+        "required": false,
+        "type": {
+         "type": "list",
+         "element-id": 8,
+         "element": {
+          "type": "struct",
+          "fields": [
+           {
+            "id": 9,
+            "name": "a",
+            "required": false,
+            "type": "int"
+           }
+          ]
+         },
+         "element-required": false
+        }
+       },
+       {
+        "id": 4,
+        "name": "m",
+        "required": false,
+        "type": {
+         "type": "map",
+         "key-id": 10,
+         "key": "string",
+         "value-id": 11,
+         "value": {
+          "type": "struct",
+          "fields": [
+           {
+            "id": 12,
+            "name": "v",
+            "required": false,
+            "type": "int"
+           }
+          ]
+         },
+         "value-required": false
+        }
+       },
+       {
+        "id": 5,
+        "name": "e",
+        "required": false,
+        "type": {
+         "type": "list",
+         "element-id": 13,
+         "element": "int",
+         "element-required": false
+        }
+       }
+      ]
+     }
+    ],
+    "default-spec-id": 0,
+    "partition-specs": [
+     {
+      "spec-id": 0,
+      "fields": []
+     }
+    ],
+    "last-partition-id": 999,
+    "default-sort-order-id": 0,
+    "sort-orders": [
+     {
+      "order-id": 0,
+      "fields": []
+     }
+    ],
+    "properties": {
+     "write.parquet.compression-codec": "zstd"
+    },
+    "snapshots": 0
+   },
+   "steps": [
+    {
+     "sql": "ALTER TABLE cat.db.t ALTER COLUMN m TYPE map<string, int>",
+     "error": {
+      "class": "ExtendedAnalysisException",
+      "message": "[CANNOT_UPDATE_FIELD.MAP_TYPE] Cannot update `cat`.`db`.`t` field `m` type: Update a map by updating `m`.key or `m`.value. SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(m,MapType(StringType,StructType(StructField(v,IntegerType,true)),true),true)), Some(MapType(StringType,IntegerType,true)), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, p#N, l#N, m#N, e#N]\n",
+      "condition": "CANNOT_UPDATE_FIELD.MAP_TYPE",
+      "sqlstate": "0A000"
+     },
+     "committed": false
+    }
+   ]
+  },
+  {
+   "id": "type.interval",
+   "setup": [
+    "CREATE TABLE cat.db.t (id bigint NOT NULL, data string, n int, f float, d decimal(9,2), ts timestamp) USING iceberg"
+   ],
+   "before": {
+    "format-version": 2,
+    "last-column-id": 6,
+    "current-schema-id": 0,
+    "schemas": [
+     {
+      "type": "struct",
+      "schema-id": 0,
+      "fields": [
+       {
+        "id": 1,
+        "name": "id",
+        "required": true,
+        "type": "long"
+       },
+       {
+        "id": 2,
+        "name": "data",
+        "required": false,
+        "type": "string"
+       },
+       {
+        "id": 3,
+        "name": "n",
+        "required": false,
+        "type": "int"
+       },
+       {
+        "id": 4,
+        "name": "f",
+        "required": false,
+        "type": "float"
+       },
+       {
+        "id": 5,
+        "name": "d",
+        "required": false,
+        "type": "decimal(9, 2)"
+       },
+       {
+        "id": 6,
+        "name": "ts",
+        "required": false,
+        "type": "timestamptz"
+       }
+      ]
+     }
+    ],
+    "default-spec-id": 0,
+    "partition-specs": [
+     {
+      "spec-id": 0,
+      "fields": []
+     }
+    ],
+    "last-partition-id": 999,
+    "default-sort-order-id": 0,
+    "sort-orders": [
+     {
+      "order-id": 0,
+      "fields": []
+     }
+    ],
+    "properties": {
+     "write.parquet.compression-codec": "zstd"
+    },
+    "snapshots": 0
+   },
+   "steps": [
+    {
+     "sql": "ALTER TABLE cat.db.t ALTER COLUMN n TYPE interval day",
+     "error": {
+      "class": "ExtendedAnalysisException",
+      "message": "[CANNOT_UPDATE_FIELD.INTERVAL_TYPE] Cannot update `cat`.`db`.`t` field `n` type: Update an interval by updating its fields. SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(n,IntegerType,true)), Some(DayTimeIntervalType(0,0)), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "condition": "CANNOT_UPDATE_FIELD.INTERVAL_TYPE",
+      "sqlstate": "0A000"
+     },
+     "committed": false
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t ALTER COLUMN n TYPE interval year",
+     "error": {
+      "class": "ExtendedAnalysisException",
+      "message": "[CANNOT_UPDATE_FIELD.INTERVAL_TYPE] Cannot update `cat`.`db`.`t` field `n` type: Update an interval by updating its fields. SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(n,IntegerType,true)), Some(YearMonthIntervalType(0,0)), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "condition": "CANNOT_UPDATE_FIELD.INTERVAL_TYPE",
+      "sqlstate": "0A000"
+     },
+     "committed": false
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t ALTER COLUMN n TYPE interval",
+     "error": {
+      "class": "ExtendedAnalysisException",
+      "message": "[CANNOT_UPDATE_FIELD.INTERVAL_TYPE] Cannot update `cat`.`db`.`t` field `n` type: Update an interval by updating its fields. SQLSTATE: 0A000; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(n,IntegerType,true)), Some(CalendarIntervalType), None, None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "condition": "CANNOT_UPDATE_FIELD.INTERVAL_TYPE",
       "sqlstate": "0A000"
      },
      "committed": false
@@ -11990,7 +12372,7 @@
      "sql": "ALTER TABLE cat.db.t ALTER COLUMN data SET NOT NULL",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "Cannot change nullable column to non-nullable: data.; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(data,StringType,true)), None, Some(false), None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
+      "message": "Cannot change nullable column to non-nullable: data.; line 1 pos 0;\nAlterColumns [altercolumnspec(resolvedfieldname(StructField(data,StringType,true)), None, Some(false), None, None, None, false)]\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, data#N, n#N, f#N, d#N, ts#N]\n",
       "condition": "_LEGACY_ERROR_TEMP_2330"
      },
      "committed": false
@@ -23410,7 +23792,7 @@
      "sql": "ALTER TABLE cat.db.t ADD PARTITION (cat='a')",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[INVALID_PARTITION_OPERATION.PARTITION_MANAGEMENT_IS_UNSUPPORTED] The partition command is invalid. Table `cat`.`db`.`t` does not support partition management. SQLSTATE: 42601; line 1 pos 12;\n'AddPartitions [unresolvedpartitionspec((cat,a), None)], false\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, cat#N, ts#N]\n",
+      "message": "[INVALID_PARTITION_OPERATION.PARTITION_MANAGEMENT_IS_UNSUPPORTED] The partition command is invalid. Table `cat`.`db`.`t` does not support partition management. SQLSTATE: 42601; line 1 pos 12;\n'AddPartitions [unresolvedpartitionspec((cat,a), None)], false\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, cat#N, ts#N]\n",
       "condition": "INVALID_PARTITION_OPERATION.PARTITION_MANAGEMENT_IS_UNSUPPORTED",
       "sqlstate": "42601"
      },
@@ -23420,7 +23802,7 @@
      "sql": "ALTER TABLE cat.db.t DROP PARTITION (cat='a')",
      "error": {
       "class": "ExtendedAnalysisException",
-      "message": "[INVALID_PARTITION_OPERATION.PARTITION_MANAGEMENT_IS_UNSUPPORTED] The partition command is invalid. Table `cat`.`db`.`t` does not support partition management. SQLSTATE: 42601; line 1 pos 12;\n'DropPartitions [unresolvedpartitionspec((cat,a), None)], false, false\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@3e23d16e, db.t, cat.db.t, [id#N, cat#N, ts#N]\n",
+      "message": "[INVALID_PARTITION_OPERATION.PARTITION_MANAGEMENT_IS_UNSUPPORTED] The partition command is invalid. Table `cat`.`db`.`t` does not support partition management. SQLSTATE: 42601; line 1 pos 12;\n'DropPartitions [unresolvedpartitionspec((cat,a), None)], false, false\n+- ResolvedTable org.apache.iceberg.spark.SparkCatalog@1f7f23e9, db.t, cat.db.t, [id#N, cat#N, ts#N]\n",
       "condition": "INVALID_PARTITION_OPERATION.PARTITION_MANAGEMENT_IS_UNSUPPORTED",
       "sqlstate": "42601"
      },

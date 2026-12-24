@@ -147,6 +147,13 @@ CASES: list[tuple[str, list[str], list[str]]] = [
     ("type.same", [FLAT], ["@ALTER COLUMN n TYPE int"]),
     ("type.missing", [FLAT], ["@ALTER COLUMN nope TYPE int"]),
     ("type.struct", [NESTED], ["@ALTER COLUMN p TYPE struct<x: int>"]),
+    ("type.array", [NESTED], ["@ALTER COLUMN e TYPE array<bigint>", "@ALTER COLUMN id TYPE array<bigint>"]),
+    ("type.map", [NESTED], ["@ALTER COLUMN m TYPE map<string, int>"]),
+    (
+        "type.interval",
+        [FLAT],
+        ["@ALTER COLUMN n TYPE interval day", "@ALTER COLUMN n TYPE interval year", "@ALTER COLUMN n TYPE interval"],
+    ),
     ("type.element", [NESTED], ["@ALTER COLUMN e.element TYPE bigint", "@ALTER COLUMN p.x TYPE bigint"]),
     ("type.change-column", [FLAT], ["@CHANGE COLUMN n n bigint", "@CHANGE COLUMN n n bigint COMMENT 'c'"]),
     (
