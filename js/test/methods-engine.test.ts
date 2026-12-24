@@ -15,14 +15,14 @@ describe.skipIf(!process.env["KRISHIV_NATIVE_ENGINE"])("DataFrame methods on the
   const rows = (df: DataFrame) => df.collect({ bigint: "number" });
 
   it("evaluates the column methods", async () => {
-    const df = t().filter(col("k").eq("a")).orderBy("v").select(
+    const df = t().filter(col("k").eq("a")).select(
       col("v").between(2, 4),
       col("v").isin().alias("none"),
       col("v").isin([1, 2]).alias("some"),
       col("v").cast("string").alias("s"),
       col("k").startsWith("a").alias("starts"),
       when(col("v").gt(1), "big").otherwise("small").alias("size"),
-    );
+    ).orderBy("s");
     expect(await df.columns()).toEqual(["((v >= 2) AND (v <= 4))", "none", "some", "s", "starts", "size"]);
     expect((await rows(df)).map((r) => Object.values(r))).toEqual([
       [false, false, true, "1", true, "small"],

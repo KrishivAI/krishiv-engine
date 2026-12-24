@@ -50,15 +50,18 @@ export function nameParts(name: string): string[] {
 /** A type name (`decimal(10,2)`, `struct<a: int>`): the text goes into the SQL, so nothing may close the cast. */
 function typeName(type: string): string {
   let depth = 0;
+  let quoted = false;
   for (const c of type) {
-    if (c === "(" || c === "<") depth++;
+    if (c === "`") quoted = !quoted;
+    else if (quoted) continue;
+    else if (c === "(" || c === "<") depth++;
     else if (c === ")" || c === ">") depth--;
     if (depth < 0 || (c === "," && depth === 0)) {
       depth = -1;
       break;
     }
   }
-  if (depth !== 0 || !/^[A-Za-z0-9_ (),<>:`]+$/.test(type)) throw new TypeError(`not a type name: ${type}`);
+  if (quoted || depth !== 0 || !/^[A-Za-z0-9_ (),<>:`]+$/.test(type)) throw new TypeError(`not a type name: ${type}`);
   return type;
 }
 

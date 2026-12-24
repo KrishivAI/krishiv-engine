@@ -180,7 +180,7 @@ describe("Reader", () => {
 });
 
 describe("refusals", () => {
-  it.each(["int) AS x, (1", "int, 2", "string -- x", "${t}", "array<int", ""])("cast refuses %j", (type) => {
+  it.each(["int) AS x, (1", "int, 2", "string -- x", "${t}", "array<int", "`", "struct<`x>", ""])("cast refuses %j", (type) => {
     expect(() => c("a").cast(type)).toThrow(TypeError);
     expect(() => c("a").tryCast(type)).toThrow(TypeError);
   });
