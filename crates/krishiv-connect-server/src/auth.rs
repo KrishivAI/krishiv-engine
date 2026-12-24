@@ -483,17 +483,9 @@ pub fn provider_sessions(
     Ok(Box::new(
         move |caller: &Authenticated, transport: Transport, profile: Option<SparkProfile>| {
             let policy: Arc<dyn AccessPolicy> = Arc::new(policy(caller.role)?);
-            let principal = caller.principal.clone();
             let profile = profile.unwrap_or_else(|| base.spark_profile());
-            // ON-E1: a caller that asked for less gets a session that only reads, for its life.
-            let session = if caller.read_only {
-                base.new_read_only_session_as_with_profile(principal, policy, profile)
-            } else if caller.no_paths {
-                // WR-1: reads and writes under its grants, no path, no client code.
-                base.new_no_paths_session_as_with_profile(principal, policy, profile)
-            } else {
-                base.new_session_as_with_profile(principal, policy, profile)
-            };
+            // Read-only (ON-E1), no-paths (WR-1) and data-only are the session's for its life.
+            let session = base.new_session_for(caller, policy, profile);
             // The manager builds sessions for its listener's services only (Connect, Flight SQL).
             let surface = Surface::of(transport).unwrap_or(Surface::Connect);
             session.count_denials(Arc::clone(&denials), surface);
@@ -526,6 +518,8 @@ pub struct SessionOwner {
     /// The id of the token a confirmed program checked: a new token is a new session, and a new
     /// check with the platform.
     token_id: Option<String>,
+    /// Whether the session is a data-only one (`impersonationDataOnly`), for the same reason.
+    data_only: bool,
 }
 
 impl SessionOwner {
@@ -551,6 +545,7 @@ impl SessionOwner {
             actor: caller.principal.actor.clone(),
             // Other callers have a token id too, which changes at each refresh of one session.
             token_id: caller.program.as_ref().and(caller.token_id.clone()),
+            data_only: caller.data_only,
         }
     }
 
@@ -567,6 +562,7 @@ impl SessionOwner {
             no_paths: false,
             actor: None,
             token_id: None,
+            data_only: false,
             ..self.clone()
         }
     }

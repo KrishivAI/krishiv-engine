@@ -131,6 +131,12 @@ impl SessionManager {
         let (session, snapshot, python) = {
             let _gate = source.exclusive().await;
             let session = source.session().clone_session()?;
+            // Fail closed as on create: a data-only caller's clone is data-only.
+            let session = if caller.data_only && !session.is_data_only() {
+                session.new_data_only_session_with_profile(session.spark_profile())
+            } else {
+                session
+            };
             // ON-E1, fail closed as on create: a read-only caller's clone only reads, even if a
             // future key change let it reach a writable source.
             let session = if caller.read_only && !session.is_read_only() {

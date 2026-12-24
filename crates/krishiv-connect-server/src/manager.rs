@@ -875,6 +875,13 @@ impl SessionManager {
         // Built without the lock; a racing create of the same key wins and
         // this one is closed unused.
         let session = (self.factory)(identity, transport, self.profiles.for_client(client_type))?;
+        // Fail closed: a factory that does not read `data_only` still gives a data-only session. The
+        // gate's identity is a copy of the caller's, so it keeps the flag.
+        let session = if identity.data_only && !session.is_data_only() {
+            session.new_data_only_session_with_profile(session.spark_profile())
+        } else {
+            session
+        };
         // ON-E1, fail closed: a factory that does not read `caller.read_only` (an embedder's own)
         // still hands a read-only caller a read-only session, with the factory session's rights.
         let session = if identity.read_only && !session.is_read_only() {

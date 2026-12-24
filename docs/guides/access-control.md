@@ -119,6 +119,38 @@ token expires or is revoked, for as long as the program keeps sending the same t
 Both lists are empty by default, and then certificates work as described above. Once either is set, a certificate whose
 role is in neither list, or that has no such name or more than one, is refused.
 
+## Services that act for users
+
+A service principal, such as a gateway, can open sessions for its own users. The operator allows it by name:
+
+| Setting (`krishiv.auth.principals.<name>.…`) | Meaning |
+|---|---|
+| `privileges` | `impersonate` lets the service act for others |
+| `impersonates` | whom: names, `*` patterns, and `group:<group>` for the members of a group; empty is nobody |
+| `impersonationRole` | the highest role of a session it opens for someone else: `viewer`, `operator` or `admin`, in lower case; not set, the service's own role |
+| `impersonationDataOnly` | `true` limits those sessions to data; default `false` |
+
+The user's role comes from the groups the service names, through `krishiv.auth.impersonation.roles.<role>`, and is
+never above `impersonationRole`. With an `impersonationRole` above the service's own role, only groups that
+`impersonates` lists as `group:<group>` give the user a role; a user in none of them is a `viewer`. A service can
+therefore be a `viewer` itself and still open `operator` sessions for the groups you name:
+
+```text
+krishiv.auth.principals.portal.privileges = impersonate
+krishiv.auth.principals.portal.impersonates = group:analysts
+krishiv.auth.principals.portal.impersonationRole = operator
+krishiv.auth.principals.portal.impersonationDataOnly = true
+krishiv.auth.impersonation.roles.operator = analysts
+```
+
+A data-only session reads and writes what its role and grants allow. Whatever its role, it refuses client code (Python
+UDFs, artifacts) and the privileges `MONITOR`, `OPERATE` and `MANAGE`, with `KRISHIV_IMPERSONATION_DATA_ONLY`.
+`persist()` and `checkpoint()` need `OPERATE`, so they are refused too. In a read-only or no-paths session, what that
+mode refuses as well keeps the mode's own error.
+
+Neither setting changes what the service may do as itself. The server reads both at start, and does not start when one
+has an unknown value or is set without `privileges = impersonate`.
+
 ## No-paths sessions
 
 A caller that needs to write, but must not reach a file or run code, sends the gRPC header `x-krishiv-no-paths: true` on

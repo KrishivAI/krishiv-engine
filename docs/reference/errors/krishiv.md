@@ -388,6 +388,14 @@ SQLSTATE `22023`. Only operators see its details: a server sends a client the me
 The request id <requestId> was already used for another request. Send a new request id for a different request.
 ~~~
 
+## KRISHIV_IMPERSONATION_DATA_ONLY
+
+SQLSTATE `42501`.
+
+~~~text
+This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
+~~~
+
 ## KRISHIV_INSUFFICIENT_PERMISSIONS
 
 SQLSTATE `42501`.

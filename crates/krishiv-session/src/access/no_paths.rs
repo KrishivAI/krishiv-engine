@@ -63,6 +63,24 @@ fn udf_securable() -> String {
     Securable::System(crate::auth::SYSTEM_UDF.to_owned()).to_string()
 }
 
+/// What a data-only session's own refusal of `privilege` on `securable` (their texts in the denial
+/// `e`) is told as: `KRISHIV_IMPERSONATION_DATA_ONLY`, which names the operator's setting. Any other
+/// denial is the inner policy's and stays as it is.
+pub(super) fn data_only_refusal(securable: &str, privilege: &str, e: KrishivError) -> KrishivError {
+    let what = if securable == udf_securable() {
+        "client code".to_owned()
+    } else if WATCHES_OTHERS
+        .iter()
+        .chain([&Privilege::Manage])
+        .any(|p| p.to_string() == privilege)
+    {
+        format!("what needs the privilege {privilege}")
+    } else {
+        return e;
+    };
+    krishiv_common::error::KrishivImpersonationDataOnly { what }.into()
+}
+
 /// Whether a no-paths session may run a statement of `class` (WR-1): `READ`, `WRITE` and `DDL`, and
 /// from the class `SESSION` only a `USE` of the session's own current catalog or namespace. What
 /// the statement names is then checked by the principal's grants, as in any session.
@@ -106,6 +124,7 @@ impl ReadOnlyPolicy {
     pub(super) fn refuses(&self, securable: &Securable, privilege: Privilege) -> bool {
         (self.reads_only && !READ_ONLY_PRIVILEGES.contains(&privilege))
             || (!self.reads_only && WATCHES_OTHERS.contains(&privilege))
+            || (self.data_only && privilege == Privilege::Manage)
             || (self.refuse_paths
                 && matches!(securable, Securable::Path(_))
                 // A read by path is never the engine's own question, even inside a table the

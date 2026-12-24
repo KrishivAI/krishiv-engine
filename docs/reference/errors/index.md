@@ -1797,6 +1797,7 @@ Krishiv raises.
 | [`KRISHIV_ICEBERG_REFS_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_refs_commit_failed) | `40001` |
 | [`KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_refs_commit_state_unknown) | `40003` |
 | [`KRISHIV_IDEMPOTENCY_KEY_REUSED`](krishiv.md#krishiv_idempotency_key_reused) | `22023` |
+| [`KRISHIV_IMPERSONATION_DATA_ONLY`](krishiv.md#krishiv_impersonation_data_only) | `42501` |
 | [`KRISHIV_INSUFFICIENT_PERMISSIONS`](krishiv.md#krishiv_insufficient_permissions) | `42501` |
 | [`KRISHIV_INVALID_ARROW_DATA`](krishiv.md#krishiv_invalid_arrow_data) | `22000` |
 | [`KRISHIV_INVALID_ARTIFACT_TRANSFER`](krishiv.md#krishiv_invalid_artifact_transfer) | `22023` |

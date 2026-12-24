@@ -26,9 +26,13 @@
 //! 2. The end user must match the caller's `impersonates` list.
 //! 3. No chaining, no escalation: a caller that is itself acting for someone is refused, and the
 //!    end user's role comes from the impersonation role lists by its groups (default viewer),
-//!    capped at the caller's own role: the groups are the caller's claim, and a `group:<g>`
-//!    allowlist entry trusts that claim as far as the caller is trusted. The lists are a namespace of their own (A3): an end user's
-//!    group can never be named like a certificate principal or an OIDC role-claim value.
+//!    never more than the operator granted, which is the caller's own role unless
+//!    `impersonationRole` says otherwise: the groups are the caller's claim, and a `group:<g>`
+//!    allowlist entry trusts that claim as far as the caller is trusted. With an
+//!    `impersonationRole` above the caller's own role, only the claimed groups that the caller's
+//!    `impersonates` list names as `group:<g>` give a role. The lists are a namespace of their
+//!    own (A3): an end user's group can never be named like a certificate principal or an OIDC
+//!    role-claim value.
 //! 4. The result keeps the caller as `Principal::delegated_by`, for the audit and the system
 //!    tables; the tenant is the caller's (an end user cannot be placed in another tenant).
 //! 5. Plain act-as is accepted only over a client certificate or from loopback (Q2): a front
@@ -392,23 +396,31 @@ pub(crate) fn decide(
     if act_as.tenant.is_some() && act_as.tenant != me.tenant {
         return Decision::Denied(Denial::OtherTenant);
     }
-    let allowed = principals
+    let Some(rights) = principals
         .get(&me.name)
-        .is_some_and(|r| r.may_impersonate(&act_as.user, &act_as.groups));
-    if !allowed {
+        .filter(|r| r.may_impersonate(&act_as.user, &act_as.groups))
+    else {
         return Decision::Denied(Denial::NotAllowed);
-    }
+    };
     let mut principal =
         Principal::new(act_as.user.clone(), PrincipalKind::User).with_delegator(me.name.clone());
     principal.groups.clone_from(&act_as.groups);
     principal.tenant.clone_from(&me.tenant);
-    // The groups are the caller's claim, so the role they give is capped at the caller's own
-    // (review M2): impersonating never yields more than the caller has.
-    let role = caller
-        .role
-        .map(|own| own.min(config.role_of(&act_as.groups)));
+    // The groups are the caller's claim, so the role they give is capped (review M2):
+    // impersonating never yields more than the operator granted, which is the caller's own role
+    // unless `impersonationRole` says otherwise. Above the caller's own role a claim is not
+    // enough: only the groups the operator named in the caller's `impersonates` list count.
+    let role = caller.role.map(|own| match rights.role_cap_above(own) {
+        Some(cap) => cap.min(config.role_of(&rights.named_groups(&act_as.groups))),
+        None => rights
+            .impersonation_role
+            .unwrap_or(own)
+            .min(config.role_of(&act_as.groups)),
+    });
     Decision::Allowed(
-        Authenticated::new(principal, role, caller.method).with_token_id(caller.token_id.clone()),
+        Authenticated::new(principal, role, caller.method)
+            .with_token_id(caller.token_id.clone())
+            .with_data_only(rights.impersonation_data_only == Some(true)),
     )
 }
 

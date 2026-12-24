@@ -192,6 +192,7 @@ impl Session {
                 principal: parts.principal,
                 policy: parts.policy,
                 mode: parts.mode,
+                data_only: parts.data_only,
                 managed: parts.managed,
                 grants: parts.grants,
                 functions,
@@ -281,6 +282,7 @@ impl Session {
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
+            data_only: state.data_only,
             managed: state.managed.clone(),
         };
         // The runtime's starting configuration, validated when it was built
@@ -318,6 +320,7 @@ impl Session {
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::ReadOnly,
+            data_only: state.data_only,
             managed: None,
         };
         let config = runtime.current_config();
@@ -348,17 +351,7 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
-        match self.state.mode {
-            SessionMode::ReadOnly => {
-                self.new_read_only_session_as_with_profile(principal, policy, profile)
-            }
-            SessionMode::NoPaths => {
-                self.new_no_paths_session_as_with_profile(principal, policy, profile)
-            }
-            SessionMode::Full => {
-                self.session_as(principal, policy, profile, SessionMode::Full, None)
-            }
-        }
+        self.session_as(principal, policy, profile, SessionMode::Full, false)
     }
 
     /// [`Self::new_session_as_with_profile`] for a caller that asked for a session that only
@@ -371,8 +364,7 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
-        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
-        self.session_as(principal, policy, profile, SessionMode::ReadOnly, None)
+        self.session_as(principal, policy, profile, SessionMode::ReadOnly, false)
     }
 
     /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
@@ -410,6 +402,7 @@ impl Session {
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::NoPaths,
+            data_only: state.data_only,
             managed: Some(managed),
         };
         let config = runtime.current_config();
@@ -426,21 +419,72 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
-        if self.state.mode.reads_only() {
-            return self.new_read_only_session_as_with_profile(principal, policy, profile);
+        self.session_as(principal, policy, profile, SessionMode::NoPaths, false)
+    }
+
+    /// The session of an authenticated `caller` under `policy`, which decides for its role: as
+    /// [`Self::new_session_as_with_profile`], read-only or no-paths when the caller asked for it
+    /// ([`Authenticated::read_only`], [`Authenticated::no_paths`]; read-only wins), and data-only when
+    /// the operator set it ([`Authenticated::data_only`], [`Self::is_data_only`]).
+    ///
+    /// [`Authenticated::read_only`]: crate::auth::Authenticated::read_only
+    /// [`Authenticated::no_paths`]: crate::auth::Authenticated::no_paths
+    /// [`Authenticated::data_only`]: crate::auth::Authenticated::data_only
+    #[must_use]
+    pub fn new_session_for(
+        &self,
+        caller: &crate::auth::Authenticated,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        let asked = if caller.read_only {
+            SessionMode::ReadOnly
+        } else if caller.no_paths {
+            SessionMode::NoPaths
+        } else {
+            SessionMode::Full
+        };
+        let principal = caller.principal.clone();
+        self.session_as(principal, policy, profile, asked, caller.data_only)
+    }
+
+    /// [`Self::new_session_with_profile`] that is data-only ([`Self::is_data_only`]) for the new
+    /// session's life, keeping this session's mode: what a server narrows a session to when its own
+    /// session factory did not.
+    #[must_use]
+    pub fn new_data_only_session_with_profile(
+        &self,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        let state = &self.state;
+        if state.data_only {
+            return self.new_session_with_profile(profile);
         }
-        let managed = Arc::new(crate::grants::ManagedDirs);
-        let policy = Arc::new(crate::ReadOnlyPolicy::for_no_paths_session(
-            policy,
-            Arc::clone(&managed),
-        ));
-        self.session_as(
-            principal,
-            policy,
+        let runtime = Arc::clone(&state.runtime);
+        let parts = SessionParts {
             profile,
-            SessionMode::NoPaths,
-            Some(managed),
-        )
+            principal: Arc::clone(&state.principal),
+            policy: Arc::new(crate::ReadOnlyPolicy::for_data_only_session(Arc::clone(
+                &state.policy,
+            ))),
+            grants: state.grants.clone(),
+            functions: state.base_functions.clone(),
+            admission: Some(Arc::clone(&state.admission)),
+            mode: state.mode,
+            data_only: true,
+            managed: state.managed.clone(),
+        };
+        let config = runtime.current_config();
+        inherit_denials(self, Self::on_runtime(runtime, config, parts))
+    }
+
+    /// Whether this session works with data only
+    /// (`krishiv.auth.principals.<name>.impersonationDataOnly`): client code and everything that needs
+    /// `Monitor`, `Operate` or `Manage` is refused, whatever the principal's role. A session derived
+    /// from a data-only one is data-only too.
+    #[must_use]
+    pub fn is_data_only(&self) -> bool {
+        self.state.data_only
     }
 
     /// Whether this session is a no-paths one (WR-1): built by
@@ -458,15 +502,37 @@ impl Session {
         self.state.mode.restricted()
     }
 
+    /// A session of `principal` under `policy`, at least as restricted as this one and as `asked` and
+    /// `data_only` say. The data-only wrapper goes on first and the mode's on top of it.
     fn session_as(
         &self,
         principal: krishiv_common::principal::Principal,
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
-        mode: SessionMode,
-        managed: Option<Arc<crate::grants::ManagedDirs>>,
+        asked: SessionMode,
+        data_only: bool,
     ) -> Self {
         let state = &self.state;
+        let data_only = data_only || state.data_only;
+        let policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy> = if data_only {
+            Arc::new(crate::ReadOnlyPolicy::for_data_only_session(policy))
+        } else {
+            policy
+        };
+        let (mode, policy, managed): (_, Arc<dyn krishiv_plan::analyzer::AccessPolicy>, _) =
+            if asked.reads_only() || state.mode.reads_only() {
+                let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
+                (SessionMode::ReadOnly, policy, None)
+            } else if asked.restricted() || state.mode.restricted() {
+                let managed = Arc::new(crate::grants::ManagedDirs);
+                let policy = Arc::new(crate::ReadOnlyPolicy::for_no_paths_session(
+                    policy,
+                    Arc::clone(&managed),
+                ));
+                (SessionMode::NoPaths, policy, Some(managed))
+            } else {
+                (SessionMode::Full, policy, None)
+            };
         let runtime = Arc::clone(&state.runtime);
         let parts = SessionParts {
             profile,
@@ -479,6 +545,7 @@ impl Session {
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
             mode,
+            data_only,
             managed,
         };
         let config = runtime.current_config();
@@ -531,6 +598,7 @@ impl Session {
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
+            data_only: state.data_only,
             managed: state.managed.clone(),
         };
         let python_runtime = state

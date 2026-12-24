@@ -47,7 +47,7 @@ pub use statement_context::StatementContext;
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session, SessionMode, SessionState, sql_context};
 pub(crate) use no_paths::mode_not_allowed;
-use no_paths::{no_paths_refusal, no_paths_statement, refusal_provider};
+use no_paths::{data_only_refusal, no_paths_refusal, no_paths_statement, refusal_provider};
 
 /// The namespace global temporary views live in (Spark's default
 /// `spark.sql.globalTempDatabase`).
@@ -508,10 +508,11 @@ impl Session {
     /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, so a client can tell "the session only reads" from "you lack
     /// the grant". The audit record written before keeps the privilege and securable. A read the inner
     /// policy denies stays `KRISHIV_INSUFFICIENT_PERMISSIONS`; any other error and any other session
-    /// passes as it is.
+    /// passes as it is. A data-only session's own refusal is `KRISHIV_IMPERSONATION_DATA_ONLY`
+    /// ([`data_only_refusal`]) unless the session's mode refuses the same.
     pub(crate) fn read_only_refusal(&self, class: StatementClass, e: KrishivError) -> KrishivError {
-        if !self.state.mode.restricted()
-            || e.error_class() != ErrorClass::KrishivInsufficientPermissions
+        if e.error_class() != ErrorClass::KrishivInsufficientPermissions
+            || !(self.state.mode.restricted() || self.state.data_only)
         {
             return e;
         }
@@ -521,9 +522,22 @@ impl Session {
                 .find(|(n, _)| *n == name)
                 .map(|(_, v)| v.as_str())
         };
-        if self.state.mode == SessionMode::NoPaths {
+        if !self.state.mode.reads_only() {
             let of = |name| parameter(name).unwrap_or_default().to_owned();
-            return no_paths_refusal(&of("securable"), &of("privilege"), e);
+            let (securable, privilege) = (of("securable"), of("privilege"));
+            // The mode's own refusal first: its wrapper is the outer one.
+            let e = if self.state.mode == SessionMode::NoPaths {
+                no_paths_refusal(&securable, &privilege, e)
+            } else {
+                e
+            };
+            return if self.state.data_only
+                && e.error_class() == ErrorClass::KrishivInsufficientPermissions
+            {
+                data_only_refusal(&securable, &privilege, e)
+            } else {
+                e
+            };
         }
         let not_a_read = parameter("privilege")
             .filter(|p| !READ_ONLY_PRIVILEGES.iter().any(|r| r.to_string() == *p));

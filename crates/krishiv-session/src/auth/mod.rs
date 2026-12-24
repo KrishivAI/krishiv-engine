@@ -356,6 +356,10 @@ pub struct Authenticated {
     /// The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions
     /// that the platform's access check confirms.
     pub program: Option<ConfirmedProgram>,
+    /// Whether the operator lets this impersonated caller work with data only
+    /// (`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session
+    /// refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role.
+    pub data_only: bool,
 }
 
 impl Authenticated {
@@ -371,6 +375,7 @@ impl Authenticated {
             read_only: false,
             no_paths: false,
             program: None,
+            data_only: false,
         }
     }
 
@@ -385,6 +390,13 @@ impl Authenticated {
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// This result bound to a data-only session when `data_only` is true ([`Self::data_only`]).
+    #[must_use]
+    pub fn with_data_only(mut self, data_only: bool) -> Self {
+        self.data_only = data_only;
         self
     }
 

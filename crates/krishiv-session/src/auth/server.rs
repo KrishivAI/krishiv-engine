@@ -687,6 +687,14 @@ impl ServerAuth {
             Decision::Allowed(_) => ("allowed", None),
             Decision::Denied(d) => ("denied", Some(d.as_str())),
         };
+        // Named only when the end user may hold more than the caller itself.
+        let role_cap = match (&decision, caller.role) {
+            (Decision::Allowed(_), Some(own)) => self
+                .principals
+                .get(&caller.principal.name)
+                .and_then(|rights| rights.role_cap_above(own)),
+            _ => None,
+        };
         self.impersonations[usize::from(reason.is_some())].fetch_add(1, Ordering::Relaxed);
         tracing::info!(
             target: "krishiv::audit",
@@ -702,6 +710,7 @@ impl ServerAuth {
             tenant = caller.principal.tenant.as_deref(),
             decision = outcome,
             reason_code = reason,
+            impersonation_role = role_cap.map(tracing::field::display),
             jti = caller.token_id.as_deref(),
             assertion_jti = assertion_id,
             remote_addr = %peer,

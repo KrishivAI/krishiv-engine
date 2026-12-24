@@ -484,6 +484,207 @@ async fn the_end_users_role_comes_from_its_groups() {
     assert!(rows.contains(&vec!["carol".to_owned()]), "{rows:?}");
 }
 
+const PRINCIPALS: &str = "SELECT DISTINCT principal FROM system.queries ORDER BY principal";
+
+/// The service `portal` as a gateway: its own role is only `viewer`, and the sessions it opens for
+/// others may have up to `operator`. `helpers` maps to operator too, but no `group:` entry names it.
+const GATEWAY: [(&str, &str); 3] = [
+    ("krishiv.auth.tokens.p.role", "viewer"),
+    (
+        "krishiv.auth.principals.portal.impersonationRole",
+        "operator",
+    ),
+    (
+        "krishiv.auth.impersonation.roles.operator",
+        "analysts, helpers",
+    ),
+];
+
+/// RT2-k: a cap above the caller's own role counts only the groups the operator named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_cap_above_the_callers_own_counts_only_the_named_groups() {
+    let run = start_configured(true, true, SessionLimits::default(), &GATEWAY).await;
+    execute(&run, SESSION, sql("SELECT 'ok'"), CAROL, &[])
+        .await
+        .expect("carol");
+    let rows = execute(
+        &run,
+        "2e8b4f63-9d1c-4a7f-b0e3-6c5d4b3a2f10",
+        sql(PRINCIPALS),
+        PORTAL,
+        &[(ACT_AS_USER, "alice"), (ACT_AS_GROUPS, "analysts")],
+    )
+    .await
+    .expect("alice the analyst");
+    assert!(rows.contains(&vec!["carol".to_owned()]), "{rows:?}");
+    // `helpers` is only the caller's claim: alice stays a viewer.
+    let rows = execute(
+        &run,
+        "3f9c5a74-0e2d-4b8a-81f4-7d6e5c4b3a21",
+        sql(PRINCIPALS),
+        PORTAL,
+        &[(ACT_AS_USER, "alice"), (ACT_AS_GROUPS, "helpers")],
+    )
+    .await
+    .expect("alice the helper");
+    assert_eq!(rows, [["alice"]]);
+    // The setting gives the service itself nothing.
+    let rows = execute(
+        &run,
+        "4a0d6b85-1f3e-4c9b-92a5-8e7f6d5c4b32",
+        sql(PRINCIPALS),
+        PORTAL,
+        &[],
+    )
+    .await
+    .expect("portal");
+    assert_eq!(rows, [["portal"]]);
+}
+
+/// RT2-k: `impersonationDataOnly` holds for the sessions opened for others, on every request of
+/// the session, and not for the service's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_data_only_session_reads_data_but_runs_no_client_code_and_watches_nobody() {
+    let run = start_configured(
+        true,
+        true,
+        SessionLimits::default(),
+        &[(
+            "krishiv.auth.principals.portal.impersonationDataOnly",
+            "true",
+        )],
+    )
+    .await;
+    execute(&run, SESSION, sql("SELECT 'ok'"), CAROL, &[])
+        .await
+        .expect("carol");
+    let register = || pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(pb::command::CommandType::RegisterFunction(Box::default())),
+        }))),
+    };
+    let checkpoint = || {
+        let Some(OpType::Root(relation)) = sql("SELECT 1").op_type else {
+            unreachable!("sql makes a root");
+        };
+        pb::Plan {
+            op_type: Some(OpType::Command(Box::new(pb::Command {
+                command_type: Some(pb::command::CommandType::CheckpointCommand(Box::new(
+                    pb::CheckpointCommand {
+                        relation: Some(*relation),
+                        local: true,
+                        eager: true,
+                        storage_level: None,
+                    },
+                ))),
+            }))),
+        }
+    };
+    let act_as = [(ACT_AS_USER, "alice"), (ACT_AS_GROUPS, "analysts")];
+    let session = "2e8b4f63-9d1c-4a7f-b0e3-6c5d4b3a2f10";
+    for round in ["first", "second"] {
+        let refused = execute(&run, session, register(), PORTAL, &act_as)
+            .await
+            .expect_err("client code");
+        assert_eq!(
+            error_class(&refused),
+            "KRISHIV_IMPERSONATION_DATA_ONLY",
+            "{round}: {refused:?}"
+        );
+        // Her groups make her an operator, but `Operate` is refused in a data-only session.
+        let refused = execute(&run, session, checkpoint(), PORTAL, &act_as)
+            .await
+            .expect_err("a checkpoint");
+        assert_eq!(
+            error_class(&refused),
+            "KRISHIV_IMPERSONATION_DATA_ONLY",
+            "{round}: {refused:?}"
+        );
+        // An operator by her groups, but without `Monitor`: her own rows only.
+        let rows = execute(&run, session, sql(PRINCIPALS), PORTAL, &act_as)
+            .await
+            .expect("data stays readable");
+        assert_eq!(rows, [["alice"]], "{round}");
+    }
+    // The service's own session keeps its role.
+    let own = "3f9c5a74-0e2d-4b8a-81f4-7d6e5c4b3a21";
+    let rows = execute(&run, own, sql(PRINCIPALS), PORTAL, &[])
+        .await
+        .expect("portal");
+    assert!(rows.contains(&vec!["carol".to_owned()]), "{rows:?}");
+    // It passes the privilege check and meets the refusal of an empty function.
+    let refused = execute(&run, own, register(), PORTAL, &[])
+        .await
+        .expect_err("an empty function");
+    assert!(
+        error_class(&refused).starts_with("CONNECT_INVALID_PLAN"),
+        "{refused:?}"
+    );
+}
+
+/// RT2-k: the clone of a data-only session is data-only too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clone_of_a_data_only_session_is_data_only() {
+    const CLONE: &str = "7f8e9d0c-2b3a-4c5d-8e6f-1a2b3c4d5e6f";
+    let run = start_configured(
+        true,
+        true,
+        SessionLimits::default(),
+        &[(
+            "krishiv.auth.principals.portal.impersonationDataOnly",
+            "true",
+        )],
+    )
+    .await;
+    let act_as = [(ACT_AS_USER, "alice"), (ACT_AS_GROUPS, "analysts")];
+    execute(&run, SESSION, sql("SELECT 'ok'"), PORTAL, &act_as)
+        .await
+        .expect("portal for alice");
+    let mut request = tonic::Request::new(pb::CloneSessionRequest {
+        session_id: SESSION.to_owned(),
+        new_session_id: Some(CLONE.to_owned()),
+        user_context: Some(pb::UserContext {
+            user_id: "mallory".to_owned(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {PORTAL}").parse().expect("ascii"),
+    );
+    for (k, v) in act_as {
+        request.metadata_mut().append(k, v.parse().expect("ascii"));
+    }
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let cloned = grpc
+        .unary(
+            request,
+            "/spark.connect.SparkConnectService/CloneSession"
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<pb::CloneSessionRequest, pb::CloneSessionResponse>::default(),
+        )
+        .await
+        .expect("clone")
+        .into_inner();
+    assert_eq!(cloned.new_session_id, CLONE);
+    let rows = execute(&run, CLONE, sql("SELECT 'ok'"), PORTAL, &act_as)
+        .await
+        .expect("the clone reads");
+    assert_eq!(rows, [["ok"]]);
+    let register = pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(pb::command::CommandType::RegisterFunction(Box::default())),
+        }))),
+    };
+    let refused = execute(&run, CLONE, register, PORTAL, &act_as)
+        .await
+        .expect_err("client code in the clone");
+    assert_eq!(error_class(&refused), "KRISHIV_IMPERSONATION_DATA_ONLY");
+}
+
 /// Review M2 (A12): a server without authentication refuses act-as metadata instead of
 /// serving it as its local user.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -693,32 +894,33 @@ mod signed {
 
     /// [`start`] with signed assertions on, their keys from a loopback JWK set.
     async fn start_signed() -> Signed {
+        start_signed_with(&[]).await
+    }
+
+    /// [`start_signed`] and the further auth settings `extra`.
+    async fn start_signed_with(extra: &[(&str, &str)]) -> Signed {
         let key = RsaKeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).expect("RSA key");
         let base = serve_jwks(&key);
         let issuer = format!("{base}/");
         let jwks = format!("{base}/jwks");
-        let run = start_configured(
-            true,
-            true,
-            SessionLimits::default(),
-            &[
-                ("krishiv.auth.impersonation.signedAssertion", "true"),
-                (
-                    "krishiv.auth.impersonation.assertion.issuer",
-                    issuer.as_str(),
-                ),
-                ("krishiv.auth.impersonation.assertion.audience", AUDIENCE),
-                (
-                    "krishiv.auth.impersonation.assertion.jwksUri",
-                    jwks.as_str(),
-                ),
-                (
-                    "krishiv.auth.impersonation.assertion.allowInsecureIssuer",
-                    "true",
-                ),
-            ],
-        )
-        .await;
+        let mut settings = vec![
+            ("krishiv.auth.impersonation.signedAssertion", "true"),
+            (
+                "krishiv.auth.impersonation.assertion.issuer",
+                issuer.as_str(),
+            ),
+            ("krishiv.auth.impersonation.assertion.audience", AUDIENCE),
+            (
+                "krishiv.auth.impersonation.assertion.jwksUri",
+                jwks.as_str(),
+            ),
+            (
+                "krishiv.auth.impersonation.assertion.allowInsecureIssuer",
+                "true",
+            ),
+        ];
+        settings.extend_from_slice(extra);
+        let run = start_configured(true, true, SessionLimits::default(), &settings).await;
         Signed { run, key, issuer }
     }
 
@@ -739,6 +941,62 @@ mod signed {
         .expect("portal acts for alice by assertion");
         assert_eq!(rows, [["alice", "portal", "mallory"]]);
         assert_eq!(s.run.auth.impersonation_counts(), counts(1, 0));
+    }
+
+    /// RT2-k: a signed assertion goes through the same rule as the plain metadata.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_signed_assertion_gets_the_same_role_cap() {
+        let s = start_signed_with(&GATEWAY).await;
+        execute(&s.run, SESSION, sql("SELECT 'ok'"), CAROL, &[])
+            .await
+            .expect("carol");
+        for (session, group, sees_carol) in [
+            ("2e8b4f63-9d1c-4a7f-b0e3-6c5d4b3a2f10", "analysts", true),
+            ("3f9c5a74-0e2d-4b8a-81f4-7d6e5c4b3a21", "helpers", false),
+        ] {
+            let token = s.token("alice", &[group]);
+            let rows = execute(
+                &s.run,
+                session,
+                sql(PRINCIPALS),
+                PORTAL,
+                &[(ACT_AS_TOKEN, &token)],
+            )
+            .await
+            .expect("portal acts for alice by assertion");
+            let carol = rows.contains(&vec!["carol".to_owned()]);
+            assert_eq!(carol, sees_carol, "{group}: {rows:?}");
+        }
+    }
+
+    /// RT2-k: a session opened by a signed assertion is data-only as one opened by metadata is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_signed_assertion_opens_a_data_only_session() {
+        let s = start_signed_with(&[(
+            "krishiv.auth.principals.portal.impersonationDataOnly",
+            "true",
+        )])
+        .await;
+        execute(&s.run, SESSION, sql("SELECT 'ok'"), CAROL, &[])
+            .await
+            .expect("carol");
+        let token = s.token("alice", &["analysts"]);
+        let act_as = [(ACT_AS_TOKEN, token.as_str())];
+        let session = "2e8b4f63-9d1c-4a7f-b0e3-6c5d4b3a2f10";
+        let register = pb::Plan {
+            op_type: Some(OpType::Command(Box::new(pb::Command {
+                command_type: Some(pb::command::CommandType::RegisterFunction(Box::default())),
+            }))),
+        };
+        let refused = execute(&s.run, session, register, PORTAL, &act_as)
+            .await
+            .expect_err("client code");
+        assert_eq!(error_class(&refused), "KRISHIV_IMPERSONATION_DATA_ONLY");
+        // An operator by her groups, but without `Monitor`: her own rows only.
+        let rows = execute(&s.run, session, sql(PRINCIPALS), PORTAL, &act_as)
+            .await
+            .expect("data stays readable");
+        assert_eq!(rows, [["alice"]]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
