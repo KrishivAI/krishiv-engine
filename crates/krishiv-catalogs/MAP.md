@@ -103,7 +103,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `IcebergTableProvider::open` on a blocking thread, with the query's I/O and paths (the session confines them in server
   mode, ADR 0046 §3a); a response asking for remote signing is refused at open; table `config`
   signer and refresh-endpoint keys are dropped, never followed or sent anywhere; its `token` is kept only with a vended
-  answer); `declared/vended.rs` (§4.1, §4.3,
+  answer;
+  `RestProcedureTables::register` (`CALL register_table`) is one `POST …/register`, never resent: 409 is
+  `TABLE_OR_VIEW_ALREADY_EXISTS`, a missing namespace `SCHEMA_NOT_FOUND`, and a 5xx or a lost answer
+  `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`, as the table may exist by then); `declared/vended.rs` (§4.1, §4.3,
   §4.4, unit 3) `storage = vended`: `VendedCache` (per process, per catalog instance, identity key and table, `krishiv.catalog.vended.maxEntries`
   LRU, only credential keys kept; an entry is dropped at its answer's expiry (earliest credential expiry, else
   fetched + `vendedDefaultTtl`) in `get` and `put`; a `RestCatalog` drops its instance's entries when dropped and the

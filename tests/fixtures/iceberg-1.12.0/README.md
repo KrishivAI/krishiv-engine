@@ -28,6 +28,14 @@ the `*.crc` files, and replace `procedures/`.
 `iceberg_v0/changelog/spark_tests.rs`. Regenerate with `tests/scripts/gen_iceberg_changelog_goldens.py` (command in its
 docstring), delete the `*.crc` files, and replace `changelog/wh/`.
 
+`register-table/` (P4, ice-procedures): `register_table`. `register-table-spark-<version>.json` holds, per scenario, the
+call's result row or error and the refs and rows of the registered table after it, and under `arguments` the answers to
+wrong or unusual arguments. A scenario's snapshot id is random and written `CURRENT`. `metadata/<scenario>.json` is the
+metadata file the 4.1.0 run registered; the files it names are not kept. `iceberg_v0/register_golden_tests.rs` replays
+the 4.1.0 file. The other two are for comparison: their scenarios are the same, only argument errors and the ids under
+`arguments` differ. Regenerate with `tests/scripts/gen_iceberg_register_table_goldens.py` (command in its docstring) and
+replace `register-table/`.
+
 `variant/` (VS4): format v3 tables with VARIANT columns, shredded and not (`variant/wh/EXPECTED.json`: Spark's
 `to_json` of every row), read by `iceberg_v0/oracle_tests.rs`. Iceberg 1.12 shreds a Spark write only under
 `write.parquet.shred-variants` and the session conf, infers the shape from a file's first 100 rows, shreds top-level

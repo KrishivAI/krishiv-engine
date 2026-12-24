@@ -119,6 +119,8 @@ mod puffin_stats_tests;
 #[cfg(test)]
 mod refs_tests;
 #[cfg(test)]
+mod register_golden_tests;
+#[cfg(test)]
 mod rest_commit_tests;
 #[cfg(test)]
 mod rewrite_group_tests;

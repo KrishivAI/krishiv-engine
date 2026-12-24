@@ -1,0 +1,587 @@
+{
+ "all_deleted": {
+  "after": {
+   "refs": [
+    [
+     "main",
+     "BRANCH"
+    ]
+   ],
+   "rows": []
+  },
+  "call": {
+   "rows": [
+    [
+     "CURRENT",
+     0,
+     0
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table('ns.all_deleted', '$f')"
+  }
+ },
+ "appended": {
+  "after": {
+   "refs": [
+    [
+     "main",
+     "BRANCH"
+    ]
+   ],
+   "rows": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "c"
+    ]
+   ]
+  },
+  "call": {
+   "rows": [
+    [
+     "CURRENT",
+     3,
+     2
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table('ns.appended', '$f')"
+  }
+ },
+ "arguments": [
+  {
+   "rows": [
+    [
+     7756842849270822158,
+     3,
+     2
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table(table => 'ns.named', metadata_file => '$f')"
+  },
+  {
+   "rows": [
+    [
+     7756842849270822158,
+     3,
+     2
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table(metadata_file => '$f', table => 'mem.ns.qualified')"
+  },
+  {
+   "error": {
+    "class": null,
+    "java_class": "org.apache.iceberg.exceptions.AlreadyExistsException",
+    "message": "Table already exists: ns.appended",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table('ns.appended', '$f')"
+  },
+  {
+   "rows": [
+    [
+     7756842849270822158,
+     3,
+     2
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table('nowhere.t', '$f')"
+  },
+  {
+   "rows": [
+    [
+     7756842849270822158,
+     3,
+     2
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table('other.ns.t', '$f')"
+  },
+  {
+   "error": {
+    "class": null,
+    "java_class": "org.apache.iceberg.exceptions.NotFoundException",
+    "message": "Failed to open input stream for file: /tmp/other/missing.metadata.json",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table('ns.t', '/tmp/other/missing.metadata.json')"
+  },
+  {
+   "error": {
+    "class": null,
+    "java_class": "org.apache.iceberg.exceptions.RuntimeIOException",
+    "message": "Failed to read file: /tmp/other/bad.metadata.json",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table('ns.t', '/tmp/other/bad.metadata.json')"
+  },
+  {
+   "error": {
+    "class": null,
+    "java_class": "java.lang.IllegalArgumentException",
+    "message": "Cannot handle an empty argument metadata_file",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table('ns.t', '')"
+  },
+  {
+   "error": {
+    "class": null,
+    "java_class": "java.lang.IllegalArgumentException",
+    "message": "Parameter 'metadata_file' is not set",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table('ns.t', NULL)"
+  },
+  {
+   "error": {
+    "class": null,
+    "java_class": "java.lang.IllegalArgumentException",
+    "message": "Cannot handle an empty identifier for argument table",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table('', '$f')"
+  },
+  {
+   "error": {
+    "class": null,
+    "java_class": "java.lang.IllegalArgumentException",
+    "message": "Parameter 'table' is not set",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table(NULL, '$f')"
+  },
+  {
+   "error": {
+    "class": "REQUIRED_PARAMETER_NOT_FOUND",
+    "java_class": null,
+    "message": "[REQUIRED_PARAMETER_NOT_FOUND] Cannot invoke routine `register_table` because the parameter named `metadata_file` is required, but the routine call did not supply a value. Please update the routine call to supply an argument value (either positionally at index 0 or by name) and retry the query again. SQLSTATE: 4274K",
+    "sqlstate": "4274K"
+   },
+   "sql": "CALL mem.system.register_table('ns.t')"
+  },
+  {
+   "error": {
+    "class": "REQUIRED_PARAMETER_NOT_FOUND",
+    "java_class": null,
+    "message": "[REQUIRED_PARAMETER_NOT_FOUND] Cannot invoke routine `register_table` because the parameter named `table` is required, but the routine call did not supply a value. Please update the routine call to supply an argument value (either positionally at index 0 or by name) and retry the query again. SQLSTATE: 4274K",
+    "sqlstate": "4274K"
+   },
+   "sql": "CALL mem.system.register_table()"
+  },
+  {
+   "error": {
+    "class": "WRONG_NUM_ARGS.WITHOUT_SUGGESTION",
+    "java_class": null,
+    "message": "[WRONG_NUM_ARGS.WITHOUT_SUGGESTION] The `register_table` requires 2 parameters but the actual number is 3. Please, refer to 'https://spark.apache.org/docs/latest/sql-ref-functions.html' for a fix. SQLSTATE: 42605",
+    "sqlstate": "42605"
+   },
+   "sql": "CALL mem.system.register_table('ns.t', '$f', 1)"
+  },
+  {
+   "error": {
+    "class": null,
+    "java_class": "java.lang.IllegalArgumentException",
+    "message": "5 is not a valid metadata file",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table('ns.t', 5)"
+  },
+  {
+   "error": {
+    "class": "UNRECOGNIZED_PARAMETER_NAME",
+    "java_class": null,
+    "message": "[UNRECOGNIZED_PARAMETER_NAME] Cannot invoke routine `register_table` because the routine call included a named argument reference for the argument named `file`, but this routine does not include any signature containing an argument with this name. Did you mean one of the following? [`table` `metadata_file`]. SQLSTATE: 4274K",
+    "sqlstate": "4274K"
+   },
+   "sql": "CALL mem.system.register_table(table => 'ns.t', file => '$f')"
+  }
+ ],
+ "branch_only": {
+  "after": {
+   "refs": [
+    [
+     "b",
+     "BRANCH"
+    ]
+   ],
+   "rows": []
+  },
+  "call": {
+   "rows": [
+    [
+     null,
+     null,
+     null
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table('ns.branch_only', '$f')"
+  }
+ },
+ "deletion_vector": {
+  "after": {
+   "refs": [
+    [
+     "main",
+     "BRANCH"
+    ]
+   ],
+   "rows": [
+    [
+     "0",
+     "a"
+    ],
+    [
+     "2",
+     "a"
+    ],
+    [
+     "3",
+     "a"
+    ]
+   ]
+  },
+  "call": {
+   "rows": [
+    [
+     "CURRENT",
+     4,
+     1
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table('ns.deletion_vector', '$f')"
+  }
+ },
+ "empty": {
+  "after": {
+   "refs": [],
+   "rows": []
+  },
+  "call": {
+   "rows": [
+    [
+     null,
+     null,
+     null
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table('ns.empty', '$f')"
+  }
+ },
+ "no_total_data_files": {
+  "after": {
+   "refs": [
+    [
+     "main",
+     "BRANCH"
+    ]
+   ],
+   "rows": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ]
+   ]
+  },
+  "call": {
+   "error": {
+    "class": null,
+    "java_class": "java.lang.NumberFormatException",
+    "message": "Cannot parse null string",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table('ns.no_total_data_files', '$f')"
+  }
+ },
+ "no_total_records": {
+  "after": {
+   "refs": [
+    [
+     "main",
+     "BRANCH"
+    ]
+   ],
+   "rows": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ]
+   ]
+  },
+  "call": {
+   "error": {
+    "class": null,
+    "java_class": "java.lang.NumberFormatException",
+    "message": "Cannot parse null string",
+    "sqlstate": null
+   },
+   "sql": "CALL mem.system.register_table('ns.no_total_records', '$f')"
+  }
+ },
+ "partitioned": {
+  "after": {
+   "refs": [
+    [
+     "main",
+     "BRANCH"
+    ]
+   ],
+   "rows": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ]
+   ]
+  },
+  "call": {
+   "rows": [
+    [
+     "CURRENT",
+     2,
+     2
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table('ns.partitioned', '$f')"
+  }
+ },
+ "position_deletes": {
+  "after": {
+   "refs": [
+    [
+     "main",
+     "BRANCH"
+    ]
+   ],
+   "rows": [
+    [
+     "0",
+     "a"
+    ],
+    [
+     "2",
+     "a"
+    ],
+    [
+     "3",
+     "a"
+    ]
+   ]
+  },
+  "call": {
+   "rows": [
+    [
+     "CURRENT",
+     4,
+     1
+    ]
+   ],
+   "schema": [
+    [
+     "current_snapshot_id",
+     "bigint",
+     true
+    ],
+    [
+     "total_records_count",
+     "bigint",
+     true
+    ],
+    [
+     "total_data_files_count",
+     "bigint",
+     true
+    ]
+   ],
+   "sql": "CALL mem.system.register_table('ns.position_deletes', '$f')"
+  }
+ }
+}
