@@ -875,7 +875,10 @@ fn python_wheel_tests(ch: &Changes, o: &Opts, has: &dyn Fn(&str) -> bool) -> Ste
     }
     // A fresh virtual environment per run (`mktemp -d` beside the base path), so two prechecks at
     // once never remove each other's environment; only this run's directory is removed on exit.
-    const SCRIPT: &str = r#"set -e; B=$(realpath -m "$1"); mkdir -p "$(dirname "$B")"; V=$(mktemp -d "$B.XXXXXX"); trap 'rm -rf "$V"' EXIT; uv venv -q "$V"; uv pip install -q --python "$V/bin/python" maturin pytest; cd python; VIRTUAL_ENV="$V" PATH="$V/bin:$PATH" maturin develop -q; "$V/bin/pytest" tests -q"#;
+    // The Python version is named: without one, uv may pick an installed free-threaded build, for
+    // which some test dependencies have no wheel and fail to compile. `UV_PYTHON` overrides it.
+    // pandas and numpy are not in the dev group; the pandas UDF tests need them, as in CI.
+    const SCRIPT: &str = r#"set -e; B=$(realpath -m "$1"); mkdir -p "$(dirname "$B")"; V=$(mktemp -d "$B.XXXXXX"); trap 'rm -rf "$V"' EXIT; uv venv -q --python "${UV_PYTHON:-3.12}" "$V"; uv pip install -q --python "$V/bin/python" maturin pytest; uv pip install -q --python "$V/bin/python" --only-binary :all: --constraint python/ci-interop-constraints.txt pandas numpy; cd python; VIRTUAL_ENV="$V" PATH="$V/bin:$PATH" maturin develop -q; "$V/bin/pytest" tests -q"#;
     needs(
         "python-wheel-tests",
         "uv",
