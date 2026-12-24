@@ -24,6 +24,9 @@ mod manifest_avro;
 pub(crate) mod manifest_cache;
 pub(crate) mod merge;
 pub(crate) mod metadata_answer;
+pub(crate) mod metadata_files;
+mod metadata_position_deletes;
+pub(crate) mod metadata_tables;
 pub(crate) mod metastore_commit;
 pub(crate) mod mor_sink;
 pub(crate) mod mv;
@@ -82,6 +85,8 @@ mod maintenance_tests;
 mod merge_tests;
 #[cfg(test)]
 mod metadata_answer_tests;
+#[cfg(test)]
+mod metadata_tables_tests;
 #[cfg(test)]
 mod metastore_commit_tests;
 #[cfg(test)]

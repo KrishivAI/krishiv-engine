@@ -51,12 +51,14 @@ use krishiv_io::split::{FilePartition, SplitConfig};
 use krishiv_io::{
     ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IoContext,
     NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest, TakeStream,
-    VersionToken, WithoutFieldIds,
+    WithoutFieldIds,
 };
 use krishiv_optimizer::TableStats;
 
 use super::eq_deletes::{self, EqProjection, FILE_ORDINAL};
-use super::lazy::{self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask};
+use super::lazy::{
+    self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask, locate_in,
+};
 use super::lineage::{self, LineageSource, LineageSplit};
 use super::sink::{IcebergWriteSink, WriteTarget};
 use super::statistics_file::enabled as statistics_enabled;
@@ -177,17 +179,7 @@ impl IcebergTableProvider {
             .get(NAME_MAPPING)
             .map(|text| super::types::parse_name_mapping(text))
             .transpose()?;
-        let reg = table.registered.clone();
-        let locate: Locate = Arc::new(move |path: &str| -> Result<FileRef, KrishivError> {
-            let at = reg.paths.locate(path)?;
-            Ok(FileRef {
-                store: at.store,
-                path: at.path,
-                size: 0,
-                version: VersionToken::Immutable,
-                modified_micros: None,
-            })
-        });
+        let locate = locate_in(&table.registered);
         let metrics = table.writer_metrics(&snapshot);
         let ndv = snapshot.snapshot_id.map_or_else(HashMap::new, |id| {
             super::puffin_stats::ndv_by_field(table.table.metadata(), id)

@@ -25,6 +25,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
 - `lazy.rs` `DeleteState`: the deletes of one built scan, loaded on its first batch
 - `metadata_answer.rs` `count`, `min` and `max` from the manifest entries when they are exact
+- `metadata_tables.rs` the metadata tables (`t.snapshots`, `t.files`, ...): `MetadataTableKind`, `IcebergTable::metadata_table`, the kinds read from `metadata.json`
+- `metadata_files.rs` the metadata tables read from manifests: the `files` family, `entries`, `partitions`, `all_*`
+- `metadata_position_deletes.rs` the `position_deletes` metadata table
 - `stats.rs` row count, null counts and min/max from bounds
 - `statistics_file.rs` statistics on write: `sketch_columns`, `TaskSketches` per write task, `union_tasks` at finalize
 - `plan/theta_value.rs` an Arrow column's values as Theta input
