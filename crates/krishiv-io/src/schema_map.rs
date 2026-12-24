@@ -112,6 +112,10 @@ struct Resolver {
 #[derive(Debug, Clone)]
 pub struct SchemaMapper {
     resolver: Arc<Resolver>,
+    /// The file's own schema, which the decoder reads. A name mapping's ids
+    /// are only on [`Resolver::file`]: the decoded arrays do not have them,
+    /// and Arrow compares nested field metadata as part of a type.
+    stored: SchemaRef,
     output: SchemaRef,
     file_output: SchemaRef,
     file_projection: Vec<ColumnPath>,
@@ -132,6 +136,7 @@ impl SchemaMapper {
             FieldMapping::FieldIdOr(w) if !has_field_ids(file_schema.fields()) => Some(w),
             _ => None,
         };
+        let stored = Arc::clone(&file_schema);
         let file_schema = match without_ids {
             Some(WithoutFieldIds::Refuse) => {
                 return Err(KrishivUnsupportedFeature {
@@ -211,7 +216,7 @@ impl SchemaMapper {
         } else {
             crate::request::with_variant_outputs(&projected, &req.variant_requests)?
         };
-        let mut file_output = project_schema(&resolver.file, &file_projection)?;
+        let mut file_output = project_schema(&stored, &file_projection)?;
         if !file_variants.is_empty() {
             file_output = crate::request::with_variant_outputs(&file_output, &file_variants)?;
         }
@@ -220,6 +225,7 @@ impl SchemaMapper {
         let output = with_row_index(Arc::new(as_nullable_schema(&projected)), row_index, true);
         Ok(Self {
             resolver,
+            stored,
             output,
             file_output,
             file_projection,
@@ -246,7 +252,7 @@ impl SchemaMapper {
     #[must_use]
     pub fn file_request(&self, req: &ScanRequest) -> ScanRequest {
         ScanRequest {
-            table_schema: Arc::clone(&self.resolver.file),
+            table_schema: Arc::clone(&self.stored),
             projection: self.file_projection.clone(),
             predicate: req.predicate.as_ref().and_then(|p| self.map_predicate(p)),
             dynamic: req
