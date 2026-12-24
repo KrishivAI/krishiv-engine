@@ -29,6 +29,7 @@ export AIRFLOW_CONN_KRISHIV_DEFAULT='{"conn_type": "krishiv", "host": "krishiv.e
 
 Use the operators, sensors and checks of `common-sql`. Parameters are written `?`.
 
+<!-- no-run: needs airflow and airflow-provider-krishiv -->
 ```python
 from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
 
@@ -43,6 +44,7 @@ SQLExecuteQueryOperator(
 
 ## PySpark tasks
 
+<!-- no-run: needs airflow and airflow-provider-krishiv -->
 ```python
 from krishiv_airflow.operators import KrishivPySparkOperator
 
