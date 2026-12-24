@@ -52,7 +52,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - **A session's policy is its caller's role at creation, for life**: a caller whose role differs never gets that
   session; it is closed without a tombstone and the lookup goes on as for a free id (a create builds a new one,
   a client that saw the old id gets `INVALID_HANDLE.SESSION_CHANGED`, an RPC that creates nothing
-  `SESSION_NOT_FOUND`). `ReleaseSession` ends it whatever the role.
+  `SESSION_NOT_FOUND`). `ReleaseSession` ends it whatever the role. A confirmed program has no role of its own: its
+  session's role is the one the platform answered when it opened.
 - **Every RPC authenticates before its body is decoded** (`AuthLayer`), once per RPC (tokens expire, connections
   outlive them); a class `check_rpc` gives that needs more than the session lookup or the analyzer is refused
   until its RPC applies it (fail closed).
