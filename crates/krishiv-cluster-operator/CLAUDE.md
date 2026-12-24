@@ -36,6 +36,9 @@ Paths are relative to this crate.
 - A started server is stopped only for a change of its own spec. A change to the pod template in `objects.rs` makes every
   running pod `PodOutdated` after an operator upgrade and restarts none; the golden file shows such a change in review,
   and its `spec-hash` must stay the same.
+- One StatefulSet is one coordinator: its selector has the coordinator's number, the Services' selectors do not. The set
+  `<cluster>` is number 0; `<cluster>-n<number>` is kept free for later ones. A volume's folder `data` is `/data`; its
+  root is for files of the server. None of this can change once clusters exist.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` outside tests.
 
 ## ADRs (in `../krishiv-internal/adr/`)

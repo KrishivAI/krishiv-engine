@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use kube::ResourceExt;
 
 use crate::crd::KrishivCluster;
-use crate::objects::{AUTH, COMPONENT_LABEL, INSTANCE_LABEL, MANAGED_LABEL, NAME_LABEL};
+use crate::objects::{
+    AUTH, COMPONENT_LABEL, INSTANCE_LABEL, MANAGED_LABEL, NAME_LABEL, OWN_PREFIX,
+};
 
 /// What the names of the token settings start with. The image writes them for the token of the cluster's Secret, so
 /// they can never be allowed.
@@ -109,7 +111,8 @@ impl Allowed {
 /// # Errors
 /// It is not a label's key, or it is a label the operator sets itself.
 pub fn copied_label(key: &str) -> Result<String, String> {
-    if [NAME_LABEL, INSTANCE_LABEL, COMPONENT_LABEL, MANAGED_LABEL].contains(&key) {
+    let own = [NAME_LABEL, INSTANCE_LABEL, COMPONENT_LABEL, MANAGED_LABEL];
+    if own.contains(&key) || key.starts_with(OWN_PREFIX) {
         return Err(format!("the label {key} is the operator's"));
     }
     if !is_label_key(key) {
@@ -223,6 +226,8 @@ mod tests {
         for refused in [
             INSTANCE_LABEL,
             MANAGED_LABEL,
+            "cluster.krishiv.ai/coordinator",
+            "cluster.krishiv.ai/later",
             "",
             "a/",
             "/a",

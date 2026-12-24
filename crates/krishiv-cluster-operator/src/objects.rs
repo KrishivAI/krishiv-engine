@@ -36,6 +36,12 @@ pub const MANAGED_LABEL: &str = "app.kubernetes.io/managed-by";
 /// The label with a pod's role. It is in the StatefulSet's selector, which cannot change later, so that the selector
 /// never matches the pods of another role.
 pub const COMPONENT_LABEL: &str = "app.kubernetes.io/component";
+/// What the names of the operator's own labels and annotations start with.
+pub(crate) const OWN_PREFIX: &str = "cluster.krishiv.ai/";
+/// The label with a coordinator's number, on its StatefulSet, pod and volume claim. Several coordinators are to be
+/// several StatefulSets, one each. This one is in the set's selector, which cannot change later, so that the set never
+/// matches the pod of another coordinator. The Services do not select by it.
+pub const COORDINATOR_LABEL: &str = "cluster.krishiv.ai/coordinator";
 /// On a Service and a StatefulSet: the hash of what the operator last wrote.
 pub const HASH_ANNOTATION: &str = "cluster.krishiv.ai/hash";
 /// On a pod: the hash of the template it was made from.
@@ -55,6 +61,10 @@ pub const ADMIN_PORT: i32 = 8080;
 pub const CONTAINER: &str = "krishiv";
 /// The image's user and group.
 const IMAGE_ID: i64 = 10001;
+/// The folder of the volume that is mounted at `/data`, where users' queries may read and write. The rest of the volume
+/// stays out of their reach, for files of the server itself. Data written under one folder is not found under another,
+/// so this cannot change later.
+const DATA_FOLDER: &str = "data";
 const HOME: &str = "/var/lib/krishiv";
 const TLS_DIR: &str = "/var/lib/krishiv/tls";
 const TOKEN_DIR: &str = "/run/krishiv/auth";
@@ -107,7 +117,8 @@ pub fn nodes_name(cluster: &str) -> String {
     format!("{cluster}-nodes")
 }
 
-/// The pod's name.
+/// The pod's name. The StatefulSet of this pod has the cluster's name and is coordinator 0. The sets of further
+/// coordinators are to be named `<cluster>-n<number>`; the definition refuses such a name for a cluster.
 #[must_use]
 pub fn pod_name(cluster: &str) -> String {
     format!("{cluster}-0")
@@ -128,6 +139,8 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
         (INSTANCE_LABEL.to_owned(), name.clone()),
         (COMPONENT_LABEL.to_owned(), "coordinator".to_owned()),
     ]);
+    let mut coordinator = selector.clone();
+    coordinator.insert(COORDINATOR_LABEL.to_owned(), "0".to_owned());
     let copied = settings.copied(cluster);
     let meta = Meta {
         namespace: cluster.metadata.namespace.clone(),
@@ -141,7 +154,7 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
 
     let mut template = template(
         &cluster.spec,
-        with_copied(&copied, &selector),
+        with_copied(&copied, &coordinator),
         &settings.image_repository,
     );
     // Taken before the two hashes are added, so that neither is part of it.
@@ -159,17 +172,14 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
     };
     let client = service(&selector);
     let set = StatefulSetSpec {
-        replicas: Some(if cluster.spec.suspend {
-            0
-        } else {
-            cluster.spec.coordinators
-        }),
+        // One coordinator for each set, whatever their number.
+        replicas: Some(i32::from(!cluster.spec.suspend)),
         service_name: Some(nodes_name(&name)),
         // No difference for one pod, but it cannot change later, and coordinators that wait for a quorum must start
         // together.
         pod_management_policy: Some("Parallel".to_owned()),
         selector: LabelSelector {
-            match_labels: Some(selector.clone()),
+            match_labels: Some(coordinator.clone()),
             ..LabelSelector::default()
         },
         template,
@@ -188,7 +198,7 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
             .spec
             .storage
             .as_ref()
-            .map(|storage| vec![claim(storage, &selector)]),
+            .map(|storage| vec![claim(storage, &coordinator)]),
         ..StatefulSetSpec::default()
     };
     Ok(Desired {
@@ -203,7 +213,10 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
             status: None,
         },
         stateful_set: StatefulSet {
-            metadata: meta.of(name, written_hash(&set, &copied)),
+            metadata: ObjectMeta {
+                labels: Some(with_copied(&copied, &coordinator)),
+                ..meta.of(name, written_hash(&set, &copied))
+            },
             spec: Some(set),
             status: None,
         },
@@ -428,7 +441,10 @@ fn container(spec: &KrishivClusterSpec, image_repository: &str) -> Container {
             ..ResourceRequirements::default()
         }),
         volume_mounts: Some(vec![
-            mount("data", "/data", false),
+            VolumeMount {
+                sub_path: Some(DATA_FOLDER.to_owned()),
+                ..mount("data", "/data", false)
+            },
             mount("home", HOME, false),
             mount("tls", TLS_DIR, false),
             mount("tmp", "/tmp", false),
@@ -562,11 +578,24 @@ pub(crate) mod tests {
     /// The API server refuses a change of these, and a volume that is lost with its set is a voter that is lost.
     #[test]
     fn the_fields_that_cannot_change_later_allow_more_coordinators() {
-        let set = desired(&cluster(), &settings()).unwrap().stateful_set;
-        let set = set.spec.unwrap();
+        let all = desired(&cluster(), &settings()).unwrap();
+        let set = all.stateful_set.spec.unwrap();
         assert_eq!(set.pod_management_policy.as_deref(), Some("Parallel"));
         let selector = set.selector.match_labels.unwrap();
         assert_eq!(selector[COMPONENT_LABEL], "coordinator");
+        assert_eq!(selector[COORDINATOR_LABEL], "0");
+        // The Services find every coordinator.
+        for service in [all.nodes, all.client] {
+            let selector = service.spec.unwrap().selector.unwrap();
+            assert_eq!(selector[COMPONENT_LABEL], "coordinator");
+            assert!(!selector.contains_key(COORDINATOR_LABEL));
+        }
+        // Users' files are in a folder of the volume and not at its root.
+        let pod = set.template.spec.unwrap();
+        let mounts = pod.containers[0].volume_mounts.as_ref().unwrap();
+        let data: Vec<_> = mounts.iter().filter(|m| m.name == "data").collect();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].sub_path.as_deref(), Some("data"));
         let kept = set.persistent_volume_claim_retention_policy.unwrap();
         assert_eq!(kept.when_deleted.as_deref(), Some("Retain"));
         assert_eq!(kept.when_scaled.as_deref(), Some("Retain"));
@@ -708,20 +737,20 @@ pub(crate) mod tests {
         };
         let first = objects("one");
         let set = first.stateful_set.spec.clone().unwrap();
-        for metadata in [
-            &first.nodes.metadata,
-            &first.client.metadata,
-            &first.stateful_set.metadata,
-            set.template.metadata.as_ref().unwrap(),
+        for (metadata, count) in [
+            (&first.nodes.metadata, 5),
+            (&first.client.metadata, 5),
+            (&first.stateful_set.metadata, 6),
+            (set.template.metadata.as_ref().unwrap(), 6),
         ] {
             let labels = metadata.labels.as_ref().unwrap();
             assert_eq!(labels["example.com/org"], "one");
             assert_eq!(labels[MANAGED_LABEL], MANAGER);
-            assert_eq!(labels.len(), 5);
+            assert_eq!(labels.len(), count);
         }
-        assert_eq!(set.selector.match_labels.unwrap().len(), 3);
+        assert_eq!(set.selector.match_labels.unwrap().len(), 4);
         let claims = set.volume_claim_templates.unwrap();
-        assert_eq!(claims[0].metadata.labels.as_ref().unwrap().len(), 4);
+        assert_eq!(claims[0].metadata.labels.as_ref().unwrap().len(), 5);
 
         let second = objects("two");
         let written = |object: &ObjectMeta| object.annotations.clone().unwrap();

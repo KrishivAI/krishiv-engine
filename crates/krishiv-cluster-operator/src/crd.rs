@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 /// The revision of the definition. Raise it with every change of the types here: the chart never replaces a newer
 /// definition with an older one, and the operator does not start on an older one than its own.
-pub const CRD_REVISION: u32 = 2;
+pub const CRD_REVISION: u32 = 3;
 
 /// The annotation that carries [`CRD_REVISION`].
 pub const REVISION_ANNOTATION: &str = "krishiv.ai/crd-revision";
@@ -35,6 +35,10 @@ pub const REVISION_ANNOTATION: &str = "krishiv.ai/crd-revision";
     derive = "PartialEq",
     validation = Rule::new("size(self.metadata.name) <= 48 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')")
         .message("the name must start with a letter, hold only a-z, 0-9 and '-', and have at most 48 characters"),
+    // Both are names of another cluster's objects: `<cluster>-nodes` is its headless Service, and `<cluster>-n<number>`
+    // are to be the StatefulSets of its further coordinators.
+    validation = Rule::new("!self.metadata.name.matches('-n(odes|[0-9]+)$')")
+        .message("the name must not end in '-nodes' or in '-n' and a number: other clusters use such names for their objects"),
     validation = Rule::new("has(self.spec.storage) == has(oldSelf.spec.storage)").message("storage cannot be changed"),
     printcolumn = r#"{"name":"Ready","type":"string","jsonPath":".status.conditions[?(@.type=='Ready')].status"}"#,
     printcolumn = r#"{"name":"Reason","type":"string","jsonPath":".status.conditions[?(@.type=='Ready')].reason"}"#,

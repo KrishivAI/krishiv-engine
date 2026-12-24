@@ -181,6 +181,12 @@ if k patch krishivcluster analytics --type merge -p '{"spec":{"storage":{"size":
   fail "a storage change was accepted"
 fi
 grep -q "storage cannot be changed" "$work/err" || { cat "$work/err"; fail "another refusal than expected"; }
+for name in analytics-nodes analytics-n1; do
+  if sed "s/^  name: analytics\$/  name: $name/" "$work/cluster.yaml" | k create -f - 2>"$work/err"; then
+    fail "a cluster with the name $name was accepted"
+  fi
+  grep -q "the name must not end in" "$work/err" || { cat "$work/err"; fail "another refusal than expected"; }
+done
 pod=$(k get pod analytics-0 -o 'jsonpath={.metadata.uid}')
 k patch krishivcluster analytics --type merge -p '{"spec":{"settings":{"krishiv.auth.token":"x"}}}'
 reason analytics Degraded InvalidSpec

@@ -96,13 +96,14 @@
     "kind": "StatefulSet",
     "metadata": {
       "annotations": {
-        "cluster.krishiv.ai/hash": "d2e587e837d9a257"
+        "cluster.krishiv.ai/hash": "45716b87ce06260b"
       },
       "labels": {
         "app.kubernetes.io/component": "coordinator",
         "app.kubernetes.io/instance": "a",
         "app.kubernetes.io/managed-by": "krishiv-cluster-operator",
-        "app.kubernetes.io/name": "krishiv"
+        "app.kubernetes.io/name": "krishiv",
+        "cluster.krishiv.ai/coordinator": "0"
       },
       "name": "a",
       "namespace": "team",
@@ -127,7 +128,8 @@
         "matchLabels": {
           "app.kubernetes.io/component": "coordinator",
           "app.kubernetes.io/instance": "a",
-          "app.kubernetes.io/name": "krishiv"
+          "app.kubernetes.io/name": "krishiv",
+          "cluster.krishiv.ai/coordinator": "0"
         }
       },
       "serviceName": "a-nodes",
@@ -135,14 +137,15 @@
         "metadata": {
           "annotations": {
             "cluster.krishiv.ai/spec-hash": "7149872dbe428c68",
-            "cluster.krishiv.ai/template-hash": "de65a76fa8a6bace",
+            "cluster.krishiv.ai/template-hash": "c9a09ac16e777f1c",
             "cluster.krishiv.ai/version": "0.4.0"
           },
           "labels": {
             "app.kubernetes.io/component": "coordinator",
             "app.kubernetes.io/instance": "a",
             "app.kubernetes.io/managed-by": "krishiv-cluster-operator",
-            "app.kubernetes.io/name": "krishiv"
+            "app.kubernetes.io/name": "krishiv",
+            "cluster.krishiv.ai/coordinator": "0"
           }
         },
         "spec": {
@@ -237,7 +240,8 @@
               "volumeMounts": [
                 {
                   "mountPath": "/data",
-                  "name": "data"
+                  "name": "data",
+                  "subPath": "data"
                 },
                 {
                   "mountPath": "/var/lib/krishiv",
@@ -314,7 +318,8 @@
               "app.kubernetes.io/component": "coordinator",
               "app.kubernetes.io/instance": "a",
               "app.kubernetes.io/managed-by": "krishiv-cluster-operator",
-              "app.kubernetes.io/name": "krishiv"
+              "app.kubernetes.io/name": "krishiv",
+              "cluster.krishiv.ai/coordinator": "0"
             },
             "name": "data"
           },

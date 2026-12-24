@@ -4,7 +4,7 @@
   "metadata": {
     "annotations": {
       "helm.sh/resource-policy": "keep",
-      "krishiv.ai/crd-revision": "2"
+      "krishiv.ai/crd-revision": "3"
     },
     "name": "krishivclusters.cluster.krishiv.ai"
   },
@@ -395,6 +395,10 @@
               {
                 "message": "the name must start with a letter, hold only a-z, 0-9 and '-', and have at most 48 characters",
                 "rule": "size(self.metadata.name) <= 48 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')"
+              },
+              {
+                "message": "the name must not end in '-nodes' or in '-n' and a number: other clusters use such names for their objects",
+                "rule": "!self.metadata.name.matches('-n(odes|[0-9]+)$')"
               },
               {
                 "message": "storage cannot be changed",

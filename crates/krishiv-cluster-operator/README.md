@@ -20,10 +20,14 @@ spec:
 
 - The Secret in `authSecret` holds the access token (32 or more characters, key `token`). The operator names it in the
   pod and never reads it.
+- The cluster's name starts with a letter, has at most 48 characters and does not end in `-nodes` or in `-n` and a
+  number, such as `sales-n1`.
 - `coordinators` accepts only 1 and `embeddedWorker` only `true` in this version.
 - `storage` can be left out. `/data` is then on the node's disk and its content is lost with the pod: on every upgrade,
   suspend and move to another node. `resources.ephemeralStorage` limits what a pod may use of that disk, with spill
   files and logs. `storage` cannot be added, changed or removed later.
+- `/data` is the folder `data` of the volume. The volume's root is the operator's: to restore files into a volume, put
+  them in that folder.
 - `suspend: true` removes the pod and keeps the volume; `suspendReason` is one word that says why.
 - Deleting the resource also keeps the volume: a new cluster with the same name in the same namespace takes it over, so
   delete the claim yourself when the data must go.
