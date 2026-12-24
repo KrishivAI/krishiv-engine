@@ -59,6 +59,21 @@ impl Drop for Unpublished {
     }
 }
 
+/// Whether two answers for one confirmed program's caller give a session the same rights (the order of the
+/// groups does not matter).
+fn same_answer(before: &Authenticated, now: &Authenticated) -> bool {
+    let groups = |a: &Authenticated| {
+        a.principal
+            .groups
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    before.role == now.role
+        && before.principal.tenant == now.principal.tenant
+        && groups(before) == groups(now)
+}
+
 impl SessionManager {
     /// Clones `source` (a live session of `caller`, looked up by it) as the
     /// session `target` of `caller`.
@@ -93,9 +108,20 @@ impl SessionManager {
         // MCP-E3 (review of r-next, finding 2): a clone is a new session, so the platform's
         // session-open check is asked for it as for any create (an allowed answer kept for the
         // caller makes it no call).
-        if let Some(gate) = &self.open_gate {
-            gate.admit(caller, target).await?;
-        }
+        let admitted = if let Some(gate) = &self.open_gate {
+            let admitted = gate.admit(caller, target).await?;
+            // The clone keeps the source's policy and principal. For a confirmed program those are an
+            // earlier answer: one that names another tenant, other groups or another role now needs a
+            // new session, not a copy of the old one.
+            if caller.program.is_some() && !same_answer(source.caller(), &admitted) {
+                return Err(gate.deny(caller, target, "answer_changed", None));
+            }
+            Some(admitted)
+        } else {
+            super::refuse_unchecked_program(caller)?;
+            None
+        };
+        let identity = admitted.as_ref().unwrap_or(caller);
         let source_closed = || -> KrishivError {
             InvalidHandleSessionClosed {
                 handle: source.session().id().to_owned(),
@@ -120,15 +146,15 @@ impl SessionManager {
             // registration on the source between the two would leave the clone's registry naming
             // a payload it never got.
             let python = source.python().copy_for(
-                &super::principal_id(caller),
-                caller.principal.tenant.as_deref(),
-                caller.method != Method::None,
+                &super::principal_id(identity),
+                identity.principal.tenant.as_deref(),
+                identity.method != Method::None,
                 &session,
             );
             (session, snapshot, python)
         };
         let entry = self.new_entry(
-            caller,
+            identity,
             session,
             (source.client_user_id(), target),
             python,
