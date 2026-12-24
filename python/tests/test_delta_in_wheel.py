@@ -72,7 +72,8 @@ def test_reader_options_reach_a_delta_table_read_by_name(spark: SparkSession, tm
     path = str(tmp_path / "v")
     spark.createDataFrame([(1,), (2,)], ["id"]).write.format("delta").save(path)
     spark.createDataFrame([(3,)], ["id"]).write.format("delta").mode("append").save(path)
-    spark.sql(f"CREATE TABLE by_name_v USING delta LOCATION '{path}'")
+    # A SQL literal drops the backslashes of a Windows path: spell it with `/`.
+    spark.sql(f"CREATE TABLE by_name_v USING delta LOCATION '{Path(path).as_posix()}'")
     # Delta time travel is not read yet: it is refused, never answered with the latest rows. A version
     # that does not exist is refused the same way.
     for key, value in [("versionAsOf", 0), ("versionAsOf", 99), ("timestampAsOf", "2020-01-01")]:
