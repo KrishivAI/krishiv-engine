@@ -322,6 +322,8 @@ mod input_file_goldens;
 mod insert_overwrite_directory;
 #[path = "insert_replace_where.rs"]
 mod insert_replace_where;
+#[path = "insert_temp_view.rs"]
+mod insert_temp_view;
 #[path = "interval_storage.rs"]
 mod interval_storage;
 #[path = "intervals.rs"]
