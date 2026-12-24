@@ -16,3 +16,4 @@ pub mod objects;
 pub mod pass;
 pub mod replace;
 pub mod run;
+pub mod settings;

@@ -141,6 +141,15 @@ helm --kube-context "$context" install krishiv-crds "$root/charts/krishiv-crds" 
 kubectl --context "$context" wait --for=condition=Established crd/krishivclusters.cluster.krishiv.ai --timeout=60s
 kubectl --context "$context" create namespace krishiv
 kubectl --context "$context" label namespace krishiv pod-security.kubernetes.io/enforce=restricted
+# A second install with every value: the API server must accept what the chart renders. It is not installed.
+second=(--set image.tag=kind,name=second-operator)
+if helm template second "$root/charts/krishiv-cluster-operator" -n krishiv "${second[@]}" >/dev/null 2>&1; then
+  fail "a second operator without a cluster label was accepted"
+fi
+helm template second "$root/charts/krishiv-cluster-operator" -n krishiv "${second[@]}" \
+  --set clusterLabel=krishiv.ai/install=b,copiedLabels='{krishiv.ai/org}' \
+  --set allowedSettings='{krishiv.auth.roles.*,krishiv.auth.clientCertificates=optional}' >"$work/second.yaml"
+k apply --dry-run=server -f "$work/second.yaml" >/dev/null || fail "the chart of a second operator is not valid"
 helm --kube-context "$context" -n krishiv install krishiv-cluster-operator "$root/charts/krishiv-cluster-operator" \
   --set image.repository=krishiv-cluster-operator,image.tag=kind,image.pullPolicy=Never
 k rollout status deployment/krishiv-cluster-operator --timeout=120s

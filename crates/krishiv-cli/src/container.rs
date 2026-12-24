@@ -14,6 +14,8 @@
 //!   `/var/lib/krishiv/tls`).
 //!
 //! Any other command, and `server` with its own `--conf` for authentication or TLS, runs as given.
+//! With `KRISHIV_KEEP_SECURITY=true` such a `server` gets the token and the certificate too, before
+//! its own settings: for a caller that adds to the image's set-up (the cluster operator).
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -65,9 +67,18 @@ pub(crate) fn rewrite(
     }) {
         out.extend(["--host".into(), "0.0.0.0".into()]);
     }
+    let env = |name: &str| env(name).filter(|v| !v.is_empty());
+    let keep = match env("KRISHIV_KEEP_SECURITY").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(other) => {
+            return Err(format!(
+                "KRISHIV_KEEP_SECURITY is `{other}`: it takes `true` or `false`"
+            ));
+        }
+    };
     // The caller configures authentication or TLS: add nothing but the bind address.
-    if !given.iter().any(|a| is_own_security(&a.to_string_lossy())) {
-        let env = |name: &str| env(name).filter(|v| !v.is_empty());
+    if keep || !given.iter().any(|a| is_own_security(&a.to_string_lossy())) {
         for conf in security(&env)? {
             out.extend(["--conf".into(), conf.into()]);
         }
@@ -339,6 +350,27 @@ mod tests {
         let given = ["server", "--host=127.0.0.1", "--conf=krishiv.auth.x=y"];
         let got = line(&given, &[]).unwrap();
         assert_eq!(got[1..], given);
+    }
+
+    #[test]
+    fn a_caller_can_add_to_the_authentication_of_the_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().to_str().unwrap();
+        let own = "krishiv.auth.clientCertificates=optional";
+        let given = ["server", "--conf", own];
+        let env = |keep| [("KRISHIV_TLS_DIR", state), ("KRISHIV_KEEP_SECURITY", keep)];
+        let got = line(&given, &env("true")).unwrap();
+        assert!(conf(&got, "krishiv.auth.tokens.docker.secret").starts_with("file:"));
+        assert!(conf(&got, "krishiv.server.tls.certFile").ends_with("cert.pem"));
+        // The caller's own settings come last.
+        assert_eq!(got[got.len() - 2..], ["--conf", own]);
+
+        for off in ["", "false"] {
+            let got = line(&given, &env(off)).unwrap();
+            assert_eq!(got[1..], ["server", "--host", "0.0.0.0", "--conf", own]);
+        }
+        let error = line(&given, &env("yes")).unwrap_err();
+        assert!(error.contains("KRISHIV_KEEP_SECURITY"), "{error}");
     }
 
     #[test]

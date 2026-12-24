@@ -17,7 +17,7 @@ use kube::{Api, Client, Config, CustomResourceExt, ResourceExt};
 
 use crate::cluster::{ApiError, Cluster};
 use crate::crd::{CRD_REVISION, KrishivCluster, KrishivClusterStatus, revision};
-use crate::lease::{LEASE_NAME, Leases};
+use crate::lease::Leases;
 use crate::replace::ReadPod;
 
 /// The bound of one API call.
@@ -69,6 +69,7 @@ pub struct KubeCluster {
     pub pods: Api<Pod>,
     services: Api<Service>,
     leases: Api<Lease>,
+    lease: String,
     clusters: Api<KrishivCluster>,
 }
 
@@ -79,9 +80,9 @@ impl std::fmt::Debug for KubeCluster {
 }
 
 impl KubeCluster {
-    /// The APIs of `namespace` through `client`.
+    /// The APIs of `namespace` through `client`, with the Lease called `lease`.
     #[must_use]
-    pub fn new(client: Client, namespace: &str) -> Self {
+    pub fn new(client: Client, namespace: &str, lease: &str) -> Self {
         let kind = ApiResource::erase::<KrishivCluster>(&());
         Self {
             objects: Api::namespaced_with(client.clone(), namespace, &kind),
@@ -89,16 +90,17 @@ impl KubeCluster {
             pods: Api::namespaced(client.clone(), namespace),
             services: Api::namespaced(client.clone(), namespace),
             leases: Api::namespaced(client.clone(), namespace),
+            lease: lease.to_owned(),
             clusters: Api::namespaced(client, namespace),
         }
     }
 
-    /// Every cluster of the namespace.
+    /// The clusters of the namespace that `selected` selects.
     ///
     /// # Errors
     /// The call failed or had no answer in [`CALL_TIMEOUT`].
-    pub async fn list(&self) -> Result<ObjectList<DynamicObject>, ApiError> {
-        call(self.objects.list(&ListParams::default())).await
+    pub async fn list(&self, selected: &ListParams) -> Result<ObjectList<DynamicObject>, ApiError> {
+        call(self.objects.list(selected)).await
     }
 }
 
@@ -201,11 +203,13 @@ impl Cluster for KubeCluster {
 
 impl Leases for KubeCluster {
     async fn lease(&self) -> Result<Option<Lease>, ApiError> {
-        found(call(self.leases.get(LEASE_NAME)).await)
+        found(call(self.leases.get(&self.lease)).await)
     }
 
     async fn create_lease(&self, lease: &Lease) -> Result<(), ApiError> {
-        call(self.leases.create(&PostParams::default(), lease))
+        let mut lease = lease.clone();
+        lease.metadata.name = Some(self.lease.clone());
+        call(self.leases.create(&PostParams::default(), &lease))
             .await
             .map(drop)
     }
@@ -213,7 +217,7 @@ impl Leases for KubeCluster {
     async fn replace_lease(&self, lease: &Lease) -> Result<(), ApiError> {
         call(
             self.leases
-                .replace(LEASE_NAME, &PostParams::default(), lease),
+                .replace(&self.lease, &PostParams::default(), lease),
         )
         .await
         .map(drop)
@@ -229,6 +233,7 @@ mod tests {
 
     use super::*;
     use crate::crd::{REVISION_ANNOTATION, definition};
+    use crate::lease::LEASE_NAME;
 
     /// A server that answers every request with `status` and `body`, and counts the `POST`s.
     fn server(status: &'static str, body: String) -> (Config, Arc<AtomicUsize>) {
@@ -257,7 +262,7 @@ mod tests {
     #[tokio::test]
     async fn a_create_answered_503_is_sent_once() {
         let (config, posts) = server("503 Service Unavailable", String::new());
-        let cluster = KubeCluster::new(client(config).unwrap(), "default");
+        let cluster = KubeCluster::new(client(config).unwrap(), "default", LEASE_NAME);
         let answer = cluster.create_service(&Service::default()).await;
         assert_eq!(answer.unwrap_err().code(), Some(503));
         assert_eq!(posts.load(Ordering::SeqCst), 1);
@@ -266,7 +271,7 @@ mod tests {
     #[tokio::test]
     async fn a_404_is_none() {
         let (config, _) = server("404 Not Found", String::new());
-        let cluster = KubeCluster::new(client(config).unwrap(), "default");
+        let cluster = KubeCluster::new(client(config).unwrap(), "default", LEASE_NAME);
         assert_eq!(cluster.pod("a-0").await, Ok(None));
     }
 

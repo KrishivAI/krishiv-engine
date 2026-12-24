@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use futures::stream::{self, Stream, StreamExt};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
 use kube::Api;
+use kube::api::ListParams;
 use kube::runtime::{WatchStreamExt, watcher};
 use tokio::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use crate::decide::Next;
 use crate::kube_cluster::KubeCluster;
 use crate::objects::{INSTANCE_LABEL, MANAGED_LABEL, MANAGER};
 use crate::pass::{self, PassError};
+use crate::settings::Settings;
 
 /// How often every object is passed again without an event.
 pub const RESYNC: Duration = Duration::from_secs(30);
@@ -89,10 +91,17 @@ fn instance(meta: &ObjectMeta) -> Option<String> {
     meta.labels.as_ref()?.get(INSTANCE_LABEL).cloned()
 }
 
-/// Runs the loop until `stop` is ready. A pass under way is finished first.
-pub async fn run(cluster: KubeCluster, image_repository: &str, stop: impl Future<Output = ()>) {
+/// Runs the clusters `settings` select until `stop` is ready. A pass under way is finished first.
+pub async fn run(cluster: KubeCluster, settings: &Settings, stop: impl Future<Output = ()>) {
     let ours = watcher::Config::default().labels(&format!("{MANAGED_LABEL}={MANAGER}"));
-    let all = watcher::Config::default();
+    // A cluster that loses the label is a deletion here; its objects stay as they are.
+    let own = settings.cluster_label.as_ref().map(ToString::to_string);
+    let mut all = watcher::Config::default();
+    let mut listed = ListParams::default();
+    if let Some(own) = &own {
+        all = all.labels(own);
+        listed = listed.labels(own);
+    }
     let clusters = names(cluster.objects.clone(), all, own_name);
     let sets = names(cluster.stateful_sets.clone(), ours.clone(), instance);
     let pods = names(cluster.pods.clone(), ours, instance);
@@ -108,7 +117,7 @@ pub async fn run(cluster: KubeCluster, image_repository: &str, stop: impl Future
         tokio::select! {
             biased;
             () = &mut stop => return,
-            _ = resync.tick() => match cluster.list().await {
+            _ = resync.tick() => match cluster.list(&listed).await {
                 Ok(objects) => objects
                     .into_iter()
                     .filter_map(|o| o.metadata.name)
@@ -127,7 +136,7 @@ pub async fn run(cluster: KubeCluster, image_repository: &str, stop: impl Future
         let Some(name) = queue.take(Instant::now()) else {
             continue;
         };
-        match one(&cluster, &name, image_repository).await {
+        match one(&cluster, &name, settings).await {
             Ok(Next::Later) => {}
             Ok(Next::Soon) => queue.retry(name, Instant::now() + RETRY),
             // It will not decode until it is written again, which is an event: no retry.
@@ -140,13 +149,13 @@ pub async fn run(cluster: KubeCluster, image_repository: &str, stop: impl Future
     }
 }
 
-async fn one(cluster: &KubeCluster, name: &str, image_repository: &str) -> Result<Next, PassError> {
+async fn one(cluster: &KubeCluster, name: &str, settings: &Settings) -> Result<Next, PassError> {
     let Some(object) = cluster.object(name).await? else {
         return Ok(Next::Later);
     };
     let now = Time(k8s_openapi::jiff::Timestamp::now());
     // Boxed: its future is large, and this one is part of the loop's.
-    Box::pin(pass::run(cluster, object, image_repository, &now)).await
+    Box::pin(pass::run(cluster, object, settings, &now)).await
 }
 
 #[cfg(test)]

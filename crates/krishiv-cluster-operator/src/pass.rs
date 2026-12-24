@@ -9,6 +9,7 @@ use crate::cluster::{ApiError, Cluster};
 use crate::crd::KrishivCluster;
 use crate::decide::{Next, Seen, Step, decide, refused};
 use crate::objects::{desired, nodes_name, pod_name};
+use crate::settings::Settings;
 
 /// A pass that could not finish. The next one starts from what is then there.
 #[derive(Debug, thiserror::Error)]
@@ -21,16 +22,20 @@ pub enum PassError {
     Decode(String),
 }
 
-/// Passes `object`.
+/// Passes `object`, if it is one of the clusters `settings` select.
 ///
 /// # Errors
 /// The object does not decode, or a call failed for a reason that may pass.
 pub async fn run(
     api: &impl Cluster,
     object: DynamicObject,
-    image_repository: &str,
+    settings: &Settings,
     now: &Time,
 ) -> Result<Next, PassError> {
+    // Another operator's. The watch of the pods still names it.
+    if !settings.selects(object.labels()) {
+        return Ok(Next::Later);
+    }
     // Its objects have it as their owner, so Kubernetes deletes them.
     if object.metadata.deletion_timestamp.is_some() {
         return Ok(Next::Later);
@@ -53,7 +58,7 @@ pub async fn run(
         stateful_set,
         pod,
     };
-    let mut decision = decide(&cluster, &desired(&cluster, image_repository), &seen, now);
+    let mut decision = decide(&cluster, &desired(&cluster, settings), &seen, now);
     for step in &decision.steps {
         let answer = match step {
             Step::CreateService(s) => api.create_service(s).await,
@@ -116,8 +121,9 @@ mod tests {
     use crate::crd::KrishivClusterStatus;
     use crate::decide::DEGRADED;
     use crate::decide::tests::{at, settled, up};
-    use crate::objects::tests::{REPOSITORY, cluster};
+    use crate::objects::tests::{cluster, settings};
     use crate::replace::ReadPod;
+    use crate::settings::ClusterLabel;
 
     /// Holds `seen`, records the calls that write, and answers the writes to a StatefulSet and a pod with `set_answer`.
     #[derive(Default)]
@@ -192,7 +198,7 @@ mod tests {
     }
 
     async fn pass(fake: &Fake, cluster: &KrishivCluster) -> Result<Next, PassError> {
-        run(fake, raw(cluster), REPOSITORY, &at(100)).await
+        run(fake, raw(cluster), &settings(), &at(100)).await
     }
 
     fn status(code: u16) -> Option<ApiError> {
@@ -290,7 +296,29 @@ mod tests {
     async fn an_object_of_another_shape_is_a_decode_error() {
         let mut object = raw(&cluster());
         object.data["spec"]["storage"] = 1.into();
-        let answer = run(&Fake::default(), object, REPOSITORY, &at(1)).await;
+        let answer = run(&Fake::default(), object, &settings(), &at(1)).await;
         assert!(matches!(answer, Err(PassError::Decode(_))));
+    }
+
+    #[tokio::test]
+    async fn a_cluster_of_another_operator_is_left_alone() {
+        let mut own = settings();
+        own.cluster_label = Some(ClusterLabel::parse("example.com/install=a").unwrap());
+        let mut object = raw(&cluster());
+        // It would not decode, so nothing of it is read.
+        object.data["spec"]["storage"] = 1.into();
+        let fake = Fake::default();
+        for install in [None, Some("b")] {
+            object.metadata.labels =
+                install.map(|v| [("example.com/install".to_owned(), v.to_owned())].into());
+            let answer = run(&fake, object.clone(), &own, &at(1)).await;
+            assert!(matches!(answer, Ok(Next::Later)));
+        }
+        assert!(fake.writes.borrow().is_empty() && fake.status.borrow().is_none());
+
+        let mut mine = cluster();
+        mine.metadata.labels = Some([("example.com/install".to_owned(), "a".to_owned())].into());
+        run(&fake, raw(&mine), &own, &at(1)).await.unwrap();
+        assert!(!fake.writes.borrow().is_empty());
     }
 }

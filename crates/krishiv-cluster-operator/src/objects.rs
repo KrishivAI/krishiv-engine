@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The objects one `KrishivCluster` asks for: a headless Service (the StatefulSet's `serviceName`, which cannot be
-//! changed later), a Service for clients, and a StatefulSet of one pod with a volume.
+//! changed later), a Service for clients, and a StatefulSet of one pod, with a volume if the cluster has storage.
 
 use std::collections::BTreeMap;
 
@@ -22,17 +22,20 @@ use kube::Resource;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::crd::{KrishivCluster, KrishivClusterSpec};
+use crate::crd::{KrishivCluster, KrishivClusterSpec, Storage};
+use crate::settings::Settings;
 
 /// The value of the `app.kubernetes.io/managed-by` label.
 pub const MANAGER: &str = "krishiv-cluster-operator";
+/// The label with the name of the program.
+pub const NAME_LABEL: &str = "app.kubernetes.io/name";
 /// The label with the cluster's name.
 pub const INSTANCE_LABEL: &str = "app.kubernetes.io/instance";
 /// The label [`MANAGER`] is the value of.
 pub const MANAGED_LABEL: &str = "app.kubernetes.io/managed-by";
 /// The label with a pod's role. It is in the StatefulSet's selector, which cannot change later, so that the selector
 /// never matches the pods of another role.
-const COMPONENT_LABEL: &str = "app.kubernetes.io/component";
+pub const COMPONENT_LABEL: &str = "app.kubernetes.io/component";
 /// On a Service and a StatefulSet: the hash of what the operator last wrote.
 pub const HASH_ANNOTATION: &str = "cluster.krishiv.ai/hash";
 /// On a pod: the hash of the template it was made from.
@@ -55,13 +58,13 @@ const IMAGE_ID: i64 = 10001;
 const HOME: &str = "/var/lib/krishiv";
 const TLS_DIR: &str = "/var/lib/krishiv/tls";
 const TOKEN_DIR: &str = "/run/krishiv/auth";
-const SHUTDOWN_TIMEOUT: &str = "krishiv.server.shutdownTimeout";
-/// The image sets these itself, and stops doing so when one is on the command line.
-const RESERVED: [&str; 3] = [
-    "krishiv.auth.",
-    "krishiv.server.tls.",
-    "spark.connect.authenticate.",
-];
+pub(crate) const SHUTDOWN_TIMEOUT: &str = "krishiv.server.shutdownTimeout";
+/// What the names of the authentication settings start with.
+pub(crate) const AUTH: &str = "krishiv.auth.";
+/// The image sets these itself. It stops doing so when one is on the command line, unless [`KEEP_SECURITY`] is set.
+const RESERVED: [&str; 3] = [AUTH, "krishiv.server.tls.", "spark.connect.authenticate."];
+/// The variable that makes the image add its own token and certificate although an argument sets authentication.
+const KEEP_SECURITY: &str = "KRISHIV_KEEP_SECURITY";
 /// The time a pod has past its drain grace. The server needs 15 seconds of it.
 const STOP_MARGIN: i64 = 30;
 
@@ -69,7 +72,9 @@ const STOP_MARGIN: i64 = 30;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SpecError {
     /// A setting that is the operator's.
-    #[error("the setting `{0}` is set by the operator and cannot be in spec.settings")]
+    #[error(
+        "the setting `{0}`, or this value of it, is the operator's and cannot be in spec.settings"
+    )]
     Reserved(String),
     /// A key that is no setting.
     #[error(
@@ -108,24 +113,25 @@ pub fn pod_name(cluster: &str) -> String {
     format!("{cluster}-0")
 }
 
-/// The objects of `cluster`. `image_repository` is used when the spec names no image.
+/// The objects of `cluster`, as this operator makes them.
 ///
 /// # Errors
 /// A setting is refused, or the object has no identity.
-pub fn desired(cluster: &KrishivCluster, image_repository: &str) -> Result<Desired, SpecError> {
-    check_settings(&cluster.spec.settings)?;
+pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired, SpecError> {
+    check_settings(&cluster.spec.settings, settings)?;
     let owner = cluster
         .controller_owner_ref(&())
         .ok_or(SpecError::NoIdentity)?;
     let name = owner.name.clone();
     let selector = BTreeMap::from([
-        ("app.kubernetes.io/name".to_owned(), CONTAINER.to_owned()),
+        (NAME_LABEL.to_owned(), CONTAINER.to_owned()),
         (INSTANCE_LABEL.to_owned(), name.clone()),
         (COMPONENT_LABEL.to_owned(), "coordinator".to_owned()),
     ]);
+    let copied = settings.copied(cluster);
     let meta = Meta {
         namespace: cluster.metadata.namespace.clone(),
-        labels: labels(&selector),
+        labels: with_copied(&copied, &selector),
         // The operator may not set `blockOwnerDeletion`: that needs the right to change the owner's finalizers.
         owner: OwnerReference {
             block_owner_deletion: None,
@@ -133,7 +139,11 @@ pub fn desired(cluster: &KrishivCluster, image_repository: &str) -> Result<Desir
         },
     };
 
-    let mut template = template(&cluster.spec, &selector, image_repository);
+    let mut template = template(
+        &cluster.spec,
+        with_copied(&copied, &selector),
+        &settings.image_repository,
+    );
     // Taken before the two hashes are added, so that neither is part of it.
     let template_hash = hash(&template);
     let spec_hash = spec_hash(&cluster.spec);
@@ -174,22 +184,26 @@ pub fn desired(cluster: &KrishivCluster, image_repository: &str) -> Result<Desir
                 when_scaled: Some("Retain".to_owned()),
             },
         ),
-        volume_claim_templates: Some(vec![claim(&cluster.spec, &selector)]),
+        volume_claim_templates: cluster
+            .spec
+            .storage
+            .as_ref()
+            .map(|storage| vec![claim(storage, &selector)]),
         ..StatefulSetSpec::default()
     };
     Ok(Desired {
         nodes: Service {
-            metadata: meta.of(nodes_name(&name), hash(&nodes)),
+            metadata: meta.of(nodes_name(&name), written_hash(&nodes, &copied)),
             spec: Some(nodes),
             status: None,
         },
         client: Service {
-            metadata: meta.of(name.clone(), hash(&client)),
+            metadata: meta.of(name.clone(), written_hash(&client, &copied)),
             spec: Some(client),
             status: None,
         },
         stateful_set: StatefulSet {
-            metadata: meta.of(name, hash(&set)),
+            metadata: meta.of(name, written_hash(&set, &copied)),
             spec: Some(set),
             status: None,
         },
@@ -198,9 +212,10 @@ pub fn desired(cluster: &KrishivCluster, image_repository: &str) -> Result<Desir
     })
 }
 
-fn check_settings(settings: &BTreeMap<String, String>) -> Result<(), SpecError> {
-    for key in settings.keys() {
-        if key == SHUTDOWN_TIMEOUT || RESERVED.iter().any(|r| key.starts_with(r)) {
+fn check_settings(given: &BTreeMap<String, String>, settings: &Settings) -> Result<(), SpecError> {
+    for (key, value) in given {
+        let reserved = key == SHUTDOWN_TIMEOUT || RESERVED.iter().any(|r| key.starts_with(r));
+        if reserved && !settings.allows(key, value) {
             return Err(SpecError::Reserved(key.clone()));
         }
         let known = key.starts_with("krishiv.") || key.starts_with("spark.");
@@ -234,6 +249,25 @@ fn labels(selector: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut labels = selector.clone();
     labels.insert(MANAGED_LABEL.to_owned(), MANAGER.to_owned());
     labels
+}
+
+/// The labels of an object, with those copied from the cluster. The operator's own win.
+fn with_copied(
+    copied: &BTreeMap<String, String>,
+    selector: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut all = copied.clone();
+    all.extend(labels(selector));
+    all
+}
+
+/// The value of [`HASH_ANNOTATION`]. Copied labels are part of it, so that a change of one is written.
+fn written_hash(spec: &impl Serialize, copied: &BTreeMap<String, String>) -> String {
+    if copied.is_empty() {
+        hash(spec)
+    } else {
+        hash(&(spec, copied))
+    }
 }
 
 /// The hash of the spec without the fields that need no new pod.
@@ -271,8 +305,9 @@ fn service(selector: &BTreeMap<String, String>) -> ServiceSpec {
     }
 }
 
-fn claim(spec: &KrishivClusterSpec, selector: &BTreeMap<String, String>) -> PersistentVolumeClaim {
-    let size = BTreeMap::from([("storage".to_owned(), Quantity(spec.storage.size.clone()))]);
+/// The claim for the volume. The API server refuses a change of it, so it gets no copied label.
+fn claim(storage: &Storage, selector: &BTreeMap<String, String>) -> PersistentVolumeClaim {
+    let size = BTreeMap::from([("storage".to_owned(), Quantity(storage.size.clone()))]);
     PersistentVolumeClaim {
         metadata: ObjectMeta {
             name: Some("data".to_owned()),
@@ -281,7 +316,7 @@ fn claim(spec: &KrishivClusterSpec, selector: &BTreeMap<String, String>) -> Pers
         },
         spec: Some(PersistentVolumeClaimSpec {
             access_modes: Some(vec!["ReadWriteOnce".to_owned()]),
-            storage_class_name: spec.storage.class_name.clone(),
+            storage_class_name: storage.class_name.clone(),
             resources: Some(VolumeResourceRequirements {
                 requests: Some(size),
                 limits: None,
@@ -294,14 +329,14 @@ fn claim(spec: &KrishivClusterSpec, selector: &BTreeMap<String, String>) -> Pers
 
 fn template(
     spec: &KrishivClusterSpec,
-    selector: &BTreeMap<String, String>,
+    labels: BTreeMap<String, String>,
     image_repository: &str,
 ) -> PodTemplateSpec {
     let drain = spec.drain_grace_seconds;
     let version = BTreeMap::from([(VERSION_ANNOTATION.to_owned(), spec.version.clone())]);
     PodTemplateSpec {
         metadata: Some(ObjectMeta {
-            labels: Some(labels(selector)),
+            labels: Some(labels),
             annotations: Some(version),
             ..ObjectMeta::default()
         }),
@@ -363,18 +398,25 @@ fn container(spec: &KrishivClusterSpec, image_repository: &str) -> Container {
         read_only: read_only.then_some(true),
         ..VolumeMount::default()
     };
-    let amounts = BTreeMap::from([
+    let mut amounts = BTreeMap::from([
         ("cpu".to_owned(), Quantity(spec.resources.cpu.clone())),
         ("memory".to_owned(), Quantity(spec.resources.memory.clone())),
     ]);
+    if let Some(disk) = &spec.resources.ephemeral_storage {
+        amounts.insert("ephemeral-storage".to_owned(), Quantity(disk.clone()));
+    }
+    let mut variables = vec![
+        env("KRISHIV_AUTH_TOKEN_FILE", &format!("{TOKEN_DIR}/token")),
+        env("KRISHIV_TLS_DIR", TLS_DIR),
+    ];
+    if spec.settings.keys().any(|key| key.starts_with(AUTH)) {
+        variables.push(env(KEEP_SECURITY, "true"));
+    }
     Container {
         name: CONTAINER.to_owned(),
         image: Some(image.unwrap_or_else(|| format!("{image_repository}:{}", spec.version))),
         args: Some(args),
-        env: Some(vec![
-            env("KRISHIV_AUTH_TOKEN_FILE", &format!("{TOKEN_DIR}/token")),
-            env("KRISHIV_TLS_DIR", TLS_DIR),
-        ]),
+        env: Some(variables),
         env_from: (!spec.environment_secrets.is_empty()).then(|| env_from.collect()),
         ports: Some(vec![
             port("connect", CONNECT_PORT),
@@ -433,7 +475,7 @@ fn volumes(spec: &KrishivClusterSpec) -> Vec<Volume> {
         }),
         ..Volume::default()
     };
-    vec![
+    let mut all = vec![
         // The server's state and its spill files.
         empty("home", None),
         // The generated key and the copied token never reach a disk.
@@ -453,7 +495,11 @@ fn volumes(spec: &KrishivClusterSpec) -> Vec<Volume> {
             }),
             ..Volume::default()
         },
-    ]
+    ];
+    if spec.storage.is_none() {
+        all.push(empty("data", None));
+    }
+    all
 }
 
 #[cfg(test)]
@@ -461,8 +507,23 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::settings::Allowed;
 
-    pub(crate) const REPOSITORY: &str = "registry.example/krishiv";
+    /// The settings of an operator that was given none but its image repository.
+    pub(crate) fn settings() -> Settings {
+        Settings {
+            image_repository: "registry.example/krishiv".to_owned(),
+            ..Settings::default()
+        }
+    }
+
+    /// The same operator with another image repository.
+    pub(crate) fn elsewhere() -> Settings {
+        Settings {
+            image_repository: "elsewhere/krishiv".to_owned(),
+            ..Settings::default()
+        }
+    }
 
     /// A cluster `a` as the API server returns it.
     pub(crate) fn cluster() -> KrishivCluster {
@@ -489,7 +550,7 @@ pub(crate) mod tests {
         let mut cluster = cluster();
         cluster.spec.settings = [("krishiv.a".to_owned(), "$(B) $c".to_owned())].into();
         cluster.spec.environment_secrets = vec!["store".to_owned()];
-        let all = desired(&cluster, REPOSITORY).unwrap();
+        let all = desired(&cluster, &settings()).unwrap();
         let value = json!([all.nodes, all.client, all.stateful_set]);
         let text = serde_json::to_string_pretty(&value).unwrap() + "\n";
         if std::env::var_os("KRISHIV_BLESS").is_some() {
@@ -501,7 +562,7 @@ pub(crate) mod tests {
     /// The API server refuses a change of these, and a volume that is lost with its set is a voter that is lost.
     #[test]
     fn the_fields_that_cannot_change_later_allow_more_coordinators() {
-        let set = desired(&cluster(), REPOSITORY).unwrap().stateful_set;
+        let set = desired(&cluster(), &settings()).unwrap().stateful_set;
         let set = set.spec.unwrap();
         assert_eq!(set.pod_management_policy.as_deref(), Some("Parallel"));
         let selector = set.selector.match_labels.unwrap();
@@ -514,9 +575,9 @@ pub(crate) mod tests {
     #[test]
     fn suspend_changes_the_set_and_not_the_template() {
         let mut cluster = cluster();
-        let running = desired(&cluster, REPOSITORY).unwrap();
+        let running = desired(&cluster, &settings()).unwrap();
         cluster.spec.suspend = true;
-        let stopped = desired(&cluster, REPOSITORY).unwrap();
+        let stopped = desired(&cluster, &settings()).unwrap();
         assert_eq!(running.template_hash, stopped.template_hash);
         assert_ne!(running.stateful_set, stopped.stateful_set);
         assert_eq!(stopped.stateful_set.spec.unwrap().replicas, Some(0));
@@ -525,16 +586,16 @@ pub(crate) mod tests {
     #[test]
     fn the_spec_hash_changes_only_with_what_needs_a_new_pod() {
         let mut cluster = cluster();
-        let first = desired(&cluster, REPOSITORY).unwrap();
-        let moved = desired(&cluster, "elsewhere/krishiv").unwrap();
+        let first = desired(&cluster, &settings()).unwrap();
+        let moved = desired(&cluster, &elsewhere()).unwrap();
         assert_ne!(first.template_hash, moved.template_hash);
         assert_eq!(first.spec_hash, moved.spec_hash);
         cluster.spec.suspend = true;
         cluster.spec.suspend_reason = Some("IdleStop".to_owned());
-        let stopped = desired(&cluster, REPOSITORY).unwrap();
+        let stopped = desired(&cluster, &settings()).unwrap();
         assert_eq!(first.spec_hash, stopped.spec_hash);
         cluster.spec.resources.memory = "16Gi".to_owned();
-        let resized = desired(&cluster, REPOSITORY).unwrap();
+        let resized = desired(&cluster, &settings()).unwrap();
         assert_ne!(first.spec_hash, resized.spec_hash);
     }
 
@@ -542,7 +603,7 @@ pub(crate) mod tests {
     fn an_image_replaces_the_repository_and_the_version_stays() {
         let mut cluster = cluster();
         cluster.spec.image = Some("other/krishiv@sha256:0".to_owned());
-        let template = desired(&cluster, REPOSITORY).unwrap().stateful_set.spec;
+        let template = desired(&cluster, &settings()).unwrap().stateful_set.spec;
         let template = template.unwrap().template;
         let image = template.spec.unwrap().containers[0].image.clone();
         assert_eq!(image.as_deref(), Some("other/krishiv@sha256:0"));
@@ -555,7 +616,7 @@ pub(crate) mod tests {
         let refused = |key: &str| {
             let mut cluster = cluster();
             cluster.spec.settings = [(key.to_owned(), "x".to_owned())].into();
-            desired(&cluster, REPOSITORY).unwrap_err()
+            desired(&cluster, &settings()).unwrap_err()
         };
         for key in [
             "krishiv.auth.tokens.b.secret",
@@ -568,5 +629,107 @@ pub(crate) mod tests {
         for key in ["--port", "krishiv.a=b"] {
             assert_eq!(refused(key), SpecError::NotASetting(key.to_owned()));
         }
+    }
+
+    /// Without storage the pod runs with its data on the node, and nothing asks for a volume.
+    #[test]
+    fn a_cluster_without_storage_has_no_volume_claim() {
+        let mut cluster = cluster();
+        cluster.spec.storage = None;
+        let set = desired(&cluster, &settings()).unwrap().stateful_set.spec;
+        let set = set.unwrap();
+        assert_eq!(set.volume_claim_templates, None);
+        let pod = set.template.spec.unwrap();
+        let data: Vec<_> = pod
+            .volumes
+            .iter()
+            .flatten()
+            .filter(|volume| volume.name == "data")
+            .collect();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].empty_dir, Some(EmptyDirVolumeSource::default()));
+        let mounts = pod.containers[0].volume_mounts.as_ref().unwrap();
+        assert!(
+            mounts
+                .iter()
+                .any(|m| m.name == "data" && m.mount_path == "/data")
+        );
+    }
+
+    #[test]
+    fn the_node_disk_is_requested_and_limited() {
+        let mut cluster = cluster();
+        cluster.spec.resources.ephemeral_storage = Some("20Gi".to_owned());
+        let set = desired(&cluster, &settings()).unwrap().stateful_set.spec;
+        let pod = set.unwrap().template.spec.unwrap();
+        let resources = pod.containers[0].resources.clone().unwrap();
+        let disk = Quantity("20Gi".to_owned());
+        assert_eq!(resources.requests.unwrap()["ephemeral-storage"], disk);
+        assert_eq!(resources.limits.unwrap()["ephemeral-storage"], disk);
+    }
+
+    /// The image leaves out its token and certificate when it sees such a setting, unless the variable is there.
+    #[test]
+    fn an_allowed_authentication_setting_keeps_the_token_and_the_certificate() {
+        let key = "krishiv.auth.clientCertificates";
+        let mut allowing = settings();
+        allowing.allowed_settings = vec![Allowed::parse(&format!("{key}=optional")).unwrap()];
+        let mut cluster = cluster();
+        let env = |cluster: &KrishivCluster| {
+            let set = desired(cluster, &allowing).unwrap().stateful_set.spec;
+            let pod = set.unwrap().template.spec.unwrap();
+            let env = pod.containers[0].env.clone().unwrap();
+            env.into_iter().map(|v| v.name).collect::<Vec<_>>()
+        };
+        assert!(!env(&cluster).contains(&KEEP_SECURITY.to_owned()));
+        cluster.spec.settings = [(key.to_owned(), "optional".to_owned())].into();
+        assert!(env(&cluster).contains(&KEEP_SECURITY.to_owned()));
+        let refused = desired(&cluster, &settings()).unwrap_err();
+        assert_eq!(refused, SpecError::Reserved(key.to_owned()));
+        cluster.spec.settings = [(key.to_owned(), "off".to_owned())].into();
+        let refused = desired(&cluster, &allowing).unwrap_err();
+        assert_eq!(refused, SpecError::Reserved(key.to_owned()));
+    }
+
+    /// A changed label is written and restarts no server, and the claim, which cannot change, does not carry it.
+    #[test]
+    fn copied_labels_are_on_the_services_the_set_and_the_pod() {
+        let mut copying = settings();
+        copying.copied_labels = vec![
+            "example.com/org".to_owned(),
+            "example.com/absent".to_owned(),
+        ];
+        let mut cluster = cluster();
+        let mut objects = |org: &str| {
+            let labels = [("example.com/org", org), ("example.com/other", "x")];
+            let labels = labels.map(|(k, v)| (k.to_owned(), v.to_owned()));
+            cluster.metadata.labels = Some(labels.into());
+            desired(&cluster, &copying).unwrap()
+        };
+        let first = objects("one");
+        let set = first.stateful_set.spec.clone().unwrap();
+        for metadata in [
+            &first.nodes.metadata,
+            &first.client.metadata,
+            &first.stateful_set.metadata,
+            set.template.metadata.as_ref().unwrap(),
+        ] {
+            let labels = metadata.labels.as_ref().unwrap();
+            assert_eq!(labels["example.com/org"], "one");
+            assert_eq!(labels[MANAGED_LABEL], MANAGER);
+            assert_eq!(labels.len(), 5);
+        }
+        assert_eq!(set.selector.match_labels.unwrap().len(), 3);
+        let claims = set.volume_claim_templates.unwrap();
+        assert_eq!(claims[0].metadata.labels.as_ref().unwrap().len(), 4);
+
+        let second = objects("two");
+        let written = |object: &ObjectMeta| object.annotations.clone().unwrap();
+        assert_ne!(
+            written(&first.nodes.metadata),
+            written(&second.nodes.metadata)
+        );
+        assert_ne!(first.template_hash, second.template_hash);
+        assert_eq!(first.spec_hash, second.spec_hash);
     }
 }

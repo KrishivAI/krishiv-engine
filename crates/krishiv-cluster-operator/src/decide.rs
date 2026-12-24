@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 
 use k8s_openapi::api::apps::v1::StatefulSet;
-use k8s_openapi::api::core::v1::{Pod, Service};
+use k8s_openapi::api::core::v1::{ContainerState, ContainerStatus, Pod, Service};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, ObjectMeta, Time};
 use kube::ResourceExt;
 
-use crate::crd::{CoordinatorStatus, KrishivCluster, KrishivClusterStatus};
+use crate::crd::{CoordinatorStatus, KrishivCluster, KrishivClusterStatus, ServerEnd};
 use crate::objects::{
     ADMIN_PORT, CONNECT_PORT, CONTAINER, Desired, HASH_ANNOTATION, SpecError, VERSION_ANNOTATION,
     nodes_name, pod_name,
@@ -129,6 +129,7 @@ pub fn decide(
             "sc://{name}.{namespace}.svc:{CONNECT_PORT}/;use_ssl=true"
         )),
         coordinators: pod.map(|p| coordinator(cluster, p)).into_iter().collect(),
+        last_end: last_end(cluster, pod),
         conditions: Vec::new(),
     };
     let upgrading = match &conflict {
@@ -295,24 +296,67 @@ fn coordinator(cluster: &KrishivCluster, pod: &Pod) -> CoordinatorStatus {
     let nodes = nodes_name(&cluster.name_any());
     let namespace = cluster.namespace().unwrap_or_default();
     let address = |port: i32| format!("{name}.{nodes}.{namespace}.svc:{port}");
+    let process = process(pod);
+    let ready = condition(pod, "Ready").filter(|_| answers(pod));
+    let first = process.as_ref().and_then(|p| ready_at(cluster, p));
     CoordinatorStatus {
         version: annotation(&pod.metadata, VERSION_ANNOTATION).cloned(),
-        process: process(pod),
-        ready: answers(pod),
+        ready: ready.is_some(),
+        ready_at: first.or_else(|| ready?.last_transition_time.clone()),
+        process,
         connect_address: address(CONNECT_PORT),
         admin_address: address(ADMIN_PORT),
         name,
     }
 }
 
+/// The state of the server's container.
+fn server(pod: &Pod) -> Option<&ContainerStatus> {
+    let mut containers = pod.status.as_ref()?.container_statuses.iter().flatten();
+    containers.find(|c| c.name == CONTAINER)
+}
+
 /// Which run of the server the pod holds now. A container that restarts keeps the pod's UID, so its count is
 /// part of it.
 fn process(pod: &Pod) -> Option<String> {
-    let mut containers = pod.status.as_ref()?.container_statuses.iter().flatten();
-    let server = containers.find(|c| c.name == CONTAINER)?;
+    let server = server(pod)?;
     server.state.as_ref()?.running.as_ref()?;
     let uid = pod.metadata.uid.as_ref()?;
     Some(format!("{uid}/{}", server.restart_count))
+}
+
+/// When `process` first answered, as the status written before says. The pod only has the time of its last change.
+fn ready_at(cluster: &KrishivCluster, process: &str) -> Option<Time> {
+    let old = cluster.status.as_ref()?;
+    let mut running = old.coordinators.iter();
+    if let Some(run) = running.find(|c| c.process.as_deref() == Some(process)) {
+        return run.ready_at.clone();
+    }
+    let ended = old.last_end.as_ref().filter(|e| e.process == process)?;
+    ended.ready_at.clone()
+}
+
+/// The last end the pod shows, else the one shown before: a new pod knows nothing of the one it replaced.
+fn last_end(cluster: &KrishivCluster, pod: Option<&Pod>) -> Option<ServerEnd> {
+    let seen = pod.and_then(|pod| {
+        let server = server(pod)?;
+        let ended = |state: Option<&ContainerState>| state?.terminated.clone();
+        // The restart count rises when the next container starts.
+        let (end, run) = match ended(server.state.as_ref()) {
+            Some(end) => (end, server.restart_count),
+            None => (ended(server.last_state.as_ref())?, server.restart_count - 1),
+        };
+        let process = format!("{}/{run}", pod.metadata.uid.as_ref()?);
+        Some(ServerEnd {
+            started_at: end.started_at,
+            ready_at: ready_at(cluster, &process),
+            finished_at: end.finished_at,
+            exit_code: end.exit_code,
+            reason: end.reason,
+            process,
+        })
+    });
+    seen.or_else(|| cluster.status.as_ref()?.last_end.clone())
 }
 
 /// Whether the pod is ready and stays.
@@ -441,7 +485,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::objects::desired;
-    use crate::objects::tests::{REPOSITORY, cluster};
+    use crate::objects::tests::{cluster, elsewhere, settings};
 
     pub(crate) fn at(second: i64) -> Time {
         Time(Timestamp::from_second(second).unwrap())
@@ -449,7 +493,7 @@ pub(crate) mod tests {
 
     /// Everything as it is after the writes for `cluster`, with a pod in `status`.
     pub(crate) fn settled(cluster: &KrishivCluster, status: Value) -> Seen {
-        let mut all = desired(cluster, REPOSITORY).unwrap();
+        let mut all = desired(cluster, &settings()).unwrap();
         all.stateful_set.metadata.uid = Some("uid-set".to_owned());
         all.stateful_set.metadata.resource_version = Some("5".to_owned());
         let template = all.stateful_set.spec.clone().unwrap().template;
@@ -485,7 +529,7 @@ pub(crate) mod tests {
     }
 
     fn run(cluster: &KrishivCluster, seen: &Seen) -> Decision {
-        decide(cluster, &desired(cluster, REPOSITORY), seen, &at(100))
+        decide(cluster, &desired(cluster, &settings()), seen, &at(100))
     }
 
     fn shown<'a>(status: &'a KrishivClusterStatus, kind: &str) -> (&'a str, &'a str) {
@@ -498,7 +542,7 @@ pub(crate) mod tests {
     fn a_new_cluster_gets_its_three_objects() {
         let cluster = cluster();
         let d = run(&cluster, &Seen::default());
-        let all = desired(&cluster, REPOSITORY).unwrap();
+        let all = desired(&cluster, &settings()).unwrap();
         let steps = [
             Step::CreateService(Box::new(all.nodes)),
             Step::CreateService(Box::new(all.client)),
@@ -525,6 +569,7 @@ pub(crate) mod tests {
             version: Some("0.4.0".to_owned()),
             process: Some("uid-pod/2".to_owned()),
             ready: true,
+            ready_at: None,
             connect_address: "a-0.a-nodes.team.svc:15002".to_owned(),
             admin_address: "a-0.a-nodes.team.svc:8080".to_owned(),
         };
@@ -626,7 +671,7 @@ pub(crate) mod tests {
     fn an_operator_upgrade_stops_no_server() {
         let cluster = cluster();
         let mut seen = settled(&cluster, up());
-        let wanted = desired(&cluster, "elsewhere/krishiv");
+        let wanted = desired(&cluster, &elsewhere());
         let first = decide(&cluster, &wanted, &seen, &at(100));
         assert!(matches!(
             first.steps.as_slice(),
@@ -669,7 +714,7 @@ pub(crate) mod tests {
             stopped.spec.suspend = true;
             let mut seen = all;
             let set = seen.stateful_set.as_mut().unwrap();
-            let stopped_set = desired(&stopped, REPOSITORY).unwrap().stateful_set;
+            let stopped_set = desired(&stopped, &settings()).unwrap().stateful_set;
             set.metadata.annotations = stopped_set.metadata.annotations;
             set.spec = stopped_set.spec;
             assert_eq!(run(&stopped, &seen).steps, []);
@@ -685,6 +730,66 @@ pub(crate) mod tests {
         let d = run(&cluster, &settled(&cluster, status));
         assert_eq!(d.status.coordinators[0].process, None);
         assert!(!d.status.coordinators[0].ready);
+    }
+
+    #[test]
+    fn the_last_end_describes_the_run_before_this_one() {
+        let mut cluster = cluster();
+        let mut pass = |status: Option<Value>, uid: &str| {
+            let mut seen = settled(&cluster, status.clone().unwrap_or_else(up));
+            seen.pod.as_mut().unwrap().metadata.uid = Some(uid.to_owned());
+            if status.is_none() {
+                seen.pod = None;
+            }
+            let shown = run(&cluster, &seen).status;
+            cluster.status = Some(shown.clone());
+            shown
+        };
+        let time = |t: &str| Some(Time(t.parse().unwrap()));
+        let ready = |on: &str, since: &str| json!([{"type": "Ready", "status": on, "lastTransitionTime": since}]);
+
+        let mut first = up();
+        first["conditions"] = ready("True", "2026-12-23T10:01:00Z");
+        let shown = pass(Some(first.clone()), "uid-1");
+        assert_eq!(shown.coordinators[0].ready_at, time("2026-12-23T10:01:00Z"));
+        assert_eq!(shown.last_end, None);
+
+        // It drains: the pod's own time is now that of the change to "not ready".
+        first["conditions"] = ready("False", "2026-12-23T11:00:00Z");
+        let shown = pass(Some(first.clone()), "uid-1");
+        assert!(!shown.coordinators[0].ready);
+        assert_eq!(shown.coordinators[0].ready_at, time("2026-12-23T10:01:00Z"));
+
+        let terminated = json!({"terminated": {
+            "exitCode": 137, "reason": "OOMKilled",
+            "startedAt": "2026-12-23T10:00:00Z", "finishedAt": "2026-12-23T11:02:00Z",
+        }});
+        let end = ServerEnd {
+            process: "uid-1/2".to_owned(),
+            started_at: time("2026-12-23T10:00:00Z"),
+            ready_at: time("2026-12-23T10:01:00Z"),
+            finished_at: time("2026-12-23T11:02:00Z"),
+            exit_code: 137,
+            reason: Some("OOMKilled".to_owned()),
+        };
+        let mut ended = first.clone();
+        ended["containerStatuses"][0]["state"] = terminated.clone();
+        let shown = pass(Some(ended), "uid-1");
+        assert_eq!(shown.coordinators[0].process, None);
+        assert_eq!(shown.coordinators[0].ready_at, None);
+        assert_eq!(shown.last_end.as_ref(), Some(&end));
+
+        let mut restarted = first;
+        restarted["containerStatuses"][0]["restartCount"] = json!(3);
+        restarted["containerStatuses"][0]["lastState"] = terminated;
+        let shown = pass(Some(restarted), "uid-1");
+        assert_eq!(shown.coordinators[0].process.as_deref(), Some("uid-1/3"));
+        assert_eq!(shown.coordinators[0].ready_at, None);
+        assert_eq!(shown.last_end.as_ref(), Some(&end));
+
+        // Without a pod, and with a new one that has no end of its own, it stays.
+        assert_eq!(pass(None, "").last_end.as_ref(), Some(&end));
+        assert_eq!(pass(Some(up()), "uid-2").last_end, Some(end));
     }
 
     #[test]

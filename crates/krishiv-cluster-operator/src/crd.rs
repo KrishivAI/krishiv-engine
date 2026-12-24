@@ -9,13 +9,13 @@
 use std::collections::BTreeMap;
 
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use kube::{CustomResource, CustomResourceExt, KubeSchema};
 use serde::{Deserialize, Serialize};
 
 /// The revision of the definition. Raise it with every change of the types here: the chart never replaces a newer
 /// definition with an older one, and the operator does not start on an older one than its own.
-pub const CRD_REVISION: u32 = 1;
+pub const CRD_REVISION: u32 = 2;
 
 /// The annotation that carries [`CRD_REVISION`].
 pub const REVISION_ANNOTATION: &str = "krishiv.ai/crd-revision";
@@ -35,6 +35,7 @@ pub const REVISION_ANNOTATION: &str = "krishiv.ai/crd-revision";
     derive = "PartialEq",
     validation = Rule::new("size(self.metadata.name) <= 48 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')")
         .message("the name must start with a letter, hold only a-z, 0-9 and '-', and have at most 48 characters"),
+    validation = Rule::new("has(self.spec.storage) == has(oldSelf.spec.storage)").message("storage cannot be changed"),
     printcolumn = r#"{"name":"Ready","type":"string","jsonPath":".status.conditions[?(@.type=='Ready')].status"}"#,
     printcolumn = r#"{"name":"Reason","type":"string","jsonPath":".status.conditions[?(@.type=='Ready')].reason"}"#,
     printcolumn = r#"{"name":"Version","type":"string","jsonPath":".status.coordinators[0].version"}"#,
@@ -61,11 +62,14 @@ pub struct KrishivClusterSpec {
     #[serde(default = "default_embedded_worker")]
     #[x_kube(validation = Rule::new("self").message("this version has no other workers, so it must be true"))]
     pub embedded_worker: bool,
-    /// The CPU and memory of each coordinator pod.
+    /// The CPU, memory and node disk of each coordinator pod.
     pub resources: Resources,
-    /// The volume of each coordinator, mounted at `/data`. It cannot be changed, and it is kept when the cluster is deleted.
+    /// The volume of each coordinator, mounted at `/data`. It cannot be changed, added or removed, and it is kept when the
+    /// cluster is deleted. Without it `/data` is on the node's disk and its content is lost with the pod: on every
+    /// upgrade, suspend and move to another node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[x_kube(validation = Rule::new("self == oldSelf").message("storage cannot be changed"))]
-    pub storage: Storage,
+    pub storage: Option<Storage>,
     /// The Secret with the administrator's token.
     pub auth_secret: SecretKey,
     /// Stop the server and keep its volume.
@@ -80,7 +84,8 @@ pub struct KrishivClusterSpec {
     #[schemars(range(min = 1, max = 86400))]
     pub drain_grace_seconds: i64,
     /// Server settings, `krishiv.*` and `spark.*`. Authentication, TLS and `krishiv.server.shutdownTimeout` are the
-    /// operator's and are refused here. Do not put secrets in it.
+    /// operator's and are refused here, except the authentication settings that the operator was started to allow. Do
+    /// not put secrets in it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(extend("maxProperties" = 256))]
     pub settings: BTreeMap<String, String>,
@@ -90,7 +95,7 @@ pub struct KrishivClusterSpec {
     pub environment_secrets: Vec<String>,
 }
 
-/// CPU and memory, each both requested and the limit.
+/// CPU, memory and disk of the node, each both requested and the limit.
 #[derive(KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Resources {
@@ -102,6 +107,12 @@ pub struct Resources {
     #[schemars(length(max = 32))]
     #[x_kube(validation = Rule::new("isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))").message("must be a quantity above 0"))]
     pub memory: String,
+    /// Disk of the node, as a Kubernetes quantity: spill files, temporary files, logs, and `/data` when there is no
+    /// `storage`. Kubernetes stops a pod that uses more. Without it there is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 32))]
+    #[x_kube(validation = Rule::new("isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))").message("must be a quantity above 0"))]
+    pub ephemeral_storage: Option<String>,
 }
 
 /// The data volume.
@@ -164,7 +175,13 @@ pub struct KrishivClusterStatus {
     /// The coordinators whose pods exist.
     #[serde(default)]
     pub coordinators: Vec<CoordinatorStatus>,
-    /// `Ready`, `Upgrading` and `Degraded`.
+    /// The last end of a server that the operator saw. It stays when the server starts again, in the same pod or in a
+    /// new one, and while the cluster is suspended. An end is not seen if its pod is gone before the operator reads it,
+    /// for example with its node: compare `process`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_end: Option<ServerEnd>,
+    /// `Ready`, `Upgrading` and `Degraded`. The reason `InvalidSpec` with an `observedGeneration` equal to
+    /// `metadata.generation` is final: it changes only when the spec does.
     #[serde(default)]
     pub conditions: Vec<Condition>,
 }
@@ -184,10 +201,35 @@ pub struct CoordinatorStatus {
     pub process: Option<String>,
     /// Whether this coordinator answers.
     pub ready: bool,
+    /// When this run of the server first answered. It stays while the server drains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_at: Option<Time>,
     /// Its own host and port for Spark Connect and Flight SQL, with TLS.
     pub connect_address: String,
     /// Its own host and port for probes, metrics and the admin API, with TLS.
     pub admin_address: String,
+}
+
+/// How one run of a server ended.
+#[derive(KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerEnd {
+    /// The run that ended, as `process` of its coordinator named it.
+    pub process: String,
+    /// When its container started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<Time>,
+    /// When it first answered. Absent if the operator did not see it answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_at: Option<Time>,
+    /// When it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<Time>,
+    /// The exit code: 0 after a drain that finished.
+    pub exit_code: i32,
+    /// The reason Kubernetes gives, such as `Completed`, `Error` or `OOMKilled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The definition with its revision, kept when the chart is uninstalled.

@@ -9,6 +9,7 @@ The `krishiv-cluster-operator` binary: runs `KrishivCluster` resources (`cluster
 ## Key files
 Paths are relative to this crate.
 - `src/crd.rs` the resource's types and rules, `CRD_REVISION`, the definition the chart ships
+- `src/settings.rs` what an install is told: image repository, allowed settings, copied labels, its clusters' label
 - `src/objects.rs` the Services and StatefulSet of a cluster, as a pure function of the resource; refused settings
 - `src/decide.rs` `decide()`: what to write next and the status to report, from what is in the cluster; no I/O
 - `src/replace.rs` whether an outdated pod may be deleted now (its server drains on SIGTERM), has to wait or is left alone

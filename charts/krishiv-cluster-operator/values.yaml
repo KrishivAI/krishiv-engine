@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Install the krishiv-crds chart first. The operator runs the KrishivClusters of the release's namespace; install this
-# chart once in each namespace that has clusters.
+# chart once in each namespace that has clusters. For more than one install in a namespace, give each its own `name` and
+# `clusterLabel`: no cluster may be run by two of them.
+
+# The name of the Deployment, the ServiceAccount, the roles and the Lease.
+name: krishiv-cluster-operator
+# Run only the clusters with this label, as KEY=VALUE. Required with another `name`. Without it the operator runs every
+# cluster of the namespace.
+clusterLabel: ""
 
 image:
   repository: ghcr.io/krishivai/krishiv-cluster-operator
@@ -12,6 +19,13 @@ imagePullSecrets: []
 
 # Where the servers' images are; a cluster's `version` is the tag.
 serverImageRepository: ghcr.io/krishivai/krishiv
+
+# Settings under `krishiv.auth.` that a cluster's `settings` may have; all others under it are refused. Each is a name,
+# a start of names (`krishiv.auth.roles.*`) or a name with its only value (`krishiv.auth.clientCertificates=optional`).
+# Whoever may write a KrishivCluster can then change who signs in to it. Tokens can never be allowed.
+allowedSettings: []
+# Keys of labels copied from a KrishivCluster to its pod and its Services.
+copiedLabels: []
 
 # One works at a time, by a Lease. A second one takes over sooner when a node is lost.
 replicas: 1

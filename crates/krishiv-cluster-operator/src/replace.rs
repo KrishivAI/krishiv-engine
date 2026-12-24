@@ -103,7 +103,7 @@ mod tests {
     use super::*;
     use crate::decide::tests::{at, settled, up};
     use crate::objects::desired;
-    use crate::objects::tests::{REPOSITORY, cluster};
+    use crate::objects::tests::{cluster, elsewhere, settings};
 
     fn waiting() -> Value {
         json!({"containerStatuses": [{
@@ -140,12 +140,12 @@ mod tests {
     fn resized() -> Desired {
         let mut cluster = cluster();
         cluster.spec.resources.memory = "16Gi".to_owned();
-        desired(&cluster, REPOSITORY).unwrap()
+        desired(&cluster, &settings()).unwrap()
     }
 
     /// The same spec under an operator that makes another template of it.
     fn operator_upgraded() -> Desired {
-        desired(&cluster(), "elsewhere/krishiv").unwrap()
+        desired(&cluster(), &elsewhere()).unwrap()
     }
 
     fn delete_7() -> Replacement {
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn a_pod_of_the_wanted_template_stays() {
         let (set, pod) = read(Some(2), up());
-        let same = desired(&cluster(), REPOSITORY).unwrap();
+        let same = desired(&cluster(), &settings()).unwrap();
         assert_eq!(
             replacement(&same, Some(&set), Some(&pod)),
             Replacement::None

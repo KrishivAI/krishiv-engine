@@ -1,19 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
+{{- $name := .Values.name }}
+{{- if and (ne $name "krishiv-cluster-operator") (not .Values.clusterLabel) }}
+{{- fail "name needs a clusterLabel: two operators must not run the same cluster" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: krishiv-cluster-operator
+  name: {{ $name }}
   namespace: {{ .Release.Namespace }}
-  labels: { app.kubernetes.io/name: krishiv-cluster-operator }
+  labels: { app.kubernetes.io/name: {{ $name }} }
 spec:
   replicas: {{ .Values.replicas }}
   selector:
-    matchLabels: { app.kubernetes.io/name: krishiv-cluster-operator }
+    matchLabels: { app.kubernetes.io/name: {{ $name }} }
   template:
     metadata:
-      labels: { app.kubernetes.io/name: krishiv-cluster-operator }
+      labels: { app.kubernetes.io/name: {{ $name }} }
     spec:
-      serviceAccountName: krishiv-cluster-operator
+      serviceAccountName: {{ $name }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{ toJson . }}
       {{- end }}
@@ -24,7 +28,23 @@ spec:
         - name: operator
           image: {{ printf "%s:%s" .Values.image.repository (required "image.tag is required" (default .Chart.AppVersion .Values.image.tag)) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: [--image-repository, {{ .Values.serverImageRepository | quote }}]
+          args:
+            - --image-repository
+            - {{ .Values.serverImageRepository | quote }}
+            - --lease
+            - {{ $name | quote }}
+            {{- with .Values.clusterLabel }}
+            - --cluster-label
+            - {{ . | quote }}
+            {{- end }}
+            {{- range .Values.allowedSettings }}
+            - --allow-setting
+            - {{ . | quote }}
+            {{- end }}
+            {{- range .Values.copiedLabels }}
+            - --copy-label
+            - {{ . | quote }}
+            {{- end }}
           resources: {{ toJson .Values.resources }}
           securityContext:
             allowPrivilegeEscalation: false

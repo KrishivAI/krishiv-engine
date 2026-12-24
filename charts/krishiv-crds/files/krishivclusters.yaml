@@ -4,7 +4,7 @@
   "metadata": {
     "annotations": {
       "helm.sh/resource-policy": "keep",
-      "krishiv.ai/crd-revision": "1"
+      "krishiv.ai/crd-revision": "2"
     },
     "name": "krishivclusters.cluster.krishiv.ai"
   },
@@ -115,11 +115,23 @@
                     "type": "string"
                   },
                   "resources": {
-                    "description": "The CPU and memory of each coordinator pod.",
+                    "description": "The CPU, memory and node disk of each coordinator pod.",
                     "properties": {
                       "cpu": {
                         "description": "CPU, as a Kubernetes quantity.",
                         "maxLength": 32,
+                        "type": "string",
+                        "x-kubernetes-validations": [
+                          {
+                            "message": "must be a quantity above 0",
+                            "rule": "isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))"
+                          }
+                        ]
+                      },
+                      "ephemeralStorage": {
+                        "description": "Disk of the node, as a Kubernetes quantity: spill files, temporary files, logs, and `/data` when there is no\n`storage`. Kubernetes stops a pod that uses more. Without it there is no limit.",
+                        "maxLength": 32,
+                        "nullable": true,
                         "type": "string",
                         "x-kubernetes-validations": [
                           {
@@ -150,12 +162,13 @@
                     "additionalProperties": {
                       "type": "string"
                     },
-                    "description": "Server settings, `krishiv.*` and `spark.*`. Authentication, TLS and `krishiv.server.shutdownTimeout` are the\noperator's and are refused here. Do not put secrets in it.",
+                    "description": "Server settings, `krishiv.*` and `spark.*`. Authentication, TLS and `krishiv.server.shutdownTimeout` are the\noperator's and are refused here, except the authentication settings that the operator was started to allow. Do\nnot put secrets in it.",
                     "maxProperties": 256,
                     "type": "object"
                   },
                   "storage": {
-                    "description": "The volume of each coordinator, mounted at `/data`. It cannot be changed, and it is kept when the cluster is deleted.",
+                    "description": "The volume of each coordinator, mounted at `/data`. It cannot be changed, added or removed, and it is kept when the\ncluster is deleted. Without it `/data` is on the node's disk and its content is lost with the pod: on every\nupgrade, suspend and move to another node.",
+                    "nullable": true,
                     "properties": {
                       "className": {
                         "description": "The storage class; the Kubernetes cluster's default when unset.",
@@ -209,7 +222,6 @@
                 "required": [
                   "authSecret",
                   "resources",
-                  "storage",
                   "version"
                 ],
                 "type": "object"
@@ -225,7 +237,7 @@
                   },
                   "conditions": {
                     "default": [],
-                    "description": "`Ready`, `Upgrading` and `Degraded`.",
+                    "description": "`Ready`, `Upgrading` and `Degraded`. The reason `InvalidSpec` with an `observedGeneration` equal to\n`metadata.generation` is final: it changes only when the spec does.",
                     "items": {
                       "description": "Condition contains details for one aspect of the current state of this API Resource.",
                       "properties": {
@@ -294,6 +306,12 @@
                           "description": "Whether this coordinator answers.",
                           "type": "boolean"
                         },
+                        "readyAt": {
+                          "description": "When this run of the server first answered. It stays while the server drains.",
+                          "format": "date-time",
+                          "nullable": true,
+                          "type": "string"
+                        },
                         "version": {
                           "description": "The version the pod was made for.",
                           "nullable": true,
@@ -315,6 +333,49 @@
                     "nullable": true,
                     "type": "string"
                   },
+                  "lastEnd": {
+                    "description": "The last end of a server that the operator saw. It stays when the server starts again, in the same pod or in a\nnew one, and while the cluster is suspended. An end is not seen if its pod is gone before the operator reads it,\nfor example with its node: compare `process`.",
+                    "nullable": true,
+                    "properties": {
+                      "exitCode": {
+                        "description": "The exit code: 0 after a drain that finished.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "finishedAt": {
+                        "description": "When it ended.",
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "process": {
+                        "description": "The run that ended, as `process` of its coordinator named it.",
+                        "type": "string"
+                      },
+                      "readyAt": {
+                        "description": "When it first answered. Absent if the operator did not see it answer.",
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "reason": {
+                        "description": "The reason Kubernetes gives, such as `Completed`, `Error` or `OOMKilled`.",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "startedAt": {
+                        "description": "When its container started.",
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "exitCode",
+                      "process"
+                    ],
+                    "type": "object"
+                  },
                   "observedGeneration": {
                     "description": "The `metadata.generation` this status describes.",
                     "format": "int64",
@@ -334,6 +395,10 @@
               {
                 "message": "the name must start with a letter, hold only a-z, 0-9 and '-', and have at most 48 characters",
                 "rule": "size(self.metadata.name) <= 48 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')"
+              },
+              {
+                "message": "storage cannot be changed",
+                "rule": "has(self.spec.storage) == has(oldSelf.spec.storage)"
               }
             ]
           }

@@ -63,7 +63,8 @@ A token file or certificate path that is set but cannot be read stops the contai
 
 To configure authentication yourself, pass your own `krishiv.auth.*`, `krishiv.server.tls.*` or
 `spark.connect.authenticate.*` settings after `server`; the entry point then adds nothing but `--host 0.0.0.0`, and
-not even that when you pass `--host`. This example uses a certificate you already have:
+not even that when you pass `--host`. With `KRISHIV_KEEP_SECURITY=true` it still adds the token and the certificate of
+the table above, before your settings. This example uses a certificate you already have:
 
 ```bash
 docker run --rm --name krishiv \

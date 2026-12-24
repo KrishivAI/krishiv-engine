@@ -18,7 +18,8 @@ use tokio::time::{Duration, Instant};
 
 use crate::cluster::ApiError;
 
-/// The Lease's name. It is fixed, so two installs in one namespace also take turns.
+/// The Lease's name unless an install chooses another. Two installs in one namespace with one name take turns; each
+/// needs its own name, and its own clusters, for both to work.
 pub const LEASE_NAME: &str = "krishiv-cluster-operator";
 /// How long a Lease that nobody renews stays its holder's.
 pub const LEASE: Duration = Duration::from_secs(15);
@@ -33,7 +34,7 @@ const LEASE_SECONDS: i32 = 15;
 pub trait Leases {
     /// Reads the Lease.
     fn lease(&self) -> impl Future<Output = Result<Option<Lease>, ApiError>>;
-    /// Creates the Lease.
+    /// Creates the Lease, under the name it is read by.
     fn create_lease(&self, lease: &Lease) -> impl Future<Output = Result<(), ApiError>>;
     /// Replaces the Lease.
     fn replace_lease(&self, lease: &Lease) -> impl Future<Output = Result<(), ApiError>>;
@@ -153,10 +154,7 @@ impl<L: Leases> Election<L> {
         let written = match self.leases.lease().await? {
             None => {
                 let lease = Lease {
-                    metadata: ObjectMeta {
-                        name: Some(LEASE_NAME.to_owned()),
-                        ..ObjectMeta::default()
-                    },
+                    metadata: ObjectMeta::default(),
                     spec: Some(self.taken(LeaseSpec::default())),
                 };
                 self.leases.create_lease(&lease).await

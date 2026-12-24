@@ -7,16 +7,23 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use krishiv_cluster_operator::kube_cluster::{self, KubeCluster};
-use krishiv_cluster_operator::lease::Election;
+use krishiv_cluster_operator::lease::{Election, LEASE_NAME};
 use krishiv_cluster_operator::run::run;
+use krishiv_cluster_operator::settings::{Allowed, ClusterLabel, Settings, copied_label};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::{Duration, timeout};
 
 const USAGE: &str = "\
-usage: krishiv-cluster-operator [--namespace NAME] [--image-repository NAME]
+usage: krishiv-cluster-operator [OPTION]...
 
   --namespace NAME         the namespace whose KrishivClusters to run (default: the operator's own)
   --image-repository NAME  where the server images are (default: ghcr.io/krishivai/krishiv)
+  --allow-setting SETTING  let spec.settings give an authentication setting: NAME, PREFIX.* or NAME=VALUE, under
+                           krishiv.auth. but not krishiv.auth.tokens. (can be repeated; default: none)
+  --copy-label KEY         copy this label of a cluster to its Services, StatefulSet and pod (can be repeated)
+  --cluster-label KEY=VALUE  run only the clusters with this label (default: every cluster of the namespace)
+  --lease NAME             the Lease to work under (default: krishiv-cluster-operator); operators with different
+                           Leases must run different clusters, so another name needs --cluster-label
   --version                print the version
 ";
 
@@ -33,14 +40,20 @@ fn identity() -> String {
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
     namespace: Option<String>,
-    image_repository: String,
+    lease: String,
+    settings: Settings,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
         namespace: None,
-        image_repository: "ghcr.io/krishivai/krishiv".to_owned(),
+        lease: LEASE_NAME.to_owned(),
+        settings: Settings {
+            image_repository: "ghcr.io/krishivai/krishiv".to_owned(),
+            ..Settings::default()
+        },
     };
+    let settings = &mut options.settings;
     while let Some(flag) = args.next() {
         let mut value = || {
             let value = args.next().filter(|v| !v.is_empty());
@@ -48,9 +61,16 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         };
         match flag.as_str() {
             "--namespace" => options.namespace = Some(value()?),
-            "--image-repository" => options.image_repository = value()?,
+            "--image-repository" => settings.image_repository = value()?,
+            "--allow-setting" => settings.allowed_settings.push(Allowed::parse(&value()?)?),
+            "--copy-label" => settings.copied_labels.push(copied_label(&value()?)?),
+            "--cluster-label" => settings.cluster_label = Some(ClusterLabel::parse(&value()?)?),
+            "--lease" => options.lease = value()?,
             _ => return Err(format!("unknown argument {flag}")),
         }
+    }
+    if options.lease != LEASE_NAME && options.settings.cluster_label.is_none() {
+        return Err("--lease needs --cluster-label: two operators must not run one cluster".into());
     }
     Ok(options)
 }
@@ -63,7 +83,7 @@ async fn operate(options: Options) -> Result<(), String> {
     let client = kube_cluster::client(config).map_err(|e| format!("client: {e}"))?;
     let mut term = signal(SignalKind::terminate()).map_err(|e| format!("signal: {e}"))?;
     kube_cluster::check_definition(client.clone()).await?;
-    let cluster = KubeCluster::new(client, &namespace);
+    let cluster = KubeCluster::new(client, &namespace, &options.lease);
     let identity = identity();
     tracing::info!(namespace, identity, "started");
     let mut election = Election::new(cluster.clone(), identity);
@@ -80,7 +100,7 @@ async fn operate(options: Options) -> Result<(), String> {
         tokio::select! {
             biased;
             lost = election.hold() => return Err(lost.to_string()),
-            () = Box::pin(run(cluster, &options.image_repository, stop)) => {}
+            () = Box::pin(run(cluster, &options.settings, stop)) => {}
         }
     }
     match timeout(RELEASE, election.release()).await {
@@ -138,9 +158,45 @@ mod tests {
     fn the_command_line_is_read() {
         let all = parse(&["--namespace", "a", "--image-repository", "r/k"]).unwrap();
         assert_eq!(all.namespace.as_deref(), Some("a"));
-        assert_eq!(all.image_repository, "r/k");
+        assert_eq!(all.settings.image_repository, "r/k");
+        assert_eq!(all.lease, LEASE_NAME);
         assert_eq!(parse(&[]).unwrap().namespace, None);
         assert!(parse(&["--namespace"]).is_err());
         assert!(parse(&["--config", "x"]).is_err());
+    }
+
+    #[test]
+    fn the_settings_of_an_install_are_read() {
+        let all = parse(&[
+            "--allow-setting",
+            "krishiv.auth.mtls.*",
+            "--allow-setting",
+            "krishiv.auth.clientCertificates=optional",
+            "--copy-label",
+            "krishiv.ai/org",
+            "--copy-label",
+            "krishiv.ai/member",
+            "--cluster-label",
+            "krishiv.ai/install=a",
+            "--lease",
+            "a",
+        ])
+        .unwrap();
+        assert_eq!(all.lease, "a");
+        let settings = all.settings;
+        assert!(settings.allows("krishiv.auth.mtls.x", "y"));
+        assert!(settings.allows("krishiv.auth.clientCertificates", "optional"));
+        assert_eq!(
+            settings.copied_labels,
+            ["krishiv.ai/org", "krishiv.ai/member"]
+        );
+        assert_eq!(
+            settings.cluster_label.unwrap().to_string(),
+            "krishiv.ai/install=a"
+        );
+        // Both operators would run every cluster.
+        assert!(parse(&["--lease", "a"]).is_err());
+        assert!(parse(&["--allow-setting", "krishiv.auth.*"]).is_err());
+        assert!(parse(&["--cluster-label", "a"]).is_err());
     }
 }
