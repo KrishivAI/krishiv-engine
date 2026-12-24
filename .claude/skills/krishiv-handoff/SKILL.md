@@ -46,10 +46,12 @@ Nothing lives in chat memory: if it is not in the repos, the next session does n
    ## Next            (ordered; task ids)
    ```
 5. Do steps 2–4 in a detached worktree of INTERNAL, not in the shared checkout (a hook refuses commits there):
-   `git -C INTERNAL fetch origin && git -C INTERNAL worktree add --detach <dir> origin/main`. Then
-   `git -C <dir> add <files>`, `git -C <dir> commit -s -- <files>` and `push-internal <dir>`; docs repo
-   changes do not need a PR. Sign off (`git commit -s`), with no AI attribution lines, even when the session
-   suggests one.
+   `W=~/krishiv-data/tmp/wt-<lane>-<topic>` (an absolute path), then
+   `git -C INTERNAL fetch origin && git -C INTERNAL worktree add --detach "$W" origin/main`. Edit the files in `$W`,
+   then `git -C "$W" add <files>`, `git -C "$W" commit -s -- <files>` and
+   `~/krishiv-data/keeper/bin/push-internal "$W"`. Once it reports the push, `git -C INTERNAL worktree remove "$W"`.
+   Docs repo changes do not need a PR. Sign off (`git commit -s`), with no AI attribution lines, even when the
+   session suggests one.
 6. The Stop hook warns if engine code changed but STATUS.md did not — treat that as a missed step 3.
 
 ## Rules

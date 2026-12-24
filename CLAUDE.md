@@ -126,7 +126,7 @@ New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, and write its
 
 ## Hard stops — always ask the user first
 - Publishing to crates.io, PyPI, npm or any registry (skill `krishiv-release` is dry-run only).
-- Pushing to `main` directly; force-pushing anything. Merges go through the merge queue after review of the exact head.
+- Pushing to `main` directly; force-pushing anything.
 - Deleting data, volumes or containers the session did not create (never touch `bench-minio`).
 - Touching other projects on this machine, or global `~/.claude` settings.
 - Starting a new phase without the user's gate approval.
@@ -135,7 +135,8 @@ New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, and write its
 - One task = one git worktree (`.worktrees/<task>`) = one branch (`p<n>/<task>-<slug>`) = one small PR.
   Parallelism only along crate boundaries; never two agents in one crate; at most 2–3 implementers at once.
 - Per task: spark-semantics goldens first (if Spark-observable) → implementer with TDD → reviewer (stage 1
-  spec/ADR compliance, stage 2 quality/unsafe/concurrency) → fix → merge via PR and the merge queue.
+  spec/ADR compliance, stage 2 quality/unsafe/concurrency) → fix → merge via PR and
+  the merge queue, after review of the exact head.
 - Skills: `krishiv-handoff`, `krishiv-spark-function`, `krishiv-operator`, `krishiv-adr`, `krishiv-dependency`,
   `krishiv-benchmark`, `krishiv-experiment`, `krishiv-release`; recipes `krishiv-add-type`, `krishiv-add-config`,
   `krishiv-add-error-class`, `krishiv-codec-feature`, `krishiv-golden-category`, `krishiv-bench-suite`;
