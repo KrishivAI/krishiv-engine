@@ -1073,14 +1073,15 @@ impl<'a> Walker<'a> {
                         column: column.to_owned(),
                     })
                     .collect(),
-                // Rows carried in the plan have no table or path to name.
-                ReadSource::Local(_) => Vec::new(),
+                // Rows carried in the plan have no table or path to name, and
+                // a connector is not a table or path the vocabulary names yet.
+                ReadSource::Local(_) | ReadSource::Connector { .. } => Vec::new(),
             }
         };
         let metadata = s.metadata_column().map(|c| c.id);
         let table = match &s.source {
             ReadSource::Table { name, .. } => Some(self.table_slot(name)),
-            ReadSource::Files { .. } | ReadSource::Local(_) => None,
+            ReadSource::Files { .. } | ReadSource::Local(_) | ReadSource::Connector { .. } => None,
         };
         let mut out = Vec::with_capacity(s.output.len());
         for c in &s.output {

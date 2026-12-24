@@ -117,9 +117,9 @@ fn only_carriers_may_differ() {
         let e = recarried_array(&ints, &to).unwrap_err();
         assert_eq!(e.error_class(), ErrorClass::InternalError, "{to}");
     }
-    // `Decimal32` is read, never written.
-    let e = recarried_array(&d64(), &DataType::Decimal32(9, 2)).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::InternalError);
+    // `Decimal32` is written too: a connector table may declare it.
+    let narrow = recarried_array(&d64(), &DataType::Decimal32(9, 2)).unwrap();
+    assert_eq!(narrow.data_type(), &DataType::Decimal32(9, 2));
     // Map entries that are not a struct.
     let map = DataType::Map(item(DataType::Int32), false);
     let e = recarried_array(&ints, &map).unwrap_err();
