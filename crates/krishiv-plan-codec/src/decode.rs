@@ -1131,8 +1131,15 @@ impl Decoder {
                 eval_type: PythonEvalType::from_code(u.eval_type)
                     .ok_or_else(|| corrupt("an unknown Python UDF eval type"))?,
                 thread_safe: u.thread_safe,
+                arg_names: u.arg_names.iter().map(|n| n.name.clone()).collect(),
             },
         };
+        let names = id.arg_names().len();
+        if names != 0 && names != f.args.len() {
+            return Err(corrupt(
+                "a Python UDF call whose argument names do not match its arguments",
+            ));
+        }
         Ok(ResolvedFunction {
             id,
             kind: enum_map!(pb::FunctionKind, f.kind, "function kind", {
@@ -1923,6 +1930,9 @@ fn day_time_field(v: i32) -> Result<DayTimeField> {
 /// A Python relation node's UDF, frame sides and declared result.
 fn python_relation(p: &pb::PythonRelation) -> Result<krishiv_exec::physical::PythonRelationPlan> {
     let u = required(&p.udf, "a Python relation UDF identity")?;
+    if !u.arg_names.is_empty() {
+        return Err(corrupt("a Python relation UDF with argument names"));
+    }
     let udf = krishiv_plan::PythonUdfRef {
         name: u.name.clone(),
         version: u32::try_from(u.version)

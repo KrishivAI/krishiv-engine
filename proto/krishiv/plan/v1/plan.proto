@@ -1801,6 +1801,15 @@ message PythonUdfFunction {
   // Spark's `PythonEvalType` code.
   int32 eval_type = 3;
   bool thread_safe = 4;
+  // The names of the call's arguments, one per argument (unset for one
+  // passed by position); empty when every argument is positional.
+  // feature: python_udf_named_args
+  repeated PythonUdfArgName arg_names = 5;
+}
+
+// feature: python_udf_named_args
+message PythonUdfArgName {
+  optional string name = 1;
 }
 
 // A Spark type.

@@ -322,7 +322,27 @@ impl Resolver<'_> {
                 // rearranged into positional order (Spark's
                 // `FunctionBuilderBase` rearrangement), filling defaults; any
                 // other call with named arguments is unsupported.
-                let signature = if session_qualified {
+                // A Python UDF gets the names as they are: Python matches
+                // them to its parameters when it is called.
+                let by_name = f.arg_names.iter().any(Option::is_some) && {
+                    let found = if session_qualified {
+                        self.ctx.functions.lookup(&parts, self.ctx.profile)
+                    } else {
+                        self.ctx.functions.lookup(
+                            std::slice::from_ref(&lookup_name.to_owned()),
+                            self.ctx.profile,
+                        )
+                    };
+                    passes_names(&found, self.ctx.profile)
+                };
+                if by_name {
+                    // Spark 4.0 compares the names exactly; later releases as
+                    // the session resolves names.
+                    let exact = self.ctx.conf.case_sensitive
+                        || self.ctx.profile < crate::analyzer::SparkProfile::V4_1;
+                    check_argument_order(&parts, &f.arg_names, exact, e.origin)?;
+                }
+                let signature = if session_qualified || by_name {
                     None
                 } else {
                     named_signature(lookup_name)
@@ -348,7 +368,7 @@ impl Resolver<'_> {
                     reordered.extend(filter);
                     reordered.extend(orders);
                     kids = reordered;
-                } else if f.arg_names.iter().any(Option::is_some) {
+                } else if !by_name && f.arg_names.iter().any(Option::is_some) {
                     return Err(AnalysisError::new(
                         NamedParametersNotSupported {
                             function_name: quoted(&parts),
@@ -630,6 +650,9 @@ impl Resolver<'_> {
                         },
                         e.origin,
                     ));
+                }
+                if by_name && let FunctionId::PythonUdf { arg_names, .. } = &mut entry.id {
+                    arg_names.clone_from(&f.arg_names);
                 }
                 // A Python UDAF takes no `DISTINCT` or `FILTER` (Spark 4.2.0
                 // `checkUnsupportedAggregateClause`); its `prettyName` has no

@@ -351,16 +351,13 @@ impl Translator<'_> {
         f: &crate::proto::v4_3::CommonInlineUserDefinedFunction,
     ) -> Result<ExprNode> {
         let udf = super::python_udf(f, &self.conf.parser)?;
-        let mut args = Vec::with_capacity(f.arguments.len());
-        for a in &f.arguments {
-            args.push(self.expression(a)?);
-        }
+        let (args, arg_names) = self.call_args(&f.arguments)?;
         let name = self.inline_python_udf(&udf)?;
         Ok(ExprNode::Function(FunctionCall {
             sql_operator: None,
             name: name.name,
             qualifier: name.qualifier,
-            arg_names: Vec::new(),
+            arg_names,
             args,
             distinct: false,
             filter: None,

@@ -40,6 +40,10 @@ def _plus_one(x: Any) -> Any:
     return None if x is None else x + 1
 
 
+def _minus(a: Any, b: Any = 0) -> Any:
+    return a - b
+
+
 def _boom(x: Any) -> Any:
     raise ValueError("界" * (48 * 1024))
 
@@ -138,6 +142,38 @@ def test_main_greets_loads_runs_and_ends_at_eof(
     assert hello["python"].startswith(PYTHON_VER)
     assert _recv(server)[0] == {"t": "ready"}
     assert _result(server) == [2, None, 42]
+
+
+def test_named_arguments_are_passed_by_keyword_for_that_batch_only(
+    fake_pyspark: types.ModuleType, pair: tuple[socket.socket, socket.socket], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # In-process the conf is the native call's; a pool worker reads the one its batch brought.
+    monkeypatch.setattr(_host, "_worker_conf", {})
+    monkeypatch.setattr(_host, "runner_conf", lambda: _host._worker_conf)
+    server, worker = pair
+    _send(server, *_udf(_minus))
+    for names in ('["a"]', '["c"]', None):
+        header, data = _batch([5])
+        _send(server, {**header, "conf": {} if names is None else {"krishiv.python.udf.arg_names": names}}, data)
+    server.shutdown(socket.SHUT_WR)
+    pool_worker._Worker(worker).serve()
+    assert _recv(server)[0] == {"t": "ready"}
+    assert _result(server) == [5]
+    unknown, _ = _recv(server)
+    assert unknown["kind"] == "python"
+    assert "unexpected keyword argument 'c'" in unknown["message"]
+    assert _result(server) == [5]
+
+
+def test_with_names_splits_the_values_and_leaves_a_positional_call_alone() -> None:
+    from krishiv._udf.worker import ARG_NAMES_CONF, RunnerConf, with_names
+
+    def f(*args: Any, **kwargs: Any) -> Any:
+        return args, list(kwargs.items())
+
+    assert with_names(f, RunnerConf({})) is f
+    named = with_names(f, RunnerConf({ARG_NAMES_CONF: '[null, "B", "a"]'}))
+    assert named(1, 2, 3) == ((1,), [("B", 2), ("a", 3)])
 
 
 def test_main_reports_a_missing_package_and_exits(

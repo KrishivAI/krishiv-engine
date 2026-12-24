@@ -17,7 +17,9 @@ use krishiv_common::error::{
     InternalError, KrishivError, KrishivPythonUdfEvalTypeMismatch, KrishivUdfNotAvailable,
     OperationCanceled,
 };
-use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
+use krishiv_exec::python_eval::{
+    ARG_NAMES_CONF, PreparedUdf, UdfCallSpec, UdfRuntime, arg_names_conf,
+};
 use krishiv_exec::python_relation::{PreparedRelationUdf, RelationCallSpec};
 use krishiv_plan::function::PythonEvalType;
 use std::os::fd::OwnedFd;
@@ -260,12 +262,16 @@ impl UdfRuntime for SessionUdfs {
     fn prepare(&self, spec: &UdfCallSpec) -> krishiv_exec::Result<Arc<dyn PreparedUdf>> {
         let registered = self.registered(&spec.name, spec.version)?;
         check_scalar_eval_type(&spec.name, spec.version, &registered, spec.eval_type.code())?;
+        let mut conf = self.runner_conf();
+        if let Some(names) = arg_names_conf(&spec.arg_names) {
+            Arc::make_mut(&mut conf).insert(ARG_NAMES_CONF.to_owned(), names);
+        }
         Ok(Arc::new(Prepared {
             pool: self.pool.clone(),
             owner: self.owner.clone(),
             registered,
             return_type: spec.return_arrow.clone(),
-            conf: self.runner_conf(),
+            conf,
             artifacts: self.artifacts(),
         }))
     }
@@ -532,6 +538,7 @@ mod tests {
             eval_type: PythonEvalType::ArrowBatched,
             thread_safe: true,
             arg_types: vec![SparkType::Long],
+            arg_names: Vec::new(),
             return_type: SparkType::Long,
             return_arrow: DataType::Int64,
         }

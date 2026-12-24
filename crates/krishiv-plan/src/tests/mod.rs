@@ -33,6 +33,7 @@ mod pivot;
 mod prefetch;
 mod prefix_cache;
 mod props;
+mod python_named_args;
 mod python_relation_analysis;
 mod python_relations;
 mod rewrite;

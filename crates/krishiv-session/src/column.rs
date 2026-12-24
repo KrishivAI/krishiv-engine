@@ -656,17 +656,18 @@ impl Column {
     }
 
     /// A call of `name` exactly as given (no dot splitting) under
-    /// `qualifier`.
+    /// `qualifier`; `arg_names` is empty or one entry per argument.
     pub(crate) fn qualified_function(
         qualifier: Vec<String>,
         name: String,
+        arg_names: Vec<Option<String>>,
         args: Vec<Self>,
     ) -> Self {
         Self::new(Expr::new(ExprNode::Function(FunctionCall {
             sql_operator: None,
             name,
             qualifier,
-            arg_names: Vec::new(),
+            arg_names,
             args: args.into_iter().map(|c| Arc::new(c.expr)).collect(),
             distinct: false,
             filter: None,

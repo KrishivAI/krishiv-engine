@@ -451,10 +451,13 @@ that keeps state across its iterator (a running total, a call count) sees other 
 operator also reads all its input and keeps all its output before the next operator reads any, so a `LIMIT` above
 it does not stop it early.
 
-## Python UDF calls over Spark Connect
+## Named arguments of a Python UDF under the Spark 3.5 profile
 
-A Python UDF called with keyword arguments (`f(b=df.x, a=df.y)`) fails with `KRISHIV_UNSUPPORTED_FEATURE`; Spark passes
-them by name. Pass the arguments by position. A Python table function takes keyword arguments as in Spark.
+`SELECT f(a => k)` on a registered Python UDF fails with `NAMED_PARAMETERS_NOT_SUPPORTED` when the query is analyzed.
+Spark 3.5.9 accepts the query and then fails every such call at run time with `INTERNAL_ERROR` ("Cannot evaluate
+expression"). From Spark 4.0 on, both engines pass the arguments by name.
+
+## Python UDF calls over Spark Connect
 
 A grouped-aggregate UDF with `Iterator` hints over a window fails with `KRISHIV_UNSUPPORTED_FEATURE`. Spark 4.2.0 cannot
 run it either and fails with `INTERNAL_ERROR`.

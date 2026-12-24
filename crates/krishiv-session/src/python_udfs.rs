@@ -265,6 +265,7 @@ pub(crate) fn entry_of(def: &PythonUdfDef, version: u32) -> FunctionEntry {
             version,
             eval_type: def.eval_type,
             thread_safe: def.thread_safe,
+            arg_names: Vec::new(),
         },
         kind: if def.eval_type.kind() == PythonUdfKind::GroupedAgg {
             FunctionKind::Aggregate
@@ -1190,6 +1191,7 @@ mod tests {
                 version: 1,
                 eval_type: PythonEvalType::ArrowBatched,
                 thread_safe: false,
+                arg_names: Vec::new(),
             }
         );
         assert!(!entry.deterministic);

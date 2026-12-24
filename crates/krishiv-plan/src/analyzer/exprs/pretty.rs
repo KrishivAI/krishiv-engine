@@ -407,7 +407,16 @@ pub(super) fn pretty_node(
             // 4.2.0 lines 621-631 show `stringLengthString(test)`); built-ins
             // print lower case.
             let text = if let FunctionId::PythonUdf { name, .. } = &f.id {
-                format!("{name}({})", kids.join(", "))
+                // A named argument prints its name as written, unquoted (`f(b => v)`).
+                let args: Vec<String> = kids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, kid)| match f.id.arg_names().get(i) {
+                        Some(Some(arg)) => format!("{arg} => {kid}"),
+                        _ => kid.to_string(),
+                    })
+                    .collect();
+                format!("{name}({})", args.join(", "))
             } else if matches!(f.id, FunctionId::Udf { .. })
                 && f.id.name().eq_ignore_ascii_case("spark_partition_id")
             {
