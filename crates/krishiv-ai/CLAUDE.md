@@ -8,7 +8,8 @@ the registry that finds the provider of a model. The provider trait is in `krish
 
 ## Layout
 `config.rs` (declarations: one pure parser for the server's startup and the embedded session), `registry.rs`
-(`Providers`, `Resolved`).
+(`Providers`, `Resolved`), `testing.rs` (feature `testing`: `FakeModelServer`, an OpenAI-compatible server on a
+loopback port that counts requests and can answer late, wrong, too much or not at all).
 
 ## Invariants
 - `AiDeclarations::parse` never connects, never reads a credential and never puts a value in an error unless that

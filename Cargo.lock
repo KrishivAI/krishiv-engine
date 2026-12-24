@@ -3269,6 +3269,7 @@ dependencies = [
  "async-trait",
  "krishiv-ai-sdk",
  "krishiv-common",
+ "serde_json",
  "url",
 ]
 

@@ -30,7 +30,8 @@ use krishiv_common::error::{
     FailedReadFileCannotReadFileFooter, FailedReadFileFileNotExist, FailedReadFileNoHint,
     FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String,
     KrishivCompressedChunkTooLarge, KrishivError, KrishivFileChangedDuringRead,
-    KrishivObjectStoreRequestFailed, KrishivUnsupportedFeature, OperationCanceled, TaskWriteFailed,
+    KrishivObjectStoreRequestFailed, KrishivRowTooLargeToRead, KrishivUnsupportedFeature,
+    OperationCanceled, TaskWriteFailed,
 };
 
 /// Result alias for this crate.
@@ -57,6 +58,15 @@ pub enum FormatError {
         /// The codec's file suffix without the dot, e.g. `zst`.
         codec: String,
         /// The most bytes held.
+        limit: usize,
+    },
+    /// One row, one stripe's string dictionaries or a file footer decodes past
+    /// what the reader decodes at once: a resource limit, not [`Self::Corrupt`] (the file may be valid), so
+    /// `ignoreCorruptFiles` does not skip it.
+    RowTooLarge {
+        /// The format's name, e.g. `ORC`.
+        format: &'static str,
+        /// The most bytes one batch decodes.
         limit: usize,
     },
     /// A column's stored type cannot be read as the requested type.
@@ -107,6 +117,12 @@ impl FormatError {
                 limit: limit.to_string(),
             }
             .into(),
+            Self::RowTooLarge { format, limit } => KrishivRowTooLargeToRead {
+                format: format.to_owned(),
+                path: path.to_owned(),
+                limit: limit.to_string(),
+            }
+            .into(),
             Self::InvalidUtf8(reason) => InvalidUtf8String {
                 str: format!("a STRING value in {path} ({reason})"),
             }
@@ -150,6 +166,12 @@ impl fmt::Display for FormatError {
             Self::Corrupt(r) => write!(f, "corrupt data: {r}"),
             Self::ChunkTooLarge { codec, limit } => {
                 write!(f, "a {codec} chunk inflates past {limit} bytes")
+            }
+            Self::RowTooLarge { format, limit } => {
+                write!(
+                    f,
+                    "reading a {format} file needs more than {limit} bytes at once"
+                )
             }
             Self::InvalidUtf8(r) => write!(f, "invalid UTF-8 in a string: {r}"),
             Self::WriteFailed(r) => write!(f, "cannot write: {r}"),
