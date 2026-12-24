@@ -563,7 +563,8 @@ impl DataFrame {
     /// the plan shows the inlined body, and a view's text is data (ADR 0046, update 2026-11-12).
     /// A file listing or footer failure is shown without its
     /// paths, which can carry partition values. `refusal` is why the data is withheld,
-    /// unredacted and so never shown: the audit log of the read-only copy gets it once the checks here, which log their own denials, have passed.
+    /// unredacted and so never shown: the audit log of the read-only copy gets it once the checks
+    /// here, which log their own denials, have passed.
     async fn explain_withheld(
         &self,
         mode: ExplainMode,

@@ -554,7 +554,8 @@ impl Session {
     /// The query history, `system.queries`, is refused, by name and through a view: it holds the texts of
     /// the statements this session ran. A caller that wants the copy's reader to have one passes that
     /// text itself. This too is the copy's alone: a session made from the copy with a policy of its own
-    /// ([`Self::new_session_as`]) reads the history if that policy allows it. `input_file_name()` over a registered view does give the full path of the file.
+    /// ([`Self::new_session_as`]) reads the history if that policy allows it.
+    /// `input_file_name()` over a registered view does give the full path of the file.
     ///
     /// Nor does the user token of the session's latest request ([`Self::set_inbound_credential`]): a
     /// `delegated` catalog refuses the copy until its caller sets one, as for [`Self::clone_session`].
