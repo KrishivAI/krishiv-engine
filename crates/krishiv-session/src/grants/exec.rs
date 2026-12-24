@@ -755,6 +755,9 @@ impl Session {
                 name: name.clone(),
                 ..old.clone()
             },
+            _ if !view && self.declared_catalogs().catalog(&old.catalog).is_some() => {
+                crate::access::declared_new_name(&old.catalog, parts)?
+            }
             _ => table_ident(&*env.analysis.catalogs, &parts)?,
         };
         let to = if view {

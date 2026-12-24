@@ -1252,6 +1252,23 @@ impl Session {
                     true,
                 )
             }
+            TargetObject::RenamedParent { table: old, name } => {
+                let old = table(&self.temp_first(parts(old)?, env))?;
+                let new = parts(name)?;
+                let ident = if self.declared_catalogs().catalog(&old.catalog).is_none() {
+                    table(&new)?
+                } else if new.len() == 1 {
+                    old
+                } else {
+                    declared_new_name(&old.catalog, new)
+                        .ok_or_else(|| unplaceable("an empty name"))?
+                };
+                namespaces(
+                    std::iter::once(ident.catalog)
+                        .chain(ident.namespace)
+                        .collect(),
+                )
+            }
             TargetObject::ParentOf(name) => {
                 let ident = table(&parts(name)?)?;
                 namespaces(
@@ -1342,6 +1359,24 @@ impl Session {
             _ => return Err(unplaceable("this statement target")),
         })
     }
+}
+
+/// The table that `RENAME TO` names for a table of the declared catalog `catalog`: the new name is
+/// read inside that catalog, and may start with the catalog's own name.
+pub(crate) fn declared_new_name(catalog: &str, mut parts: Vec<String>) -> Option<TableIdent> {
+    if parts.len() > 2
+        && parts
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case(catalog))
+    {
+        parts.remove(0);
+    }
+    let name = parts.pop()?;
+    Some(TableIdent {
+        catalog: catalog.to_owned(),
+        namespace: parts,
+        name,
+    })
 }
 
 /// The parts of `name`: as written, or the constant string of

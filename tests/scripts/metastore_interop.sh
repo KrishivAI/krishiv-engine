@@ -3,13 +3,14 @@
 # A Hive 2.3.10 metastore and a Glue emulator (moto), with tables Spark made in both, for the interop tests
 # of krishiv-catalogs (nightly job `metastore-interop`; needs Docker and a network for the first run's packages).
 #
-#   tests/scripts/metastore_interop.sh all DIR   # start, the interop tests, append-check, and always stop
+#   tests/scripts/metastore_interop.sh all DIR   # start, the interop tests with Spark's checks between, and always stop
 #   tests/scripts/metastore_interop.sh start DIR   # DIR: an empty directory for the warehouse; prints the env
 #   tests/scripts/metastore_interop.sh append-check DIR   # after a_real_metastore_takes_an_append
+#   tests/scripts/metastore_interop.sh ddl-check DIR   # after a_real_metastore_takes_ddl
 #   tests/scripts/metastore_interop.sh stop DIR
 set -euo pipefail
 
-step=${1:?all, start, append-check or stop}
+step=${1:?all, start, append-check, ddl-check or stop}
 dir=$(realpath "${2:?the warehouse directory}")
 name=krishiv-metastore-interop-$(id -u)
 image=${KRISHIV_INTEROP_SPARK_IMAGE:-apache/spark@sha256:370ada682945240b41cc2785aeb0b12c1b276b5bb46fc3930ba6732726ed6836} # 4.1.0
@@ -29,10 +30,17 @@ case $step in
 all)
     "$0" start "$dir"
     trap 'docker stop "$name" >/dev/null' EXIT
-    KRISHIV_HMS_INTEROP_URI=thrift://$hms KRISHIV_HMS_INTEROP_WAREHOUSE=$dir KRISHIV_GLUE_INTEROP_ENDPOINT=http://$glue \
+    export KRISHIV_HMS_INTEROP_URI=thrift://$hms KRISHIV_HMS_INTEROP_WAREHOUSE=$dir
+    export KRISHIV_GLUE_INTEROP_ENDPOINT=http://$glue
+    tests() { # a nextest filter
         cargo nextest run -p krishiv-catalogs --features hive-session,glue-session,testing --locked --no-fail-fast \
-        --no-tests=fail -E 'test(a_real_metastore) | test(a_glue_emulator)'
+            --no-tests=fail -E "$1"
+    }
+    after='test(a_real_metastore_shows_what_spark_appended)' # needs the rows ddl-check appends
+    tests "(test(a_real_metastore) | test(a_glue_emulator)) - $after"
     "$0" append-check "$dir"
+    "$0" ddl-check "$dir"
+    tests "$after"
     ;;
 start)
     mkdir -p "$dir/.work"
@@ -78,6 +86,9 @@ JSH
     ;;
 append-check)
     submit /scripts/iceberg_hms_interop.py thrift://127.0.0.1:19083 "file://$dir" read
+    ;;
+ddl-check)
+    submit /scripts/iceberg_hms_interop.py thrift://127.0.0.1:19083 "file://$dir" read-ddl
     ;;
 stop)
     docker stop "$name" >/dev/null

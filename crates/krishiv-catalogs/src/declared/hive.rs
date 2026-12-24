@@ -126,6 +126,7 @@ impl HiveFactory {
             ),
             policy,
             writes,
+            warehouse: decl.warehouse.clone(),
         };
         Ok(Arc::new(MetastoreDeclared::new(
             decl.name.clone(),
@@ -180,12 +181,14 @@ impl CatalogFactory for HiveFactory {
 
 /// The Hive client as a [`Metastore`].
 #[derive(Clone)]
-struct HiveStore {
-    name: String,
-    catalog: HiveCatalog,
-    policy: Arc<dyn LocationPolicy + Send + Sync>,
+pub(super) struct HiveStore {
+    pub(super) name: String,
+    pub(super) catalog: HiveCatalog,
+    pub(super) policy: Arc<dyn LocationPolicy + Send + Sync>,
     /// `Some` when the catalog writes.
-    writes: Option<Arc<HmsWriteSettings>>,
+    pub(super) writes: Option<Arc<HmsWriteSettings>>,
+    /// The declaration's `warehouse`: where tables go when their database has no folder.
+    pub(super) warehouse: Option<String>,
 }
 
 impl std::fmt::Debug for HiveStore {
