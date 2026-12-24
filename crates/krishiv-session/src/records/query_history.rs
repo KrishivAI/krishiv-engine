@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BooleanArray, TimestampMicrosecondArray};
+use arrow_array::{ArrayRef, BooleanArray};
 
-use super::Live;
+use super::{Live, times};
 use crate::events::{QueryEvent, QueryEventKind, UsageRecord};
 use crate::system::{Kind, Sources, labels_column, long, no_objects, text};
 
@@ -178,10 +178,7 @@ pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
     let rows = sources.records.history(owner.as_deref());
     let s = |f: fn(&HistoryRow) -> Option<&str>| text(rows.iter().map(|r| f(r)));
     let n = |f: fn(&HistoryRow) -> Option<i64>| long(rows.iter().map(|r| f(r)));
-    let t = |f: fn(&HistoryRow) -> Option<i64>| -> ArrayRef {
-        let micros = rows.iter().map(|r| f(r).map(|ms| ms.saturating_mul(1000)));
-        Arc::new(TimestampMicrosecondArray::from_iter(micros).with_timezone("UTC"))
-    };
+    let t = |f: fn(&HistoryRow) -> Option<i64>| times(rows.iter().map(|r| f(r)));
     vec![
         s(|r| Some(&r.compute_id)),
         s(|r| Some(&r.session_id)),

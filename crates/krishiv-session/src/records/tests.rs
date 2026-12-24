@@ -212,13 +212,23 @@ fn the_oldest_rows_go_first() {
     }
     assert_eq!(ids(&by_rows), ["b", "c"]);
 
-    let one = by_rows.state.lock().unwrap().history.bytes / 2;
-    // Room for two rows and a live statement, not for three rows.
-    let by_bytes = RecordStore::with_bounds(100, 3 * one - 1);
-    for q in ["a", "b", "c"] {
+    assert_eq!(by_rows.usage(None).len(), 2);
+
+    // Room for about three statements in the two tables together.
+    let bound = by_rows.state.lock().unwrap().bytes() / 2 * 3;
+    let by_bytes = RecordStore::with_bounds(100, bound);
+    for q in ["a", "b", "c", "d", "e", "f", "g", "h"] {
         by_bytes.deliver(&[submitted("p", q, 1), ended("p", q, "finished", 1, 2)]);
+        assert!(by_bytes.state.lock().unwrap().bytes() <= bound);
     }
-    assert_eq!(ids(&by_bytes), ["b", "c"]);
+    let kept = ids(&by_bytes);
+    assert!((2..=4).contains(&kept.len()), "{kept:?}");
+    assert_eq!(kept.last().unwrap(), "h");
+    let used = by_bytes.usage(None).len();
+    assert!(
+        (2..=4).contains(&used),
+        "neither table takes all the room: {used}"
+    );
 }
 
 #[test]
@@ -232,7 +242,8 @@ fn live_statements_are_bounded_and_the_sizes_add_up() {
     tiny.deliver(&[submitted("p", "a", 1), ended("p", "a", "finished", 1, 2)]);
     let state = tiny.state.lock().unwrap();
     assert!(state.live.rows.is_empty() && state.history.rows.is_empty());
-    assert_eq!(state.live.bytes + state.history.bytes, 0);
+    assert!(state.usage.rows.is_empty() && state.usage.newest.is_empty());
+    assert_eq!(state.bytes(), 0);
     assert!(state.live.newest.is_empty() && state.history.newest.is_empty());
 }
 
@@ -240,8 +251,15 @@ fn live_statements_are_bounded_and_the_sizes_add_up() {
 fn only_the_events_the_rows_need_are_accepted() {
     let store = RecordStore::default();
     assert!(!store.accept(EventKindTag::Queued));
-    assert!(!store.accept(EventKindTag::Progress));
-    assert!(store.accept(EventKindTag::Submitted) && store.accept(EventKindTag::Finished));
+    for kind in [
+        EventKindTag::Submitted,
+        EventKindTag::Started,
+        EventKindTag::Progress,
+        EventKindTag::Finished,
+        EventKindTag::Cancelled,
+    ] {
+        assert!(store.accept(kind), "{kind:?}");
+    }
 }
 
 /// The schema is part of what a reader depends on: a column is only ever added at the end.
@@ -281,5 +299,186 @@ fn the_columns_of_query_history_are_pinned() {
             "result_cache_hit",
         ];
         assert_eq!(nullable, !required.contains(&name), "{name}");
+    }
+}
+
+/// A progress record of `worker` with sequence number `seq`, for the execution that started at `from_ms`.
+fn progress(worker: Option<&str>, seq: u64, from_ms: i64, to_ms: i64) -> Arc<EngineEvent> {
+    let mut record = usage(from_ms, to_ms);
+    record.kind = UsageKind::Progress;
+    record.record_id.seq = seq;
+    record.record_id.worker_id = worker.map(str::to_owned);
+    event("p", "q", to_ms, QueryEventKind::Progress(record))
+}
+
+/// The end of an execution, with sequence number `seq`.
+fn last(seq: u64, from_ms: i64, to_ms: i64) -> Arc<EngineEvent> {
+    let mut record = usage(from_ms, to_ms);
+    record.record_id.seq = seq;
+    let kind = QueryEventKind::Cancelled {
+        reason: None,
+        usage: record,
+    };
+    event("p", "q", to_ms, kind)
+}
+
+/// Each usage row's worker, `seq` and `is_latest`.
+fn usage_rows(store: &RecordStore) -> Vec<(Option<String>, u64, bool)> {
+    let rows = store.usage(None);
+    let latest = usage::latest(&rows);
+    rows.iter()
+        .zip(latest)
+        .map(|(r, latest)| {
+            let id = &r.record.record_id;
+            (id.worker_id.clone(), id.seq, latest)
+        })
+        .collect()
+}
+
+const HOUR: i64 = 3_600_000;
+
+#[test]
+fn an_ended_statement_leaves_its_usage() {
+    let store = store(&[submitted("p", "q", 10), ended("p", "q", "finished", 12, 20)]);
+    let rows = store.usage(None);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].record, usage(12, 20));
+    assert_eq!(rows[0].compute_id, "c");
+    assert_eq!(rows[0].tags, [("team".to_owned(), "a".to_owned())]);
+}
+
+#[test]
+fn one_progress_record_is_kept_per_hour_and_the_final_one_is_the_latest() {
+    let store = store(&[
+        submitted("p", "q", 0),
+        progress(None, 0, 0, 1),
+        progress(None, 1, 0, HOUR - 1),
+        progress(None, 2, 0, HOUR),
+        progress(None, 3, 0, HOUR + 5),
+    ]);
+    assert_eq!(usage_rows(&store), [(None, 1, false), (None, 3, true)]);
+    store.deliver(&[last(4, 0, HOUR + 6)]);
+    assert_eq!(
+        usage_rows(&store),
+        [(None, 1, false), (None, 3, false), (None, 4, true)],
+        "a final record never replaces a sample"
+    );
+}
+
+#[test]
+fn a_corrected_final_record_is_the_only_latest_one() {
+    let store = store(&[submitted("p", "q", 0), last(0, 0, 5), last(1, 0, 6)]);
+    assert_eq!(usage_rows(&store), [(None, 0, false), (None, 1, true)]);
+}
+
+#[test]
+fn a_reused_id_has_a_latest_record_per_execution() {
+    // Both executions start in one millisecond: only the second submission tells them apart.
+    let store = store(&[
+        submitted("p", "q", 0),
+        last(0, 0, 5),
+        submitted("p", "q", 0),
+        progress(None, 0, 0, 6),
+        last(1, 0, 7),
+    ]);
+    assert_eq!(
+        usage_rows(&store),
+        [(None, 0, true), (None, 0, false), (None, 1, true)]
+    );
+    // Without the submitted events, the start tells them apart.
+    let dropped = RecordStore::default();
+    dropped.deliver(&[last(0, 0, 5), last(1, 0, 6), last(0, 9, 12)]);
+    assert_eq!(
+        usage_rows(&dropped),
+        [(None, 0, false), (None, 1, true), (None, 0, true)]
+    );
+}
+
+#[test]
+fn each_worker_has_its_own_latest_record() {
+    let (a, b) = (Some("a"), Some("b"));
+    let store = store(&[
+        submitted("p", "q", 0),
+        progress(a, 0, 0, 1),
+        progress(b, 0, 0, 2),
+        progress(a, 1, 0, 3),
+        // Late: it counts less than what is already there.
+        progress(b, 1, 0, HOUR + 1),
+        progress(a, 0, 0, HOUR + 1),
+    ]);
+    let (a, b) = (a.map(str::to_owned), b.map(str::to_owned));
+    assert_eq!(
+        usage_rows(&store),
+        [
+            (b.clone(), 0, false),
+            (a.clone(), 1, true),
+            (b, 1, true),
+            (a, 0, false)
+        ]
+    );
+}
+
+#[test]
+fn an_owner_sees_only_its_own_usage() {
+    let store = store(&[
+        submitted("ana", "q", 10),
+        submitted("bob", "q", 10),
+        ended("ana", "q", "finished", 10, 20),
+        ended("bob", "q", "finished", 10, 21),
+    ]);
+    let ends = |owner| -> Vec<i64> {
+        let rows = store.usage(owner);
+        assert_eq!(usage::latest(&rows), vec![true; rows.len()]);
+        rows.iter().map(|r| r.record.window_end_ms).collect()
+    };
+    assert_eq!(ends(Some("ana")), [20]);
+    assert_eq!(ends(Some("bob")), [21]);
+    assert!(ends(Some("eve")).is_empty());
+    assert_eq!(ends(None), [20, 21]);
+}
+
+/// The schema is part of what a reader depends on: a column is only ever added at the end.
+#[test]
+fn the_columns_of_usage_are_pinned() {
+    use Kind::{Flag, Labels, Long, Text, Time};
+    let names: Vec<_> = usage::layout().iter().map(|c| c.0).collect();
+    assert_eq!(
+        names.join(" "),
+        "compute_id session_id query_id worker_id seq record_kind is_latest principal delegated_by tags \
+         statement_class workload_class resource_group window_start window_end wall_ns queued_ns planning_ns cpu_ns \
+         bytes_scanned rows_read files_read bytes_written rows_written files_written spill_bytes spill_files \
+         peak_memory_bytes result_cache_hit fidelity"
+    );
+    let figures = names.iter().position(|n| *n == "wall_ns").unwrap()
+        ..=names
+            .iter()
+            .position(|n| *n == "peak_memory_bytes")
+            .unwrap();
+    for (i, (name, kind, nullable)) in usage::layout().into_iter().enumerate() {
+        let expected = match name {
+            "tags" => Labels,
+            "is_latest" | "result_cache_hit" => Flag,
+            "window_start" | "window_end" => Time,
+            "seq" => Long,
+            _ if figures.contains(&i) => Long,
+            _ => Text,
+        };
+        assert_eq!(
+            std::mem::discriminant(&kind),
+            std::mem::discriminant(&expected),
+            "{name}"
+        );
+        let optional = [
+            "worker_id",
+            "delegated_by",
+            "statement_class",
+            "workload_class",
+            "resource_group",
+        ];
+        assert_eq!(
+            nullable,
+            figures.contains(&i) || optional.contains(&name),
+            "{name}"
+        );
     }
 }

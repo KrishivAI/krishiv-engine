@@ -18,7 +18,7 @@ use krishiv_session::{
 };
 
 /// The first column of `sql`, as strings (the query casts to STRING itself).
-fn strings(s: &Session, sql: &str) -> Vec<String> {
+pub(crate) fn strings(s: &Session, sql: &str) -> Vec<String> {
     let batches = block_on(async { s.sql(sql).await?.collect().await })
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
     let mut out = Vec::new();
@@ -35,7 +35,7 @@ fn strings(s: &Session, sql: &str) -> Vec<String> {
 }
 
 /// The rows of `sql` once `done` holds for them.
-fn wait_for(s: &Session, sql: &str, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+pub(crate) fn wait_for(s: &Session, sql: &str, done: impl Fn(&[String]) -> bool) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let rows = strings(s, sql);
@@ -47,7 +47,7 @@ fn wait_for(s: &Session, sql: &str, done: impl Fn(&[String]) -> bool) -> Vec<Str
     }
 }
 
-fn run(s: &Session, sql: &str) -> Result<(), KrishivError> {
+pub(crate) fn run(s: &Session, sql: &str) -> Result<(), KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await }).map(drop)
 }
 
@@ -80,7 +80,7 @@ impl AccessPolicy for Policy {
     }
 }
 
-fn session_of(rt: &Arc<EngineRuntime>, name: &str) -> Session {
+pub(crate) fn session_of(rt: &Arc<EngineRuntime>, name: &str) -> Session {
     Session::builder()
         .runtime(Arc::clone(rt))
         .principal(Principal::new(name, PrincipalKind::User))

@@ -75,7 +75,7 @@ pub struct EngineRuntime {
     pub(crate) history: Arc<QueryHistory>,
     /// The persisted profiles of finished queries (`krishiv.history.path`, P3-T051); `None` when unset.
     pub(crate) profile_history: Option<Arc<crate::profile_history::ProfileHistory>>,
-    /// The rows of `system.query_history`, kept from the event bus.
+    /// The rows of `system.query_history` and `system.usage`, kept from the event bus.
     pub(crate) records: Arc<crate::records::RecordStore>,
     /// The result cache: the process-wide one for a private runtime (sessions
     /// built alone share it, as before), a store of its own for a supplied

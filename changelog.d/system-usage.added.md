@@ -1,0 +1,1 @@
+`system.usage` lists what each statement used (CPU time, bytes, rows, files, spill, peak memory) with its principal, tags, workload class and resource group. Sum it with `WHERE is_latest`. A principal sees its own rows, `MONITOR` on `system` shows all of them.

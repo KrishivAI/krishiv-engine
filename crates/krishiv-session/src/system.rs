@@ -43,7 +43,7 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 12] = [
+const TABLES: [&str; 13] = [
     "capabilities",
     "caches",
     "catalogs",
@@ -56,6 +56,7 @@ const TABLES: [&str; 12] = [
     "resource_groups",
     "sessions",
     "streams",
+    "usage",
 ];
 
 /// The names of the tables of the catalog.
@@ -133,6 +134,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
     use Kind::{Buckets, Double, Flag, Hints, Int, IntList, Labels, Long, Text, Time};
     Some(match table.to_ascii_lowercase().as_str() {
         "query_history" => crate::records::query_history::layout(),
+        "usage" => crate::records::usage::layout(),
         "capabilities" => vec![
             ("worker_id", Text, false),
             ("kind", Text, false),
@@ -494,6 +496,9 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     if table.eq_ignore_ascii_case("query_history") {
         return crate::records::query_history::columns(sources);
     }
+    if table.eq_ignore_ascii_case("usage") {
+        return crate::records::usage::columns(sources);
+    }
     if table.eq_ignore_ascii_case("catalogs") {
         return crate::system_catalogs::columns(sources);
     }
@@ -615,7 +620,7 @@ pub(crate) struct Sources {
     pub(crate) memory: Arc<dyn MemoryPool>,
     /// The queries the session ran.
     pub(crate) queries: Arc<QueryLog>,
-    /// The runtime's record store (`system.query_history`).
+    /// The runtime's record store (`system.query_history` and `system.usage`).
     pub(crate) records: Arc<crate::records::RecordStore>,
     /// The I/O scheduler: the file-metadata cache and the request counters.
     pub(crate) io: Arc<krishiv_io::IoScheduler>,
@@ -1406,6 +1411,7 @@ impl Catalog for SystemCatalog {
             if [
                 "queries",
                 "query_history",
+                "usage",
                 "operators",
                 "sessions",
                 "streams",

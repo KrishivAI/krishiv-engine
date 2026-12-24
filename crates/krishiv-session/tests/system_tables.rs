@@ -751,7 +751,8 @@ fn show_tables_in_system_lists_the_tables() {
             "query_history",
             "resource_groups",
             "sessions",
-            "streams"
+            "streams",
+            "usage"
         ]
     );
     assert_eq!(
@@ -1008,7 +1009,8 @@ fn use_system_shows_no_default_database() {
             "query_history",
             "resource_groups",
             "sessions",
-            "streams"
+            "streams",
+            "usage"
         ]
     );
 }

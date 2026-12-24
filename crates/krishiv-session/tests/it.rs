@@ -756,6 +756,8 @@ mod unix_parts_ntz;
 mod unnest_from;
 #[path = "url_csv_functions.rs"]
 mod url_csv_functions;
+#[path = "usage.rs"]
+mod usage;
 #[path = "using_hidden.rs"]
 mod using_hidden;
 #[path = "using_hidden_columns.rs"]

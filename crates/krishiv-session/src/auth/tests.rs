@@ -720,6 +720,7 @@ mod roles {
                 Privilege::Select,
                 Some(Role::Viewer),
             ),
+            (system_table("usage"), Privilege::Select, Some(Role::Viewer)),
             (
                 system_table("CAPABILITIES"),
                 Privilege::Select,
