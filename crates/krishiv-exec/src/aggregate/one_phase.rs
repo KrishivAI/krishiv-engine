@@ -59,10 +59,12 @@ impl HashAggregate {
             let spec = &core.spec;
             core.one_phase.planned = spec.moments.spark_4_3
                 && spec.output == AggregateOutput::Final
-                && spec
-                    .aggregates
-                    .iter()
-                    .any(|a| a.function == AggregateFunction::Mode);
+                && spec.aggregates.iter().any(|a| {
+                    matches!(
+                        a.function,
+                        AggregateFunction::Mode | AggregateFunction::ModeBuilt { .. }
+                    )
+                });
         }
         agg
     }

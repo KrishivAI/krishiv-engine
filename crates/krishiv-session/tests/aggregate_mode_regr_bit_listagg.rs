@@ -959,29 +959,66 @@ fn mode_tie_break_forms_match_spark() -> R {
 
 /// Tied arrays and structs, read from a column of a subquery and made in the
 /// call: Spark hashes the two kinds otherwise, so the picks can differ. The
-/// numbers are those of the row Spark 4.2.0 picks among the first `n`.
+/// numbers are those of the row Spark picks among the first `n`, for both
+/// kinds on 4.2.0 (three tables) and on 4.3.0 (one table).
 #[test]
 fn ties_of_made_and_read_nested_values_match_spark() -> R {
-    let s = Session::builder().build()?;
+    let sessions = [SparkProfile::V4_2, SparkProfile::V4_3].map(|profile| {
+        let session = Session::builder().profile(profile).build();
+        session.map(|s| (profile, s))
+    });
+    let [v4_2, v4_3] = sessions;
+    let sessions = [v4_2?, v4_3?];
     let nest = "named_struct('s', named_struct('x', id), 'l', \
                 array(named_struct('y', cast(id AS int)), null))";
-    for (value, item, n, read, made) in [
-        ("array(id)", "[0]", 60, "20", "20"),
-        ("array(id)", "[0]", 127, "98", "8"),
-        ("array(id)", "[0]", 300, "173", "249"),
-        (nest, ".s.x", 10, "2", "2"),
-        (nest, ".s.x", 30, "15", "28"),
-        (nest, ".s.x", 44, "15", "28"),
-        (nest, ".s.x", 300, "144", "144"),
+    let mut bad = Vec::new();
+    for (value, item, n, v4_2, v4_3) in [
+        ("array(id)", "[0]", 60, ["20", "20"], ["20", "41"]),
+        ("array(id)", "[0]", 127, ["98", "8"], ["98", "41"]),
+        ("array(id)", "[0]", 300, ["173", "249"], ["173", "134"]),
+        (nest, ".s.x", 10, ["2", "2"], ["2", "2"]),
+        (nest, ".s.x", 30, ["15", "28"], ["15", "11"]),
+        (nest, ".s.x", 44, ["15", "28"], ["15", "11"]),
+        (nest, ".s.x", 300, ["144", "144"], ["256", "88"]),
         // A struct or an array of a column in one made in the call.
-        ("named_struct('p', s, 'q', id)", ".q", 30, "20", "0"),
-        ("named_struct('p', s, 'q', id)", ".q", 46, "0", "20"),
-        ("named_struct('p', s, 'q', id)", ".q", 300, "177", "206"),
-        ("struct(s, id)", ".id", 300, "177", "206"),
-        ("array(l, array(id + 1))", "[0][0]", 30, "17", "11"),
-        ("array(l, array(id + 1))", "[0][0]", 300, "278", "286"),
-        ("array(s, null)", "[0].a", 30, "8", "18"),
-        ("array(s, null)", "[0].a", 44, "8", "37"),
+        (
+            "named_struct('p', s, 'q', id)",
+            ".q",
+            30,
+            ["20", "0"],
+            ["20", "3"],
+        ),
+        (
+            "named_struct('p', s, 'q', id)",
+            ".q",
+            46,
+            ["0", "20"],
+            ["0", "3"],
+        ),
+        (
+            "named_struct('p', s, 'q', id)",
+            ".q",
+            300,
+            ["177", "206"],
+            ["177", "272"],
+        ),
+        ("struct(s, id)", ".id", 300, ["177", "206"], ["177", "272"]),
+        (
+            "array(l, array(id + 1))",
+            "[0][0]",
+            30,
+            ["17", "11"],
+            ["17", "29"],
+        ),
+        (
+            "array(l, array(id + 1))",
+            "[0][0]",
+            300,
+            ["278", "286"],
+            ["278", "36"],
+        ),
+        ("array(s, null)", "[0].a", 30, ["8", "18"], ["8", "25"]),
+        ("array(s, null)", "[0].a", 44, ["8", "37"], ["8", "25"]),
     ] {
         let from = format!(
             "(SELECT id, named_struct('a', id, 'b', concat('k', id)) s, array(id, null) l \
@@ -990,11 +1027,21 @@ fn ties_of_made_and_read_nested_values_match_spark() -> R {
         let of_column =
             format!("SELECT m{item} FROM (SELECT mode(v) m FROM (SELECT {value} v FROM {from}))");
         let of_call = format!("SELECT m{item} FROM (SELECT mode({value}) m FROM {from})");
-        for (query, want) in [(of_column, read), (of_call, made)] {
-            let (_, rows) = run(&s, &query)?;
-            assert_eq!(rows, [want], "{query}");
+        for ((profile, s), [read, made]) in sessions.iter().zip([v4_2, v4_3]) {
+            for (query, want) in [(&of_column, read), (&of_call, made)] {
+                let (_, got) = run(s, query)?;
+                if got != [want] {
+                    bad.push(format!("{profile:?} {query}: {got:?}, Spark {want}"));
+                }
+            }
         }
     }
+    assert!(
+        bad.is_empty(),
+        "{} picks differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
     Ok(())
 }
 

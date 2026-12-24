@@ -35,7 +35,7 @@
 //! - once for a window, where Spark fills one table (a running frame does it
 //!   as its rows come, [`Leader`]);
 //! - once too for an aggregation that Spark 4.3 runs in one phase
-//!   (`one_phase.rs`);
+//!   (`one_phase.rs`), whose only table is the first one below;
 //! - [`PHASES`] times for any other ([`ModeAcc::in_phases`]). Spark's
 //!   partial phase writes its table out in slot order, the final phase reads
 //!   that into a second table and merges the second into a third, and keys
@@ -327,9 +327,11 @@ impl ModeAcc {
         replay_bytes(self.rows.longest().saturating_add(rows))
     }
 
-    /// Whether ties are replayed through more than one of Spark's tables.
+    /// Whether ties are replayed: through more than one of Spark's tables, or
+    /// through one of values as the call made them, which a [`Leader`]'s table
+    /// (a window's, of binary rows) doesn't hash.
     fn replays(&self) -> bool {
-        self.tables > 1 && self.hashed
+        self.hashed && (self.tables > 1 || self.built != BuiltValue::Read)
     }
 
     /// The bytes its snapshots hold.

@@ -178,6 +178,38 @@ mod tests {
         }
     }
 
+    /// Spark 4.3.0's picks of `mode(array(id))` and of a nested struct in a
+    /// `GROUP BY` that runs in one phase: its only table holds the objects,
+    /// and the state's size counts the replay.
+    #[test]
+    fn one_phase_ties_made_values_as_objects() {
+        let cases = cases();
+        for (name, len, pick) in [
+            ("arrl", 60, 41),
+            ("arrl", 127, 41),
+            ("arrl", 300, 134),
+            ("nest", 10, 2),
+            ("nest", 30, 11),
+            ("nest", 44, 11),
+            ("nest", 300, 88),
+        ] {
+            let col = &cases.iter().find(|c| c.name == name).unwrap().col;
+            let rows = col.slice(0, len);
+            let folded = |mode: &AggregateFunction| {
+                let mut a = ModeAcc::new(col.data_type().clone(), mode).unwrap();
+                a.resize(1);
+                a.fold(&vec![0; len], &rows, &|_| true, None).unwrap();
+                a
+            };
+            let value = BuiltValue::Literal;
+            let made = folded(&AggregateFunction::ModeBuilt { value });
+            let got = made.evaluate(&[0]).unwrap();
+            assert_eq!(&got, &col.slice(pick, 1), "{name}, {len}");
+            let read = folded(&AggregateFunction::Mode);
+            assert!(made.size() > read.size(), "{name}, {len}");
+        }
+    }
+
     fn record(cols: Vec<ArrayRef>) -> ArrayRef {
         let field = |c: &ArrayRef| Field::new("c", c.data_type().clone(), true);
         let fields = cols.iter().map(field).collect();
