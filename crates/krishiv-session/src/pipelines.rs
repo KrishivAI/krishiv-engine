@@ -21,49 +21,15 @@ use krishiv_types::StructType;
 
 use crate::Session;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the deploy command (M4 commit 4) is the first caller"
-    )
-)]
+mod analysis;
+mod assemble;
 mod conf;
-#[expect(
-    dead_code,
-    reason = "the deploy command (M4 commit 4) is the first caller"
-)]
+mod deploy;
 mod diff;
-#[expect(
-    dead_code,
-    reason = "the deploy command (M4 commit 4) is the first caller"
-)]
 mod plans;
-#[expect(
-    dead_code,
-    reason = "the deploy command (M4 commit 4) is the first caller"
-)]
 mod policy;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the deploy command (M4 commit 4) is the first caller"
-    )
-)]
 mod record;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the deploy command (M4 commit 4) is the first caller"
-    )
-)]
 mod storage;
-#[expect(
-    dead_code,
-    reason = "the deploy command (M4 commit 4) is the first caller"
-)]
 pub(crate) mod store;
 
 /// The parts of a dataset's name, catalog first.
@@ -527,10 +493,6 @@ pub struct PipelineRun {
 /// The pipelines of a session. Build it with [`Session::pipelines`].
 #[derive(Debug)]
 pub struct Pipelines<'s> {
-    #[expect(
-        dead_code,
-        reason = "the deploy command (M4 commit 4) is the first reader"
-    )]
     session: &'s Session,
 }
 
@@ -546,13 +508,11 @@ impl Pipelines<'_> {
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`: not implemented yet.
-    #[expect(
-        clippy::unused_async,
-        reason = "the deploy reads and writes the catalog"
-    )]
-    pub async fn deploy(&self, _request: DeployRequest) -> Result<DeployPlan, KrishivError> {
-        Err(unsupported("deploying a declarative pipeline"))
+    /// `KRISHIV_PIPELINE_*` for a graph, a location or a change that is refused, the errors of the analysis
+    /// of its definitions, `INSUFFICIENT_PERMISSIONS`, and `KRISHIV_UNSUPPORTED_FEATURE` for definitions
+    /// given as Spark Connect relations or with client code. A dry run fails as the deploy would.
+    pub async fn deploy(&self, request: DeployRequest) -> Result<DeployPlan, KrishivError> {
+        deploy::deploy(self.session, request).await
     }
 
     /// Runs a deployed pipeline to its end, reporting progress to `events`.

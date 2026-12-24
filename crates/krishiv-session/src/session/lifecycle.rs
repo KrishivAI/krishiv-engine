@@ -500,10 +500,6 @@ impl Session {
     /// pipeline deploy analyses its members in (M4 design §3.2). It holds the runtime's configuration and
     /// nothing of this session: no temporary view, variable, session function or changed key. A path this
     /// session may not read stays denied in it.
-    #[expect(
-        dead_code,
-        reason = "the deploy command (M4 commit 4) is the first caller"
-    )]
     pub(crate) fn deploy_session(
         &self,
         store: Arc<crate::store::InMemoryCatalogStore>,

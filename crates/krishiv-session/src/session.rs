@@ -188,7 +188,7 @@ pub(crate) struct SessionState {
     /// batches as Arrow IPC, so workers resolve a batch range through it
     /// instead of reading rows from the plan.
     pub(crate) relations: Arc<RelationStore>,
-    cwd: String,
+    pub(crate) cwd: String,
     planner: Arc<dyn PhysicalPlanner>,
     plan_ids: AtomicI64,
     /// The queries `system.queries` lists.
@@ -1198,7 +1198,7 @@ impl Session {
     }
 
     /// A store registry reading with this session's credential scope (E15).
-    fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
+    pub(crate) fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
         Arc::new(
             krishiv_io::query_registry(Arc::clone(config), &self.state.io)
                 .with_cache_scope(self.credential_scope()),

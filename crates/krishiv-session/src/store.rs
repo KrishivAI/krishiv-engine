@@ -649,10 +649,6 @@ impl InMemoryCatalogStore {
     /// `members` in place: what a deploy analyses its members against, so that a member reads another of the
     /// same deploy with the columns that deploy gives it. Nothing written to the copy reaches this store. An
     /// entry of `members` replaces the one of its name; the caller has checked that it may.
-    #[expect(
-        dead_code,
-        reason = "the deploy command (M4 commit 4) is the first caller"
-    )]
     pub(crate) fn snapshot_with(&self, members: &[CatalogTable]) -> Self {
         let copy = Self::default();
         {
@@ -712,13 +708,6 @@ impl InMemoryCatalogStore {
 
     /// Records a pipeline deployment in one write (see [`PipelineCatalog::deploy`]). A refused one
     /// changes nothing, the epoch included.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the deploy command (M4 commit 4) is the first caller"
-        )
-    )]
     pub(crate) fn deploy_pipeline(&self, write: DeployWrite) -> Result<(), DeployRefused> {
         self.lock().pipelines.deploy(write)?;
         self.bump();
@@ -727,13 +716,6 @@ impl InMemoryCatalogStore {
 
     /// Reads the pipelines at one moment. `read` runs under the catalog's lock: it only copies out
     /// what it needs.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the deploy command (M4 commit 4) is the first caller"
-        )
-    )]
     pub(crate) fn pipelines<R>(&self, read: impl FnOnce(&PipelineCatalog) -> R) -> R {
         read(&self.lock().pipelines)
     }
