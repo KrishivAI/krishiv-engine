@@ -11,10 +11,16 @@ publish = false
 [dependencies]
 krishiv-ai-sdk = { path = "../krishiv-ai-sdk", version = "=0.3.0" }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+serde_json = { workspace = true, features = ["std"], optional = true }
 url = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
+
+[features]
+# The fake model server (`testing::FakeModelServer`) for other crates' tests.
+testing = ["dep:serde_json"]
 
 [lints]
 workspace = true
