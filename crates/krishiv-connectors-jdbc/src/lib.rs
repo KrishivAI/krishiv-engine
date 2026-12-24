@@ -4,5 +4,6 @@
 #![forbid(unsafe_code)]
 
 mod java;
+pub mod options;
 pub mod signin;
 pub mod url;
