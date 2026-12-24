@@ -94,6 +94,34 @@ impl DataFrameReader {
     /// ```
     #[must_use]
     pub fn load<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        // A registered connector (IE-11d) answers to its name. As in Spark its paths are the
+        // `path` option (one path) or `paths` (a JSON array), so two reads of different paths
+        // are different reads.
+        if self.session.state.connectors.get(&self.format).is_ok() {
+            let mut options = self.options;
+            let paths: Vec<String> = paths.into_iter().map(|p| p.as_ref().to_owned()).collect();
+            if !paths.is_empty() {
+                let has = |key: &str| options.keys().any(|k| k.eq_ignore_ascii_case(key));
+                // A `path` or `paths` option is never overwritten: the argument goes under the
+                // other key, and the two together are refused when the connector is opened.
+                let key = if has("path") || (!has("paths") && paths.len() > 1) {
+                    "paths"
+                } else {
+                    "path"
+                };
+                let value = match paths.as_slice() {
+                    [one, ..] if key == "path" => one.clone(),
+                    many => serde_json::to_string(many).unwrap_or_default(),
+                };
+                options.insert(key.to_owned(), OptionValue::from_user(key, &value));
+            }
+            let mut source = ReadSource::connector(self.format.to_lowercase(), options);
+            if let Some(schema) = self.schema {
+                source = source.with_schema(schema);
+            }
+            let plan = LogicalPlan::new(PlanNode::Read(source));
+            return DataFrame::new(self.session, Arc::new(plan));
+        }
         let mut plan = read_files(&self.format, typed_paths(paths), self.options);
         if let PlanNode::Read(ReadSource::Files { schema, .. }) = &mut plan.node {
             *schema = self.schema;
@@ -150,7 +178,8 @@ impl DataFrameReader {
         self.format("text").load(paths)
     }
 
-    /// The table or view `name` (PySpark's `read.table`), as [`Session::table`].
+    /// The table or view `name` (PySpark's `read.table`), read with this reader's options: a
+    /// table that cannot honour one refuses it (`versionAsOf`, `snapshot-id`, `readChangeFeed`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -159,7 +188,17 @@ impl DataFrameReader {
     /// ```
     #[must_use]
     pub fn table(self, name: &str) -> DataFrame {
-        self.session.table(name)
+        let mut df = self.session.table_with(name, self.options);
+        // Spark's `assertNoSpecifiedSchema`: a table has its own schema.
+        if self.schema.is_some() {
+            df.invalid = Some(
+                krishiv_common::error::LegacyErrorTemp1189 {
+                    operation: "table".to_owned(),
+                }
+                .into(),
+            );
+        }
+        df
     }
 
     /// Reads Parquet files (PySpark's `read.parquet`).
