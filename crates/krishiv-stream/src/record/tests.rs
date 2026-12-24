@@ -54,7 +54,7 @@ fn record_round_trips_in_both_profiles() {
     assert_eq!(file.format_version, RECORD_FORMAT_VERSION);
 
     let continuous = EpochRecord {
-        profile: krishiv_types::stream::ProfileKind::EpochBatched,
+        profile: krishiv_types::stream::ProfileKind::Continuous,
         end_offsets: None,
         checkpoint: false,
         ..record(4)
