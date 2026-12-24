@@ -421,8 +421,22 @@ impl ExternalAccess {
             .zip(chunk)
             .enumerate()
             .map(|(i, (d, (securable, privilege)))| {
+                let mut mine = answer
+                    .policies
+                    .iter()
+                    .filter(|p| usize::try_from(p.item).is_ok_and(|item| item == i));
                 if *d == i32::from(pb::Decision::Allow) {
-                    return AccessDecision::Allow;
+                    // A policy with a plain `ALLOW` contradicts it: reading every row would drop it.
+                    return if mine.next().is_none() {
+                        AccessDecision::Allow
+                    } else {
+                        tracing::warn!(
+                            target: "krishiv::access",
+                            provider = "external",
+                            "the policy service answered DECISION_ALLOW with a row filter or column masks; denying"
+                        );
+                        decision(false)
+                    };
                 }
                 if *d != i32::from(pb::Decision::AllowWith)
                     || *privilege != Privilege::Select
@@ -430,10 +444,6 @@ impl ExternalAccess {
                 {
                     return decision(false);
                 }
-                let mut mine = answer
-                    .policies
-                    .iter()
-                    .filter(|p| usize::try_from(p.item).is_ok_and(|item| item == i));
                 match (mine.next(), mine.next()) {
                     (Some(p), None) => match convert::row_column_policy(p) {
                         Some(policy) => AccessDecision::AllowWith(policy),

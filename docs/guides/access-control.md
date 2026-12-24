@@ -47,8 +47,9 @@ server, use the `external` provider. For authentication and token roles see
 
 ## Row filters and column masks
 
-A policy service can let a principal read a table only in part. It answers a table or view read with
-`DECISION_ALLOW_WITH` and, for that item, a row filter, column masks or both
+A policy service can let a principal read a table only in part. It answers a table read with
+`DECISION_ALLOW_WITH` and, for that item, a row filter, column masks or both. A view read answered so is refused, and so
+is a policy sent with `DECISION_ALLOW`
 ([`access.proto`](https://github.com/KrishivAI/krishiv-engine/blob/main/proto/krishiv/access/v1/access.proto)):
 
 | Field | Is |
@@ -63,11 +64,13 @@ The service combines its own rules first and sends one answer per table. Under `
 
 **What an expression may use.** The table's own columns, literals and built-in deterministic functions, `current_user()`
 included. Subqueries, aggregates, window functions and user-defined functions are refused, and so are
-`current_catalog()`, `current_schema()`, `current_database()` and `current_path()`, which the reader sets with `USE` and
-`SET PATH`. A mask keeps its column's type. The expressions need a Spark 4.2 or later profile.
+`current_catalog()`, `current_schema()`, `current_database()`, `current_path()` and `current_timezone()`, which the
+reader sets with `USE`, `SET PATH` and `SET TIME ZONE`. A mask keeps its column's type. The
+expressions need a Spark 4.2 or later profile.
 
 A name in an expression that is no column of the table, for example because the column was renamed, denies the read. A
-session variable or a function parameter of the reader never answers it. The expressions run with the reader's session
+session variable or a function parameter of the reader never answers it. String literals compare as `UTF8_BINARY`, also
+when the table is read through a view with another `DEFAULT COLLATION`. The expressions run with the reader's session
 settings, such as the time zone and the ANSI mode, so write them so that these do not change the answer: compare with
 typed literals, not with `current_date()`, and avoid arithmetic that can overflow. With ANSI mode off an overflow wraps
 around instead of failing, so a filter such as `a * 2 < 100` can admit a row it should hide.
@@ -79,6 +82,8 @@ around instead of failing, so a filter such as `a * 2 < 100` can admit a row it 
 - any write by a statement that reads a filtered or masked table: `INSERT`, `CREATE TABLE AS SELECT`, `MERGE`, a
   DataFrame write, a checkpoint. This is no copy protection: a reader can still keep the values they may see, for
   example in a session variable, and write those;
+- a read of a `SQL SECURITY DEFINER` view when its definer, or the owner of a view or SQL function it uses, may read one
+  of its tables only filtered or masked;
 - the table's Delta change data feed (`table_changes`, or a read with `readChangeFeed` or `readChangeData`): its
   rows are past versions of rows, which the filter does not reach;
 - a query in which the filter or a mask raises an error, such as a failed cast. The error can hold a value of a hidden

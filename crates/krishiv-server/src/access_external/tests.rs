@@ -36,7 +36,8 @@ enum Mode {
     /// other call the next one.
     OldTable,
     /// `ALLOW_WITH` for tables named `rows*` (filter `a > 1`, mask of `b`), with a policy that is
-    /// missing (`nopolicy*`), given twice (`twice*`) or does not parse (`broken*`).
+    /// missing (`nopolicy*`), given twice (`twice*`) or does not parse (`broken*`), and a
+    /// plain `ALLOW` that carries a policy for tables named `plainallow*`.
     Filtered,
 }
 
@@ -108,6 +109,7 @@ impl AccessPolicyService for Fake {
                     }
                     Some(3) => policies.push(policy("a >")),
                     Some(4) => policies.push(policy("  ")),
+                    _ if t.name.starts_with("plainallow") => policies.push(policy("a > 1")),
                     _ => {}
                 }
             }
@@ -290,7 +292,7 @@ async fn a_row_filter_and_masks_reach_the_analyzer() {
             .await
             .unwrap(),
     );
-    for name in ["nopolicy", "twice", "broken", "blank"] {
+    for name in ["nopolicy", "twice", "broken", "blank", "plainallow"] {
         let d = policy
             .check(&p, &table(name), Privilege::Select)
             .await

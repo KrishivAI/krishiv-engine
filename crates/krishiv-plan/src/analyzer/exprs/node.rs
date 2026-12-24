@@ -1366,9 +1366,13 @@ impl Resolver<'_> {
                 } else {
                     None
                 };
-                // The reader sets these with `USE` and `SET PATH`, so an access policy that
-                // asks for one would let the reader choose its answer: the read is refused.
-                if self.in_policy && session_value_early.is_some() {
+                // The reader sets these with `USE`, `SET PATH` and `SET TIME ZONE`, so an access
+                // policy that asks for one would let the reader choose its answer: the read is
+                // refused.
+                if self.in_policy
+                    && (session_value_early.is_some()
+                        || is_builtin_entry(&entry) && entry.id.name() == "current_timezone")
+                {
                     return Err(AnalysisError::new(
                         krishiv_common::error::KrishivUnsupportedFeature {
                             feature: "this row filter or column mask".to_owned(),

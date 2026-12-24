@@ -334,13 +334,16 @@ fn a_session_variable_cannot_answer_a_name_the_policy_holds() {
 }
 
 #[test]
-fn a_policy_cannot_ask_for_the_catalog_schema_or_path_the_reader_chose() {
-    // `USE` and `SET PATH` set these, so the reader would pick the policy's answer.
+fn a_policy_cannot_ask_for_a_session_value_the_reader_chose() {
+    // `USE`, `SET PATH` and `SET TIME ZONE` set these, so the reader would pick the policy's
+    // answer.
     for call in [
         "current_schema()",
         "current_database()",
         "current_catalog()",
         "current_path()",
+        "current_timezone()",
+        "CURRENT_TIMEZONE()",
         "system.builtin.current_schema()",
         "CURRENT_SCHEMA()",
         "current_schema",
@@ -361,6 +364,99 @@ fn a_policy_cannot_ask_for_the_catalog_schema_or_path_the_reader_chose() {
         ints(&run(&s, "SELECT a FROM t WHERE current_schema() <> ''").unwrap()),
         [2, 3]
     );
+    assert_eq!(
+        ints(&run(&s, "SELECT a FROM t WHERE current_timezone() <> ''").unwrap()),
+        [2, 3]
+    );
+}
+
+/// A view's `DEFAULT COLLATION` types the literals of the view's own text, never those of the
+/// policy of a table it reads: the reader picks the first, the policy's author the second.
+#[test]
+fn the_default_collation_of_a_view_does_not_reach_the_policy() {
+    const REGION: &str = "CASE a WHEN 1 THEN 'EU' WHEN 2 THEN 'eu' ELSE 'US' END = 'eu'";
+    // The policy, the column to read and its values.
+    let cases: [(Arc<Filtered>, &str, &[i64]); 6] = [
+        (policy(Some("'x' = 'X' OR a > 2"), &[]), "a", &[3]),
+        (policy(Some(REGION), &[]), "a", &[2]),
+        (
+            policy(
+                Some("CAST('x' AS STRING) = CAST('X' AS STRING) OR a > 2"),
+                &[],
+            ),
+            "a",
+            &[3],
+        ),
+        (
+            policy(None, &[("b", "CASE WHEN 'x' = 'X' THEN b ELSE 0 END")]),
+            "b",
+            &[0, 0, 0],
+        ),
+        (
+            policy(
+                None,
+                &[(
+                    "b",
+                    "CASE WHEN CASE a WHEN 1 THEN 'EU' WHEN 2 THEN 'eu' ELSE 'US' END = 'eu' \
+                     THEN b ELSE 0 END",
+                )],
+            ),
+            "b",
+            &[0, 0, 20],
+        ),
+        (
+            policy(
+                Some("'x' = 'X' OR a > 1"),
+                &[("b", "CASE WHEN 'x' = 'X' THEN b ELSE 0 END")],
+            ),
+            "b",
+            &[0, 0],
+        ),
+    ];
+    for (i, (policy, column, want)) in cases.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let warehouse = dir.path().join("wh");
+        let later = Arc::new(Later {
+            on: AtomicBool::new(false),
+            policy,
+        });
+        let s = session_with(
+            Arc::clone(&later) as Arc<dyn AccessPolicy>,
+            Session::builder().config("spark.sql.warehouse.dir", warehouse.to_str().unwrap()),
+        );
+        // `eq` shows that the view's own literals do take its collation.
+        for sql in [
+            "CREATE TABLE u USING parquet AS SELECT a, b FROM t",
+            "CREATE TEMPORARY VIEW tv DEFAULT COLLATION UTF8_LCASE AS \
+             SELECT a, b, 'x' = 'X' AS eq FROM t",
+            "CREATE VIEW iv DEFAULT COLLATION UTF8_LCASE AS SELECT a, b, 'x' = 'X' AS eq FROM u",
+            "CREATE VIEW dv DEFAULT COLLATION UTF8_LCASE SQL SECURITY DEFINER AS \
+             SELECT a, b, 'x' = 'X' AS eq FROM u",
+            "CREATE VIEW nested AS SELECT a, b, eq FROM dv",
+        ] {
+            run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        later.on.store(true, Ordering::SeqCst);
+        for (from, filter) in [
+            ("t", ""),
+            ("u", ""),
+            ("tv", " WHERE eq"),
+            ("iv", " WHERE eq"),
+        ] {
+            let sql = format!("SELECT {column} FROM {from}{filter}");
+            assert_eq!(ints(&run(&s, &sql).unwrap()), want, "policy {i}: {sql}");
+        }
+        // The definer reads `u` through the policy too.
+        for from in ["dv", "nested"] {
+            let sql = format!("SELECT {column} FROM {from} WHERE eq");
+            assert_denied(&s, &sql, "a definer view over a guarded table");
+        }
+        // One query that reads the table on both paths.
+        let sql = format!("SELECT {column} FROM t UNION ALL SELECT {column} FROM tv WHERE eq");
+        let mut twice = [want, want].concat();
+        twice.sort_unstable();
+        assert_eq!(ints(&run(&s, &sql).unwrap()), twice, "policy {i}: {sql}");
+    }
 }
 
 #[test]
@@ -1093,5 +1189,105 @@ mod delta {
         let bad = "SELECT a FROM d WITH ('readChangeFeed' = 'maybe')";
         assert_eq!(class(run(&s, bad)), class(run(&open, bad)));
         assert_ne!(class(run(&s, bad)), "");
+    }
+}
+
+/// `.0` for a principal that reads as a view's definer; every privilege allowed for others.
+struct OnlyDefiners(Arc<Later>);
+
+impl AccessPolicy for OnlyDefiners {
+    fn version(&self) -> PolicyVersion {
+        self.0.version()
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        if principal.definer_for.is_some() {
+            self.0.check(principal, securable, privilege)
+        } else {
+            Box::pin(std::future::ready(Ok(AccessDecision::Allow)))
+        }
+    }
+}
+
+/// A definer view never shows more than its definer may read: when that is a table only filtered or
+/// masked, the read is refused, also for a reader without a policy of their own.
+#[test]
+fn a_definer_view_over_a_table_its_definer_reads_filtered_is_refused() {
+    for policy in [
+        policy(Some("a > 1"), &[]),
+        policy(None, &[("b", "0")]),
+        policy(None, &[]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let later = Arc::new(Later {
+            on: AtomicBool::new(false),
+            policy,
+        });
+        let s = session_with(
+            Arc::new(OnlyDefiners(Arc::clone(&later))),
+            Session::builder().config("spark.sql.warehouse.dir", dir.path().to_str().unwrap()),
+        );
+        for sql in [
+            "CREATE TABLE u USING parquet AS SELECT a, b FROM t",
+            "CREATE FUNCTION top() RETURNS INT RETURN (SELECT max(b) FROM u)",
+            "CREATE VIEW dv SQL SECURITY DEFINER AS SELECT a, b FROM u",
+            "CREATE VIEW sub SQL SECURITY DEFINER AS SELECT 1 AS a WHERE EXISTS (SELECT 1 FROM u)",
+            "CREATE VIEW called SQL SECURITY DEFINER AS SELECT top() AS a",
+            "CREATE VIEW nested SQL SECURITY DEFINER AS SELECT a FROM dv",
+            "CREATE VIEW plain SQL SECURITY DEFINER AS SELECT 7 AS a",
+        ] {
+            run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        let views = ["dv", "sub", "called", "nested"];
+        for v in views {
+            run(&s, &format!("SELECT a FROM {v}")).unwrap_or_else(|e| panic!("{v}: {e}"));
+        }
+        later.on.store(true, Ordering::SeqCst);
+        for v in views {
+            assert_denied(&s, &format!("SELECT a FROM {v}"), "guarded for the definer");
+        }
+        // The reader's own read, and a definer view of no guarded table, stay allowed.
+        assert_eq!(ints(&run(&s, "SELECT a FROM u").unwrap()), [1, 2, 3]);
+        assert_eq!(ints(&run(&s, "SELECT a FROM plain").unwrap()), [7]);
+    }
+}
+
+/// The path of a file names its partition values: `input_file_name()` answers `''` over a guarded
+/// table, however the read reaches it, and the block functions answer as without a file.
+#[test]
+fn the_input_file_functions_show_no_file_of_a_guarded_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let later = Arc::new(Later {
+        on: AtomicBool::new(false),
+        policy: policy(None, &[("b", "0")]),
+    });
+    let s = session_with(
+        Arc::clone(&later) as Arc<dyn AccessPolicy>,
+        Session::builder().config("spark.sql.warehouse.dir", dir.path().to_str().unwrap()),
+    );
+    for sql in [
+        "CREATE TABLE u USING parquet PARTITIONED BY (b) AS SELECT a, b FROM t",
+        "CREATE TEMPORARY VIEW v AS SELECT a, b FROM u",
+    ] {
+        run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let reads = [
+        "SELECT count(*) FROM (SELECT input_file_name() AS f FROM u) WHERE f LIKE '%b=%'",
+        "SELECT count(*) FROM (SELECT input_file_name() AS f FROM v) WHERE f LIKE '%b=%'",
+        "WITH c AS (SELECT * FROM u) SELECT count(*) FROM (SELECT input_file_name() AS f FROM c) \
+         WHERE f LIKE '%b=%'",
+        "SELECT count(*) FROM (SELECT input_file_block_length() AS f FROM u) WHERE f > 0",
+    ];
+    for sql in reads {
+        assert_eq!(ints(&run(&s, sql).unwrap()), [3], "no policy: {sql}");
+    }
+    later.on.store(true, Ordering::SeqCst);
+    for sql in reads {
+        assert_eq!(ints(&run(&s, sql).unwrap()), [0], "{sql}");
     }
 }

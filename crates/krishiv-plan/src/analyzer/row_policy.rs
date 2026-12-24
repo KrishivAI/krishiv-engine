@@ -185,7 +185,14 @@ impl Resolver<'_> {
         let policy = std::mem::replace(&mut self.in_policy, true);
         let frame = self.frame.take();
         let lambdas = std::mem::take(&mut self.lambdas);
+        // Nor does the `DEFAULT COLLATION` of a view the reader reads the table through type the
+        // policy's literals: `'x' = 'X'` has one answer on every path to the table.
+        let collation = std::mem::replace(
+            &mut self.default_collation,
+            krishiv_types::Collation::UTF8_BINARY,
+        );
         let bound = self.expr(e, &cx);
+        self.default_collation = collation;
         self.lambdas = lambdas;
         self.frame = frame;
         self.in_policy = policy;
