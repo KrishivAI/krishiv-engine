@@ -1361,6 +1361,10 @@ fn python_wheel_tests_follow_python_and_the_bindings_crate() {
         "{script}"
     );
     assert!(script.contains(" pandas numpy;"), "{script}");
+    assert!(
+        script.contains("--only-binary :all: --constraint python/ci-interop-constraints.txt"),
+        "{script}"
+    );
     assert!(script.contains("maturin develop"), "{script}");
     assert!(script.contains("/bin/pytest"), "{script}");
     let fast = make_plan(&detect(&["python/krishiv/a.py"]), &opts(&["--fast"]), true);
