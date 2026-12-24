@@ -35,6 +35,16 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::net::TcpStream;
 
+// With a path: `tests/faults.rs` would be a test target of its own.
+#[path = "live/columns.rs"]
+mod columns;
+#[path = "live/faults.rs"]
+mod faults;
+#[path = "live/partitions.rs"]
+mod partitions;
+#[path = "live/refused.rs"]
+mod refused;
+
 /// A server that is stopped, and with `--rm` removed, when the test ends.
 struct Server {
     name: String,
@@ -63,12 +73,18 @@ fn docker(args: &[&str]) -> Result<String, String> {
 
 impl Server {
     async fn start() -> Self {
+        Self::start_with(&[], &[]).await
+    }
+
+    /// With more arguments for `docker run`, and for the server.
+    async fn start_with(container: &[&str], settings: &[&str]) -> Self {
         let major = std::env::var("KRISHIV_TEST_POSTGRES_MAJOR").unwrap_or_else(|_| "16".into());
         let name = format!("krishiv-cdc-live-{}", std::process::id());
         let image = format!("postgres:{major}");
         // With a space, which SCRAM must keep.
         let password = [random(), random()].join(" ");
-        docker(&[
+        let password_variable = format!("POSTGRES_PASSWORD={password}");
+        let mut run = vec![
             "run",
             "--rm",
             "-d",
@@ -77,12 +93,12 @@ impl Server {
             "-p",
             "127.0.0.1::5432",
             "-e",
-            &format!("POSTGRES_PASSWORD={password}"),
-            &image,
-            "-c",
-            "wal_level=logical",
-        ])
-        .unwrap();
+            &password_variable,
+        ];
+        run.extend(container);
+        run.extend([image.as_str(), "-c", "wal_level=logical"]);
+        run.extend(settings);
+        docker(&run).unwrap();
         let mut server = Self {
             name,
             address: String::new(),
@@ -101,7 +117,15 @@ impl Server {
     }
 
     async fn sign_in(&self, password: &str) -> Result<Client<TcpStream>, ClientError> {
-        let stream = TcpStream::connect(&self.address).await.unwrap();
+        self.sign_in_at(&self.address, password).await
+    }
+
+    async fn sign_in_at(
+        &self,
+        address: &str,
+        password: &str,
+    ) -> Result<Client<TcpStream>, ClientError> {
+        let stream = TcpStream::connect(address).await.unwrap();
         let who = SignIn {
             user: "postgres",
             password: password.as_bytes(),

@@ -73,7 +73,10 @@ the pipeline and run `SELECT pg_drop_replication_slot('krishiv_<pipeline id>')`.
 - **Truncate.** A `TRUNCATE` stops the table; it needs a new copy. A truncate of a single partition is **not seen**: a managed publication
   publishes partitions as their parent table (`publish_via_partition_root`), and the server sends nothing for it.
 - **Partitions.** `ATTACH`, `DETACH` and `DROP` of a partition bring or remove rows without any change in the stream. The target keeps the old
-  rows, or misses the new ones, until the table is copied again.
+  rows, or misses the new ones, until the table is copied again. The source can compare the table's partitions with those it copied, and names each
+  one that is gone or was attached with rows. A partition made with `CREATE TABLE ... PARTITION OF`, or attached while empty, needs nothing. If
+  the user of the connection may not read an attached partition itself, or it is large, it counts as attached with rows. Rows loaded in a
+  savepoint of the transaction that attaches the partition are not noticed.
 - **Changed columns.** An added column ends the query; the next start reads it, as a nullable column. A column that is dropped or renamed stops
   its table with an error that names it, because the stream does not tell a rename from a dropped and an added column. Say which it was in
   `columnMapping`: `{"old_name": "new_name"}` for a rename, `{"old_name": null}` to go on with NULL. A column with another type stops its table

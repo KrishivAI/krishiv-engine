@@ -10,6 +10,7 @@ pub mod frame;
 mod log;
 mod lsn;
 pub mod options;
+pub mod partitions;
 pub mod pgoutput;
 pub mod progress;
 mod reader;

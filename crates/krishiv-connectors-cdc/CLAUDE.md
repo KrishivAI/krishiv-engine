@@ -35,9 +35,16 @@ reach it yet, so no artifact links the crate.
 - `src/postgres/create.rs` (tests in `create_tests.rs`): makes the slot and the publication when the caller permits it,
   and checks those that exist; managed and provided publications.
 - `src/postgres/options.rs` (tests in `options_tests.rs`): the options of a slot and of a table.
+- `src/postgres/partitions.rs` (tests in `partitions_tests.rs`): the partitions a table's copy has, and those that were
+  attached with rows, detached or dropped since, which the stream does not tell. It only finds them.
 - `src/postgres/progress.rs` (tests in `progress_tests.rs`): what each table of the slot is doing, and how far behind.
 - `tests/golden.rs` over `tests/data/pgoutput-<major>.txt`, written by `tests/data/generate.sh` (needs Docker).
 - `tests/live.rs`: the client against a real Postgres (ignored by default, needs Docker).
+- `tests/live/faults.rs`: the tables of one slot while a real server is written to: the process is killed, the server
+  ends the connection, the server crashes, tables join, stop and are copied again; every row once, and
+  nothing confirmed that is not durable. Its soak runs for `KRISHIV_CDC_SOAK_MINUTES`.
+- `tests/live/partitions.rs`: which changes of partitions count as missed.
+- `tests/live/refused.rs`: a slot lost to a small disk and its new copy; a restored server and a promoted standby.
 
 ## Invariants
 - Resume from `Commit::end`, never from `Begin::commit` or `Commit::commit`.

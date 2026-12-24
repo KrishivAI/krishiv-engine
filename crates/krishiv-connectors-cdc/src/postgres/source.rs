@@ -40,6 +40,7 @@ use super::client::ReplicationStream;
 use super::feed::{Feed, FeedLimits, Progress, StopReason};
 pub use super::log::Ended;
 use super::log::{Halt, Log};
+use super::partitions::Partitions;
 use super::progress::{self, TableProgress};
 use super::rows::{ColumnMapping, MappingError};
 use super::segment::{PartFile, PartReader, SegmentError, Spool};
@@ -591,6 +592,26 @@ impl PostgresReader {
     pub async fn copy_from(&self, table: &str, point: Lsn) -> Result<(), SourceError> {
         let mut owned = self.0.owned.lock().await;
         Ok(owned.slot.copy_from(table, point).await?)
+    }
+
+    /// Records the partitions that the target of `table` has right ([`Slot::keep_partitions`]).
+    ///
+    /// # Errors
+    /// The table has no copy, or the record could not be written.
+    pub async fn keep_partitions(
+        &self,
+        table: &str,
+        partitions: Partitions,
+    ) -> Result<(), SourceError> {
+        let mut owned = self.0.owned.lock().await;
+        Ok(owned.slot.keep_partitions(table, partitions).await?)
+    }
+
+    /// The partitions that the target of `table` has right, for [`compare`](super::partitions::compare). `None` for a
+    /// table that is not partitioned, or that is being copied.
+    pub async fn partitions(&self, table: &str) -> Option<Partitions> {
+        let owned = self.0.owned.lock().await;
+        owned.slot.record().partitions.get(table).cloned()
     }
 
     /// Ends the first copy of `table`, once the target's commit of it is durable.

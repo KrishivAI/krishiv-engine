@@ -9,7 +9,9 @@
 //! 4. The record keeps P ([`Slot::copy_from`](super::slot::Slot::copy_from)).
 //! 5. [`TableCopy::begin`] takes the snapshot on a second connection, [`release`] drops the temporary slot, and
 //!    [`TableCopy::next`] gives the rows. The target commits them **once, at the end**, with position P.
-//! 6. The record lets the hold go ([`Slot::attach`](super::slot::Slot::attach)); the stream continues from P.
+//! 6. For a partitioned table the record keeps which partitions the copy has
+//!    ([`Slot::keep_partitions`](super::slot::Slot::keep_partitions)). Then it lets the hold go
+//!    ([`Slot::attach`](super::slot::Slot::attach)); the stream continues from P.
 //!
 //! A snapshot does not outlive its connection, so after a failure anywhere the table starts again at step 1. The
 //! hold of the earlier try stays, and nothing of a broken copy may be visible in the target.
@@ -23,6 +25,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::Lsn;
 use super::client::{Client, ClientError, Field, Row, identifier};
+use super::partitions::{self, Partitions};
 use super::pgoutput::{Column, Relation, ReplicaIdentity, Value};
 use super::rows::{Change, ChangeRows, RowError, TableSchema};
 use super::server::{
@@ -185,6 +188,7 @@ pub struct TableCopy<S> {
     table: String,
     schema: TableSchema,
     rows: ChangeRows,
+    partitions: Option<Partitions>,
     point: Lsn,
     /// When the snapshot was taken by the server's clock, in microseconds since 2000.
     time: i64,
@@ -265,6 +269,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TableCopy<S> {
             columns,
         };
         let schema = TableSchema::new(&relation)?;
+        let partitions = if header.partitioned {
+            Some(partitions::read(&mut client, table.oid).await?)
+        } else {
+            None
+        };
         let select = select_sql(&relation, header.partitioned, header.filter.as_deref());
         let fields = client
             .start_select(&select)
@@ -279,11 +288,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TableCopy<S> {
             table: shown,
             rows: ChangeRows::new(schema.clone()),
             schema,
+            partitions,
             point: exported.point,
             time: header.time,
             read: 0,
             state: State::Reading,
         })
+    }
+
+    /// The partitions whose rows the copy has, for [`Slot::keep_partitions`](super::slot::Slot::keep_partitions).
+    /// `None` for a table that is not partitioned.
+    #[must_use]
+    pub fn partitions(&self) -> Option<&Partitions> {
+        self.partitions.as_ref()
     }
 
     /// The table's columns.

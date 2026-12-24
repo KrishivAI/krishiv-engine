@@ -19,6 +19,7 @@ use krishiv_stream::checkpoint_root::CheckpointRoot;
 use serde::{Deserialize, Serialize};
 
 use super::Lsn;
+use super::partitions::Partitions;
 
 const KIND: &str = "postgres-slot";
 const FORMAT_VERSION: u16 = 1;
@@ -80,6 +81,9 @@ pub struct SlotRecord {
     pub confirmed: Lsn,
     /// The tables, by source key.
     pub tables: BTreeMap<String, TableState>,
+    /// For each partitioned table, the partitions the target has right.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub partitions: BTreeMap<String, Partitions>,
 }
 
 /// Why the slot cannot be used, or a table cannot go on.
@@ -200,6 +204,7 @@ impl Slot {
             server,
             confirmed,
             tables: BTreeMap::new(),
+            partitions: BTreeMap::new(),
         };
         let mut this = Self {
             root,
@@ -378,6 +383,31 @@ impl Slot {
         self.set(table, TableState::Attached { start }).await
     }
 
+    /// Records the partitions that the target of `table` has right: those of its copy
+    /// ([`TableCopy::partitions`](super::copy::TableCopy::partitions)) before it is attached, and later what
+    /// [`compare`](super::partitions::compare) settled or the user accepted. A new copy starts without them.
+    ///
+    /// # Errors
+    /// [`SlotError::State`] when the table has no copy, [`SlotError::Store`] when the write fails.
+    pub async fn keep_partitions(
+        &mut self,
+        table: &str,
+        partitions: Partitions,
+    ) -> Result<(), SlotError> {
+        match self.record.tables.get(table) {
+            None | Some(TableState::Detached | TableState::Joining { start: None, .. }) => {
+                return Err(self.state_error(table, "keep its partitions"));
+            }
+            Some(_) => {}
+        }
+        if self.record.partitions.get(table) == Some(&partitions) {
+            return Ok(());
+        }
+        let mut record = self.record.clone();
+        record.partitions.insert(table.to_owned(), partitions);
+        self.write(record).await
+    }
+
     /// Records that the query of `table` stopped on an error. The slot waits for the table at its
     /// last reported position. When it has not reported since the start, that is the end of its copy or
     /// the confirmed position, whichever is later.
@@ -450,6 +480,9 @@ impl Slot {
 
     async fn set(&mut self, table: &str, state: TableState) -> Result<(), SlotError> {
         let mut record = self.record.clone();
+        if let TableState::Joining { .. } | TableState::Detached = state {
+            record.partitions.remove(table);
+        }
         record.tables.insert(table.to_owned(), state);
         self.write(record).await?;
         // A report counts for one stay in the set.
