@@ -11,6 +11,7 @@ use krishiv_common::error::{
     KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
 };
 use krishiv_common::secret::OptionValue;
+use krishiv_io::SaveMode;
 use krishiv_plan::analyzer::{ConnectorResolver, TableColumn};
 use krishiv_plan::{LogicalPlan, PlanNode, ReadSource};
 use krishiv_sql::ast::{CreatePermanentView, CreateTable, TableOption};
@@ -18,9 +19,10 @@ use krishiv_types::{StructField, StructType};
 
 use super::options::options_of;
 use super::provider::is_reserved_source;
-use super::{CreateMode, check_new_name, now_ms};
+use super::{CreateMode, InsertTarget, check_new_name, now_ms};
 use crate::access::refuse_secret_options;
 use crate::catalog::TempTable;
+use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session};
 use crate::store::{CatalogStore, CatalogTable, StoreColumn, TableLayout};
 
@@ -199,6 +201,39 @@ impl Session {
     }
 }
 
+impl Session {
+    /// `INSERT INTO` or `OVERWRITE` of a connector's table: the rows, already matched to the
+    /// table's columns, go to the connector opened with the table's options. A writer's or the
+    /// statement's own options go over them.
+    ///
+    /// # Errors
+    /// [`Self::write_connector`]'s.
+    pub(super) async fn insert_connector(
+        &self,
+        table: &CatalogTable,
+        df: &DataFrame,
+        target: &InsertTarget<'_>,
+    ) -> Result<(), KrishivError> {
+        let mut options = read_options(&table.options);
+        for (key, value) in target.sql_options {
+            options.insert(
+                key.to_lowercase(),
+                OptionValue::from_user(key, value.as_str()),
+            );
+        }
+        for (key, value) in target.options.into_iter().flatten() {
+            options.insert(key.to_lowercase(), value.clone());
+        }
+        let mode = if target.overwrite {
+            SaveMode::Overwrite
+        } else {
+            SaveMode::Append
+        };
+        self.write_connector(df, &table.provider, mode, &options, Vec::new())
+            .await
+    }
+}
+
 /// `OPTIONS` of a connector's table or view as they are stored: keys lower case, and no secret,
 /// since the entry keeps them as plain text.
 ///
@@ -210,9 +245,11 @@ pub(super) fn connector_options(
 ) -> Result<BTreeMap<String, String>, KrishivError> {
     let mut out = BTreeMap::new();
     for (key, value) in options_of(refuse_secret_options(options, original)?, original) {
-        if OptionValue::from_user(&key, value.as_str())
-            .as_plain()
-            .is_none()
+        // A stored store key would redirect every later read, so it is refused as a secret is.
+        if krishiv_io::is_server_scoped_option(&key)
+            || OptionValue::from_user(&key, value.as_str())
+                .as_plain()
+                .is_none()
         {
             return Err(KrishivUnsupportedFeature {
                 feature: format!("secret table options (option `{key}`)"),

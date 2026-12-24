@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -424,6 +424,8 @@ struct Journal {
     events: Mutex<Vec<String>>,
     /// The column types of every batch a task writer was given.
     types: Mutex<Vec<String>>,
+    /// The `(id, twice)` pairs written, a `NULL` as -1.
+    pairs: Mutex<Vec<(i64, i64)>>,
 }
 
 struct Sink(Arc<Journal>, bool);
@@ -543,6 +545,14 @@ impl TaskWriter for Task {
                 .collect::<Vec<_>>()
                 .join(","),
         );
+        if b.num_columns() == 2 {
+            let cell = |c: usize, i: usize| {
+                let a = b.column(c).as_any().downcast_ref::<Int64Array>();
+                a.filter(|a| a.is_valid(i)).map_or(-1, |a| a.value(i))
+            };
+            let rows = (0..b.num_rows()).map(|i| (cell(0, i), cell(1, i)));
+            self.0.pairs.lock().unwrap().extend(rows);
+        }
         Box::pin(async { Ok(()) })
     }
     fn finish(self: Box<Self>) -> BoxFuture<'static, Result<CommitMessage, ConnectorError>> {
@@ -1253,6 +1263,7 @@ fn file_statements_on_a_connector_table_are_refused() {
     let s = session(true);
     run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
     for sql in [
+        // `range` declares no write capability.
         "INSERT INTO t VALUES (1, 2)",
         "INSERT OVERWRITE t VALUES (1, 2)",
         "TRUNCATE TABLE t",
@@ -1264,6 +1275,80 @@ fn file_statements_on_a_connector_table_are_refused() {
         assert!(run(&s, sql).is_err(), "{sql}");
     }
     assert_eq!(scalar(&s, "SELECT count(*) FROM t"), 2);
+}
+
+/// A session with `CREATE TABLE s (id, twice) USING sink`.
+fn sink_table() -> (Session, Arc<Journal>) {
+    let (s, j) = sink_session(true);
+    run(&s, "CREATE TABLE s (id BIGINT, twice BIGINT) USING sink").unwrap();
+    j.events.lock().unwrap().clear();
+    (s, j)
+}
+
+fn written(j: &Journal) -> Vec<(i64, i64)> {
+    let mut pairs = std::mem::take(&mut *j.pairs.lock().unwrap());
+    pairs.sort_unstable();
+    pairs
+}
+
+#[test]
+fn an_insert_is_resolved_like_any_other_and_commits_once() {
+    let (s, j) = sink_table();
+    for (sql, row) in [
+        ("INSERT INTO s VALUES (1, 2)", (1, 2)),
+        ("INSERT INTO s (twice, id) VALUES (4, 3)", (3, 4)),
+        ("INSERT INTO s BY NAME SELECT 6 AS twice, 5 AS id", (5, 6)),
+        ("INSERT INTO s VALUES (CAST(7 AS INT), '8')", (7, 8)),
+        ("INSERT INTO s (id) VALUES (9)", (9, -1)),
+    ] {
+        run(&s, sql).unwrap();
+        assert_eq!(written(&j), [row], "{sql}");
+        let events = std::mem::take(&mut *j.events.lock().unwrap());
+        assert_eq!(events, ["begin false", "commit"], "{sql}");
+    }
+    run(&s, "INSERT OVERWRITE s VALUES (1, 1)").unwrap();
+    assert_eq!(*j.events.lock().unwrap(), ["begin true", "commit"]);
+}
+
+#[test]
+fn the_dataframe_writers_insert_into_a_connector_table() {
+    let (s, j) = sink_table();
+    let df = block_on(s.sql("SELECT 1L AS id, 2L AS twice")).unwrap();
+    block_on(df.write().insert_into("s")).unwrap();
+    block_on(df.write_to_table("s").append()).unwrap();
+    assert_eq!(written(&j), [(1, 2), (1, 2)]);
+    for mode in ["append", "overwrite"] {
+        let writer = df.write().format("sink").mode(mode);
+        let e = block_on(writer.save_as_table("s")).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{mode}"
+        );
+    }
+    assert!(written(&j).is_empty());
+}
+
+#[test]
+fn an_insert_that_does_not_fit_the_table_writes_nothing() {
+    let (s, j) = sink_table();
+    for (sql, class) in [
+        (
+            "INSERT INTO s VALUES (1)",
+            ErrorClass::InsertColumnArityMismatchNotEnoughDataColumns,
+        ),
+        (
+            "INSERT INTO s PARTITION (id = 1) VALUES (2)",
+            ErrorClass::NonPartitionColumn,
+        ),
+        (
+            "INSERT INTO s REPLACE WHERE id = 1 VALUES (1, 2)",
+            ErrorClass::UnsupportedFeatureTableOperation,
+        ),
+    ] {
+        assert_eq!(refused(&s, sql), class, "{sql}");
+    }
+    assert!(j.events.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1280,4 +1365,50 @@ fn the_key_gates_using_a_connector() {
         refused(&s, "SELECT * FROM t"),
         ErrorClass::KrishivExperimentalFeatureDisabled
     );
+}
+
+/// Every string cell of `sql`'s result, one row per line.
+fn text(s: &Session, sql: &str) -> String {
+    let df = block_on(s.sql(sql)).unwrap();
+    let mut out = String::new();
+    for batch in block_on(df.collect()).unwrap() {
+        for row in 0..batch.num_rows() {
+            for column in batch.columns() {
+                if let Some(a) = column.as_any().downcast_ref::<arrow_array::StringArray>() {
+                    out.push_str(a.value(row));
+                    out.push('|');
+                }
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[test]
+fn describe_and_show_create_print_no_option_value_and_no_location() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '7041')").unwrap();
+    for sql in ["DESCRIBE TABLE EXTENDED t", "SHOW CREATE TABLE t"] {
+        let shown = text(&s, sql);
+        assert!(shown.contains("(redacted)"), "{sql}: {shown}");
+        assert!(!shown.contains("7041"), "{sql}: {shown}");
+        assert!(!shown.to_lowercase().contains("location"), "{sql}: {shown}");
+    }
+}
+
+#[test]
+fn a_store_key_is_not_stored_in_a_connector_table() {
+    let s = session(true);
+    for sql in [
+        "CREATE TABLE t USING range OPTIONS (n '2', `fs.s3a.endpoint` 'http://127.0.0.1:1')",
+        "CREATE TEMPORARY VIEW t USING range OPTIONS (n '2', `fs.s3a.endpoint` 'http://127.0.0.1:1')",
+    ] {
+        assert_eq!(
+            refused(&s, sql),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{sql}"
+        );
+    }
+    assert!(run(&s, "SELECT * FROM t").is_err());
 }

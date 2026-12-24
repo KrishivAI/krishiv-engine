@@ -501,12 +501,17 @@ impl Session {
         if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
         }
-        let checked = crate::grants::engine_dir(
-            table.managed,
-            &table.location,
-            self.authorize_location(&table.location, table.managed),
-        )
-        .await?;
+        // A connector's table has no location: the statement's `CREATE` was all there was to ask.
+        let checked = if crate::table_commands::connector_tables::is_connector_table(&table) {
+            None
+        } else {
+            crate::grants::engine_dir(
+                table.managed,
+                &table.location,
+                self.authorize_location(&table.location, table.managed),
+            )
+            .await?
+        };
         // Spark creates the directory of a managed table only; an external table's location is
         // made by its first write. The directory made is the canonical one checked, verified level by
         // level, so a link swapped in after the check makes nothing outside it.

@@ -32,6 +32,24 @@ The complete connector is `crates/krishiv/examples/connector_range.rs`; run it w
 - **Memory.** A queued write batch is charged by `get_array_memory_size` of the batch as the connector receives it (after the conversion to the table's types), which counts the whole buffers behind a sliced batch; hand the engine compact batches when it matters.
 - **Errors and secrets.** A `ConnectorError` is reported by its kind: `KRISHIV_UNSUPPORTED_FEATURE`, `KRISHIV_CONNECTOR_INVALID_OPTION`, `KRISHIV_CONNECTOR_NOT_FOUND`, `KRISHIV_CONNECTOR_CANCELLED`, or `KRISHIV_CONNECTOR_IO` for `Io` and for an error with a class of the connector's own (its message is kept; its class and SQLSTATE are not). Every secret option value is removed from the message. A `Secret` has no `Display` and prints as `Secret(..)`.
 
+## SQL: `USING name`
+
+With the key on, a registered connector is also reached from SQL.
+
+| Statement | What it does |
+|---|---|
+| `CREATE [OR REPLACE] TEMPORARY VIEW v [(cols)] USING name [OPTIONS (..)]` | reads the connector under the view's name |
+| `CREATE TABLE [IF NOT EXISTS] t [(cols)] USING name [OPTIONS (..)]` | stores the name, the options and the schema in the catalog |
+| `SELECT` from either | the same read as `read().format(name).load()` |
+| `INSERT INTO t`, `INSERT OVERWRITE t`, `insertInto`, `writeTo(..).append()` | the usual resolution of an insert, then the connector's write |
+| `DROP TABLE t` | removes the catalog entry; the connector is not called |
+
+- A table keeps its options and passes them to `open` on every read and insert. Spark 4.2.0 passes a `CREATE TABLE` of a third-party source no options, only a temporary view; Krishiv differs on purpose.
+- The schema is fixed when the table is created. A column list must be the connector's schema (names, order, types).
+- **Secrets are refused** in `OPTIONS`, because the catalog stores them as plain text: `secret(...)`, a key that looks like a credential and a URL that carries one. A connector's other option values are stored unencrypted. To pass a secret, use `read().format(name).option(..)`. A store setting that only an administrator may change (an endpoint, a region, an account, a key file) is refused too.
+- A connector's option values are all treated as sensitive: `DESCRIBE`, `SHOW CREATE TABLE`, `EXPLAIN` and the query history show `*********(redacted)` or the keys only.
+- Refused: `CREATE TABLE ... AS SELECT`, `REPLACE TABLE`, `saveAsTable`, `PARTITIONED BY`, `CLUSTER BY`, buckets, `LOCATION` (use `OPTIONS (path ..)`), `TRUNCATE TABLE`, `ANALYZE TABLE`, `DELETE`, `UPDATE`, `MERGE` and an `INSERT` into the temporary view.
+
 ## Limits
 
-No SQL `USING name` or `CREATE TABLE` routing yet: use `read().format(name)` and `write().format(name)`. No streaming, no distributed execution, no Python egress. See [Stability](../concepts/stability.md).
+No streaming, no distributed execution, no Python egress. See [Stability](../concepts/stability.md).
