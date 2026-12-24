@@ -105,9 +105,53 @@ pub fn fragment(
     plan: &PhysicalPlan,
     schemas: &BTreeMap<ExchangeId, SchemaRef>,
 ) -> Result<Vec<Stage>> {
+    fragment_with(plan, schemas, FragmentOptions::default())
+}
+
+/// How [`fragment_with`] cuts a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FragmentOptions {
+    /// Exchanges collect the runtime filters of scans in later stages
+    /// (cross-stage filters, plan feature `exchange_filters`). Off while a
+    /// live worker cannot read that feature (ADR 0040): those filters are
+    /// dropped on both sides, which never changes rows.
+    pub exchange_filters: bool,
+}
+
+impl Default for FragmentOptions {
+    fn default() -> Self {
+        Self {
+            exchange_filters: true,
+        }
+    }
+}
+
+impl FragmentOptions {
+    /// The defaults, with [`exchange_filters`](Self::exchange_filters) as given.
+    #[must_use]
+    pub fn with_exchange_filters(mut self, on: bool) -> Self {
+        self.exchange_filters = on;
+        self
+    }
+}
+
+/// As [`fragment`], under `options`.
+///
+/// # Errors
+/// As [`fragment`].
+pub fn fragment_with(
+    plan: &PhysicalPlan,
+    schemas: &BTreeMap<ExchangeId, SchemaRef>,
+    options: FragmentOptions,
+) -> Result<Vec<Stage>> {
     let run = || {
         let mut root = plan.root().clone();
-        let crossing = cross_stage_filters(&mut root);
+        let crossing = if options.exchange_filters {
+            cross_stage_filters(&mut root)
+        } else {
+            BTreeSet::new()
+        };
         let mut cx = Cutter {
             plan,
             schemas,
