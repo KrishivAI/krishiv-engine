@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use krishiv_common::error::KrishivError;
 use krishiv_exec::SourceFilter;
+use krishiv_plan::ARROW_TABLE_PREFIX;
 use krishiv_session::{PlannedRead, Session, SourcePlanner};
 use pyo3::prelude::*;
 
@@ -15,9 +16,6 @@ use crate::stream::ArrowStream;
 
 /// Numbers the tables `create_dataframe` registers.
 static ARROW_TABLES: AtomicU64 = AtomicU64::new(0);
-
-/// The name prefix of the tables `create_dataframe` registers.
-const ARROW_TABLE_PREFIX: &str = "__krishiv_arrow_";
 
 /// Whether `name` is a table `create_dataframe` registered (names match
 /// case-insensitively, as the catalog's do).
@@ -362,8 +360,14 @@ impl PySession {
         Ok(entry.version)
     }
 
-    fn table(&self, name: &str) -> PyDataFrame {
-        PyDataFrame::new(self.inner.table(name))
+    /// `options` are `spark.read`'s for this table, in the order they were set.
+    #[pyo3(signature = (name, options = Vec::new()))]
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts an owned Vec")]
+    fn table(&self, name: &str, options: Vec<(String, String)>) -> PyDataFrame {
+        let reader = options
+            .iter()
+            .fold(self.inner.read(), |r, (k, v)| r.option(k, v));
+        PyDataFrame::new(reader.table(name))
     }
 
     /// Drops the temporary table or view `name`; whether it existed. The
