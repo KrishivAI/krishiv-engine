@@ -1877,6 +1877,7 @@ Krishiv raises.
 | [`KRISHIV_STATEMENT_UNAUTHENTICATED`](krishiv.md#krishiv_statement_unauthenticated) | `28000` |
 | [`KRISHIV_STATEMENT_UNAVAILABLE`](krishiv.md#krishiv_statement_unavailable) | `08001` |
 | [`KRISHIV_STATEMENT_UNSUPPORTED_FORMAT`](krishiv.md#krishiv_statement_unsupported_format) | `0A000` |
+| [`KRISHIV_STATE_INSTANCE_LIMIT`](krishiv.md#krishiv_state_instance_limit) | `54000` |
 | [`KRISHIV_STATE_KEY_TOO_LARGE`](krishiv.md#krishiv_state_key_too_large) | `54000` |
 | [`KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE`](krishiv.md#krishiv_statistics_percentile_out_of_range) | `22023` |
 | [`KRISHIV_STATISTICS_REQUIREMENT`](krishiv.md#krishiv_statistics_requirement) | `22023` |
