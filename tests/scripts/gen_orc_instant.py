@@ -23,7 +23,7 @@ import pyarrow as pa
 import pyarrow.orc as orc
 
 out = sys.argv[1]
-utc = dt.timezone.utc
+utc = dt.UTC
 values = [
     dt.datetime(2015, 1, 1, tzinfo=utc),
     None,

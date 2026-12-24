@@ -27,7 +27,7 @@ def main() -> None:
     spark = SparkSession.builder.appName("tzdb-goldens").getOrCreate()
     spark.sparkContext.setLogLevel("ERROR")
     spark.conf.set("spark.sql.session.timeZone", "UTC")
-    jvm = spark.sparkContext._jvm  # noqa: SLF001
+    jvm = spark.sparkContext._jvm
     zones = sorted(str(z) for z in jvm.java.time.ZoneId.getAvailableZoneIds().toArray())
     rows = [(zone, at) for zone in zones for at in INSTANTS]
     spark.createDataFrame(rows, "zone string, at bigint").createOrReplaceTempView("t")
@@ -47,7 +47,7 @@ def main() -> None:
     lines += [f'  "{key}": {json.dumps(fixture[key])},' for key in ("spark_version", "java_version", "instants")]
     lines.append('  "zones": {')
     lines += [
-        f'    {json.dumps(zone)}: {json.dumps(fixture["zones"][zone])}{"," if zone != zones[-1] else ""}'
+        f"    {json.dumps(zone)}: {json.dumps(fixture['zones'][zone])}{',' if zone != zones[-1] else ''}"
         for zone in zones
     ]
     lines += ["  }", "}"]
