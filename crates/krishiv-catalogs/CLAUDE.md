@@ -4,7 +4,7 @@
 **Real code:** P3 (PR-16, T020b, PB-07).
 
 ## Purpose
-External catalogs behind `krishiv_plan`'s `Catalog` trait: the embedded SQLite catalog (read-write), the Hive metastore, Iceberg REST, Unity Catalog and AWS Glue (read-only). A catalog is
+External catalogs behind `krishiv_plan`'s `Catalog` trait: the embedded SQLite catalog (read-write), the Hive metastore, Iceberg REST, Unity Catalog and AWS Glue (read-only unless a declaration sets `option.write`). A catalog is
 input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it returns is checked before anything reads it.
 
 **Before you change a file, read its full entry in `MAP.md`** (`grep -n '<file name>' crates/krishiv-catalogs/MAP.md`):
@@ -26,6 +26,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
+- `src/declared/sql_commit.rs` `SqlPointerStore`, the connector's `PointerStore` over a SQL catalog's row
+- `src/declared/sql_ddl.rs` the DDL of a `sql` catalog; `src/declared/iceberg_ddl.rs` what CREATE TABLE shares with Hive and Glue
 - `src/declared/hadoop.rs` `IcebergHadoopFactory`, the `hadoop` factory
 - `src/declared/local_iceberg.rs` what `sql.rs` and `hadoop.rs` share: `MetadataReader`, `loaded`
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory

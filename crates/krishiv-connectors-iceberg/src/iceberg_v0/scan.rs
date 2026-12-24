@@ -339,6 +339,34 @@ pub(crate) async fn read_capped(
     Ok(bytes)
 }
 
+/// The JSON of the metadata file `bytes` read from `location`, decompressed when it is gzip
+/// (`*.gz.metadata.json`). At most `max` bytes come out: a small file that expands past the limit
+/// is refused as a large one is.
+///
+/// # Errors
+/// `KRISHIV_CATALOG_LIMIT_EXCEEDED` past `max`; `INTERNAL_ERROR` for gzip that does not decompress.
+pub(crate) fn unzipped<'b>(
+    location: &str,
+    bytes: &'b [u8],
+    max: u64,
+) -> Result<std::borrow::Cow<'b, [u8]>, KrishivError> {
+    use std::io::Read as _;
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(bytes.into());
+    }
+    let mut json = Vec::new();
+    flate2::read::GzDecoder::new(bytes)
+        .take(max.saturating_add(1))
+        .read_to_end(&mut json)
+        .map_err(|e| {
+            internal(format!(
+                "the Iceberg metadata file {location} does not decompress: {e}"
+            ))
+        })?;
+    check_size("metadata file", location, json.len() as u64, max)?;
+    Ok(json.into())
+}
+
 /// The `format-version` an Avro object container file's header names
 /// (Iceberg's manifest-list and manifest writers set it), if any.
 pub(crate) fn avro_format_version(bytes: &[u8]) -> Option<u8> {

@@ -90,11 +90,12 @@ krishiv.catalog.lake.tokenEndpoint = https://idp.example.com/oauth2/token
 krishiv.catalog.default            = lake
 ```
 
-The catalog types Krishiv serves are `iceberg-rest`, `sql` ([an Iceberg SQL catalog on a SQLite
+The Iceberg catalog types Krishiv serves are `iceberg-rest`, `sql` ([an Iceberg SQL catalog on a SQLite
 file](#share-a-sqlite-catalog-with-pyiceberg)) and `hadoop` ([a warehouse directory as Spark's Hadoop catalog lays it
 out](#read-a-spark-hadoop-catalog-warehouse)), in every wheel, release binary and container image (a binary built
-with the `catalog-iceberg-rest` feature has all three). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
-in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
+with the `catalog-iceberg-rest` feature has all three). The wheels, release binaries and
+container image also serve [`unity`](../connectors/unity-catalog.md), [`hive`](../connectors/hive-metastore.md) and
+[`glue`](../connectors/aws-glue.md). `memory` is recognised in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
 and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` to use the session's own credentials
 for the prefixes you list instead. A maintenance procedure (`CALL lake.system.rewrite_data_files(...)`)
 asks the catalog for credentials that write, so it fails before it reads a file when the caller may not write the
@@ -154,10 +155,20 @@ spark.sql("SELECT * FROM lake.db.events").show()
   PyIceberg makes them); a file PyIceberg or Spark made is used as it is, its schema never changed. A server opens
   the file only at an absolute path under `krishiv.io.local.allowedRoots`.
 - **Every query reads the file afresh**, so a table PyIceberg or Spark commits is seen by the next query.
-- **Reads** cover every table of the file whose metadata file is on the local disk and uncompressed; a table whose
-  metadata is on an object store, or is compressed with gzip (`write.metadata.compression-codec = gzip`, files named
-  `*.gz.metadata.json`), is refused with `KRISHIV_UNSUPPORTED_FEATURE`. Writes through a `sql` catalog, and `VERSION AS OF`
-  on its tables, are not available yet: write with PyIceberg or Spark.
+- **Reads** cover every table of the file, its metadata on the local disk or on an object store (`s3://`, `gs://`,
+  `abfss://`, read with the session's storage settings), plain or compressed with gzip
+  (`write.metadata.compression-codec = gzip`, files named `*.gz.metadata.json`). `krishiv.catalog.maxMetadataBytes`
+  limits the file and the document it decompresses to. `VERSION AS OF` on its tables is not available yet.
+- **Writes** need `krishiv.catalog.<name>.option.write = true`; without it the tables are read-only. A write that finds
+  the table changed by PyIceberg or Spark is applied again on top of that change, or refused when the two conflict.
+- **Schemas and tables.** With `option.write = true`, `CREATE SCHEMA`, `DROP SCHEMA`, `CREATE TABLE ... USING iceberg`,
+  `DROP TABLE` and `ALTER TABLE ... RENAME TO schema.table` change the file as Spark's `JdbcCatalog` does. A new table
+  goes to `<warehouse>/<schema>/<table>` (set `krishiv.catalog.<name>.warehouse`, or give a `LOCATION`); a schema's own
+  location is stored but does not place its tables. `DROP TABLE` keeps the files, `PURGE` is refused, and a schema that
+  holds a table or a schema is not dropped, even with `CASCADE`. Names keep their case. `CREATE TABLE ... AS SELECT` and
+  `REPLACE` are not available yet.
+- **When a commit's outcome is unknown** (the disk fills up or fails while SQLite saves it), the statement ends with
+  `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN` and its files are kept. Read the table before running the statement again.
 - **Keep the file on a local disk.** Commits are compare-and-swap on the table's row, which relies on SQLite's file
   locking. Do not put the `.db` file on a network file system (NFS, SMB) or an object store path, where that locking
   does not hold and two writers can both believe they committed.
@@ -181,7 +192,8 @@ link cannot lead a read out of those folders.
 - **Every query reads the warehouse afresh**, so a table Spark commits is seen by the next query. A table is at the
   version its `version-hint.text` names, or at a later `v<N>.metadata.json` when one exists (a writer that stopped
   before it moved the hint), or, with no readable hint, at the highest version in the directory, as Spark reads it.
-- **Reads** cover uncompressed metadata files, as for a `sql` catalog; `VERSION AS OF` reads an older snapshot.
+- **Reads** cover plain and gzip metadata files, up to `krishiv.catalog.maxMetadataBytes` as for a `sql` catalog;
+  `VERSION AS OF` reads an older snapshot.
 - **A `hadoop` catalog is read-only**: write its tables with Spark.
 - **Object stores.** A `hadoop` catalog whose warehouse is on an object store (`s3://`, `gs://`, `abfss://`) is
   refused at startup with `KRISHIV_UNSUPPORTED_FEATURE`: keep such tables in a `sql` or `iceberg-rest` catalog.

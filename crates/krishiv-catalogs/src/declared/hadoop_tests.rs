@@ -294,7 +294,7 @@ fn a_server_reads_tables_only_under_its_allowed_roots() {
     assert_eq!(class(&e), "KRISHIV_CATALOG_LOCATION_REFUSED", "{e}");
 }
 
-/// A metadata file the hint names that is gzip-compressed, too large or not JSON is refused as the SQL catalog
+/// A metadata file the hint names that is gzip cut short, too large or not JSON is refused as the SQL catalog
 /// refuses it.
 #[test]
 fn metadata_the_catalog_cannot_read_is_refused() {
@@ -313,5 +313,31 @@ fn metadata_the_catalog_cannot_read_is_refused() {
     )
     .unwrap();
     let e = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM)).unwrap_err();
-    assert_eq!(class(&e), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    assert_eq!(class(&e), "KRISHIV_CATALOG_FAILURE", "{e}");
+}
+
+/// `write.metadata.compression-codec = gzip`: Spark names the file `v<N>.gz.metadata.json`, and older writers
+/// `v<N>.metadata.json.gz`.
+#[test]
+fn a_gzip_metadata_file_is_the_next_version() {
+    use std::io::Write as _;
+    for name in ["v2.gz.metadata.json", "v2.metadata.json.gz"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (table, meta) = hadoop_table(dir.path());
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&serde_json::to_vec(&table.metadata).unwrap())
+            .unwrap();
+        std::fs::write(meta.join(name), gz.finish().unwrap()).unwrap();
+        let w = dir.path().display().to_string();
+        let s = session(
+            DeclMode::Embedded,
+            &[
+                ("krishiv.catalog.lake.type", "hadoop"),
+                ("krishiv.catalog.lake.warehouse", w.as_str()),
+            ],
+            &[],
+        );
+        let sql = "SELECT id, name FROM lake.db.t WHERE id > 1 ORDER BY id";
+        assert_eq!(rows(&s, sql), pairs(&[(2, "b"), (3, "c")]), "{name}");
+    }
 }

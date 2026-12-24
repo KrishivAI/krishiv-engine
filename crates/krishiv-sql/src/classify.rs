@@ -472,6 +472,14 @@ pub enum TargetObject<'a> {
     GlobalTempView(&'a DdlName),
     /// The namespace holding the table or view the name names.
     ParentOf(&'a DdlName),
+    /// The namespace a renamed table's new name is in. In a declared catalog the new name is
+    /// read inside the table's own catalog, so the table is needed to place it.
+    RenamedParent {
+        /// The table that is renamed.
+        table: &'a DdlName,
+        /// Its new name.
+        name: &'a DdlName,
+    },
     /// The namespace global temporary views live in.
     GlobalTempNamespace,
     /// The namespace the name names.
@@ -702,7 +710,13 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         Statement::AlterTable(a) => {
             let mut out = alter(O::Table(&a.table), O::ParentOf(&a.table));
             match &a.action {
-                AlterTableAction::RenameTo { name, .. } => out.push(t(O::ParentOf(name), Create)),
+                AlterTableAction::RenameTo { name, .. } => out.push(t(
+                    O::RenamedParent {
+                        table: &a.table,
+                        name,
+                    },
+                    Create,
+                )),
                 AlterTableAction::SetLocation(l) => out.push(t(O::Path(l), Modify)),
                 AlterTableAction::SetPartitionLocation { location, .. } => {
                     out.push(t(O::Path(location), Modify));

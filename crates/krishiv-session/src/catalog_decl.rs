@@ -23,7 +23,7 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, sql; default false: read-only)
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -177,7 +177,7 @@ impl CatalogType {
                 "glue.skip-archive",
             ],
             Self::Unity => &["write"],
-            Self::Sqlite => &["catalogName"],
+            Self::Sqlite => &["catalogName", "write"],
             Self::Hadoop | Self::Memory => &[],
         }
     }
@@ -429,18 +429,29 @@ impl CatalogDecl {
         }
     }
 
-    /// The hosts this catalog's own clients may reach at private addresses by name.
-    ///
+    /// The addresses `uri` names: a Hive catalog's is a comma-separated list, as
+    /// `hive.metastore.uris` is (trailing commas are dropped, as Java's `split` does; an empty entry
+    /// between two commas is kept and refused later); any other type's is one address.
+    #[must_use]
+    pub fn uris(&self) -> Vec<&str> {
+        match &self.uri {
+            None => Vec::new(),
+            Some(uri) if self.kind == CatalogType::Hive => {
+                uri.trim_end_matches(',').split(',').collect()
+            }
+            Some(uri) => vec![uri],
+        }
+    }
+
     /// The hosts this catalog's own clients may reach at private addresses by name: its
     /// `uri` and token endpoint, and nothing a catalog response names.
     #[must_use]
     pub fn declared_hosts(&self) -> Vec<String> {
         // A SQL catalog's uri names a local file, no host.
         let mut hosts: Vec<String> = self
-            .uri
-            .iter()
+            .uris()
+            .into_iter()
             .filter(|_| self.kind != CatalogType::Sqlite)
-            .map(String::as_str)
             .chain(self.auth.token_endpoint())
             .filter_map(krishiv_io::egress::host_of)
             .collect();
@@ -625,14 +636,14 @@ fn check_endpoints(decl: &CatalogDecl, policy: &Arc<EgressPolicy>) -> Result<(),
     let glue_endpoint = (decl.kind == CatalogType::Glue)
         .then(|| decl.options.get("endpoint").map(String::as_str))
         .flatten();
-    for (field, endpoint) in [
-        ("uri", decl.uri.as_deref()),
+    let uris = decl.uris().into_iter().map(|uri| ("uri", uri));
+    let others = [
         ("tokenEndpoint", token_endpoint),
         ("option.endpoint", glue_endpoint),
-    ] {
-        if let Some(endpoint) = endpoint
-            && scope.check_endpoint(endpoint).is_err()
-        {
+    ];
+    let others = others.into_iter().filter_map(|(f, e)| Some((f, e?)));
+    for (field, endpoint) in uris.chain(others) {
+        if scope.check_endpoint(endpoint).is_err() {
             return Err(invalid(
                 &format!("{CATALOG_PREFIX}{}.{field}", decl.name),
                 "<endpoint>",

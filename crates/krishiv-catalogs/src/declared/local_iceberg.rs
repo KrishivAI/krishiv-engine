@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the declared Iceberg catalogs without a server (`sql`, `hadoop`) share: the read of a table's metadata file
-//! from the local disk (checked as the file that was opened, capped, gzip refused) and the loaded table, read
-//! through the Iceberg connector at the version it was loaded at.
+//! from the local disk (checked as the file that was opened, capped as stored and as decompressed) and the loaded
+//! table, read through the Iceberg connector at the version it was loaded at. The `sql` catalog also reads a metadata
+//! file on an object store, with the query's I/O ([`read_remote`]).
 
 use std::io::Read;
 use std::path::Path;
@@ -9,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_common::error::{KrishivCatalogLimitExceeded, KrishivError};
 use krishiv_connectors_iceberg::plan::VersionSpec;
+use krishiv_connectors_iceberg::pointer_store::PointerStore;
 use krishiv_connectors_iceberg::{IcebergMetadata, StorageRegistration};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
@@ -43,20 +45,15 @@ impl MetadataReader<'_> {
     /// through the policy, then the file that was opened does too, then at most `max_bytes` of it are read.
     ///
     /// # Errors
-    /// `KRISHIV_CATALOG_LOCATION_REFUSED`; `KRISHIV_UNSUPPORTED_FEATURE` for an object-store or gzip metadata
-    /// file; `KRISHIV_CATALOG_LIMIT_EXCEEDED` past `max_bytes`; `KRISHIV_CATALOG_FAILURE` for a file that cannot be
-    /// read or is not JSON.
+    /// `KRISHIV_CATALOG_LOCATION_REFUSED`; `KRISHIV_UNSUPPORTED_FEATURE` for a metadata file on an object
+    /// store; `KRISHIV_CATALOG_LIMIT_EXCEEDED` past `max_bytes`, as stored or decompressed;
+    /// `KRISHIV_CATALOG_FAILURE` for a file that cannot be read, does not decompress or is not JSON.
     pub(super) fn read(
         &self,
         location: &str,
         relation: &str,
     ) -> Result<IcebergMetadata, KrishivError> {
-        // PyIceberg writes a bare absolute path for a warehouse given as one; the policy reads `file:` URIs.
-        let as_uri = if location.starts_with('/') {
-            format!("file://{location}")
-        } else {
-            location.to_owned()
-        };
+        let as_uri = as_uri(location);
         check_location(self.catalog, relation, &as_uri, self.policy)?;
         let Some(rest) = as_uri
             .get(..5)
@@ -90,35 +87,103 @@ impl MetadataReader<'_> {
         file.take(self.max_bytes.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| fail(format!("its metadata file cannot be read ({})", e.kind())))?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > self.max_bytes {
-            return Err(KrishivCatalogLimitExceeded {
-                source: format!(
-                    "The metadata file of {relation} in the {} {}",
-                    self.kind,
-                    quoted(self.catalog)
-                ),
-                limit: "bytes".to_owned(),
-                value: self.max_bytes.to_string(),
-                config: "krishiv.catalog.maxMetadataBytes".to_owned(),
-            }
-            .into());
-        }
-        // `write.metadata.compression-codec = gzip` (PyIceberg and Iceberg Java write `*.gz.metadata.json`).
+        self.check_size(bytes.len(), relation)?;
+        // `write.metadata.compression-codec = gzip` (PyIceberg and Iceberg Java write `*.gz.metadata.json`). The cap
+        // holds for the document too: a small file can expand without bound.
         if bytes.starts_with(&[0x1f, 0x8b]) {
-            return Err(unsupported(format!(
-                "reading the gzip-compressed metadata file of {relation} through a {} (only an uncompressed \
-                 metadata file is read; write the table with `write.metadata.compression-codec = none`)",
-                self.kind
-            )));
+            let mut json = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .take(self.max_bytes.saturating_add(1))
+                .read_to_end(&mut json)
+                .map_err(|e| fail(format!("its metadata file does not decompress ({e})")))?;
+            self.check_size(json.len(), relation)?;
+            bytes = json;
         }
         let value = serde_json::from_slice(&bytes)
             .map_err(|e| fail(format!("its metadata file is not JSON ({e})")))?;
         IcebergMetadata::from_json(value)
     }
+
+    /// Refuses a metadata document of `len` bytes past the cap.
+    fn check_size(&self, len: usize, relation: &str) -> Result<(), KrishivError> {
+        if u64::try_from(len).unwrap_or(u64::MAX) <= self.max_bytes {
+            return Ok(());
+        }
+        Err(KrishivCatalogLimitExceeded {
+            source: format!(
+                "The metadata file of {relation} in the {} {}",
+                self.kind,
+                quoted(self.catalog)
+            ),
+            limit: "bytes".to_owned(),
+            value: self.max_bytes.to_string(),
+            config: "krishiv.catalog.maxMetadataBytes".to_owned(),
+        }
+        .into())
+    }
+}
+
+/// Whether the metadata file at `location` is on the local disk: a bare path or a `file:` URI.
+#[cfg(feature = "sqlite")]
+pub(super) fn is_local(location: &str) -> bool {
+    location.starts_with('/')
+        || location
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+}
+
+/// The table whose metadata file is at `location` on an object store, read with the query's I/O and path placement
+/// under `krishiv.catalog.maxMetadataBytes`. The caller has checked `location` against the policy.
+///
+/// The read is not provably `Send`, so it runs to completion on a blocking-pool thread, as `open_iceberg` does.
+///
+/// # Errors
+/// As [`IcebergMetadata::load`].
+#[cfg(feature = "sqlite")]
+pub(super) async fn read_remote(
+    location: String,
+    inputs: &ScanInputs,
+) -> Result<Found, KrishivError> {
+    let storage = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
+    let config = Arc::clone(&inputs.config);
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    let unfinished = |e: &dyn std::fmt::Display| {
+        KrishivError::from(krishiv_common::error::InternalError {
+            message: format!("the read of an Iceberg metadata file did not finish: {e}"),
+        })
+    };
+    super::table::off_workers(move || {
+        let read = IcebergMetadata::load(&storage, &location, &config);
+        let metadata = match runtime {
+            Some(h) => h.block_on(read),
+            None => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| unfinished(&e))?
+                .block_on(read),
+        }?;
+        Ok(Found {
+            metadata,
+            metadata_location: location,
+        })
+    })
+    .await
+    .map_err(|e| unfinished(&e))?
+}
+
+/// `location` as the location policy reads it: PyIceberg writes a bare absolute path for a warehouse given as one,
+/// and the policy reads `file:` URIs.
+pub(super) fn as_uri(location: &str) -> String {
+    if location.starts_with('/') {
+        format!("file://{location}")
+    } else {
+        location.to_owned()
+    }
 }
 
 /// The loaded form of `found`, table `id` of the catalog named `catalog` at `version` (the current snapshot when
-/// `None`). `relation` names it in errors; `what` names the table kind in a scan failure.
+/// `None`). `relation` names it in errors; `what` names the table kind in a scan failure. The table writes when there
+/// is a `committer`.
 pub(super) fn loaded(
     catalog: &str,
     id: &TableIdent,
@@ -126,6 +191,7 @@ pub(super) fn loaded(
     found: Found,
     relation: String,
     what: &'static str,
+    committer: Option<Arc<dyn PointerStore>>,
 ) -> Result<LoadedDeclared, KrishivError> {
     let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
     let snapshot = found.metadata.snapshot(&spec)?;
@@ -157,11 +223,15 @@ pub(super) fn loaded(
         relation,
         namespace: id.namespace.clone(),
         name: id.name.clone(),
-        spec: snapshot
-            .snapshot_id
-            .map_or(VersionSpec::Current, VersionSpec::Id),
+        // A provider opened by snapshot id is a time travel, which takes no write. `found` holds the metadata of
+        // this load, so its current snapshot is the one resolved above.
+        spec: match snapshot.snapshot_id {
+            Some(id) if committer.is_none() => VersionSpec::Id(id),
+            _ => VersionSpec::Current,
+        },
         found,
         what,
+        committer,
         registrations: Mutex::new(Vec::new()),
     };
     Ok(LoadedDeclared::new(meta, Some(Arc::new(table))))
@@ -175,6 +245,8 @@ struct LocalTable {
     found: Found,
     spec: VersionSpec,
     what: &'static str,
+    /// What a commit moves, when the table writes.
+    committer: Option<Arc<dyn PointerStore>>,
     /// The storage registrations of the providers opened, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
 }
@@ -203,6 +275,7 @@ impl DeclaredTable for LocalTable {
                 name: self.name.clone(),
                 spec: self.spec.clone(),
                 committer: None,
+                pointer_store: self.committer.clone(),
             };
             let (provider, registration) =
                 open_iceberg(table, registration, &inputs, self.what).await?;

@@ -30,7 +30,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 
 | Key (`krishiv.catalog.<name>.`) | Default | Meaning |
 |---|---|---|
-| `type` | required | `iceberg-rest`; `sql` is [Iceberg's SQL catalog on a SQLite file](../guides/lakehouse-tables.md#share-a-sqlite-catalog-with-pyiceberg), `hadoop` [a Spark Hadoop catalog warehouse](../guides/lakehouse-tables.md#read-a-spark-hadoop-catalog-warehouse) (`hive`, `unity`, `glue`, `memory` are recognised; see [Hive](hive-metastore.md), [Unity](unity-catalog.md), [Glue](aws-glue.md)) |
+| `type` | required | `iceberg-rest`; `sql` is [Iceberg's SQL catalog on a SQLite file](../guides/lakehouse-tables.md#share-a-sqlite-catalog-with-pyiceberg), `hadoop` [a Spark Hadoop catalog warehouse](../guides/lakehouse-tables.md#read-a-spark-hadoop-catalog-warehouse) (`hive`, `unity` and `glue` are other catalog types; see [Hive](hive-metastore.md), [Unity](unity-catalog.md), [Glue](aws-glue.md)) |
 | `uri`, `warehouse` | required, none | the endpoint and the warehouse |
 | `auth` | `none` | `none`, `token`, `client-credentials` or `delegated` |
 | `token`, `clientSecret` | none | a secret by reference: `env:NAME` or `file:/path`, never the value |

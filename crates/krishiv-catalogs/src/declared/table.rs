@@ -44,6 +44,7 @@ use krishiv_common::error::{
     KrishivUnsupportedFeature,
 };
 use krishiv_connectors_iceberg::plan::VersionSpec;
+use krishiv_connectors_iceberg::pointer_store::PointerStore;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
     IcebergMetadata, IcebergTable, IcebergTableProvider, ProcedureTables, RestCommitTransport,
@@ -845,6 +846,7 @@ impl RestTable {
                     .committer
                     .as_ref()
                     .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
+                pointer_store: None,
             };
             let (provider, registration) =
                 open_iceberg(table, registration, &inputs, "the Iceberg REST table").await?;
@@ -870,6 +872,8 @@ pub(super) struct OpenTable {
     pub(super) spec: VersionSpec,
     /// The commit endpoint, when the table writes.
     pub(super) committer: Option<Arc<dyn RestCommitTransport>>,
+    /// The metadata pointer a catalog without a commit endpoint moves, when the table writes.
+    pub(super) pointer_store: Option<Arc<dyn PointerStore>>,
 }
 
 /// The connector's provider of `table` read through `registration`, and the registration, which the caller keeps
@@ -897,6 +901,9 @@ pub(super) async fn open_iceberg(
         )?;
         if let Some(c) = table.committer {
             opened = opened.with_rest_commit(c);
+        }
+        if let Some(store) = table.pointer_store {
+            opened = opened.with_pointer_store(store);
         }
         let open = IcebergTableProvider::open(&opened, &table.spec, &config, slots);
         let provider = match handle {
@@ -941,7 +948,7 @@ impl std::fmt::Debug for RestCommitter {
 }
 
 /// Runs `call` off the async workers: on the blocking pool inside a runtime, else here.
-async fn off_workers<T: Send + 'static>(
+pub(super) async fn off_workers<T: Send + 'static>(
     call: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, tokio::task::JoinError> {
     match tokio::runtime::Handle::try_current() {

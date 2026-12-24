@@ -141,6 +141,14 @@ fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError>
             krishiv_catalogs::declared::UnityFactory,
         ));
     }
+    #[cfg(feature = "catalog-hive")]
+    {
+        setup = setup.factory(std::sync::Arc::new(krishiv_catalogs::declared::HiveFactory));
+    }
+    #[cfg(feature = "catalog-glue")]
+    {
+        setup = setup.factory(std::sync::Arc::new(krishiv_catalogs::declared::GlueFactory));
+    }
     let mut runtime = krishiv_session::EngineRuntime::builder();
     for (key, value) in config {
         if declares(&key) {

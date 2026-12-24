@@ -337,6 +337,10 @@ mod glue;
 mod glue_commit;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_commit_tests;
+#[cfg(feature = "glue-session")]
+mod glue_ddl;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_ddl_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_write_tests;
 mod hadoop;
@@ -346,13 +350,25 @@ mod hive;
 mod hive_commit;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_commit_tests;
+#[cfg(feature = "hive-session")]
+mod hive_ddl;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_ddl_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+#[cfg(any(feature = "hive-session", feature = "glue-session", feature = "sqlite"))]
+mod iceberg_ddl;
 mod local_iceberg;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+mod metastore_ddl;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "sqlite")]
+mod sql_commit;
+#[cfg(feature = "sqlite")]
+mod sql_ddl;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -398,7 +414,13 @@ mod read_tests;
 mod rewrite_sort_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
+mod sql_ddl_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_write_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "unity-session"))]

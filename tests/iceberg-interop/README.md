@@ -57,9 +57,8 @@ PyIceberg's `SqlCatalog` and Krishiv's declared `sql` catalog open the same `cat
 - `test_a_*`: PyIceberg writes a partitioned table, Krishiv reads it (rows checked against PyIceberg's own scan), sees a
   later PyIceberg commit, and time-travels to the first snapshot (expected to fail until the session accepts
   `VERSION AS OF` on declared tables).
-- `test_b_*`: PyIceberg creates the table, Krishiv appends, PyIceberg reads. A strict `xfail`: the `sql` catalog type
-  has no `write` option on main (`KRISHIV_INVALID_CONFIG_VALUE`), only `iceberg-rest` does. It fails, and the marker
-  is removed, when writes through the `sql` catalog land (IF-2a step 3).
+- `test_b_*`: with `option.write = true`, Krishiv appends to a table PyIceberg created, and creates, renames and drops
+  tables and schemas that PyIceberg then loads, appends to or no longer finds.
 
 PyIceberg is pinned in `uv.lock`. CI runs the suite on the abi3 wheel leg of `ci.yml` (`wheels`); locally:
 

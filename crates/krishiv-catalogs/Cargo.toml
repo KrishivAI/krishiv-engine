@@ -36,6 +36,7 @@ session = [
     "dep:krishiv-exec",
     "dep:krishiv-connectors-iceberg",
     "dep:async-trait",
+    "dep:flate2",
     "dep:libc",
     "tokio/rt",
 ]
@@ -122,6 +123,8 @@ sha2 = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
+# Gzip-compressed metadata files of the catalogs without a server (feature `session`).
+flate2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["alloc", "executor"] }

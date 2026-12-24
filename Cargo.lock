@@ -3313,6 +3313,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
  "async-trait",
+ "flate2",
  "futures",
  "krishiv-common",
  "krishiv-connectors-delta",

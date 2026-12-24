@@ -239,8 +239,29 @@ const ROWS: &[Row] = &[
         key: "hive",
         name: "Hive metastore catalogs",
         source: Source::Feature("krishiv-catalogs", "hive"),
-        everywhere: Some("no artifact enables `krishiv-catalogs/hive` yet"),
-        reasons: &[],
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI's default features have no `catalog-hive`; `cargo install krishiv-cli --features catalog-hive`",
+            ),
+            ("crate", "opt-in feature `hive`"),
+            ("npm", "the addon has no catalog support yet"),
+        ],
+    },
+    Row {
+        key: "glue",
+        name: "AWS Glue catalogs",
+        source: Source::Feature("krishiv-catalogs", "glue"),
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI's default features have no `catalog-glue`; `cargo install krishiv-cli --features catalog-glue`",
+            ),
+            ("crate", "opt-in feature `glue`"),
+            ("npm", "the addon has no catalog support yet"),
+        ],
     },
     Row {
         key: "kafka",
