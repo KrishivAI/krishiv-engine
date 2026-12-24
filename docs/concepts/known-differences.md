@@ -1422,16 +1422,16 @@ state by writing the directory again, or check for `_SUCCESS` before reading a d
 
 Each line is a difference checked against Spark 4.3.0, with the workaround that was run. <!-- RELEASE-DAY: delete each line whose fix is in the 0.3.1 changelog (research/qa/2026-11-26-acceptance-0.3.1-issues.md, FINAL TRIAGE: rows 1-18 of ops/release-0.3.1-plan.md). -->
 
-- **A spill directory under `$HOME` in a read-only container** (QA3-1). The default `krishiv.spill.dir` is
+- **A spill directory under `$HOME` in a read-only container**. The default `krishiv.spill.dir` is
   `~/.cache/krishiv/spill`; with only `/tmp` writable a query that spills fails with `KRISHIV_SPILL_IO_ERROR`
   (Spark spills under `/tmp`). Set `krishiv.spill.dir=/tmp/spill`.
-- **A group-writable `krishiv.spill.dir`** (QA3-3) is refused with `KRISHIV_SPILL_IO_ERROR` ("writable by group or
+- **A group-writable `krishiv.spill.dir`** is refused with `KRISHIV_SPILL_IO_ERROR` ("writable by group or
   others"; deliberate hardening, Spark accepts it). `chmod go-w` the directory.
-- **`_krishiv_log` is never pruned** (QA3-4). Every write and read of a directory that was overwritten thousands of
+- **`_krishiv_log` is never pruned**. Every write and read of a directory that was overwritten thousands of
   times slows with the log's length (about 0.3 s per write after 12,000 overwrites of one directory, against 0.1 s
   on a fresh one). Spark keeps no log. Write to a new directory for a table that is rewritten in a loop; never
   delete the log of a table that is still written.
-- **`split` and `str_to_map` over a collated string** (QA3-6) are refused, as `rlike` and `regexp_*` are. Cast
+- **`split` and `str_to_map` over a collated string** are refused, as `rlike` and `regexp_*` are. Cast
   the string to the binary collation first: `split(s collate utf8_binary, ',')`. The error message names ICU, not
   only the operation.
 
@@ -1440,10 +1440,10 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   or use the DataFrame writer. Dynamic overwrite replaces every partition present in the input, not the one the
   clause names, and an empty input replaces nothing (the static clause would empty `k='a'`). It matches the
   clause only when the input holds rows for the target partition alone.
-- **When both operands of a division raise** (QA3-17), the error class can differ from Spark's. For
+- **When both operands of a division raise**, the error class can differ from Spark's. For
   `cast(s as int) % (a / b)` Spark reports `DIVIDE_BY_ZERO` and Krishiv `CAST_INVALID_INPUT`; for `(a/b) % cast(s as int)`
   the reverse. Both fail. A NULL divisor behaves as Spark.
-- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested, variant or NULL values** (QA3-22) are refused
+- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested, variant or NULL values** are refused
   with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
   before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
   retained row.
@@ -1479,7 +1479,7 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **A Spark Connect as-of join on a string compared to a date or timestamp without ANSI mode** is refused with
   `KRISHIV_UNSUPPORTED_FEATURE` (implicit string casts are refused engine-wide outside ANSI mode), also where Spark
   raises an analysis error such as `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` on `date_sub`.
-- **`vector_sum` and `vector_avg` of float vectors** (QA3-23 f) differ from Spark from the 7th significant digit on
+- **`vector_sum` and `vector_avg` of float vectors** differ from Spark from the 7th significant digit on
   about 200 rows per group (`6.349999905` against Spark's `6.350003242`).
 
 ## Not in 0.3
