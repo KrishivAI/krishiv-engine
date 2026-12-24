@@ -33,7 +33,8 @@ spec:
   delete the claim yourself when the data must go.
 - A change that needs a new pod (version, resources, settings) replaces the pod at once: the server takes no new
   queries, running ones have `drainGraceSeconds` to finish, and then the new pod starts on the same volume. Clients
-  cannot connect in between. The `Upgrading` condition is true until the new pod is there. Its reason is:
+  cannot connect from the moment the old pod is told to stop until the new one is ready, so let them retry. The
+  `Upgrading` condition is true until the new pod is there. Its reason is:
   - `ReplacingPod`: the pod is being replaced.
   - `PodNotReady`: the server has started and is not ready, so it may still run queries. The pod is replaced once the
     server is ready; delete the pod to apply the change now.
@@ -59,7 +60,8 @@ From a checkout, use `charts/krishiv-crds` and `charts/krishiv-cluster-operator`
 
 The operator does not start on a definition older than its own. Without the right to read definitions (a ClusterRole,
 `clusterRole: false` in the chart) it starts with a warning and skips that check. Its other rights are a Role in its
-own namespace.
+own namespace. That Role can delete any pod of the namespace, because Kubernetes cannot limit the right to the clusters'
+pods, so give the operator a namespace without other workloads. The operator itself deletes only its clusters' pods.
 
 Of the replicas of one install one works at a time: it holds the Lease with the install's name. One that
 stops hands over at once; one that dies is replaced after 15 to 17 seconds. The clusters run on meanwhile.
@@ -80,5 +82,6 @@ The chart sets each of these from its values:
   the Services at once and the pod when it is next replaced. A label removed from the resource stays on objects that
   have it.
 - `--cluster-label` (`clusterLabel`) runs only the clusters with that label. With `--lease` (`name`) it allows several
-  installs in one namespace. No two may run the same cluster, and an install without a label runs all of them. A cluster
-  that loses the label keeps running as it is, and no operator looks after it.
+  installs in one namespace. No two may run the same cluster, so use the same label key for all of them with different
+  values. An install without a label runs all clusters. A cluster that loses the label keeps running as it is, and
+  no operator looks after it.

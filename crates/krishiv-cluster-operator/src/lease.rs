@@ -6,7 +6,8 @@
 //! the clocks of the nodes are never compared.
 //!
 //! The Lease does not fence: a write already sent when the Lease is lost can still arrive. What keeps that harmless
-//! is that each write is a create or names the version it replaces.
+//! is that each write is a create or names the version it replaces. The same holds for a holder whose machine was
+//! suspended: its clock stood still, so it can go on beside the new holder until its next renewal is refused.
 
 use std::fmt;
 use std::future::Future;
