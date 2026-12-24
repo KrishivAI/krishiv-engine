@@ -24,14 +24,15 @@ use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, Win
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
-    AttrId, BoundColumn, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind, Literal,
-    Origin, ResolvedExpr, ResolvedFunction, Scan, YearMonthField,
+    AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin,
+    ResolvedExpr, ResolvedFunction, Scan,
 };
 use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
 use crate::encode_source::read_source;
+use crate::encode_units::{day_time_field, year_month_field};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -1915,20 +1916,4 @@ fn nested_member(l: &Literal, nested: &Cell<bool>) -> Result<pb::Literal> {
         ));
     }
     literal(l, nested)
-}
-
-fn year_month_field(f: YearMonthField) -> pb::YearMonthField {
-    match f {
-        YearMonthField::Year => pb::YearMonthField::Year,
-        YearMonthField::Month => pb::YearMonthField::Month,
-    }
-}
-
-fn day_time_field(f: DayTimeField) -> pb::DayTimeField {
-    match f {
-        DayTimeField::Day => pb::DayTimeField::Day,
-        DayTimeField::Hour => pb::DayTimeField::Hour,
-        DayTimeField::Minute => pb::DayTimeField::Minute,
-        DayTimeField::Second => pb::DayTimeField::Second,
-    }
 }
