@@ -14,9 +14,10 @@ import json
 import os
 import sys
 
+from pyspark.sql import SparkSession
+
 from gen_iceberg_w1e_goldens import held_race, record
 from iceberg_golden_common import new_snapshots, snapshot_ids
-from pyspark.sql import SparkSession
 
 COW = "'write.merge.mode'='copy-on-write','write.merge.isolation-level'='serializable','format-version'='2'"
 SEED = "INSERT INTO {t} VALUES (1,'a','x'),(2,'a','y'),(3,'b','z')"
