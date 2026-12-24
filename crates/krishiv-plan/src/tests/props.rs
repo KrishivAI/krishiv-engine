@@ -1268,6 +1268,15 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             l.rows() + 1,
             l.bytes(),
         )),
+        ReadSource::Connector {
+            options,
+            user_schema,
+            ..
+        } => ReadSource::Connector {
+            name: "other".to_owned(),
+            options: options.clone(),
+            user_schema: user_schema.clone(),
+        },
     };
     site!(w, *s = other);
     match s {
@@ -1293,6 +1302,22 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             );
             site!(w, *schema = flipped);
             m_string(format, w) || m_values(paths, w) || m_options(options, w)
+        }
+        ReadSource::Connector {
+            name,
+            options,
+            user_schema,
+        } => {
+            let flipped = user_schema.as_ref().map_or_else(
+                || {
+                    Some(krishiv_types::StructType::new([
+                        krishiv_types::StructField::new("c", DataType::Integer, true),
+                    ]))
+                },
+                |_| None,
+            );
+            site!(w, *user_schema = flipped);
+            m_string(name, w) || m_options(options, w)
         }
         // Nothing inside to mutate: the hash and counts are the whole value.
         ReadSource::Local(_) => false,

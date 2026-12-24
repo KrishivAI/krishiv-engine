@@ -44,6 +44,7 @@ use krishiv_plan::{
 
 use crate::cache::{RelationCache, is_cache_name};
 
+mod connectors;
 mod declared;
 pub(crate) use declared::confined_inputs;
 #[cfg(test)]
@@ -373,6 +374,8 @@ pub(crate) struct QueryCatalog {
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
     opened: Mutex<Vec<(FilesKey, Arc<FileTable>)>>,
+    /// The connector tables of the query's scans, opened before planning (IE-11d).
+    connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
     epoch: u64,
     /// The current namespace (`USE`) as this query sees it.
     namespace: Vec<String>,
@@ -442,6 +445,7 @@ impl QueryCatalog {
             spellings: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
+            connector_tables: Mutex::new(Vec::new()),
             epoch,
             namespace,
             catalog,
@@ -1080,6 +1084,10 @@ impl QueryCatalog {
         // Only a catalog table over a Delta log has a feed; its options are checked here
         // (`readChangeFeed`'s value) as the read will be.
         if !crate::delta::is_delta(&effective) {
+            // Without a range this is a reader option Spark ignores, not `table_changes`.
+            if !crate::delta::names_change_range(options.keys()) {
+                return Ok(meta);
+            }
             return Err(unsupported(&format!(
                 "a change data feed read of {key}, which is not a Delta table"
             )));
@@ -1300,7 +1308,22 @@ impl Catalog for QueryCatalog {
                 return Ok(meta);
             };
             #[cfg(feature = "delta")]
-            if self.delta.feed_reads.options(None, &id.name).is_some() {
+            // Without a range the options are ignored by a source that is not Delta, as Spark does.
+            if self
+                .delta
+                .feed_reads
+                .options(None, &id.name)
+                .is_some_and(|options| {
+                    crate::delta::names_change_range(options.keys())
+                        || matches!(
+                            &*table,
+                            TempTable::Files {
+                                source: ReadSource::Files { format, .. },
+                                ..
+                            } if format.eq_ignore_ascii_case("delta")
+                        )
+                })
+            {
                 // A permanent table an earlier lookup of this query cached under its bare name.
                 if matches!(
                     &*table,
@@ -1528,6 +1551,7 @@ impl TableProviderResolver for QueryCatalog {
                     lease,
                 )))
             }
+            source @ ReadSource::Connector { .. } => self.connector_provider(source),
             _ => Err(unsupported("this scan")),
         }
     }

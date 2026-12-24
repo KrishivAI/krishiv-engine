@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
-use arrow_array::{Array, StringArray, TimestampMicrosecondArray};
+use arrow_array::{Array, Int64Array, StringArray, TimestampMicrosecondArray};
 use arrow_schema::{Field, Schema, TimeUnit};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
@@ -172,7 +172,15 @@ impl Run {
 
     /// The values that passed.
     async fn push(&mut self, input: &[Row<'_>]) -> Vec<String> {
-        let out = self.push_batch(rows(input)).await;
+        self.push_values(rows(input)).await
+    }
+
+    async fn push_points(&mut self, input: &[(i64, i64, &str)]) -> Vec<String> {
+        self.push_values(points(input)).await
+    }
+
+    async fn push_values(&mut self, batch: RecordBatch) -> Vec<String> {
+        let out = self.push_batch(batch).await;
         out.map_or_else(Vec::new, |batch| {
             batch
                 .column(2)
@@ -415,6 +423,83 @@ async fn a_restored_task_and_two_smaller_ones_drop_the_same_rows() {
             passed += run.push(&later).await.len();
         }
         assert_eq!(passed, if within { 200 } else { 0 });
+    }
+}
+
+/// Points resent by an at-least-once source: `(series hash, seconds, value)`.
+fn points(points: &[(i64, i64, &str)]) -> RecordBatch {
+    let hashes: Int64Array = points.iter().map(|p| Some(p.0)).collect();
+    let times: TimestampMicrosecondArray = points.iter().map(|p| Some(p.1 * SECOND)).collect();
+    let values: StringArray = points.iter().map(|p| Some(p.2)).collect();
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(hashes),
+        Arc::new(times.with_timezone("UTC")),
+        Arc::new(values),
+    ];
+    RecordBatch::try_new(points_schema(), columns).expect("a batch")
+}
+
+fn points_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("series_hash", arrow_schema::DataType::Int64, true),
+        Field::new("t", time_type(), true),
+        Field::new("v", arrow_schema::DataType::Utf8, true),
+    ]))
+}
+
+/// A table of metric points is deduplicated by time and a 64-bit hash of the series' name and attributes: a resent
+/// point drops, also after a restart, and series that share a time stay. The time alone merges the series.
+#[tokio::test]
+async fn a_resent_point_drops_and_series_with_the_same_time_stay() {
+    let (cpu_a, cpu_b, disk) = (i64::MIN + 7, -1, i64::MAX);
+    // Eight points of three series at three times, and three resends: in the batch, in the next one, after a restart.
+    let first = [
+        (cpu_a, 30, "a30"),
+        (cpu_b, 30, "b30"),
+        (cpu_a, 30, "a30 resent"),
+        (disk, 30, "d30"),
+    ];
+    let second = [
+        (cpu_a, 40, "a40"),
+        (cpu_b, 30, "b30 resent"),
+        (cpu_b, 40, "b40"),
+    ];
+    let replayed = [
+        (disk, 30, "d30 resent"),
+        (disk, 40, "d40"),
+        (cpu_a, 50, "a50"),
+        (cpu_b, 50, "b50"),
+    ];
+    let time = part(1, DataType::Timestamp);
+    let by_series = ["a30", "b30", "d30", "a40", "b40", "d40", "a50", "b50"];
+    let cases = [
+        (vec![time.clone(), part(0, DataType::Long)], &by_series[..]),
+        (vec![time], &["a30", "a40", "a50"][..]),
+    ];
+    for (keys, expected) in cases {
+        for within in [false, true] {
+            let backend = Arc::new(MemoryBackend::new());
+            let spec = StreamDedupSpec {
+                schema: points_schema(),
+                keys: keys.clone(),
+                ..if within {
+                    within_spec(&backend)
+                } else {
+                    keys_spec(&backend, true)
+                }
+            };
+            let mut run = Run::new(spec.clone()).await;
+            run.begin(1).await;
+            let mut passed = run.push_points(&first).await;
+            passed.extend(run.push_points(&second).await);
+            let restore = run.checkpoint().await;
+
+            let mut run = Run::new(StreamDedupSpec { restore, ..spec }).await;
+            run.epoch = 1;
+            run.begin(2).await;
+            passed.extend(run.push_points(&replayed).await);
+            assert_eq!(passed, expected, "within: {within}");
+        }
     }
 }
 
