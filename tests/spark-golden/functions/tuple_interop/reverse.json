@@ -1,0 +1,49 @@
+{
+ "spark_version": "4.2.0",
+ "krishiv_read_by_spark": {
+  "double_a": {
+   "estimate": "22810.2324643497",
+   "summary": "627.0",
+   "with_spark_b": {
+    "union": {
+     "estimate": "33572.546235359674",
+     "summary": "751.5"
+    },
+    "intersection": {
+     "estimate": "13093.963411140874",
+     "summary": "683.0"
+    },
+    "difference": {
+     "estimate": "9951.412192467064",
+     "summary": "248.5"
+    }
+   }
+  },
+  "double_b": {
+   "estimate": "23118.565561561747",
+   "summary": "814.5"
+  },
+  "integer_a": {
+   "estimate": "20930.715787093555",
+   "summary": "1947",
+   "with_spark_b": {
+    "union": {
+     "estimate": "32636.63531052541",
+     "summary": "1531"
+    },
+    "intersection": {
+     "estimate": "10666.379179142123",
+     "summary": "1150"
+    },
+    "difference": {
+     "estimate": "11050.06188342781",
+     "summary": "640"
+    }
+   }
+  },
+  "integer_b": {
+   "estimate": "20119.000533656603",
+   "summary": "1881"
+  }
+ }
+}
