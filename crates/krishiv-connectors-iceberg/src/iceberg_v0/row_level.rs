@@ -224,6 +224,18 @@ impl RowLevelTable for IcebergRowLevel {
                 message: "a row-level Iceberg table without a write target".to_owned(),
             })
         })?);
+        // An insert-only `MERGE` is an append, as Spark plans it: it conflicts with no commit.
+        if request.op == RowLevelOperation::Merge && request.read.is_none() {
+            self.require_lineage(request)?;
+            if !request.touched.is_empty() {
+                return Err(krishiv_common::error::InternalError {
+                    message: "a MERGE that replaces files without a read context".to_owned(),
+                }
+                .into());
+            }
+            let sink = IcebergWriteSink::try_new_append(target, request)?;
+            return Ok(Arc::new(sink));
+        }
         self.cow_sink(request, target, false)
     }
 

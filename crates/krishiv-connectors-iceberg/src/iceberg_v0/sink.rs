@@ -92,7 +92,7 @@ use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
-use krishiv_exec::planner::WriteRequest;
+use krishiv_exec::planner::{RowLevelWrite, WriteRequest};
 use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
@@ -295,6 +295,24 @@ impl IcebergWriteSink {
     pub(crate) fn try_new(
         target: Arc<WriteTarget>,
         request: &WriteRequest,
+    ) -> Result<Self, KrishivError> {
+        Self::build(
+            target,
+            &request.input_schema,
+            &request.table_name,
+            request.write_id.clone(),
+            None,
+        )
+        .map(|s| s.with_idempotency_key(request.idempotency_key()))
+    }
+
+    /// The append sink of an insert-only `MERGE` (`row_level.rs`).
+    ///
+    /// # Errors
+    /// As [`Self::try_new`].
+    pub(crate) fn try_new_append(
+        target: Arc<WriteTarget>,
+        request: &RowLevelWrite,
     ) -> Result<Self, KrishivError> {
         Self::build(
             target,
