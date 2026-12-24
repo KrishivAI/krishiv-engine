@@ -1291,6 +1291,7 @@ impl Resolver<'_> {
             hidden: hidden.into(),
             fallback,
             having,
+            ids: None,
         });
         self.env(cx.env.ctes.clone(), cx.env.ctes_id, outer)
     }

@@ -144,7 +144,8 @@ pub struct ParserOptions {
     /// ordering there is `PARSE_SYNTAX_ERROR`. There is also no `collateClause`, so `COLLATE`
     /// after an expression or a `STRING`/`CHAR`/`VARCHAR` type is an ordinary identifier
     /// (`SELECT 'a' COLLATE` names the column `COLLATE`; `CAST('a' AS STRING COLLATE x)` is
-    /// `PARSE_SYNTAX_ERROR` at `COLLATE`).
+    /// `PARSE_SYNTAX_ERROR` at `COLLATE`). Nor is there a pipe operator: `|>` is a `|` and a `>`,
+    /// so a pipe query is `PARSE_SYNTAX_ERROR` at the `|`.
     pub spark_3_5_grammar: bool,
     /// Whether the grammar has table constraints (`CHECK`, `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`,
     /// `ALTER TABLE .. ADD | DROP CONSTRAINT`), as Spark 4.1 and later. Off, their words are names. Not a Spark
@@ -173,8 +174,8 @@ pub struct ParserOptions {
     /// inside) is `NEAREST_BY_JOIN.CROSS_JOIN_NOT_ENABLED`.
     pub cross_join: bool,
     /// `spark.sql.operatorPipeSyntaxEnabled` (on by default): off, a query with a pipe operator is
-    /// `_LEGACY_ERROR_TEMP_0035`. Spark 3.5 has no such setting, so it has no effect under
-    /// [`spark_3_5_grammar`](Self::spark_3_5_grammar).
+    /// `_LEGACY_ERROR_TEMP_0035`. Spark 3.5 has neither the setting nor the operator, so it
+    /// has no effect under [`spark_3_5_grammar`](Self::spark_3_5_grammar).
     pub operator_pipe_syntax: bool,
     /// `spark.sql.allowNamedFunctionArguments` (on by default): off, a named argument (`f(a => 1)`)
     /// of a function or table function is `NAMED_PARAMETER_SUPPORT_DISABLED`.

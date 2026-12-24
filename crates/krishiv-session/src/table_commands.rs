@@ -33,14 +33,15 @@ use krishiv_common::error::{
 };
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_common::secret::OptionValue;
-use krishiv_plan::analyzer::{Privilege, Securable, TableColumn};
+use krishiv_plan::analyzer::{Privilege, Securable, SparkProfile, TableColumn};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{
     AlterColumnAction, AlterNamespace, AlterNamespaceAction, AlterTable, AlterTableAction,
     AlterView, AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, ChangeColumnAction,
     ColumnName, CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike, CreateView,
     DdlName, DropBehavior, DropNamespace, DropPermanentView, DropTable, Ident, Insert,
-    InsertClause, Query, TableElement, Truncate, Use, ViewColumn,
+    InsertClause, Query, TableConstraint, TableConstraintKind, TableElement, Truncate, Use,
+    ViewColumn,
 };
 use krishiv_types::DataType;
 
@@ -1349,6 +1350,20 @@ impl Session {
                 .await;
         }
         match &a.action {
+            // Spark 4.1 has one name for both operations. It fails without an error class on a CHECK, where
+            // Krishiv gives Spark 4.2's error.
+            AlterTableAction::AddConstraint(TableConstraint {
+                kind:
+                    TableConstraintKind::PrimaryKey(_)
+                    | TableConstraintKind::ForeignKey(_)
+                    | TableConstraintKind::Unique(_),
+                ..
+            })
+            | AlterTableAction::DropConstraint { .. }
+                if self.state.profile < SparkProfile::V4_2 =>
+            {
+                return Err(table_operation(&name, "table constraint"));
+            }
             AlterTableAction::AddConstraint(_) => {
                 return Err(table_operation(&name, "ADD CONSTRAINT"));
             }

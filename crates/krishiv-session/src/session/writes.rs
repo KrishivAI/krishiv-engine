@@ -311,10 +311,9 @@ pub(super) async fn uses_commit_log(
     Ok(supported)
 }
 
-/// The `maxRecordsPerFile` write option (`FILE_SOURCE_OPTIONS`), case
-/// insensitive, else `spark.sql.files.maxRecordsPerFile`; 0 (unlimited) when neither is set. Spark reads a long and limits only
-/// above 0, so a negative value means unlimited too (Spark 4.0.0 run: -1 and 0
-/// both write one file).
+/// The `maxRecordsPerFile` write option (`FILE_SOURCE_OPTIONS`), case insensitive, else
+/// `spark.sql.files.maxRecordsPerFile`; 0 (unlimited) when neither is set. Spark reads a long and limits only above 0,
+/// so a negative value means unlimited too (Spark 4.0.0 run: -1 and 0 both write one file).
 pub(super) fn max_records_per_file(
     options: &BTreeMap<String, OptionValue>,
     format: &str,

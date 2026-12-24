@@ -54,6 +54,7 @@ impl Resolver<'_> {
                 hidden: Arc::clone(&l.hidden),
                 fallback: Arc::from(Vec::new()),
                 having: None,
+                ids: l.ids,
             });
             let inner = self.env(env.ctes.clone(), env.ctes_id, outer);
             let mut r = self.rel(right, &inner)?;

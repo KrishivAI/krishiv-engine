@@ -12,9 +12,9 @@ use krishiv_common::config::{
     PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, VARIANT_PUSH_INTO_SCAN, ValueType, lookup,
 };
 use krishiv_common::error::{
-    CannotModifyConfig, CannotModifyStaticConfig, CatalogNotFound, InvalidConfValueRequirement,
-    InvalidConfValueTimeZone, InvalidConfValueTypeMismatch, KrishivError,
-    KrishivUnsupportedFeature,
+    CannotModifyConfig, CannotModifyStaticConfig, CatalogNotFound,
+    InvalidConfValueOutOfRangeOfOptions, InvalidConfValueRequirement, InvalidConfValueTimeZone,
+    InvalidConfValueTypeMismatch, KrishivError, KrishivUnsupportedFeature,
 };
 use krishiv_common::redact::{REDACTED, is_redacted_option, is_redacted_setting};
 use krishiv_kernels::cast::FixedOffset;
@@ -224,6 +224,28 @@ pub(crate) fn check_pairs(pairs: &[(String, String)]) -> Result<(), KrishivError
         refuse_unsupported_switch(k, v)?;
         check_time_zone(k, v)
     })
+}
+
+/// `spark.sql.error.messageFormat` takes `DEBUG` since Spark 4.2; the shared check in `krishiv-common` knows no profile
+/// and has 4.2's options.
+pub(crate) fn check_message_format(
+    key: &str,
+    value: &str,
+    profile: SparkProfile,
+) -> Result<(), KrishivError> {
+    const OPTIONS: [&str; 3] = ["PRETTY", "MINIMAL", "STANDARD"];
+    if key != "spark.sql.error.messageFormat"
+        || profile >= SparkProfile::V4_2
+        || OPTIONS.iter().any(|o| value.eq_ignore_ascii_case(o))
+    {
+        return Ok(());
+    }
+    Err(InvalidConfValueOutOfRangeOfOptions {
+        conf_value: value.to_owned(),
+        conf_name: key.to_owned(),
+        conf_options: OPTIONS.join(", "),
+    }
+    .into())
 }
 
 /// `INVALID_CONF_VALUE.TIME_ZONE` when `key` is a time zone setting (its
@@ -1076,6 +1098,7 @@ impl RuntimeConf {
         // which `krishiv-common` has not: the text as given, as Spark's
         // `ZoneId.of` takes it.
         check_time_zone(key, value)?;
+        check_message_format(key, value, self.store.profile)?;
         if key == DEFAULT_CATALOG
             && let Some(catalogs) = &self.store.start_catalog
         {
@@ -1092,6 +1115,13 @@ impl RuntimeConf {
                     .to_owned(),
             }
             .into());
+        }
+        // Spark 3.5 has no pipe syntax, so to it this is an unknown key that takes any text.
+        if key == "spark.sql.operatorPipeSyntaxEnabled" && self.store.profile < SparkProfile::V4_0 {
+            return self.store.update(|c| {
+                c.set_unchecked_text(key, value);
+                Ok(())
+            });
         }
         self.store.update(|c| c.set(key, value).map(drop))
     }

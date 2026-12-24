@@ -14,7 +14,7 @@ use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 use serde_json::{Map, Value, json};
 
-/// Statements that Krishiv refuses with another error than Spark: the table, and the reason. A listed statement must
+/// Statements that Krishiv refuses with another error than Spark: the table or the SQL, and the reason. A listed statement must
 /// still differ, so closing one shrinks the list.
 const PENDING: [(&str, &str); 3] = [
     (
@@ -65,6 +65,30 @@ const PENDING_3_5: [(&str, &str); 5] = [
     ),
 ];
 
+/// As [`PENDING`], for the 4.1 profile.
+const PENDING_4_1: [(&str, &str); 5] = [
+    (
+        "t16",
+        "Spark analyses the CHECK expression before it refuses the constraint",
+    ),
+    (
+        "t17",
+        "Spark analyses the CHECK expression before it refuses the constraint",
+    ),
+    (
+        "t18",
+        "Spark analyses the CHECK expression before it refuses the constraint",
+    ),
+    (
+        "ALTER TABLE base ADD CONSTRAINT c CHECK (nope > 0)",
+        "Spark analyses the CHECK expression before it refuses the constraint",
+    ),
+    (
+        "nope",
+        "Spark 4.1 has no search path in the error of a missing table",
+    ),
+];
+
 async fn run(s: &Session, sql: &str) -> Result<(), KrishivError> {
     s.sql(sql).await?.collect().await.map(drop)
 }
@@ -84,6 +108,27 @@ fn constraints_are_refused_as_in_spark() {
     check("4.2.0", SparkProfile::V4_2, &PENDING);
 }
 
+/// Spark 4.1 takes most of these statements, creates the table and drops the constraint without a word, or fails
+/// without an error class. Krishiv refuses those as Spark 4.2 does (`docs/concepts/known-differences.md`), but not an
+/// `IF NOT EXISTS` over an existing table, which declares nothing and does nothing in both engines; where
+/// Spark 4.1 refuses a statement with an error class, Krishiv gives the same error but for [`PENDING_4_1`].
+#[test]
+fn constraints_that_spark_4_1_drops_are_refused() {
+    let mut cases = fixture("4.1.0");
+    let mut dropped = 0;
+    for (case, later) in cases.iter_mut().zip(fixture("4.2.0")) {
+        assert_eq!(case["sql"], later["sql"]);
+        let nothing_to_create = case["ok"] == true && later["exists"] == true;
+        if !nothing_to_create && (case["ok"] == true || case["error_class"].is_null()) {
+            dropped += usize::from(case["ok"] == true);
+            assert_eq!(later["ok"], false);
+            *case = later;
+        }
+    }
+    assert_eq!(dropped, 22);
+    check_cases(&cases, SparkProfile::V4_1, &PENDING_4_1);
+}
+
 /// Spark 4.0 has no constraint grammar: every statement is a syntax error, at Spark's token but for [`PENDING_4_0`].
 #[test]
 fn constraints_are_syntax_errors_in_the_4_0_profile() {
@@ -96,13 +141,21 @@ fn constraints_are_syntax_errors_in_the_3_5_profile() {
     check("3.5.9", SparkProfile::V3_5, &PENDING_3_5);
 }
 
-fn check(version: &str, profile: SparkProfile, pending: &[(&str, &str)]) {
+fn fixture(version: &str) -> Vec<Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../../tests/fixtures/spark-{version}/table-constraint-goldens.json"
     ));
     let g: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = g["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 46);
+    cases.clone()
+}
+
+fn check(version: &str, profile: SparkProfile, pending: &[(&str, &str)]) {
+    check_cases(&fixture(version), profile, pending);
+}
+
+fn check_cases(cases: &[Value], profile: SparkProfile, pending: &[(&str, &str)]) {
     let mut report = String::new();
     for case in cases {
         let (sql, table) = (
@@ -147,7 +200,10 @@ fn check(version: &str, profile: SparkProfile, pending: &[(&str, &str)]) {
                 case["exists"]
             );
         }
-        match (pending.iter().find(|(t, _)| *t == table), got == want) {
+        match (
+            pending.iter().find(|(p, _)| *p == table || *p == sql),
+            got == want,
+        ) {
             (None, false) => {
                 let _ = writeln!(report, "{sql}\n  got  {got}\n  want {want}");
             }

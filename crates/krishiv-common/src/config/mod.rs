@@ -730,6 +730,12 @@ impl Config {
         }
     }
 
+    /// Stores `value` for an unregistered `key` as text, with no check and no warning: for a key that Krishiv
+    /// checks but the session's Spark version does not know, which that Spark takes with any value.
+    pub fn set_unchecked_text(&mut self, key: &str, value: &str) {
+        self.unregistered.insert(key.to_owned(), value.to_owned());
+    }
+
     /// The unregistered keys with explicitly set values, in order.
     pub fn explicit_unregistered(&self) -> Vec<(&str, &str)> {
         self.unregistered

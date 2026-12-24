@@ -493,6 +493,9 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         .find(|t| t.kind == TokenKind::UnclosedComment)
         .map(|t| t.span);
     toks.retain(|t| !t.kind.is_trivia() && t.kind != TokenKind::UnclosedComment);
+    if opts.spark_3_5_grammar {
+        toks = split_pipe_operators(toks);
+    }
     let parsed = parse_tokens::<R>(src, toks, opts);
     // Spark raises its post-parse (`AstBuilder`) errors only after the
     // unclosed-comment check, so that error wins over them.
@@ -504,6 +507,27 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         (Ok(_), Some(span)) => Err(error::unclosed_comment(span)),
         (Ok(parsed), None) => Ok(parsed),
     }
+}
+
+/// Each `|>` as the two symbols `|` and `>`: the Spark 3.5 lexer has no pipe operator.
+fn split_pipe_operators(toks: Vec<Token>) -> Vec<Token> {
+    let mut out = Vec::with_capacity(toks.len());
+    for t in toks {
+        if t.kind == TokenKind::Sym(Sym::PipeGt) {
+            let middle = t.span.start + 1;
+            out.push(Token {
+                kind: TokenKind::Sym(Sym::Pipe),
+                span: Span::new(t.span.start, middle),
+            });
+            out.push(Token {
+                kind: TokenKind::Sym(Sym::Gt),
+                span: Span::new(middle, t.span.end),
+            });
+        } else {
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// A failed parse, and whether Spark raises it after parsing.

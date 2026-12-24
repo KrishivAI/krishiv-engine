@@ -198,6 +198,9 @@ pub(super) struct Level {
     /// aggregate call of the subquery's `WHERE` over only these columns is
     /// that aggregate's (Spark's outer aggregate), not the subquery's.
     pub(super) having: Option<Arc<[Attr]>>,
+    /// Every id of a `JOIN LATERAL`'s left side, also those it does not output: a relation the right side reads
+    /// again needs a fresh instance, because the join could not renumber the correlated right side afterwards.
+    pub(super) ids: Option<(u64, u64)>,
 }
 
 /// A scope environment: the CTEs visible and the enclosing queries.
@@ -573,10 +576,11 @@ impl Resolver<'_> {
         outer: Vec<Level>,
     ) -> Arc<Env> {
         self.next_env += 1;
-        let outer_ids = outer
-            .iter()
-            .flat_map(|l| l.scope.iter())
-            .fold(None, |h, a| hull(h, Some((a.col.id.0, a.col.id.0))));
+        let outer_ids = outer.iter().fold(None, |h, l| {
+            l.scope.iter().fold(hull(h, l.ids), |h, a| {
+                hull(h, Some((a.col.id.0, a.col.id.0)))
+            })
+        });
         Arc::new(Env {
             id: self.next_env,
             ctes,

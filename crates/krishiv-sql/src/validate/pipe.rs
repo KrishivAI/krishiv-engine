@@ -57,7 +57,7 @@ fn result_clause(
 
 impl Checker<'_> {
     pub(super) fn pipe(&self, p: &Pipe) -> R {
-        if !self.opts.operator_pipe_syntax && !self.opts.spark_3_5_grammar {
+        if !self.opts.operator_pipe_syntax {
             return Err(not_allowed("Operator pipe SQL syntax using |>", p.span));
         }
         self.set_expr(&p.input)?;

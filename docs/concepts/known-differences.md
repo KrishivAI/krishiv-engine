@@ -34,6 +34,12 @@ newer shape: `REQUIRES_SINGLE_PART_NAMESPACE` for a function such as
 parameter `identifier` (`` `system`.`builtin` ``, the namespace only), where
 Spark 3.5, 4.0 and 4.1 carry `namespace` (`` `system`.`builtin` ``).
 
+The text of a struct type in a message marks a field that is never null, `STRUCT<a: INT NOT NULL>`, as Spark 4.x does.
+Spark 3.5 writes `STRUCT<a: INT>`.
+
+`DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` names the parameter by a word, "The first parameter requires", as Spark 4.x
+does. Spark 3.5 numbers it, "Parameter 1 requires" (observed on Spark 3.5.9 with `to_char` of a binary).
+
 ## Python UDF errors with an older PySpark client
 
 In server mode a Python UDF worker runs the result checks of Spark 4.2.0 with every client version. Where the
@@ -214,17 +220,25 @@ The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as
 errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
 column with an alias to read it by name.
 
-## `CHECK` constraints with an invalid expression
+## Table constraints
 
-Krishiv refuses a `CHECK`, `PRIMARY KEY`, `UNIQUE` or `FOREIGN KEY` on a table that is not a Delta table with
-`UNSUPPORTED_FEATURE.TABLE_OPERATION`, as Spark does. When a `CHECK` in `CREATE TABLE` also names an unknown column, is
-not a boolean or is not deterministic, Spark reports that first (`UNRESOLVED_COLUMN`, `DATATYPE_MISMATCH`,
-`NON_DETERMINISTIC_CHECK_CONSTRAINT`); Krishiv does not analyse the expression and gives the refusal of the constraint.
+Krishiv refuses a `CHECK`, `PRIMARY KEY`, `UNIQUE` or `FOREIGN KEY` on every table, in `CREATE TABLE` and in
+`ALTER TABLE`. On a table that is not a Delta table Spark refuses it too, with the same
+`UNSUPPORTED_FEATURE.TABLE_OPERATION`. On a Delta table delta-spark accepts `ALTER TABLE ... ADD CONSTRAINT ... CHECK`
+and `DROP CONSTRAINT`; Krishiv has neither yet.
+
+When a `CHECK` in `CREATE TABLE` also names an unknown column, is not a boolean or is not deterministic, Spark reports
+that first (`UNRESOLVED_COLUMN`, `DATATYPE_MISMATCH`, `NON_DETERMINISTIC_CHECK_CONSTRAINT`); Krishiv does not analyse
+the expression and gives the refusal of the constraint.
 The table is not created in either engine.
 
 Spark 4.1 takes a constraint in `CREATE TABLE` and drops it without a word: the table is created and nothing checks the
 constraint. In the 4.1 profile Krishiv refuses the statement, as Spark 4.2 does, so a table never seems to have a
-constraint that it does not have.
+constraint that it does not have. Only a `CREATE TABLE IF NOT EXISTS` over an existing table still does nothing in that
+profile, as in Spark 4.1.
+
+For `ALTER TABLE ... ADD ... CHECK` Spark 4.1 fails without an error class. Krishiv gives
+`UNSUPPORTED_FEATURE.TABLE_OPERATION` in that profile too.
 
 ## Errors without Spark's position or class
 
@@ -1128,10 +1142,9 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
   written as `0.0`).
 - **Files.** Data files are named `part-00000-<uuid>.c000.snappy.parquet` for every task and roll
   over at the `maxRecordsPerFile` write option, else at `spark.sql.files.maxRecordsPerFile` (a value
-  not above `0` is no limit), and at a fixed
-  128 MiB, on every write (`insertInto`, `saveAsTable` and `writeTo` on a catalog table too). A value
-  that is not a number fails with `KRISHIV_INVALID_FORMAT_OPTION_VALUE`, where delta-spark raises
-  Java's `NumberFormatException`.
+  not above `0` is no limit), and at a fixed 128 MiB, on every write (`insertInto`, `saveAsTable` and
+  `writeTo` on a catalog table too). A value that is not a number fails with
+  `KRISHIV_INVALID_FORMAT_OPTION_VALUE`, where delta-spark raises Java's `NumberFormatException`.
 - **Checkpoints.** A checkpoint after a commit is written without the `.crc` file, and a V2
   checkpoint without sidecars; it runs after the statement returns, and a failure is logged,
   never raised.
@@ -1551,6 +1564,14 @@ SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
+
+## Named arguments of functions that take none
+
+In `upper(str => lower(b => 'x'))` neither function takes named arguments. Spark's `NAMED_PARAMETERS_NOT_SUPPORTED`
+names the inner one, `lower`; Krishiv names the outer one, `upper`.
+
+`range(end => 3)` and other built-in table functions with named arguments fail with `KRISHIV_UNSUPPORTED_FEATURE`,
+where Spark fails with `NON_FOLDABLE_ARGUMENT`.
 
 ## Spark settings that are refused, or accepted without effect
 

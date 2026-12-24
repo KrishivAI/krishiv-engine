@@ -27,7 +27,9 @@ use krishiv_kernels::number_format::parse_format;
 use krishiv_types::{DataType, DecimalType};
 
 use super::defs::{Spec, exact, scalar, typed};
-use crate::signature::{ArgType, CallTypes, Constant, InputBuilder, InputType, Inputs};
+use crate::signature::{
+    ArgType, CallTypes, Constant, InputBuilder, InputType, Inputs, SparkProfile,
+};
 
 /// A type as errors quote it (`"VOID"` for untyped `NULL`).
 fn quoted(t: Option<&DataType>) -> String {
@@ -500,7 +502,12 @@ fn to_char_result(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
                 | DataType::Binary
         )
     );
-    if bad_first {
+    // Spark 3.5 formats numbers only.
+    let new_in_4_0 = matches!(
+        c.data_type(0),
+        Some(DataType::Date | DataType::Timestamp | DataType::TimestampNtz | DataType::Binary)
+    );
+    if bad_first || (new_in_4_0 && c.profile() < SparkProfile::V4_0) {
         return Err(unexpected(c, "to_char", 0, "\"DECIMAL\""));
     }
     // Dates and timestamps take datetime patterns (another task's

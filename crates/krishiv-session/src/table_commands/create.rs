@@ -265,13 +265,16 @@ impl Session {
                 operation,
             )?;
         }
-        // Spark refuses a constraint before it asks whether the table exists. A Delta table's is
-        // refused with the rest of its declaration (`check_delta_create`).
+        // Spark 4.2 refuses a constraint before it asks whether the table exists. Spark 4.1 only asks whether the
+        // table exists, so there an existing table decides the result. A Delta table's constraint is refused with
+        // the rest of its declaration (`check_delta_create`).
         #[cfg(feature = "delta")]
         let delta = provider.eq_ignore_ascii_case(crate::delta::DELTA);
         #[cfg(not(feature = "delta"))]
         let delta = false;
-        if !delta && has_constraint(t) {
+        let exists_first =
+            self.state.profile < SparkProfile::V4_2 && replacing.is_none() && existing.is_some();
+        if !delta && !exists_first && has_constraint(t) {
             return Err(table_operation(&name, "CONSTRAINT"));
         }
         let mode = if t.if_not_exists {

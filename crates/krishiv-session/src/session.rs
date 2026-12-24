@@ -393,6 +393,9 @@ impl SessionBuilder {
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
     /// cannot start.
     pub fn build(self) -> Result<Session, KrishivError> {
+        for (key, value) in &self.pairs {
+            crate::conf::check_message_format(key, value, self.profile)?;
+        }
         let (runtime, config) = match self.runtime {
             Some(runtime) => {
                 if self.executor.is_some() {
