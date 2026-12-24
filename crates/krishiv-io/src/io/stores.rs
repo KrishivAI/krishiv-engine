@@ -49,11 +49,12 @@ pub fn register_with_options(
     options: &BTreeMap<String, OptionValue>,
 ) -> Result<(StoreId, Path, String)> {
     let opened = registry.open_with_options(text, options)?;
-    sched.register_store_scoped(
+    sched.register_store_placed(
         opened.id.clone(),
         opened.store,
         opened.policy,
         &opened.scope,
+        &opened.place,
     );
     Ok((opened.id, opened.key, opened.display))
 }

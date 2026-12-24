@@ -711,6 +711,8 @@ pub(crate) struct QueryRow {
     /// Answered from the result cache, with no execution.
     pub(crate) result_cache_hit: bool,
     pub(crate) bytes_written: Option<i64>,
+    /// For the usage record; not a column of `system.query_history`.
+    pub(crate) bytes_by_location: Vec<krishiv_io::LocationBytes>,
     pub(crate) spill_bytes: Option<i64>,
     pub(crate) spill_files: Option<i64>,
     pub(crate) pipelines: Option<i64>,
@@ -723,6 +725,10 @@ pub(crate) struct QueryRow {
     pub(crate) hints: Option<Arc<[HintRow]>>,
     /// The `seq` of the next query event of this row (P3 E9).
     pub(crate) event_seq: u64,
+    /// The counters a `progress` sample reads while the query runs.
+    pub(crate) live: Option<Arc<crate::progress::LiveProbe>>,
+    /// The last `progress` sample sent: the final figures are never below it.
+    pub(crate) sampled: Option<Arc<crate::progress::LiveUsage>>,
 }
 
 /// One operator of a finished query, as `system.operators` lists it.
@@ -826,7 +832,7 @@ pub(crate) struct Finished<'a> {
 }
 
 /// The query-wide counters of a finished query.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Totals {
     pub(crate) workload_class: &'static str,
     pub(crate) cpu_ns: i64,
@@ -844,6 +850,7 @@ pub(crate) struct Totals {
     /// Files the query's writers completed.
     pub(crate) files_written: i64,
     pub(crate) bytes_written: i64,
+    pub(crate) bytes_by_location: Vec<krishiv_io::LocationBytes>,
     pub(crate) spill_bytes: Option<i64>,
     pub(crate) spill_files: Option<i64>,
     pub(crate) pipelines: Option<i64>,
@@ -1018,6 +1025,7 @@ impl QueryLog {
             files_written: None,
             result_cache_hit: false,
             bytes_written: None,
+            bytes_by_location: Vec::new(),
             spill_bytes: None,
             spill_files: None,
             pipelines: None,
@@ -1025,6 +1033,8 @@ impl QueryLog {
             cancel_reason: None,
             hints: None,
             event_seq: 0,
+            live: None,
+            sampled: None,
         }
     }
 
@@ -1145,6 +1155,11 @@ impl QueryLog {
     pub(crate) fn set_state(&self, id: &str, state: &'static str) {
         self.history
             .update(&self.session_id, id, |row| row.state = state);
+    }
+
+    /// Keeps what `progress` samples of live row `id` read.
+    pub(crate) fn set_live(&self, id: &str, probe: crate::progress::LiveProbe) {
+        self.history.set_live(&self.session_id, id, probe);
     }
 
     /// Names the group the controller queued live row `id` in.

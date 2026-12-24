@@ -48,6 +48,8 @@ use crate::store::{InMemoryCatalogStore, Warehouse};
 /// # Ok::<(), krishiv_common::error::KrishivError>(())
 /// ```
 pub struct EngineRuntime {
+    /// Sends `progress` events; before `history`, so it stops before the event sinks do.
+    _sampler: Option<crate::progress::Sampler>,
     /// The configuration the runtime was built with, as given: every session
     /// of the runtime starts from it, and its runtime-owned keys are fixed.
     pairs: Vec<(String, String)>,
@@ -452,6 +454,10 @@ impl EngineRuntime {
             None => None,
         };
         let events = Arc::new(Self::event_bus(&config, sinks));
+        let interval = config
+            .get(&krishiv_common::config::EVENTS_PROGRESS_INTERVAL)
+            .and_then(krishiv_common::config::ConfigValue::as_duration)
+            .filter(|d| !d.is_zero() && events.is_active());
         let results = if private {
             Arc::clone(crate::result_cache::global())
         } else {
@@ -476,6 +482,8 @@ impl EngineRuntime {
         let admission = resource_groups
             .clone()
             .map(|g| g as Arc<dyn crate::admission::AdmissionController>);
+        let history = Arc::new(QueryHistory::new(capacity).with_events(events));
+        let sampler = interval.and_then(|d| crate::progress::Sampler::start(&history, d));
         let runtime = Self {
             pairs,
             config: Arc::new(config),
@@ -488,7 +496,8 @@ impl EngineRuntime {
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
             draining: AtomicBool::new(false),
-            history: Arc::new(QueryHistory::new(capacity).with_events(events)),
+            history: Arc::clone(&history),
+            _sampler: sampler,
             profile_history,
             catalog_store: Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation))),
             invalidation,
@@ -1150,6 +1159,26 @@ mod tests {
     use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
 
     use super::*;
+
+    /// An interval of `0` starts no sampling thread, though the events have a reader.
+    #[test]
+    fn a_progress_interval_of_zero_starts_no_sampler() {
+        struct Sink;
+        impl crate::events::EventSink for Sink {
+            fn name(&self) -> &str {
+                "sink"
+            }
+            fn deliver(&self, _: &[Arc<crate::events::EngineEvent>]) {}
+        }
+        for (interval, sampling) in [("0", false), ("1s", true)] {
+            let rt = EngineRuntime::builder()
+                .event_sink(Arc::new(Sink))
+                .config("krishiv.events.progressInterval", interval)
+                .build()
+                .unwrap();
+            assert_eq!(rt._sampler.is_some(), sampling, "{interval}");
+        }
+    }
 
     /// A query attached after its session closed is refused, and a
     /// cancellation that arrives between a query's row and its context is

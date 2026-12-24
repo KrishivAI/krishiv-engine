@@ -189,7 +189,7 @@ impl Upload {
             return Err(write_failed(&self.display, "multipart upload not started"));
         };
         self.ctx.count(|c| &c.requests, 1);
-        self.ctx.count(|c| &c.bytes_written, n);
+        self.ctx.count_written(&self.lane, n);
         let part = mp.put_part(payload);
         let shown = self.display.clone();
         let lane = Arc::clone(&self.lane);

@@ -32,6 +32,8 @@ pub(crate) struct QueryStart {
     bytes_read: u64,
     bytes_written: u64,
     files_written: u64,
+    /// Per location: what was written at capture and read where earlier runs stopped counting.
+    locations: Vec<krishiv_io::LocationBytes>,
     /// The statement's clock, which keeps how far runs counted its reads.
     planning: Arc<crate::session::PlanningClock>,
 }
@@ -40,6 +42,7 @@ impl Drop for QueryStart {
     fn drop(&mut self) {
         self.planning
             .count_bytes(IoCounters::get(&self.io.counters().bytes_read));
+        self.planning.count_locations(&self.io.bytes_by_location());
     }
 }
 
@@ -69,6 +72,7 @@ impl QueryStart {
                 .min(IoCounters::get(&own.bytes_read)),
             bytes_written: IoCounters::get(&own.bytes_written),
             files_written: IoCounters::get(&own.files_written),
+            locations: baseline(io.bytes_by_location(), &planning.locations_counted()),
             planning: Arc::clone(planning),
         }
     }
@@ -79,6 +83,23 @@ impl QueryStart {
         let io = self.io.clone();
         let baseline = self.bytes_read;
         move || IoCounters::get(&io.counters().bytes_read).saturating_sub(baseline)
+    }
+
+    /// What `progress` samples of `query` read, against the baselines of [`Self::capture`].
+    pub(crate) fn live_probe(
+        &self,
+        query: &std::sync::Arc<QueryContext>,
+        withheld: bool,
+    ) -> crate::progress::LiveProbe {
+        crate::progress::LiveProbe {
+            query: std::sync::Arc::downgrade(query),
+            io: self.io.clone(),
+            bytes_read: self.bytes_read,
+            bytes_written: self.bytes_written,
+            files_written: self.files_written,
+            locations: self.locations.clone(),
+            withheld,
+        }
     }
 
     /// Bytes the query's own I/O context has read since [`Self::capture`].
@@ -158,6 +179,11 @@ impl QueryStart {
                         )
                         .unwrap_or(i64::MAX),
                     ),
+                    bytes_by_location: crate::progress::by_location(
+                        &self.io,
+                        &self.locations,
+                        withhold_operators,
+                    ),
                     bytes_written: i64::try_from(
                         IoCounters::get(&self.io.counters().bytes_written)
                             .saturating_sub(self.bytes_written),
@@ -204,7 +230,16 @@ impl QueryStart {
                         .map(|e| i64::try_from(e.metrics.rows_in).unwrap_or(i64::MAX))
                         .fold(0, i64::saturating_add),
                     workload_class: query.class().as_str(),
-                    cpu_ns: i64::try_from(metrics.drivers.busy.as_nanos()).unwrap_or(i64::MAX),
+                    // Drivers still ending when a cancelled query is folded have not merged
+                    // their time: the live counter has it, so a sample is never above this.
+                    cpu_ns: i64::try_from(
+                        metrics
+                            .drivers
+                            .busy
+                            .max(query.live_counters().busy)
+                            .as_nanos(),
+                    )
+                    .unwrap_or(i64::MAX),
                     spill_bytes: shown(
                         metrics
                             .operators
@@ -670,4 +705,21 @@ impl Drop for Admitted {
             self.close("cancelled", None);
         }
     }
+}
+
+/// The baseline of a run: `now`, with each location's reads where earlier runs of the statement
+/// stopped counting (`counted`), so the analysis' and planning's reads are the run's.
+fn baseline(
+    mut now: Vec<krishiv_io::LocationBytes>,
+    counted: &[krishiv_io::LocationBytes],
+) -> Vec<krishiv_io::LocationBytes> {
+    for entry in &mut now {
+        entry.bytes_read = counted
+            .iter()
+            .find(|c| {
+                c.location == entry.location && c.cloud == entry.cloud && c.region == entry.region
+            })
+            .map_or(0, |c| c.bytes_read.min(entry.bytes_read));
+    }
+    now
 }

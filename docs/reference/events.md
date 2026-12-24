@@ -15,6 +15,7 @@ with `EngineRuntimeBuilder::event_sink`. With no sink registered no event is bui
 | `submitted` | the statement was recorded (a refused one too) | `statement_class`, `text` (always literal-masked, whatever `krishiv.system.queryText.literals` says; cut to `krishiv.events.textMaxBytes`) |
 | `queued` | admission holds the query in its queue | |
 | `started` | admission let it run | `resource_group`, `queued_ns` |
+| `progress` | it is running: sent every `krishiv.events.progressInterval` (default `10s`; `0` sends none; otherwise at least `1s`) | `usage` so far |
 | `finished` | it ended: `state` is `finished`, `failed` or `denied` | `state`, `usage`, `error_class`, `statement_class`, `result_cache_hit` |
 | `cancelled` | it was cancelled | `reason`, `usage` |
 
@@ -37,11 +38,26 @@ times of the whole query, which workers' records overlap); take the minimum of `
 `window_end_ms`; `record_id` is per record (the query's key is `session_id` and `query_id`), and every other member
 is the same in all of a query's records. A null member counts as absent. The end figures are the usage of the
 `finished` or `cancelled` event. The event schema is experimental until the design note's review findings are
-settled; do not treat `record_id` as a billing-grade key yet. Members: `kind` (`final`), `fidelity` (`exact`), `principal`, `delegated_by`, `actor`, `session_id`,
+settled; do not treat `record_id` as a billing-grade key yet. Members: `kind` (`progress` or `final`), `fidelity` (`sampled` for `progress`, `exact` for `final`), `principal`, `delegated_by`, `actor`, `session_id`,
 `compute_id`, `workload_class`, `resource_group`, `statement_class`, `window_start_ms`, `window_end_ms`,
 `wall_ns` (queue time excluded for a query that started; a query cancelled before it started reports the time since its submission), `queued_ns`, `planning_ns` (the parse, analysis, optimization and physical planning before the run, outside `wall_ns` and the queue; null for a query that never ran or was answered from the result cache; for a write, the analysis and planning of the query it runs; minor 1), `cpu_ns`, `bytes_scanned`, `rows_read`, `files_read`, `bytes_written`,
-`rows_written`, `files_written`, `spill_bytes`, `spill_files`, `peak_memory_bytes`, `result_cache_hit`.
-The figures are the `system.queries` row's.
+`rows_written`, `files_written`, `spill_bytes`, `spill_files`, `peak_memory_bytes`, `result_cache_hit`,
+`bytes_by_location`.
+
+`bytes_by_location` splits `bytes_scanned` and `bytes_written` by store, so that transfer can be priced: entries of
+`{"location", "cloud", "region", "bytes_read", "bytes_written"}`. `location` is the store as paths print it, without
+credentials (`s3://bucket`; `file://` for local files). `cloud` is `aws`, `azure`, `gcp`, `local` or `other`; an S3
+store with its own endpoint is `other`. `region` is the configured region, null when none is (it is never guessed).
+At most 32 stores are named; the rest add up in one entry with a null `location`. A block-cache hit is not a transfer
+and shuffle is not included. When `bytes_scanned` is null, every `bytes_read` is null and stores that were only read
+are left out. When combining records, add up entries with the same `location`, `cloud` and `region`.
+It is not a column of `system.query_history`.
+The figures of a `final` record are the `system.queries` row's.
+
+A `progress` record carries what is counted while the query runs: `wall_ns` since execution started (null before),
+`cpu_ns`, `bytes_scanned`, `bytes_written`, `bytes_by_location`, `files_written`, `spill_bytes`, `spill_files` and `peak_memory_bytes`.
+`rows_read`, `files_read` and `rows_written` are counted when operators end, so they are null: not known, not zero.
+A query that waits in the admission queue gets no `progress` event.
 
 ## Delivery
 
@@ -51,4 +67,4 @@ only when nothing else can go; drops are counted (`krishiv.events.dropped`, gaug
 `krishiv.events.dropped` counts queue drops (a full queue, a queue closed because its thread did not start, a queue not drained at shutdown). A sink's reported write failures are counted there too (`EventSink::lost`: the JSON-lines sink counts the events of a batch it could not write, less those already flushed); a failed write cuts the segment back to its last flushed whole line and moves the sink to a new segment. The contract is: never blocks a query, every queue loss is counted, the final usage is recoverable from
 `system.queries` while the row is held. Dropping a runtime waits up to 5 s per sink for its queue to drain.
 
-Not built yet: `progress` samples, audit events, an OTLP logs sink.
+Not built yet: audit events, an OTLP logs sink.

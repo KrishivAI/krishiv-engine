@@ -36,6 +36,7 @@ pub mod latency;
 pub mod local_dirs;
 #[cfg(unix)]
 pub mod local_listing;
+mod location;
 mod pace;
 pub mod pins;
 mod query_memory;
@@ -83,6 +84,7 @@ pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, Trans
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
+pub use self::location::{LocationBytes, MAX_LOCATIONS};
 use self::pace::{Direction, Pacer};
 pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;
@@ -102,6 +104,7 @@ use crate::error::{
 };
 use crate::format::{FileFormat, FileMetadata, MetadataNeeds, ReadAt};
 use crate::options::{FormatOptions, NoSecrets};
+pub use krishiv_store::StorePlace;
 pub use krishiv_store::{StoreId, StorePolicy};
 
 /// Largest footer read a format may ask for in one tail read.
@@ -414,6 +417,8 @@ pub(crate) struct Lane {
     /// The store answers a listing only when all of it is known, so the
     /// wait for an object is the wait for the whole listing.
     whole_listing: bool,
+    /// Where the store is, for per-location byte counts.
+    place: Arc<LocationBytes>,
 }
 
 impl Lane {
@@ -573,7 +578,20 @@ impl IoScheduler {
         policy: StorePolicy,
         scope: &CacheScope,
     ) {
-        self.register_in(id, store, policy, false, scope);
+        self.register_store_placed(id, store, policy, scope, &StorePlace::default());
+    }
+
+    /// As [`Self::register_store_scoped`], for a store whose region or endpoint is configured:
+    /// per-location byte counts report them ([`IoContext::bytes_by_location`]).
+    pub fn register_store_placed(
+        &self,
+        id: StoreId,
+        store: Arc<dyn ObjectStore>,
+        policy: StorePolicy,
+        scope: &CacheScope,
+        place: &StorePlace,
+    ) {
+        self.register_in(id, store, policy, false, scope, place);
     }
 
     fn register(
@@ -583,7 +601,14 @@ impl IoScheduler {
         policy: StorePolicy,
         whole_listing: bool,
     ) {
-        self.register_in(id, store, policy, whole_listing, &CacheScope::Isolated);
+        self.register_in(
+            id,
+            store,
+            policy,
+            whole_listing,
+            &CacheScope::Isolated,
+            &StorePlace::default(),
+        );
     }
 
     fn register_in(
@@ -593,7 +618,9 @@ impl IoScheduler {
         policy: StorePolicy,
         whole_listing: bool,
         scope: &CacheScope,
+        place: &StorePlace,
     ) {
+        let place = Arc::new(location::place_of(&id, place));
         // Remote reads go through the block cache (local files never do).
         let store: Arc<dyn ObjectStore> = match &self.block_cache {
             Some(cache) if id.is_remote() => Arc::new(CachingStore::with_scope(
@@ -608,6 +635,7 @@ impl IoScheduler {
             permits: Semaphore::new(self.config.max_concurrent_requests),
             pacer: Pacer::new(policy),
             whole_listing,
+            place,
         });
         self.stores
             .write()
@@ -644,6 +672,7 @@ impl IoScheduler {
         IoContext {
             sched: Arc::clone(self),
             counters: Arc::new(IoCounters::default()),
+            locations: Arc::default(),
             secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
@@ -874,6 +903,7 @@ pub enum PutIfAbsent {
 pub struct IoContext {
     sched: Arc<IoScheduler>,
     pub(crate) counters: Arc<IoCounters>,
+    locations: Arc<location::LocationCounters>,
     secrets: Arc<CachedSecrets>,
     /// Who runs the query: told to the secret resolver (E12).
     principal: Arc<Principal>,
@@ -1365,6 +1395,7 @@ impl IoContext {
                         return Err(read_failed(&file.display_path(), "short read"));
                     }
                     self.count(|c| &c.bytes_read, bytes.len() as u64);
+                    self.locations.add(&lane.place, bytes.len() as u64, 0);
                     if let Some(budget) = &self.read_budget {
                         budget.charge(bytes.len() as u64);
                     }
@@ -1573,7 +1604,7 @@ impl IoContext {
             };
             let retry_after = match r {
                 Ok(Ok(_)) => {
-                    self.count(|c| &c.bytes_written, len);
+                    self.count_written(lane, len);
                     return Ok(());
                 }
                 Ok(Err(e)) => match transient(&e) {
@@ -1639,7 +1670,7 @@ impl IoContext {
             };
             let retry_after = match r {
                 Ok(Ok(_)) => {
-                    self.count(|c| &c.bytes_written, bytes.len() as u64);
+                    self.count_written(&lane, bytes.len() as u64);
                     return Ok(PutIfAbsent::Created);
                 }
                 Ok(Err(
