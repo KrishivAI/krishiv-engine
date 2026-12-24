@@ -37,4 +37,7 @@ uuid = { workspace = true, features = ["v4"] }
 [dev-dependencies]
 arrow-array.workspace = true
 async-trait.workspace = true
+futures = { workspace = true, features = ["executor"] }
+# The TTL state against a reference model (S14, T11).
+proptest = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
