@@ -5,6 +5,8 @@ ADR 0068 (krishiv-internal).
 
 ## Layout
 - `signin.rs`: the stream between the socket and the driver that judges the server's sign-in request (design 1.2).
+- `url.rs`: a `jdbc:postgresql:` URL and the driver options to connection properties, as pgjdbc (design 4.4).
+- `java.rs`: Java's text parsing rules.
 
 ## Rules
 - The driver answers any sign-in request, so it never reads the server's first message before `signin.rs` passed it.

@@ -1,0 +1,212 @@
+["jdbc:postgresql:", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:///", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:/", {}] {"ok": null}
+["jdbc:postgresql:/d", {}] {"ok": null}
+["jdbc:postgresql://h", {}] {"ok": null}
+["jdbc:postgresql://h/", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h:1/d", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "1", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h:1/", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "osuser", "PGPORT": "1", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://:1/d", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "1", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://:/d", {}] {"ok": null}
+["jdbc:postgresql://h:/d", {}] {"ok": null}
+["jdbc:postgresql://,/d", {}] {"err": ["java.lang.StringIndexOutOfBoundsException", "String index out of range: -1"]}
+["jdbc:postgresql://h,/d", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://,h/d", {}] {"ok": {"PGHOST": ",h", "PGDBNAME": "d", "PGPORT": "5432,5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h,i/d", {}] {"ok": {"PGHOST": "h,i", "PGDBNAME": "d", "PGPORT": "5432,5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h:1,i:2/d", {}] {"ok": {"PGHOST": "h,i", "PGDBNAME": "d", "PGPORT": "1,2", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h:1,i/d", {}] {"ok": {"PGHOST": "h,i", "PGDBNAME": "d", "PGPORT": "1,5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h,i:2/", {}] {"ok": {"PGHOST": "h,i", "PGDBNAME": "osuser", "PGPORT": "5432,2", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d/e", {}] {"ok": null}
+["jdbc:postgresql://h/d%2Fe", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d/e", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h//", {}] {"ok": null}
+["jdbc:postgresql://h/d/", {}] {"ok": null}
+["jdbc:postgresql:////", {}] {"ok": null}
+["jdbc:postgresql://h:0/d", {}] {"ok": null}
+["jdbc:postgresql://h:65535/d", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "65535", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h:65536/d", {}] {"ok": null}
+["jdbc:postgresql://h:-1/d", {}] {"ok": null}
+["jdbc:postgresql://h:+5/d", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "+5", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h:x/d", {}] {"ok": null}
+["jdbc:postgresql://h: 5/d", {}] {"ok": null}
+["jdbc:postgresql://h:5 /d", {}] {"ok": null}
+["jdbc:postgresql://h:\u0665/d", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "\u0665", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://[::1]/d", {}] {"ok": {"PGHOST": "[::1]", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://[::1]:5/d", {}] {"ok": {"PGHOST": "[::1]", "PGDBNAME": "d", "PGPORT": "5", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://::1/d", {}] {"ok": {"PGHOST": ":", "PGDBNAME": "d", "PGPORT": "1", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://::1:5/d", {}] {"ok": {"PGHOST": "::1", "PGDBNAME": "d", "PGPORT": "5", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://[::1/d", {}] {"ok": {"PGHOST": "[:", "PGDBNAME": "d", "PGPORT": "1", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h:1:2/d", {}] {"ok": {"PGHOST": "h:1", "PGDBNAME": "d", "PGPORT": "2", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://u@h/d", {}] {"ok": {"PGHOST": "u@h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://u:p@h/d", {}] {"ok": null}
+["jdbc:postgresql://u:p@h:5/d", {}] {"ok": {"PGHOST": "u:p@h", "PGDBNAME": "d", "PGPORT": "5", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://H.Example/D", {}] {"ok": {"PGHOST": "H.Example", "PGDBNAME": "D", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:// h /d", {}] {"ok": {"PGHOST": " h ", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h%2E/d", {}] {"ok": {"PGHOST": "h%2E", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d%20e", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d e", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:a+b", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "a b", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/a+b", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "a b", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/%", {}] {"ok": null}
+["jdbc:postgresql://h/%zz", {}] {"ok": null}
+["jdbc:postgresql://h/%e9", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "\ufffd", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/%E2%82%AC", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "\u20ac", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/\u20ac", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "\u20ac", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d#x", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d#x", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d;x=1", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d;x=1", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h\\i/d", {}] {"ok": {"PGHOST": "h\\i", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d/e", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d/e", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d:e", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d:e", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d,e", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d,e", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h,,i/d", {}] {"ok": {"PGHOST": "h,,i", "PGDBNAME": "d", "PGPORT": "5432,5432,5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h,i,/d", {}] {"ok": {"PGHOST": "h,i", "PGDBNAME": "d", "PGPORT": "5432,5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h:1,/d", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "1", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://,,/d", {}] {"err": ["java.lang.StringIndexOutOfBoundsException", "String index out of range: -1"]}
+[" jdbc:postgresql://h/d", {}] {"ok": null}
+["JDBC:postgresql://h/d", {}] {"ok": null}
+["jdbc:postgres://h/d", {}] {"ok": null}
+["postgresql://h/d", {}] {"ok": null}
+["jdbc:postgresql://h/d ", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d ", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql: //h/d", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": " //h/d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?&", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&password=p", {}] {"ok": {"PGHOST": "h", "password": "p", "PGDBNAME": "d", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&user=v", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "v", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?=x", {}] {"ok": {"": "x", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?=", {}] {"ok": {"": "", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?a=b=c", {}] {"ok": {"PGHOST": "h", "a": "b=c", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u%26v", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "u&v", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u+v", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "u v", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?password=%", {}] {"ok": null}
+["jdbc:postgresql://h/d?password=a%2Bb", {}] {"ok": {"PGHOST": "h", "password": "a+b", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?USER=u", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "USER": "u", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?User=u", {}] {"ok": {"PGHOST": "h", "User": "u", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u?password=p", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "u?password=p", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&&password=p", {}] {"ok": {"PGHOST": "h", "password": "p", "PGDBNAME": "d", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u;password=p", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "u;password=p", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d? user=u", {}] {"ok": {"PGHOST": "h", " user": "u", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?%75ser=u", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "%75ser": "u", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?host=i", {}] {"ok": {"PGHOST": "i", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?port=9", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "9", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?dbname=e", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "e", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?Host=i&PORT=9&DbName=e", {}] {"ok": {"PGHOST": "i", "PGDBNAME": "e", "PGPORT": "9", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?PGHOST=i", {}] {"ok": {"PGHOST": "i", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?PGPORT=9&PGDBNAME=e", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "e", "PGPORT": "9", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?host=i,k", {}] {"ok": null}
+["jdbc:postgresql://h/d?host=i,k&port=1,2", {}] {"ok": {"PGHOST": "i,k", "PGDBNAME": "d", "PGPORT": "1,2", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?port=1,2", {}] {"ok": null}
+["jdbc:postgresql://h/d?port=x", {}] {"ok": null}
+["jdbc:postgresql://h/d?port=", {}] {"ok": null}
+["jdbc:postgresql://h/d?host=", {}] {"ok": {"PGHOST": "", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?dbname=", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?host=%5B::1%5D", {}] {"ok": {"PGHOST": "[::1]", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?service=none", {}] {"ok": null}
+["jdbc:postgresql://h/d?unknown=1", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "unknown": "1", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?ssl", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "", "user": "osuser", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql://h/d?ssl=", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "", "user": "osuser", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql://h/d?ssl=true", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql://h/d?ssl=TRUE", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "TRUE", "user": "osuser", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql://h/d?ssl=false", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "false", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?ssl=x", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "x", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?ssl=1", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "1", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?ssl=true&sslmode=disable", {}] {"ok": {"sslmode": "disable", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "DISABLE"}}
+["jdbc:postgresql://h/d?sslmode", {}] {"ok": {"sslmode": "", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "! Invalid sslmode value: "}}
+["jdbc:postgresql://h/d?sslmode=", {}] {"ok": {"sslmode": "", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "! Invalid sslmode value: "}}
+["jdbc:postgresql://h/d?sslmode=x", {}] {"ok": {"sslmode": "x", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "! Invalid sslmode value: x"}}
+["jdbc:postgresql://h/d?sslmode=DISABLE", {}] {"ok": {"sslmode": "DISABLE", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "DISABLE"}}
+["jdbc:postgresql://h/d?sslmode=allow", {}] {"ok": {"sslmode": "allow", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "ALLOW"}}
+["jdbc:postgresql://h/d?sslmode=prefer", {}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?sslmode=require", {}] {"ok": {"sslmode": "require", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "REQUIRE"}}
+["jdbc:postgresql://h/d?sslmode=verify-ca", {}] {"ok": {"sslmode": "verify-ca", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "VERIFY_CA"}}
+["jdbc:postgresql://h/d?sslmode=Verify-Full", {}] {"ok": {"sslmode": "Verify-Full", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql://h/d?sslmode=verify_full", {}] {"ok": {"sslmode": "verify_full", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "! Invalid sslmode value: verify_full"}}
+["jdbc:postgresql://h/d?sslmode= require", {}] {"ok": {"sslmode": " require", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "! Invalid sslmode value:  require"}}
+["jdbc:postgresql://h/d?SSLMODE=require", {}] {"ok": {"PGHOST": "h", "SSLMODE": "require", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?sslMode=require", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "sslMode": "require", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?currentSchema=a,b", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "currentSchema": "a,b", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?options=-c%20statement_timeout=5", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "options": "-c statement_timeout=5", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?ApplicationName=x", {}] {"ok": {"PGHOST": "h", "ApplicationName": "x", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u#f", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "u#f", "=ssl": "PREFER"}}
+["jdbc:postgresql:?user=u", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://?user=u", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql:d?user=u", {}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?dbname=e", {}] {"ok": {"PGHOST": "h", "PGDBNAME": "e", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h:1,i:2/d?port=3", {}] {"ok": null}
+["jdbc:postgresql:?host=i&port=9&dbname=e&user=u", {}] {"ok": {"PGHOST": "i", "PGDBNAME": "e", "PGPORT": "9", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {"user": "o"}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "o", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/", {"user": "o"}] {"ok": {"PGHOST": "h", "PGDBNAME": "o", "PGPORT": "5432", "user": "o", "=ssl": "PREFER"}}
+["jdbc:postgresql:", {"user": "o"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "", "PGPORT": "5432", "user": "o", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {"user": "o"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "5432", "user": "o", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"user": "o"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"user": "o"}] {"ok": {"PGHOST": "h", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {"user": "o", "password": "q"}] {"ok": {"PGHOST": "h", "password": "q", "PGDBNAME": "d", "PGPORT": "5432", "user": "o", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/", {"user": "o", "password": "q"}] {"ok": {"PGHOST": "h", "password": "q", "PGDBNAME": "o", "PGPORT": "5432", "user": "o", "=ssl": "PREFER"}}
+["jdbc:postgresql:", {"user": "o", "password": "q"}] {"ok": {"PGHOST": "localhost", "password": "q", "PGDBNAME": "", "PGPORT": "5432", "user": "o", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {"user": "o", "password": "q"}] {"ok": {"PGHOST": "localhost", "password": "q", "PGDBNAME": "d", "PGPORT": "5432", "user": "o", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"user": "o", "password": "q"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"user": "o", "password": "q"}] {"ok": {"PGHOST": "h", "password": "q", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {"PGHOST": "i"}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/", {"PGHOST": "i"}] {"ok": {"PGHOST": "h", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:", {"PGHOST": "i"}] {"ok": {"PGHOST": "i", "PGDBNAME": "", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {"PGHOST": "i"}] {"ok": {"PGHOST": "i", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"PGHOST": "i"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"PGHOST": "i"}] {"ok": {"PGHOST": "h", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {"PGPORT": "9"}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/", {"PGPORT": "9"}] {"ok": {"PGHOST": "h", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:", {"PGPORT": "9"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "", "PGPORT": "9", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {"PGPORT": "9"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "9", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"PGPORT": "9"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"PGPORT": "9"}] {"ok": {"PGHOST": "h", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {"PGDBNAME": "e"}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/", {"PGDBNAME": "e"}] {"ok": {"PGHOST": "h", "PGDBNAME": "e", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:", {"PGDBNAME": "e"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {"PGDBNAME": "e"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"PGDBNAME": "e"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"PGDBNAME": "e"}] {"ok": {"PGHOST": "h", "PGDBNAME": "e", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {"host": "i"}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "host": "i", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/", {"host": "i"}] {"ok": {"PGHOST": "h", "host": "i", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:", {"host": "i"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "", "host": "i", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {"host": "i"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "host": "i", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"host": "i"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "host": "i", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"host": "i"}] {"ok": {"PGHOST": "h", "host": "i", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {"sslmode": "require"}] {"ok": {"sslmode": "require", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "REQUIRE"}}
+["jdbc:postgresql://h/", {"sslmode": "require"}] {"ok": {"sslmode": "require", "PGHOST": "h", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "=ssl": "REQUIRE"}}
+["jdbc:postgresql:", {"sslmode": "require"}] {"ok": {"sslmode": "require", "PGHOST": "localhost", "PGDBNAME": "", "PGPORT": "5432", "user": "osuser", "=ssl": "REQUIRE"}}
+["jdbc:postgresql:d", {"sslmode": "require"}] {"ok": {"sslmode": "require", "PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "REQUIRE"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"sslmode": "require"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"sslmode": "require"}] {"ok": {"sslmode": "require", "PGHOST": "h", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "REQUIRE"}}
+["jdbc:postgresql://h/d", {"sslMode": "require"}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "sslMode": "require", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/", {"sslMode": "require"}] {"ok": {"PGHOST": "h", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "sslMode": "require", "=ssl": "PREFER"}}
+["jdbc:postgresql:", {"sslMode": "require"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "", "PGPORT": "5432", "user": "osuser", "sslMode": "require", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {"sslMode": "require"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "sslMode": "require", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"sslMode": "require"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "user": "u", "sslMode": "require", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"sslMode": "require"}] {"ok": {"PGHOST": "h", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "sslMode": "require", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {"ssl": "true"}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql://h/", {"ssl": "true"}] {"ok": {"PGHOST": "h", "PGDBNAME": "osuser", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql:", {"ssl": "true"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql:d", {"ssl": "true"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"ssl": "true"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "ssl": "true", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"ssl": "true"}] {"ok": {"PGHOST": "h", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "ssl": "true", "=ssl": "VERIFY_FULL"}}
+["jdbc:postgresql://h/d", {"sslmode": "disable", "ssl": "true"}] {"ok": {"sslmode": "disable", "PGHOST": "h", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "DISABLE"}}
+["jdbc:postgresql://h/", {"sslmode": "disable", "ssl": "true"}] {"ok": {"sslmode": "disable", "PGHOST": "h", "PGDBNAME": "osuser", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "DISABLE"}}
+["jdbc:postgresql:", {"sslmode": "disable", "ssl": "true"}] {"ok": {"sslmode": "disable", "PGHOST": "localhost", "PGDBNAME": "", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "DISABLE"}}
+["jdbc:postgresql:d", {"sslmode": "disable", "ssl": "true"}] {"ok": {"sslmode": "disable", "PGHOST": "localhost", "PGDBNAME": "d", "PGPORT": "5432", "ssl": "true", "user": "osuser", "=ssl": "DISABLE"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"sslmode": "disable", "ssl": "true"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "ssl": "true", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"sslmode": "disable", "ssl": "true"}] {"ok": {"sslmode": "disable", "PGHOST": "h", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "ssl": "true", "=ssl": "DISABLE"}}
+["jdbc:postgresql://h/d", {"currentSchema": "s"}] {"ok": {"PGHOST": "h", "PGDBNAME": "d", "currentSchema": "s", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/", {"currentSchema": "s"}] {"ok": {"PGHOST": "h", "currentSchema": "s", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:", {"currentSchema": "s"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "", "currentSchema": "s", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {"currentSchema": "s"}] {"ok": {"PGHOST": "localhost", "PGDBNAME": "d", "currentSchema": "s", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"currentSchema": "s"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"currentSchema": "s"}] {"ok": {"PGHOST": "h", "currentSchema": "s", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d", {"service": "none"}] {"ok": {"PGHOST": "h", "service": "none", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/", {"service": "none"}] {"ok": {"PGHOST": "h", "service": "none", "PGDBNAME": "osuser", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:", {"service": "none"}] {"ok": {"PGHOST": "localhost", "service": "none", "PGDBNAME": "", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql:d", {"service": "none"}] {"ok": {"PGHOST": "localhost", "service": "none", "PGDBNAME": "d", "PGPORT": "5432", "user": "osuser", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/d?user=u&sslmode=prefer&password=p&currentSchema=c", {"service": "none"}] {"ok": {"sslmode": "prefer", "PGHOST": "h", "password": "p", "service": "none", "PGDBNAME": "d", "currentSchema": "c", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}
+["jdbc:postgresql://h/?user=u", {"service": "none"}] {"ok": {"PGHOST": "h", "service": "none", "PGDBNAME": "u", "PGPORT": "5432", "user": "u", "=ssl": "PREFER"}}

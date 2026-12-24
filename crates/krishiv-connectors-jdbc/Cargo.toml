@@ -16,4 +16,5 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
