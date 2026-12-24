@@ -542,8 +542,8 @@ fn read_slow_filtered() -> pb::Plan {
     }
 }
 
-/// Offering a source its filters runs user code while a statement is planned. The server has one
-/// worker, and still answers other calls meanwhile.
+/// Offering a source its filters runs user code while a statement is planned. That is the session's
+/// executor, not the server's one thread, which still answers other calls meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_source_that_plans_slowly_leaves_the_server_answering() {
     let (entered, planning) = std::sync::mpsc::channel();
