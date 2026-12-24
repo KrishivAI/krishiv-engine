@@ -1,0 +1,8970 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_hive_text_partition_goldens.py",
+ "spark_version": "4.2.0",
+ "cases": {
+  "added_column": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/added_column",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/added_column/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/added_column/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "added_column/k=a/part-0": "1,x,old\n2,y\n",
+    "added_column/k=b/part-0": "3,z,new\n4\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM added_column",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "old",
+       "a"
+      ],
+      [
+       "2",
+       "y",
+       null,
+       "a"
+      ],
+      [
+       "3",
+       "z",
+       "new",
+       "b"
+      ],
+      [
+       "4",
+       null,
+       null,
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "columns_char": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"decimal(5,2)\",\"nullable\":true,\"metadata\":{}},{\"name\":\"d\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}},{\"name\":\"e\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/columns_char",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "decimal(5,2)"
+      ],
+      [
+       "d",
+       "date"
+      ],
+      [
+       "e",
+       "boolean"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/columns_char/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "char(2)"
+        ],
+        [
+         "c",
+         "decimal(5,2)"
+        ],
+        [
+         "d",
+         "date"
+        ],
+        [
+         "e",
+         "boolean"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "columns_char/k=a/part-0": "007,007,1.255,2024-01-02,true\n 6,6.9,x,2024-1-2,T\nabc,,\\N,2024-02-30,FALSE\n300,1e3,-0.5,x,1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM columns_char",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "decimal(5,2)",
+       true
+      ],
+      [
+       "d",
+       "date",
+       true
+      ],
+      [
+       "e",
+       "boolean",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "300",
+       "1e3",
+       "-0.50",
+       null,
+       null,
+       "a"
+      ],
+      [
+       "7",
+       "007",
+       "1.26",
+       "2024-01-02",
+       "true",
+       "a"
+      ],
+      [
+       null,
+       "",
+       null,
+       "2024-03-01",
+       "false",
+       "a"
+      ],
+      [
+       null,
+       "6.9",
+       null,
+       "2024-01-02",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "columns_char_table": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"__CHAR_VARCHAR_TYPE_STRING\":\"char(4)\"}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"__CHAR_VARCHAR_TYPE_STRING\":\"varchar(2)\"}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/columns_char_table",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "char(4)"
+      ],
+      [
+       "b",
+       "varchar(2)"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/columns_char_table/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "string"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "columns_char_table/k=a/part-0": "ab,abc\nabcdef,a\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM columns_char_table",
+     "schema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "ab  ",
+       "ab",
+       "a"
+      ],
+      [
+       "abcd",
+       "a",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "columns_fewer": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"decimal(5,2)\",\"nullable\":true,\"metadata\":{}},{\"name\":\"d\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}},{\"name\":\"e\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/columns_fewer",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "decimal(5,2)"
+      ],
+      [
+       "d",
+       "date"
+      ],
+      [
+       "e",
+       "boolean"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/columns_fewer/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "columns_fewer/k=a/part-0": "007,007,1.255,2024-01-02,true\n 6,6.9,x,2024-1-2,T\nabc,,\\N,2024-02-30,FALSE\n300,1e3,-0.5,x,1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM columns_fewer",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "decimal(5,2)",
+       true
+      ],
+      [
+       "d",
+       "date",
+       true
+      ],
+      [
+       "e",
+       "boolean",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "300",
+       "1e3",
+       "-0.50",
+       null,
+       null,
+       "a"
+      ],
+      [
+       "7",
+       "007",
+       "1.26",
+       "2024-01-02",
+       "true",
+       "a"
+      ],
+      [
+       null,
+       "",
+       null,
+       "2024-03-01",
+       "false",
+       "a"
+      ],
+      [
+       null,
+       "6.9",
+       null,
+       "2024-01-02",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "columns_more": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"decimal(5,2)\",\"nullable\":true,\"metadata\":{}},{\"name\":\"d\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}},{\"name\":\"e\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/columns_more",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "decimal(5,2)"
+      ],
+      [
+       "d",
+       "date"
+      ],
+      [
+       "e",
+       "boolean"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/columns_more/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "decimal(5,2)"
+        ],
+        [
+         "d",
+         "date"
+        ],
+        [
+         "e",
+         "boolean"
+        ],
+        [
+         "f",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "columns_more/k=a/part-0": "007,007,1.255,2024-01-02,true\n 6,6.9,x,2024-1-2,T\nabc,,\\N,2024-02-30,FALSE\n300,1e3,-0.5,x,1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM columns_more",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "decimal(5,2)",
+       true
+      ],
+      [
+       "d",
+       "date",
+       true
+      ],
+      [
+       "e",
+       "boolean",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "300",
+       "1e3",
+       "-0.50",
+       null,
+       null,
+       "a"
+      ],
+      [
+       "7",
+       "007",
+       "1.26",
+       "2024-01-02",
+       "true",
+       "a"
+      ],
+      [
+       null,
+       "",
+       null,
+       "2024-03-01",
+       "false",
+       "a"
+      ],
+      [
+       null,
+       "6.9",
+       null,
+       "2024-01-02",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "columns_nested": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":{\"type\":\"array\",\"elementType\":\"integer\",\"containsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"y\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/columns_nested",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "array<int>"
+      ],
+      [
+       "b",
+       "struct<x:int,y:string>"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/columns_nested/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "array<string>"
+        ],
+        [
+         "b",
+         "struct<x:int>"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "columns_nested/k=a/part-0": "1\u00022,3\u0002z\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM columns_nested",
+     "schema": [
+      [
+       "a",
+       "array<int>",
+       true
+      ],
+      [
+       "b",
+       "struct<x:int,y:string>",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "[1, 2]",
+       "{3, z}",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "columns_renamed": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"decimal(5,2)\",\"nullable\":true,\"metadata\":{}},{\"name\":\"d\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}},{\"name\":\"e\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/columns_renamed",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "decimal(5,2)"
+      ],
+      [
+       "d",
+       "date"
+      ],
+      [
+       "e",
+       "boolean"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/columns_renamed/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "e",
+         "int"
+        ],
+        [
+         "d",
+         "string"
+        ],
+        [
+         "x",
+         "decimal(5,2)"
+        ],
+        [
+         "y",
+         "date"
+        ],
+        [
+         "z",
+         "boolean"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "columns_renamed/k=a/part-0": "007,007,1.255,2024-01-02,true\n 6,6.9,x,2024-1-2,T\nabc,,\\N,2024-02-30,FALSE\n300,1e3,-0.5,x,1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM columns_renamed",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "decimal(5,2)",
+       true
+      ],
+      [
+       "d",
+       "date",
+       true
+      ],
+      [
+       "e",
+       "boolean",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "300",
+       "1e3",
+       "-0.50",
+       null,
+       null,
+       "a"
+      ],
+      [
+       "7",
+       "007",
+       "1.26",
+       "2024-01-02",
+       "true",
+       "a"
+      ],
+      [
+       null,
+       "",
+       null,
+       "2024-03-01",
+       "false",
+       "a"
+      ],
+      [
+       null,
+       "6.9",
+       null,
+       "2024-01-02",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "columns_string_from_int": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"decimal(5,2)\",\"nullable\":true,\"metadata\":{}},{\"name\":\"d\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}},{\"name\":\"e\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/columns_string_from_int",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "decimal(5,2)"
+      ],
+      [
+       "d",
+       "date"
+      ],
+      [
+       "e",
+       "boolean"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/columns_string_from_int/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "tinyint"
+        ],
+        [
+         "b",
+         "int"
+        ],
+        [
+         "c",
+         "double"
+        ],
+        [
+         "d",
+         "timestamp"
+        ],
+        [
+         "e",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "columns_string_from_int/k=a/part-0": "007,007,1.255,2024-01-02,true\n 6,6.9,x,2024-1-2,T\nabc,,\\N,2024-02-30,FALSE\n300,1e3,-0.5,x,1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM columns_string_from_int",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "decimal(5,2)",
+       true
+      ],
+      [
+       "d",
+       "date",
+       true
+      ],
+      [
+       "e",
+       "boolean",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "300",
+       "1e3",
+       "-0.50",
+       null,
+       null,
+       "a"
+      ],
+      [
+       "7",
+       "007",
+       "1.26",
+       "2024-01-02",
+       "true",
+       "a"
+      ],
+      [
+       null,
+       "",
+       null,
+       "2024-03-01",
+       "false",
+       "a"
+      ],
+      [
+       null,
+       "6.9",
+       null,
+       "2024-01-02",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "columns_strings": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"decimal(5,2)\",\"nullable\":true,\"metadata\":{}},{\"name\":\"d\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}},{\"name\":\"e\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/columns_strings",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "decimal(5,2)"
+      ],
+      [
+       "d",
+       "date"
+      ],
+      [
+       "e",
+       "boolean"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/columns_strings/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "string"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ],
+        [
+         "d",
+         "string"
+        ],
+        [
+         "e",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "columns_strings/k=a/part-0": "007,007,1.255,2024-01-02,true\n 6,6.9,x,2024-1-2,T\nabc,,\\N,2024-02-30,FALSE\n300,1e3,-0.5,x,1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM columns_strings",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "decimal(5,2)",
+       true
+      ],
+      [
+       "d",
+       "date",
+       true
+      ],
+      [
+       "e",
+       "boolean",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "300",
+       "1e3",
+       "-0.50",
+       null,
+       null,
+       "a"
+      ],
+      [
+       "7",
+       "007",
+       "1.26",
+       "2024-01-02",
+       "true",
+       "a"
+      ],
+      [
+       null,
+       "",
+       null,
+       "2024-03-01",
+       "false",
+       "a"
+      ],
+      [
+       null,
+       "6.9",
+       null,
+       "2024-01-02",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "columns_wider": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"decimal(5,2)\",\"nullable\":true,\"metadata\":{}},{\"name\":\"d\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}},{\"name\":\"e\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/columns_wider",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "decimal(5,2)"
+      ],
+      [
+       "d",
+       "date"
+      ],
+      [
+       "e",
+       "boolean"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/columns_wider/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "bigint"
+        ],
+        [
+         "b",
+         "decimal(4,1)"
+        ],
+        [
+         "c",
+         "decimal(10,4)"
+        ],
+        [
+         "d",
+         "date"
+        ],
+        [
+         "e",
+         "boolean"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "columns_wider/k=a/part-0": "007,007,1.255,2024-01-02,true\n 6,6.9,x,2024-1-2,T\nabc,,\\N,2024-02-30,FALSE\n300,1e3,-0.5,x,1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM columns_wider",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "decimal(5,2)",
+       true
+      ],
+      [
+       "d",
+       "date",
+       true
+      ],
+      [
+       "e",
+       "boolean",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "300",
+       "1e3",
+       "-0.50",
+       null,
+       null,
+       "a"
+      ],
+      [
+       "7",
+       "007",
+       "1.26",
+       "2024-01-02",
+       "true",
+       "a"
+      ],
+      [
+       null,
+       "",
+       null,
+       "2024-03-01",
+       "false",
+       "a"
+      ],
+      [
+       null,
+       "6.9",
+       null,
+       "2024-01-02",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "csv_parameters": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "quoteChar": "x",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/csv_parameters",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.OpenCSVSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/csv_parameters/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.OpenCSVSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "csv_parameters/k=a/part-0": "2,xe,fx,g\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM csv_parameters",
+     "schema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "e,f",
+       "g",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "csv_partition": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/csv_partition",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/csv_partition/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/csv_partition/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.OpenCSVSerde",
+       "serde_parameters": {},
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "csv_partition/k=a/part-0": "1,\"x\"\n",
+    "csv_partition/k=b/part-0": "1,\"x\"\n\" 6\",y\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM csv_partition",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\"x\"",
+       "a"
+      ],
+      [
+       "1",
+       "x",
+       "b"
+      ],
+      [
+       null,
+       "y",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "csv_table": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/csv_table",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.OpenCSVSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/csv_table/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.OpenCSVSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/csv_table/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.OpenCSVSerde",
+       "serde_parameters": {
+        "quoteChar": "x",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "string"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "c"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/csv_table/k=c",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "csv_table/k=a/part-0": "1,\"x\"\n",
+    "csv_table/k=b/part-0": "1,\"x\"\n",
+    "csv_table/k=c/part-0": "1,\"x\"\nz,y\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM csv_table",
+     "schema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\"x\"",
+       "c"
+      ],
+      [
+       "1",
+       "x",
+       "a"
+      ],
+      [
+       "1",
+       null,
+       "b"
+      ],
+      [
+       "z",
+       "y",
+       "c"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM csv_table WHERE k = 'a'",
+     "schema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM csv_table WHERE k = 'b'",
+     "schema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       null,
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM csv_table WHERE k = 'c'",
+     "schema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\"x\"",
+       "c"
+      ],
+      [
+       "z",
+       "y",
+       "c"
+      ]
+     ]
+    }
+   ]
+  },
+  "delimiter_in_parameters": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "field.delim": ",",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/delimiter_in_parameters",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/delimiter_in_parameters/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {
+       "field.delim": ";"
+      },
+      "storage": {
+       "location": "{WH}/delimiter_in_parameters/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "delimiter_in_parameters/k=a/part-0": "1,x;y,z\n2;x,y;z\n",
+    "delimiter_in_parameters/k=b/part-0": "1,x;y,z\n2;x,y;z\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM delimiter_in_parameters",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x;y",
+       "z",
+       "a"
+      ],
+      [
+       "2",
+       "x,y",
+       "z",
+       "b"
+      ],
+      [
+       null,
+       "y,z",
+       null,
+       "b"
+      ],
+      [
+       null,
+       "y;z",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "escape_in_table_only": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/escape_in_table_only",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "escape.delim": "\\",
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/escape_in_table_only/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "escape_in_table_only/k=a/part-0": "1,a\\,b,c\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM escape_in_table_only",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a,b",
+       "c",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "folder_escaped": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/folder_escaped",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "100%"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_escaped/k=100%25",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "A/B"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_escaped/k=A%2FB",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "UP"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_escaped/k=UP",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_escaped/k=a b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a=b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_escaped/k=a%3Db",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "\u00e9"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_escaped/k=\u00e9",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "folder_escaped/k=100%25/part-0": "1,x\n",
+    "folder_escaped/k=A%2FB/part-0": "1,x\n",
+    "folder_escaped/k=UP/part-0": "1,x\n",
+    "folder_escaped/k=a b/part-0": "1,x\n",
+    "folder_escaped/k=a%3Db/part-0": "1,x\n",
+    "folder_escaped/k=\u00e9/part-0": "1,x\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM folder_escaped",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "100%"
+      ],
+      [
+       "1",
+       "x",
+       "A/B"
+      ],
+      [
+       "1",
+       "x",
+       "UP"
+      ],
+      [
+       "1",
+       "x",
+       "a b"
+      ],
+      [
+       "1",
+       "x",
+       "a=b"
+      ],
+      [
+       "1",
+       "x",
+       "\u00e9"
+      ]
+     ]
+    }
+   ]
+  },
+  "folder_files": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/folder_files",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_files/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "none"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_files/k=none",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "folder_files/k=a/.hidden": "1,x\n",
+    "folder_files/k=a/_hidden": "1,x\n",
+    "folder_files/k=a/b.csv": "2,y\n",
+    "folder_files/k=a/empty": "",
+    "folder_files/k=a/part-0": "1,x\n",
+    "folder_files/k=a/z.gz": "\u001f\u008b\b\u0000\u0000\u0000\u0000\u0000\u0002\u00ff3\u00d6\u00a9\u00e2\u0002\u0000\u00b5O\u0088\u00c7\u0004\u0000\u0000\u0000"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM folder_files",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "a"
+      ],
+      [
+       "2",
+       "y",
+       "a"
+      ],
+      [
+       "3",
+       "z",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "folder_hidden_nested": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/folder_hidden_nested",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_hidden_nested/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "folder_hidden_nested/k=a/.sub/part-0": "3,z\n",
+    "folder_hidden_nested/k=a/_sub/part-0": "2,y\n",
+    "folder_hidden_nested/k=a/part-0": "1,x\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM folder_hidden_nested",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "folder_location": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/folder_location",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_location/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/elsewhere/folder_location/k=zzz",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "folder_location/k=a/part-0": "1,x\n",
+    "folder_location/k=ghost/part-0": "1,x\n",
+    "elsewhere/folder_location/k=zzz/part-0": "2,y\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM folder_location",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "a"
+      ],
+      [
+       "2",
+       "y",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM folder_location WHERE k = 'b'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "y",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM folder_location WHERE k = 'zzz'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "folder_missing": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/folder_missing",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_missing/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "gone"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_missing/k=gone",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "folder_missing/k=a/part-0": "1,x\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM folder_missing",
+     "error": "Py4JJavaError",
+     "causes": [
+      "org.apache.hadoop.mapred.InvalidInputException",
+      "java.io.IOException"
+     ]
+    },
+    {
+     "sql": "SELECT * FROM folder_missing WHERE k = 'a'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM folder_missing WHERE k = 'gone'",
+     "error": "Py4JJavaError",
+     "causes": [
+      "org.apache.hadoop.mapred.InvalidInputException",
+      "java.io.IOException"
+     ]
+    }
+   ]
+  },
+  "folder_nested": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/folder_nested",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_nested/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "folder_nested/k=a/part-0": "1,x\n",
+    "folder_nested/k=a/sub/part-0": "2,y\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM folder_nested",
+     "error": "Py4JJavaError",
+     "causes": [
+      "java.io.IOException"
+     ]
+    }
+   ]
+  },
+  "folder_shared": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/folder_shared",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_shared/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/folder_shared/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "folder_shared/k=a/part-0": "1,x\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM folder_shared",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "a"
+      ],
+      [
+       "1",
+       "x",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM folder_shared WHERE k = 'b'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "no_delimiter_in_partition": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/no_delimiter_in_partition",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/no_delimiter_in_partition/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {},
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "no_delimiter_in_partition/k=a/part-0": "1,x;y,z\n2;x,y;z\n3\u0001x,y\u0001z\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM no_delimiter_in_partition",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x;y",
+       "z",
+       "a"
+      ],
+      [
+       null,
+       "y\u0001z",
+       null,
+       "a"
+      ],
+      [
+       null,
+       "y;z",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "no_delimiter_in_table": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/no_delimiter_in_table",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/no_delimiter_in_table/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "no_delimiter_in_table/k=a/part-0": "1,x;y,z\n2;x,y;z\n3\u0001x,y\u0001z\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM no_delimiter_in_table",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x;y",
+       "z",
+       "a"
+      ],
+      [
+       null,
+       "y\u0001z",
+       null,
+       "a"
+      ],
+      [
+       null,
+       "y;z",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "null_all": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "serialization.null.format": "t",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/null_all",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": "1",
+      "serialization.null.format": "s"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_all/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1",
+        "serialization.null.format": "s"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {
+       "serialization.null.format": "q"
+      },
+      "storage": {
+       "location": "{WH}/null_all/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1",
+        "serialization.null.format": "p"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "null_all/k=a/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n",
+    "null_all/k=b/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM null_all",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\\N",
+       "t",
+       "a"
+      ],
+      [
+       "1",
+       "\\N",
+       "t",
+       "b"
+      ],
+      [
+       "2",
+       "s",
+       "p",
+       "b"
+      ],
+      [
+       "2",
+       null,
+       "p",
+       "a"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "a"
+      ],
+      [
+       "3",
+       null,
+       "\\N",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "null_partition_parameter": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/null_partition_parameter",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_partition_parameter/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {
+       "serialization.null.format": "q"
+      },
+      "storage": {
+       "location": "{WH}/null_partition_parameter/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "null_partition_parameter/k=a/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n",
+    "null_partition_parameter/k=b/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM null_partition_parameter",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\\N",
+       "t",
+       "b"
+      ],
+      [
+       "1",
+       null,
+       "t",
+       "a"
+      ],
+      [
+       "2",
+       "s",
+       "p",
+       "a"
+      ],
+      [
+       "2",
+       "s",
+       "p",
+       "b"
+      ],
+      [
+       "3",
+       "q",
+       null,
+       "a"
+      ],
+      [
+       "3",
+       null,
+       "\\N",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "null_partition_serde": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/null_partition_serde",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_partition_serde/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_partition_serde/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1",
+        "serialization.null.format": "p"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "null_partition_serde/k=a/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n",
+    "null_partition_serde/k=b/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM null_partition_serde",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\\N",
+       "t",
+       "b"
+      ],
+      [
+       "1",
+       null,
+       "t",
+       "a"
+      ],
+      [
+       "2",
+       "s",
+       "p",
+       "a"
+      ],
+      [
+       "2",
+       "s",
+       null,
+       "b"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "b"
+      ],
+      [
+       "3",
+       "q",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "null_table": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "serialization.null.format": "t",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/null_table",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "null_table/k=a/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n",
+    "null_table/k=b/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM null_table",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\\N",
+       null,
+       "a"
+      ],
+      [
+       "1",
+       "\\N",
+       null,
+       "b"
+      ],
+      [
+       "2",
+       "s",
+       "p",
+       "a"
+      ],
+      [
+       "2",
+       "s",
+       "p",
+       "b"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "a"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "null_table_and_its_serde": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "serialization.null.format": "t",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/null_table_and_its_serde",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": "1",
+      "serialization.null.format": "s"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table_and_its_serde/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1",
+        "serialization.null.format": "s"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table_and_its_serde/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1",
+        "serialization.null.format": "s"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "null_table_and_its_serde/k=a/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n",
+    "null_table_and_its_serde/k=b/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM null_table_and_its_serde",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\\N",
+       "t",
+       "a"
+      ],
+      [
+       "1",
+       "\\N",
+       "t",
+       "b"
+      ],
+      [
+       "2",
+       null,
+       "p",
+       "a"
+      ],
+      [
+       "2",
+       null,
+       "p",
+       "b"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "a"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "null_table_and_partition_serde": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "serialization.null.format": "t",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/null_table_and_partition_serde",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table_and_partition_serde/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table_and_partition_serde/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1",
+        "serialization.null.format": "p"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "null_table_and_partition_serde/k=a/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n",
+    "null_table_and_partition_serde/k=b/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM null_table_and_partition_serde",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\\N",
+       "t",
+       "b"
+      ],
+      [
+       "1",
+       "\\N",
+       null,
+       "a"
+      ],
+      [
+       "2",
+       "s",
+       "p",
+       "a"
+      ],
+      [
+       "2",
+       "s",
+       null,
+       "b"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "a"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "null_table_late": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "serialization.null.format": "t",
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/null_table_late",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table_late/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table_late/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "null_table_late/k=a/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n",
+    "null_table_late/k=b/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM null_table_late",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\\N",
+       null,
+       "a"
+      ],
+      [
+       "1",
+       "\\N",
+       null,
+       "b"
+      ],
+      [
+       "2",
+       "s",
+       "p",
+       "a"
+      ],
+      [
+       "2",
+       "s",
+       "p",
+       "b"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "a"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "null_table_serde": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/null_table_serde",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": "1",
+      "serialization.null.format": "s"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table_serde/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1",
+        "serialization.null.format": "s"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/null_table_serde/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": "1",
+        "serialization.null.format": "s"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "null_table_serde/k=a/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n",
+    "null_table_serde/k=b/part-0": "1,\\N,t\n2,s,p\n3,q,\\N\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM null_table_serde",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "\\N",
+       "t",
+       "a"
+      ],
+      [
+       "1",
+       "\\N",
+       "t",
+       "b"
+      ],
+      [
+       "2",
+       null,
+       "p",
+       "a"
+      ],
+      [
+       "2",
+       null,
+       "p",
+       "b"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "a"
+      ],
+      [
+       "3",
+       "q",
+       "\\N",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "own_delimiter": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/own_delimiter",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/own_delimiter/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/own_delimiter/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ";",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "own_delimiter/k=a/part-0": "1,x;y,z\n2;x,y;z\n",
+    "own_delimiter/k=b/part-0": "1,x;y,z\n2;x,y;z\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM own_delimiter",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x;y",
+       "z",
+       "a"
+      ],
+      [
+       "2",
+       "x,y",
+       "z",
+       "b"
+      ],
+      [
+       null,
+       "y,z",
+       null,
+       "b"
+      ],
+      [
+       null,
+       "y;z",
+       null,
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM own_delimiter WHERE k = 'a'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x;y",
+       "z",
+       "a"
+      ],
+      [
+       null,
+       "y;z",
+       null,
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM own_delimiter WHERE k = 'b'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "x,y",
+       "z",
+       "b"
+      ],
+      [
+       null,
+       "y,z",
+       null,
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_partition": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_partition",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/parquet_partition/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/parquet_partition/k=b",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {},
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "parquet_partition/k=a/part-0": "1,x\n",
+    "parquet_partition/k=b/part-0.parquet": "PAR1\u0015\u0000\u0015\b\u0015\f\u0015\u00fe\u0098\u00d6\u00da\b\u001c\u0015\u0002\u0015\u0000\u0015\b\u0015\b\u0000\u0000\u0004\f\u0002\u0000\u0000\u0000\u0015\u0000\u0015\n\u0015\u000e\u0015\u00ab\u00b6\u00a7\u00fc\u0004\u001c\u0015\u0002\u0015\u0000\u0015\b\u0015\b\u0000\u0000\u0005\u0010\u0001\u0000\u0000\u0000y\u0019\u0011\u0002\u0019\u0018\u0004\u0002\u0000\u0000\u0000\u0019\u0018\u0004\u0002\u0000\u0000\u0000\u0015\u0002\u0019\u0016\u0000\u0000\u0019\u0011\u0002\u0019\u0018\u0001y\u0019\u0018\u0001y\u0015\u0002\u0019\u0016\u0000\u0000\u0019\u001c\u0016\b\u0015:\u0016\u0000\u0000\u0000\u0019\u001c\u0016B\u0015<\u0016\u0000\u0000\u0019\u0016\u0002\u0000\u0015\u0002\u0019<H\fspark_schema\u0015\u0004\u0000\u0015\u0002%\u0000\u0018\u0001a\u0000\u0015\f%\u0000\u0018\u0001b%\u0000L\u001c\u0000\u0000\u0000\u0016\u0002\u0019\u001c\u0019,&\u0000\u001c\u0015\u0002\u0019%\b\u0000\u0019\u0018\u0001a\u0015\u0002\u0016\u0002\u00166\u0016:&\b<\u0018\u0004\u0002\u0000\u0000\u0000\u0018\u0004\u0002\u0000\u0000\u0000\u0016\u0000(\u0004\u0002\u0000\u0000\u0000\u0018\u0004\u0002\u0000\u0000\u0000\u0000\u0019\u001c\u0015\u0000\u0015\u0000\u0015\u0002\u0000<\u0000\u0000\u0016\u00ce\u0001\u0015\u0014\u0016~\u0015.\u0000&\u0000\u001c\u0015\f\u0019%\b\u0000\u0019\u0018\u0001b\u0015\u0002\u0016\u0002\u00168\u0016<&B<\u0018\u0001y\u0018\u0001y\u0016\u0000(\u0001y\u0018\u0001y\u0000\u0019\u001c\u0015\u0000\u0015\u0000\u0015\u0002\u0000<\u0016\u0002\u0000\u0000\u0016\u00e2\u0001\u0015\u001a\u0016\u00ac\u0001\u0015\"\u0000\u0016n\u0016\u0002&\b\u0016v\u0014\u0000\u0000\u0019,\u0018\u0018org.apache.spark.version\u0018\u00054.2.0\u0000\u0018)org.apache.spark.sql.parquet.row.metadata\u0018\u0095\u0001{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":false,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":false,\"metadata\":{}}]}\u0000\u0018Jparquet-mr version 1.17.0 (build fac0c746532e133beb928a7f6a7e57b510b477a1)\u0019,\u001c\u0000\u0000\u001c\u0000\u0000\u0000\u0002\u0002\u0000\u0000PAR1"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_partition",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "a"
+      ],
+      [
+       "2",
+       "y",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM parquet_partition WHERE k = 'a'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM parquet_partition WHERE k = 'b'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "y",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_table": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_table",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/parquet_table/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "parquet_table/k=a/part-0": "1,x\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_table",
+     "error": "Py4JJavaError",
+     "causes": [
+      "org.apache.spark.SparkException",
+      "java.lang.RuntimeException"
+     ]
+    }
+   ]
+  },
+  "partition_format_only": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/partition_format_only",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "serialization.format": ";"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/partition_format_only/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "partition_format_only/k=a/part-0": "1,x;y,z\n2;x,y;z\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM partition_format_only",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x;y",
+       "z",
+       "a"
+      ],
+      [
+       null,
+       "y;z",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "table_delimiter_changed": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/table_delimiter_changed",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ";",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/table_delimiter_changed/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/table_delimiter_changed/k=b",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ";",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "table_delimiter_changed/k=a/part-0": "1,x;y,z\n2;x,y;z\n",
+    "table_delimiter_changed/k=b/part-0": "1,x;y,z\n2;x,y;z\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM table_delimiter_changed",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x;y",
+       "z",
+       "a"
+      ],
+      [
+       "2",
+       "x,y",
+       "z",
+       "b"
+      ],
+      [
+       null,
+       "y,z",
+       null,
+       "b"
+      ],
+      [
+       null,
+       "y;z",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "table_field_over_partition_format": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/table_field_over_partition_format",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/table_field_over_partition_format/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "serialization.format": ";"
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ],
+        [
+         "b",
+         "string"
+        ],
+        [
+         "c",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "table_field_over_partition_format/k=a/part-0": "1,x;y,z\n2;x,y;z\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM table_field_over_partition_format",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x;y",
+       "z",
+       "a"
+      ],
+      [
+       null,
+       "y;z",
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "type_bigint": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "bigint"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_bigint",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "9223372036854775807"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_bigint/k=9223372036854775807",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_bigint/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_bigint/k=9223372036854775807/part-0": "0\n",
+    "type_bigint/k=__HIVE_DEFAULT_PARTITION__/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_bigint",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"BIGINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_bigint WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"BIGINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_bigint WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "9223372036854775807"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_bigint WHERE k = 9223372036854775807",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "9223372036854775807"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_bigint WHERE k <> 9223372036854775807",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": []
+    },
+    {
+     "sql": "SELECT * FROM type_bigint WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"BIGINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_binary": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"binary\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "binary"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_binary",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_binary/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "ab"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_binary/k=ab",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_binary/k=__HIVE_DEFAULT_PARTITION__/part-0": "1\n",
+    "type_binary/k=ab/part-0": "0\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_binary",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "binary",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "ab"
+      ],
+      [
+       "1",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_binary WHERE k IS NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "binary",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_binary WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "binary",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "ab"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_binary WHERE k = X'6162'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "binary",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "ab"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_binary WHERE k <> X'6162'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "binary",
+       true
+      ]
+     ],
+     "rows": []
+    },
+    {
+     "sql": "SELECT * FROM type_binary WHERE a = 0",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "binary",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "ab"
+      ]
+     ]
+    }
+   ]
+  },
+  "type_boolean": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "boolean"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_boolean",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_boolean/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "false"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_boolean/k=false",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "true"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_boolean/k=true",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_boolean/k=__HIVE_DEFAULT_PARTITION__/part-0": "2\n",
+    "type_boolean/k=false/part-0": "1\n",
+    "type_boolean/k=true/part-0": "0\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_boolean",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"BOOLEAN\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_boolean WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"BOOLEAN\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_boolean WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "boolean",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "true"
+      ],
+      [
+       "1",
+       "false"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_boolean WHERE k = true",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "boolean",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "true"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_boolean WHERE k <> true",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "boolean",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "false"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_boolean WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"BOOLEAN\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_char": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"__CHAR_VARCHAR_TYPE_STRING\":\"char(3)\"}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "char(3)"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_char",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_char/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a  "
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_char/k=a  ",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_char/k=__HIVE_DEFAULT_PARTITION__/part-0": "1\n",
+    "type_char/k=a  /part-0": "0\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_char",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a  "
+      ],
+      [
+       "1",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_char WHERE k IS NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_char WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a  "
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_char WHERE k = 'a'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a  "
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_char WHERE k <> 'a'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    },
+    {
+     "sql": "SELECT * FROM type_char WHERE a = 0",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a  "
+      ]
+     ]
+    }
+   ]
+  },
+  "type_date": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "date"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_date",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "0001-01-01"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_date/k=0001-01-01",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2024-01-02"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_date/k=2024-01-02",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_date/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_date/k=0001-01-01/part-0": "1\n",
+    "type_date/k=2024-01-02/part-0": "0\n",
+    "type_date/k=__HIVE_DEFAULT_PARTITION__/part-0": "2\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_date",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"DATE\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_date WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"DATE\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_date WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "date",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "2024-01-02"
+      ],
+      [
+       "1",
+       "0001-01-01"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_date WHERE k = DATE'2024-01-02'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "date",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "2024-01-02"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_date WHERE k <> DATE'2024-01-02'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "date",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "0001-01-01"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_date WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"DATE\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_decimal": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "decimal(10,2)"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_decimal",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "-20.00"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_decimal/k=-20.00",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "1.50"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_decimal/k=1.50",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_decimal/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_decimal/k=-20.00/part-0": "1\n",
+    "type_decimal/k=1.50/part-0": "0\n",
+    "type_decimal/k=__HIVE_DEFAULT_PARTITION__/part-0": "2\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_decimal",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"DECIMAL(10,2)\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_decimal WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"DECIMAL(10,2)\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_decimal WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "decimal(10,2)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.50"
+      ],
+      [
+       "1",
+       "-20.00"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_decimal WHERE k = 1.5",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "decimal(10,2)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.50"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_decimal WHERE k <> 1.5",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "decimal(10,2)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "-20.00"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_decimal WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"DECIMAL(10,2)\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_double": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"double\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "double"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_double",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1.0E20"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_double/k=1.0E20",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "1.5"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_double/k=1.5",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_double/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_double/k=1.0E20/part-0": "1\n",
+    "type_double/k=1.5/part-0": "0\n",
+    "type_double/k=__HIVE_DEFAULT_PARTITION__/part-0": "2\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_double",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"DOUBLE\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_double WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"DOUBLE\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_double WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "double",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.5"
+      ],
+      [
+       "1",
+       "1.0E20"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_double WHERE k = 1.5",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "double",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.5"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_double WHERE k <> 1.5",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "double",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1.0E20"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_double WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"DOUBLE\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_float": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"float\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "float"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_float",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1.5"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_float/k=1.5",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_float/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_float/k=1.5/part-0": "0\n",
+    "type_float/k=__HIVE_DEFAULT_PARTITION__/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_float",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"FLOAT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_float WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"FLOAT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_float WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "float",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.5"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_float WHERE k = 1.5",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "float",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.5"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_float WHERE k <> 1.5",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "float",
+       true
+      ]
+     ],
+     "rows": []
+    },
+    {
+     "sql": "SELECT * FROM type_float WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"FLOAT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_int": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_int",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "-7"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_int/k=-7",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_int/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_int/k=-7/part-0": "0\n",
+    "type_int/k=__HIVE_DEFAULT_PARTITION__/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_int",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_int WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_int WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "-7"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_int WHERE k = -7",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "-7"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_int WHERE k <> -7",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": []
+    },
+    {
+     "sql": "SELECT * FROM type_int WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_int_foreign_+8": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_int_foreign",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "+8"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_int_foreign/v+8",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_int_foreign/v+8/part-0": "1\n",
+    "type_int_foreign/v007/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_int_foreign",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "8"
+      ]
+     ]
+    }
+   ]
+  },
+  "type_int_foreign_007": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_int_foreign",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "007"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_int_foreign/v007",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_int_foreign/v007/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_int_foreign",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "7"
+      ]
+     ]
+    }
+   ]
+  },
+  "type_int_foreign_3000000000": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_int_foreign",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "3000000000"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_int_foreign/v3000000000",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_int_foreign/v+8/part-0": "1\n",
+    "type_int_foreign/v007/part-0": "1\n",
+    "type_int_foreign/v3000000000/part-0": "1\n",
+    "type_int_foreign/v9/part-0": "1\n",
+    "type_int_foreign/vabc/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_int_foreign",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '3000000000' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_int_foreign_9": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_int_foreign",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       " 9"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_int_foreign/v9",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_int_foreign/v+8/part-0": "1\n",
+    "type_int_foreign/v007/part-0": "1\n",
+    "type_int_foreign/v9/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_int_foreign",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "9"
+      ]
+     ]
+    }
+   ]
+  },
+  "type_int_foreign_abc": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_int_foreign",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "abc"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_int_foreign/vabc",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_int_foreign/v+8/part-0": "1\n",
+    "type_int_foreign/v007/part-0": "1\n",
+    "type_int_foreign/v9/part-0": "1\n",
+    "type_int_foreign/vabc/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_int_foreign",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'abc' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_smallint": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"short\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "smallint"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_smallint",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_smallint/k=1",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_smallint/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_smallint/k=1/part-0": "0\n",
+    "type_smallint/k=__HIVE_DEFAULT_PARTITION__/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_smallint",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"SMALLINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_smallint WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"SMALLINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_smallint WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "smallint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_smallint WHERE k = 1S",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "smallint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_smallint WHERE k <> 1S",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "smallint",
+       true
+      ]
+     ],
+     "rows": []
+    },
+    {
+     "sql": "SELECT * FROM type_smallint WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"SMALLINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_string": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_string",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_string/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_string/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_string/k=__HIVE_DEFAULT_PARTITION__/part-0": "1\n",
+    "type_string/k=__HIVE_DEFAULT_PARTITION__/part-1": "2\n",
+    "type_string/k=a/part-0": "0\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_string",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ],
+      [
+       "1",
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      [
+       "2",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_string WHERE k IS NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      [
+       "2",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_string WHERE k = '__HIVE_DEFAULT_PARTITION__'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    },
+    {
+     "sql": "SELECT * FROM type_string WHERE k IS NULL AND a = 2",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_string WHERE k IS NULL OR a = 0",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "type_timestamp": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"timestamp\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "timestamp"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_timestamp",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "2024-01-02 03:04:05"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_timestamp/k=2024-01-02 03%3A04%3A05",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2024-01-02 03:04:05.123456"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_timestamp/k=2024-01-02 03%3A04%3A05.123456",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_timestamp/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_timestamp/k=2024-01-02 03%3A04%3A05/part-0": "0\n",
+    "type_timestamp/k=2024-01-02 03%3A04%3A05.123456/part-0": "1\n",
+    "type_timestamp/k=__HIVE_DEFAULT_PARTITION__/part-0": "2\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_timestamp",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"TIMESTAMP\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_timestamp WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"TIMESTAMP\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_timestamp WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "timestamp",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "2024-01-02 03:04:05"
+      ],
+      [
+       "1",
+       "2024-01-02 03:04:05.123456"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_timestamp WHERE k = TIMESTAMP'2024-01-02 03:04:05'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "timestamp",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "2024-01-02 03:04:05"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_timestamp WHERE k <> TIMESTAMP'2024-01-02 03:04:05'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "timestamp",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "2024-01-02 03:04:05.123456"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_timestamp WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"TIMESTAMP\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_tinyint": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"byte\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "tinyint"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_tinyint",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_tinyint/k=1",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_tinyint/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_tinyint/k=1/part-0": "0\n",
+    "type_tinyint/k=__HIVE_DEFAULT_PARTITION__/part-0": "1\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_tinyint",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"TINYINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_tinyint WHERE k IS NULL",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"TINYINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_tinyint WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "tinyint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_tinyint WHERE k = 1Y",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "tinyint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_tinyint WHERE k <> 1Y",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "tinyint",
+       true
+      ]
+     ],
+     "rows": []
+    },
+    {
+     "sql": "SELECT * FROM type_tinyint WHERE a = 0",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"TINYINT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "type_two_keys": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"y\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"r\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "2",
+     "spark.sql.sources.schema.partCol.0": "y",
+     "spark.sql.sources.schema.partCol.1": "r"
+    },
+    "partition_keys": [
+     [
+      "y",
+      "int"
+     ],
+     [
+      "r",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_two_keys",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "2024",
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_two_keys/y=2024/r=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2024",
+       "eu"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_two_keys/y=2024/r=eu",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__",
+       "us"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_two_keys/y=__HIVE_DEFAULT_PARTITION__/r=us",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_two_keys/y=2024/r=__HIVE_DEFAULT_PARTITION__/part-0": "2\n",
+    "type_two_keys/y=2024/r=eu/part-0": "1\n",
+    "type_two_keys/y=__HIVE_DEFAULT_PARTITION__/r=us/part-0": "3\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_two_keys",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_two_keys WHERE y = 2024",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "y",
+       "int",
+       true
+      ],
+      [
+       "r",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "2024",
+       "eu"
+      ],
+      [
+       "2",
+       "2024",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_two_keys WHERE r = 'us'",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value '__HIVE_DEFAULT_PARTITION__' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    },
+    {
+     "sql": "SELECT * FROM type_two_keys WHERE y = 2024 AND r IS NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "y",
+       "int",
+       true
+      ],
+      [
+       "r",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "2024",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    }
+   ]
+  },
+  "type_varchar": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"__CHAR_VARCHAR_TYPE_STRING\":\"varchar(3)\"}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "varchar(3)"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_varchar",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": ","
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_varchar/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a"
+      ],
+      "parameters": {},
+      "storage": {
+       "location": "{WH}/type_varchar/k=a",
+       "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "field.delim": ",",
+        "serialization.format": ","
+       },
+       "columns": [
+        [
+         "a",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "files": {
+    "type_varchar/k=__HIVE_DEFAULT_PARTITION__/part-0": "1\n",
+    "type_varchar/k=a/part-0": "0\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_varchar",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ],
+      [
+       "1",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_varchar WHERE k IS NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "__HIVE_DEFAULT_PARTITION__"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_varchar WHERE k IS NOT NULL",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_varchar WHERE k = 'a'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM type_varchar WHERE k <> 'a'",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    },
+    {
+     "sql": "SELECT * FROM type_varchar WHERE a = 0",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "unpartitioned_csv_parameters": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "escape.delim": "#",
+     "field.delim": ";",
+     "quoteChar": "x",
+     "serialization.last.column.takes.rest": "true",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+    },
+    "partition_keys": [],
+    "storage": {
+     "location": "{WH}/unpartitioned_csv_parameters",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.OpenCSVSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": []
+   },
+   "files": {
+    "unpartitioned_csv_parameters/part-0": "1;a#;b;c;d\n2,xe,fx,g,h\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM unpartitioned_csv_parameters",
+     "schema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1;a#;b;c;d",
+       null,
+       null
+      ],
+      [
+       "2",
+       "e,f",
+       "g"
+      ]
+     ]
+    }
+   ]
+  },
+  "unpartitioned_parameters": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "escape.delim": "#",
+     "field.delim": ";",
+     "quoteChar": "x",
+     "serialization.last.column.takes.rest": "true",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+    },
+    "partition_keys": [],
+    "storage": {
+     "location": "{WH}/unpartitioned_parameters",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": []
+   },
+   "files": {
+    "unpartitioned_parameters/part-0": "1;a#;b;c;d\n2,xe,fx,g,h\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM unpartitioned_parameters",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a;b",
+       "c;d"
+      ],
+      [
+       null,
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "unpartitioned_parameters_and_serde": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "escape.delim": "#",
+     "field.delim": ";",
+     "quoteChar": "x",
+     "serialization.last.column.takes.rest": "true",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"c\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+    },
+    "partition_keys": [],
+    "storage": {
+     "location": "{WH}/unpartitioned_parameters_and_serde",
+     "input_format": "org.apache.hadoop.mapred.TextInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "field.delim": ",",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "a",
+       "int"
+      ],
+      [
+       "b",
+       "string"
+      ],
+      [
+       "c",
+       "string"
+      ]
+     ]
+    },
+    "partitions": []
+   },
+   "files": {
+    "unpartitioned_parameters_and_serde/part-0": "1;a#;b;c;d\n2,xe,fx,g,h\n"
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM unpartitioned_parameters_and_serde",
+     "schema": [
+      [
+       "a",
+       "int",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a;b",
+       "c;d"
+      ],
+      [
+       null,
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  }
+ }
+}

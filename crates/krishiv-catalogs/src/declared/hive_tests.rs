@@ -330,11 +330,75 @@ fn a_hive_parquet_table_reads_its_files() {
     );
 }
 
+fn text_table(dir: &Path, serde: &'static str) -> Table {
+    Table {
+        input_format: "org.apache.hadoop.mapred.TextInputFormat",
+        ..hive_table(dir, serde)
+    }
+}
+
+#[test]
+fn a_hive_text_table_reads_with_its_delimiters_null_text_and_char_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("f"), "1|ab\n2|abcd\n3|none\n").unwrap();
+    let mut t = text_table(
+        dir.path(),
+        "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+    );
+    t.cols = vec![("id", "bigint"), ("name", "char(3)")];
+    t.serde_params = vec![("field.delim", "|".to_owned())];
+    t.params
+        .push(("serialization.null.format", "none".to_owned()));
+    let (address, _server) = metastore(1, t);
+    assert_eq!(
+        rows(
+            &session(&address),
+            "SELECT id, coalesce(concat('[', name, ']'), 'NULL') FROM hms.db.t"
+        ),
+        pairs(&[(1, "[ab ]"), (2, "[abc]"), (3, "NULL")])
+    );
+}
+
+#[test]
+fn an_opencsv_table_has_string_columns_whatever_it_declares() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("f"), "\"1\",\"a,b\"\n2,c\n").unwrap();
+    let t = text_table(dir.path(), "org.apache.hadoop.hive.serde2.OpenCSVSerde");
+    let (address, _server) = metastore(1, t);
+    assert_eq!(
+        rows(
+            &session(&address),
+            "SELECT CAST(id AS BIGINT), concat(typeof(id), ' ', name) FROM hms.db.t"
+        ),
+        pairs(&[(1, "string a,b"), (2, "string c")])
+    );
+}
+
+#[test]
+fn a_text_table_with_a_nested_char_or_another_input_format_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let lazy = "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe";
+    let mut nested = text_table(dir.path(), lazy);
+    nested.cols = vec![("a", "array<char(3)>")];
+    let mut sequence = text_table(dir.path(), lazy);
+    sequence.input_format = "org.apache.hadoop.mapred.SequenceFileInputFormat";
+    for (t, want) in [
+        (nested, "CHAR or VARCHAR inside"),
+        (sequence, "whose format Krishiv does not read"),
+    ] {
+        let (address, _server) = metastore(1, t);
+        let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
+        assert!(e.to_string().contains(want), "{e}");
+    }
+}
+
 #[test]
 fn a_csv_table_and_an_unknown_format_are_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
-    let mut csv = hive_table(dir.path(), "org.apache.hadoop.hive.serde2.OpenCSVSerde");
-    csv.input_format = "org.apache.hadoop.mapred.TextInputFormat";
+    let mut csv = text_table(dir.path(), "org.apache.hadoop.hive.serde2.OpenCSVSerde");
+    // Spark's own CSV source, whatever the storage says.
+    csv.params
+        .push(("spark.sql.sources.provider", "csv".to_owned()));
     let (address, _server) = metastore(1, csv);
     let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
     assert_eq!(
@@ -347,9 +411,9 @@ fn a_csv_table_and_an_unknown_format_are_refused_by_name() {
         "{e}"
     );
 
-    let mut orc = hive_table(dir.path(), "org.apache.hadoop.hive.ql.io.orc.OrcSerde");
-    orc.input_format = "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat";
-    let (address, _server) = metastore(1, orc);
+    let mut avro = hive_table(dir.path(), "org.apache.hadoop.hive.serde2.avro.AvroSerDe");
+    avro.input_format = "org.apache.hadoop.hive.ql.io.avro.AvroContainerInputFormat";
+    let (address, _server) = metastore(1, avro);
     let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
     assert_eq!(
         e.error_class(),

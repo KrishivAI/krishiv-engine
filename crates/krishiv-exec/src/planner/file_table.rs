@@ -11,8 +11,8 @@ use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, FailedReadFileNoHint, KrishivError};
 use krishiv_io::split::SplitConfig;
 use krishiv_io::{
-    FileFormat, FileRef, FileStatistics, FormatOptions, IoContext, MetadataNeeds, MetadataPins,
-    ScalarValue, ScanOptions,
+    FileConstants, FileFormat, FileRef, FileStatistics, FormatOptions, IoContext, MetadataNeeds,
+    MetadataPins, ScalarValue, ScanOptions,
 };
 use krishiv_optimizer::{ColumnStats, StatSource, TableStats};
 use krishiv_plan::Literal;
@@ -65,8 +65,10 @@ pub struct FileTable {
     /// The exact counts and bounds of its data columns, when it was opened under
     /// `krishiv.optimizer.metadataAnswers = all`.
     summary: Option<Arc<FooterSummary>>,
-    /// The names of the columns read from the directories, not the files.
+    /// The names of the columns read from the directories (or from `constants`), not the files.
     partition_columns: Vec<String>,
+    /// Each file's values of `partition_columns`, when a catalog gave them.
+    constants: Option<Arc<FileConstants>>,
     /// The session's scan settings, for the samples' reads.
     scan_options: ScanOptions,
     /// Distinct counts estimated from samples (P2-T164 U6), by column name;
@@ -207,6 +209,7 @@ impl FileTable {
             file_rows,
             summary: summary.map(Arc::new),
             partition_columns: Vec::new(),
+            constants: None,
             scan_options,
             sampled: Arc::default(),
             outcomes: Arc::default(),
@@ -277,11 +280,20 @@ impl TableProvider for FileTable {
         }
         let mut fold = PartitionFold::new(&folded);
         for (file, rows) in self.files().iter().zip(&self.file_rows) {
-            let texts = krishiv_io::file_values(&file.path, self.partition_columns.len()).ok()?;
+            let (texts, given) = match &self.constants {
+                Some(c) => (Vec::new(), Some(c.get(&file.store, &file.path)?)),
+                None => {
+                    let columns = self.partition_columns.len();
+                    (krishiv_io::file_values(&file.path, columns).ok()?, None)
+                }
+            };
             let value = |name: &str| {
                 let at = self.partition_columns.iter().position(|c| c == name)?;
                 let field = self.table.field_with_name(name).ok()?;
-                krishiv_io::constant_column(field, texts.get(at)?.as_deref(), 1).ok()
+                match given {
+                    Some(values) => krishiv_io::scalar_column(field, values.get(at)?, 1).ok(),
+                    None => krishiv_io::constant_column(field, texts.get(at)?.as_deref(), 1).ok(),
+                }
             };
             if question.keeps(value)? {
                 fold.file((*rows)?, value)?;
@@ -333,6 +345,21 @@ impl FileTable {
     pub fn with_partition_columns(mut self, columns: Vec<arrow_schema::FieldRef>) -> Self {
         self.partition_columns = columns.iter().map(|f| f.name().clone()).collect();
         self.scan = self.scan.with_partition_columns(columns);
+        self.constants = None;
+        self
+    }
+
+    /// The same table with `columns` read from `constants`, the values a catalog keeps for each
+    /// file, instead of the files or their directories (see [`FileScan::with_file_constants`]).
+    #[must_use]
+    pub fn with_file_constants(
+        mut self,
+        columns: Vec<arrow_schema::FieldRef>,
+        constants: Arc<FileConstants>,
+    ) -> Self {
+        self.partition_columns = columns.iter().map(|f| f.name().clone()).collect();
+        self.constants = Some(Arc::clone(&constants));
+        self.scan = self.scan.with_file_constants(columns, constants);
         self
     }
 

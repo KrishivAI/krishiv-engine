@@ -32,6 +32,11 @@ use super::client::{HmsClient, HmsConfig, HmsError};
 use super::limits::Limit;
 use super::types::{FieldSchema, Table};
 use crate::location::{LocationPolicy, check_location};
+use crate::view::{MetastoreView, ViewProblem, metastore_view};
+
+mod partitions;
+#[cfg(test)]
+mod view_tests;
 
 /// Spark's field-metadata key for a `CHAR(n)` / `VARCHAR(n)` column, whose type is `string`.
 const CHAR_VARCHAR_KEY: &str = "__CHAR_VARCHAR_TYPE_STRING";
@@ -57,6 +62,8 @@ pub struct HiveTable {
     pub input_format: Option<String>,
     /// The serde class, for a Hive table.
     pub serde: Option<String>,
+    /// The serde's parameters (delimiters, for a text table).
+    pub serde_parameters: BTreeMap<String, String>,
     /// The table properties.
     pub properties: BTreeMap<String, String>,
 }
@@ -324,6 +331,36 @@ impl HiveCatalog {
             .transpose()
     }
 
+    /// The view `database.view` (blocking); `None` when there is none, which is also the answer for a table and for a
+    /// materialized view.
+    ///
+    /// # Errors
+    /// As [`Self::load`]; `KRISHIV_UNSUPPORTED_FEATURE` for a view in another dialect than Hive's or Spark's.
+    pub fn load_view(
+        &self,
+        database: &str,
+        view: &str,
+    ) -> Result<Option<MetastoreView>, KrishivError> {
+        let relation = format!(
+            "{}.{}.{}",
+            quoted(&self.inner.name),
+            quoted(database),
+            quoted(view)
+        );
+        let found = self
+            .with_client(|c| c.get_table(database, view))
+            .map_err(|e| self.failure(&relation, &e))?;
+        let Some(table) = found.filter(|t| t.table_type.as_deref() == Some("VIRTUAL_VIEW")) else {
+            return Ok(None);
+        };
+        convert_view(&self.inner.name, &relation, table, self.inner.max_columns)
+            .map(Some)
+            .map_err(|e| match e {
+                Converted::Error(e) => e,
+                Converted::Columns(n) => self.columns_over_limit(&relation, n),
+            })
+    }
+
     fn columns_over_limit(&self, relation: &str, columns: usize) -> KrishivError {
         KrishivCatalogLimitExceeded {
             source: format!("The schema of {relation}"),
@@ -511,10 +548,15 @@ fn hive_column(
             ),
         })
     })?;
-    Ok(TableColumn::new(&field.name, data_type, true))
+    let mut column = TableColumn::new(&field.name, data_type, true);
+    // One inside an array, map or struct: the declared type is kept, as Spark keeps it.
+    if declared.contains("char(") {
+        column.char_varchar = bounded_declared(&declared);
+    }
+    Ok(column)
 }
 
-/// The schema of a table Spark wrote: its columns, their comments and its partition columns.
+/// The schema of a table: its columns, their comments and its partition columns.
 struct SparkSchema {
     columns: Vec<TableColumn>,
     comments: BTreeMap<String, String>,
@@ -587,6 +629,72 @@ fn nested_fields(t: &DataType) -> usize {
     }
 }
 
+/// The schema of a relation without Spark's schema property: the metastore's own columns, then the partition keys.
+fn hive_schema(
+    catalog: &str,
+    relation: &str,
+    cols: &[FieldSchema],
+    keys: &[FieldSchema],
+) -> Result<SparkSchema, KrishivError> {
+    let mut columns = Vec::new();
+    let mut comments = BTreeMap::new();
+    for f in cols.iter().chain(keys) {
+        columns.push(hive_column(f, catalog, relation)?);
+        if let Some(c) = f.comment.as_ref().filter(|c| !c.is_empty()) {
+            comments.insert(f.name.clone(), c.clone());
+        }
+    }
+    Ok(SparkSchema {
+        columns,
+        comments,
+        partitions: keys.iter().map(|f| f.name.clone()).collect(),
+    })
+}
+
+fn check_width(columns: &[TableColumn], max_columns: usize) -> Result<(), Converted> {
+    let width: usize = columns
+        .iter()
+        .map(|c| 1 + nested_fields(&c.data_type))
+        .sum();
+    if width > max_columns {
+        return Err(Converted::Columns(width));
+    }
+    Ok(())
+}
+
+/// A view has no location to check. Its schema is Spark's property when it has one, with no provider beside it (unlike a
+/// table's), else the metastore's columns.
+fn convert_view(
+    catalog: &str,
+    relation: &str,
+    table: Table,
+    max_columns: usize,
+) -> Result<MetastoreView, Converted> {
+    let schema = match spark_table(catalog, relation, &table.parameters)? {
+        Some(spark) => spark,
+        None => {
+            let cols = table.sd.map(|sd| sd.cols).unwrap_or_default();
+            hive_schema(catalog, relation, &cols, &[])?
+        }
+    };
+    check_width(&schema.columns, max_columns)?;
+    metastore_view(
+        table.view_expanded_text,
+        table.parameters,
+        schema.columns,
+        schema.comments,
+    )
+    .map_err(|problem| {
+        Converted::Error(match problem {
+            ViewProblem::Unsupported(what) => KrishivUnsupportedFeature {
+                feature: format!("reading {relation}, {what}"),
+            }
+            .into(),
+            ViewProblem::Damaged(why) => fault(catalog, relation, why),
+        })
+    })
+}
+
 fn convert(
     catalog: &str,
     relation: &str,
@@ -628,31 +736,15 @@ fn convert(
     } else {
         None
     };
-    let (columns, comments, partition_columns) = if let Some(spark) = from_spark {
-        (spark.columns, spark.comments, spark.partitions)
-    } else {
-        let mut columns = Vec::new();
-        let mut comments = BTreeMap::new();
-        for f in sd.cols.iter().chain(&table.partition_keys) {
-            columns.push(hive_column(f, catalog, relation)?);
-            if let Some(c) = f.comment.as_ref().filter(|c| !c.is_empty()) {
-                comments.insert(f.name.clone(), c.clone());
-            }
-        }
-        let keys = table
-            .partition_keys
-            .iter()
-            .map(|f| f.name.clone())
-            .collect();
-        (columns, comments, keys)
+    let SparkSchema {
+        columns,
+        comments,
+        partitions: partition_columns,
+    } = match from_spark {
+        Some(spark) => spark,
+        None => hive_schema(catalog, relation, &sd.cols, &table.partition_keys)?,
     };
-    let width: usize = columns
-        .iter()
-        .map(|c| 1 + nested_fields(&c.data_type))
-        .sum();
-    if width > max_columns {
-        return Err(Converted::Columns(width));
-    }
+    check_width(&columns, max_columns)?;
     let meta = TableMeta {
         ident: TableIdent {
             catalog: catalog.to_owned(),
@@ -665,6 +757,7 @@ fn convert(
         file_metadata: FileMetadata::None,
         column_comments: comments,
     };
+    let serde = sd.serde_info.unwrap_or_default();
     Ok(HiveTable {
         meta,
         location,
@@ -672,7 +765,8 @@ fn convert(
         data_path,
         provider,
         input_format: sd.input_format,
-        serde: sd.serde_info.and_then(|s| s.serialization_lib),
+        serde: serde.serialization_lib,
+        serde_parameters: serde.parameters,
         properties: table.parameters,
     })
 }

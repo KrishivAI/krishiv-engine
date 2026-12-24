@@ -59,8 +59,8 @@ use krishiv_io::split::{
 };
 use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
-    HeldReads, IoContext, MetadataPins, PushdownExpr, RowFile, RowLevel, ScanOptions, ScanRequest,
-    ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
+    HeldReads, IoContext, MetadataPins, PushdownExpr, RowFile, RowLevel, ScalarValue, ScanOptions,
+    ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -1403,11 +1403,13 @@ impl FileScanSource {
             return Ok(());
         }
         // Static partition pruning: the filters on partition columns rule the file out.
-        if statically_dropped(
-            &self.static_partition,
-            &self.partition_fields,
-            &partition_values,
-        ) {
+        if !self.static_partition.is_empty()
+            && statically_dropped(
+                &self.static_partition,
+                &self.partition_fields,
+                &self.filter_values(&f)?,
+            )
+        {
             self.metrics
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1569,11 +1571,22 @@ impl FileScanSource {
 
     /// Whether a runtime filter or a filter on a partition column rules out the file: it is never opened.
     fn drops_file(&self, partition_filters: &[(usize, ScanFilter)], file: &FileRef) -> bool {
-        (!partition_filters.is_empty() || !self.static_partition.is_empty())
-            && self.partition_values(file).is_ok_and(|v| {
-                dropping_filter(partition_filters, &v).is_some()
-                    || statically_dropped(&self.static_partition, &self.partition_fields, &v)
-            })
+        (!partition_filters.is_empty()
+            && self
+                .partition_values(file)
+                .is_ok_and(|v| dropping_filter(partition_filters, &v).is_some()))
+            || (!self.static_partition.is_empty()
+                && self.filter_values(file).is_ok_and(|v| {
+                    statically_dropped(&self.static_partition, &self.partition_fields, &v)
+                }))
+    }
+
+    /// The values of `file`'s partition columns a filter decides by ([`FileConstants::filter_values`]).
+    fn filter_values(&self, file: &FileRef) -> Result<Vec<ArrayRef>> {
+        match &self.constants {
+            Some(c) => self.constant_columns(file, c.filter_values(&file.store, &file.path)),
+            None => self.partition_values(file),
+        }
     }
 
     /// The values of `file`'s partition columns, one row each.
@@ -1582,32 +1595,40 @@ impl FileScanSource {
             return Ok(Vec::new());
         }
         if let Some(constants) = &self.constants {
-            let values = constants.get(&file.store, &file.path).ok_or_else(|| {
-                internal(format!(
-                    "no constant column values for {}",
-                    file.display_path()
-                ))
-            })?;
-            if values.len() != self.partition_fields.len() {
-                return Err(internal(format!(
-                    "{} constant values for {} columns of {}",
-                    values.len(),
-                    self.partition_fields.len(),
-                    file.display_path()
-                )));
-            }
-            return self
-                .partition_fields
-                .iter()
-                .zip(values)
-                .map(|(field, v)| krishiv_io::scalar_column(field, v, 1))
-                .collect();
+            return self.constant_columns(file, constants.get(&file.store, &file.path));
         }
         let texts = krishiv_io::file_values(&file.path, self.partition_fields.len())?;
         self.partition_fields
             .iter()
             .zip(&texts)
             .map(|(field, text)| krishiv_io::constant_column(field, text.as_deref(), 1))
+            .collect()
+    }
+
+    /// The constant `values` of `file`, one row each.
+    fn constant_columns(
+        &self,
+        file: &FileRef,
+        values: Option<&[ScalarValue]>,
+    ) -> Result<Vec<ArrayRef>> {
+        let values = values.ok_or_else(|| {
+            internal(format!(
+                "no constant column values for {}",
+                file.display_path()
+            ))
+        })?;
+        if values.len() != self.partition_fields.len() {
+            return Err(internal(format!(
+                "{} constant values for {} columns of {}",
+                values.len(),
+                self.partition_fields.len(),
+                file.display_path()
+            )));
+        }
+        self.partition_fields
+            .iter()
+            .zip(values)
+            .map(|(field, v)| krishiv_io::scalar_column(field, v, 1))
             .collect()
     }
 

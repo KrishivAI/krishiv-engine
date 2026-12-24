@@ -37,6 +37,8 @@ pub(crate) struct State {
     pub(crate) databases: BTreeMap<String, TValue>,
     /// Tables by (database, table).
     pub(crate) tables: BTreeMap<(String, String), TValue>,
+    /// Partitions by (database, table): each one's name (`k=a`) and its `Partition`.
+    pub(crate) partitions: BTreeMap<(String, String), Vec<(String, TValue)>>,
     /// Check `expected_parameter_*` as Hive 4 does.
     pub(crate) hive4: bool,
     /// Every call's method name, in order.
@@ -177,6 +179,23 @@ fn handle(method: &str, args: &TValue, s: &mut State) -> Answer {
                 s.databases.keys().map(|k| TValue::string(k)).collect(),
             ),
         )]),
+        "get_partition_names" => {
+            let key = (str_arg(args, 1), str_arg(args, 2));
+            let names = s.partitions.get(&key).into_iter().flatten();
+            let names = names.map(|(name, _)| TValue::string(name)).collect();
+            Answer::Reply(vec![(0, TValue::List(TType::String, names))])
+        }
+        "get_partitions_by_names" => {
+            let key = (str_arg(args, 1), str_arg(args, 2));
+            let wanted: Vec<&str> = match args.field(3) {
+                Some(TValue::List(_, names)) => names.iter().filter_map(TValue::as_str).collect(),
+                _ => Vec::new(),
+            };
+            let found = s.partitions.get(&key).into_iter().flatten();
+            let found = found.filter(|(name, _)| wanted.contains(&name.as_str()));
+            let found = found.map(|(_, p)| p.clone()).collect();
+            Answer::Reply(vec![(0, TValue::List(TType::Struct, found))])
+        }
         "get_table" => {
             if let Some(stale) = s.get_table_answers.pop_front() {
                 return Answer::Reply(vec![(0, stale)]);

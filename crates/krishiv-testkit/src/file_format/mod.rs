@@ -46,6 +46,7 @@ pub mod avro;
 pub mod csv;
 pub mod data;
 pub mod drive;
+pub mod hive_text;
 pub mod json;
 pub mod mock;
 pub mod parquet;

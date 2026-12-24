@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The three read calls of the AWS Glue Data Catalog API (JSON 1.1, `X-Amz-Target: AWSGlue.<Action>`): `GetDatabases`,
-//! `GetTables` (both paged by `NextToken`) and `GetTable`. Every request is signed with Signature Version 4
+//! The four read calls of the AWS Glue Data Catalog API (JSON 1.1, `X-Amz-Target: AWSGlue.<Action>`): `GetDatabases`,
+//! `GetTables` and `GetPartitions` (paged by `NextToken`) and `GetTable`. Every request is signed with Signature Version 4
 //! (`super::sigv4`).
 //!
-//! One deadline covers a call, a paged listing included. A response is read within `max_response_bytes`, its nesting
+//! One deadline covers a call, a paged listing included, except that each page of partitions has its own. A response is read within `max_response_bytes`, its nesting
 //! depth is pre-scanned before it is parsed, and a listing is bounded in pages and entries; a token that repeats or is
 //! over 4 KiB ends it. Only `EntityNotFoundException` on `GetTable` is "absent", so a wrong endpoint answering
 //! errors everywhere is a failure, not an empty catalog. Nothing a server says in free text reaches a Krishiv error.
@@ -29,6 +29,29 @@ const MAX_COLUMN_TEXT: usize = 4096;
 /// Entries asked for per page (Glue's own maximum for `GetTables` and `GetDatabases`).
 const PAGE_SIZE: u32 = 100;
 
+/// Partitions asked for per page (Glue's own maximum for `GetPartitions`).
+const PARTITION_PAGE_SIZE: u32 = 1000;
+
+/// Where a paged listing is.
+#[derive(Debug, Default)]
+pub(super) struct Paging {
+    token: Option<String>,
+    seen: HashSet<String>,
+    pages: usize,
+    done: bool,
+}
+
+/// A partition as Glue describes it, nothing checked but its shape.
+#[derive(Debug)]
+pub(super) struct GluePartitionRaw {
+    pub(super) values: Vec<String>,
+    pub(super) location: Option<String>,
+    pub(super) input_format: Option<String>,
+    pub(super) serde: Option<String>,
+    pub(super) serde_parameters: BTreeMap<String, String>,
+    pub(super) parameters: BTreeMap<String, String>,
+}
+
 /// One column of a table as Glue reports it.
 #[derive(Debug, Clone)]
 pub struct GlueColumn {
@@ -53,8 +76,14 @@ pub struct GlueTableRaw {
     pub input_format: Option<String>,
     /// `StorageDescriptor.SerdeInfo.SerializationLibrary`.
     pub serde: Option<String>,
+    /// `StorageDescriptor.SerdeInfo.Parameters`.
+    pub serde_parameters: BTreeMap<String, String>,
     /// `TableType` (`EXTERNAL_TABLE`, `MANAGED_TABLE`, `VIRTUAL_VIEW`, ...).
     pub table_type: Option<String>,
+    /// `ViewOriginalText`: a view's query as written, or an encoded Presto query for a view Athena made.
+    pub view_original_text: Option<String>,
+    /// `ViewExpandedText`.
+    pub view_expanded_text: Option<String>,
     /// The string-valued entries of `Parameters`.
     pub parameters: BTreeMap<String, String>,
 }
@@ -235,35 +264,71 @@ impl GlueClient {
         serde_json::from_slice(&body).map_err(|e| GlueError::Protocol(format!("not JSON: {e}")))
     }
 
+    /// The next page of a listing: the entries of its array `key`, or `None` after the last page. A page may be
+    /// empty and still be followed by another.
+    fn next_page(
+        &self,
+        action: &str,
+        request: &Value,
+        key: &str,
+        page_size: u32,
+        paging: &mut Paging,
+        deadline: Instant,
+    ) -> Result<Option<Vec<Value>>, GlueError> {
+        if paging.done {
+            return Ok(None);
+        }
+        if paging.pages >= self.config.limits.max_pages {
+            return Err(GlueError::Limit(GlueLimit::Pages));
+        }
+        paging.pages += 1;
+        let mut body = request.clone();
+        body["MaxResults"] = json!(page_size);
+        if let Some(id) = &self.config.catalog_id {
+            body["CatalogId"] = json!(id);
+        }
+        if let Some(t) = &paging.token {
+            body["NextToken"] = json!(t);
+        }
+        let Value::Object(mut page) = self.call(action, &body, deadline)? else {
+            return Err(protocol("a listing that is not a JSON object"));
+        };
+        let entries = match page.remove(key) {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a,
+            Some(_) => return Err(protocol("a listing that is not an array")),
+        };
+        match page.remove("NextToken") {
+            None | Some(Value::Null) => paging.done = true,
+            Some(Value::String(t)) if t.is_empty() => paging.done = true,
+            Some(Value::String(t)) => {
+                if t.len() > MAX_PAGE_TOKEN {
+                    return Err(protocol("a page token over 4 KiB"));
+                }
+                if !paging.seen.insert(t.clone()) {
+                    return Err(protocol("a listing that repeats its page token"));
+                }
+                paging.token = Some(t);
+            }
+            Some(_) => return Err(protocol("a page token that is not a string")),
+        }
+        within(deadline)?;
+        Ok(Some(entries))
+    }
+
     /// A listing: `key` names the array in each page, whose entries each carry a `Name`.
     fn list(&self, action: &str, request: &Value, key: &str) -> Result<Vec<String>, GlueError> {
         let limits = &self.config.limits;
         let deadline = deadline_in(limits.request_timeout)?;
         let mut names = Vec::new();
-        let mut seen_tokens = HashSet::new();
-        let mut token: Option<String> = None;
-        for _ in 0..limits.max_pages {
-            let mut body = request.clone();
-            body["MaxResults"] = json!(PAGE_SIZE);
-            if let Some(id) = &self.config.catalog_id {
-                body["CatalogId"] = json!(id);
-            }
-            if let Some(t) = &token {
-                body["NextToken"] = json!(t);
-            }
-            let page = self.call(action, &body, deadline)?;
-            if !page.is_object() {
-                return Err(protocol("a listing that is not a JSON object"));
-            }
-            let entries = match page.get(key) {
-                None | Some(Value::Null) => &[][..],
-                Some(Value::Array(a)) => a.as_slice(),
-                Some(_) => return Err(protocol("a listing that is not an array")),
-            };
+        let mut paging = Paging::default();
+        while let Some(entries) =
+            self.next_page(action, request, key, PAGE_SIZE, &mut paging, deadline)?
+        {
             if names.len().saturating_add(entries.len()) > limits.max_list_entries {
                 return Err(GlueError::Limit(GlueLimit::Entries));
             }
-            for entry in entries {
+            for entry in &entries {
                 let name = entry
                     .get("Name")
                     .and_then(Value::as_str)
@@ -271,22 +336,38 @@ impl GlueClient {
                     .ok_or_else(|| protocol("a listed entry without a usable name"))?;
                 names.push(name.to_owned());
             }
-            match page.get("NextToken") {
-                None | Some(Value::Null) => return within(deadline).map(|()| names),
-                Some(Value::String(t)) if t.is_empty() => return within(deadline).map(|()| names),
-                Some(Value::String(t)) => {
-                    if t.len() > MAX_PAGE_TOKEN {
-                        return Err(protocol("a page token over 4 KiB"));
-                    }
-                    if !seen_tokens.insert(t.clone()) {
-                        return Err(protocol("a listing that repeats its page token"));
-                    }
-                    token = Some(t.clone());
-                }
-                Some(_) => return Err(protocol("a page token that is not a string")),
-            }
         }
-        Err(GlueError::Limit(GlueLimit::Pages))
+        within(deadline).map(|()| names)
+    }
+
+    /// The next page of the partitions of `database`.`table`, or `None` after the last one. Each page has its own
+    /// `request_timeout`, as a table can have far more partitions than a database has tables. The partitions'
+    /// columns are left out of the answer: a table is read with its own columns.
+    pub(super) fn next_partitions(
+        &self,
+        database: &str,
+        table: &str,
+        paging: &mut Paging,
+    ) -> Result<Option<Vec<GluePartitionRaw>>, GlueError> {
+        if !is_name(database) || !is_name(table) {
+            return Err(protocol("an unusable table name"));
+        }
+        let request = json!({
+            "DatabaseName": database,
+            "TableName": table,
+            "ExcludeColumnSchema": true,
+        });
+        let deadline = deadline_in(self.config.limits.request_timeout)?;
+        self.next_page(
+            "GetPartitions",
+            &request,
+            "Partitions",
+            PARTITION_PAGE_SIZE,
+            paging,
+            deadline,
+        )?
+        .map(|entries| entries.iter().map(parse_partition).collect())
+        .transpose()
     }
 
     /// The databases of the Glue catalog.
@@ -416,6 +497,50 @@ fn parse_columns(
         .collect()
 }
 
+fn parse_partition(p: &Value) -> Result<GluePartitionRaw, GlueError> {
+    let values = p
+        .get("Values")
+        .and_then(Value::as_array)
+        .and_then(|a| {
+            a.iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| protocol("a partition without a list of text values"))?;
+    let sd = p
+        .get("StorageDescriptor")
+        .filter(|s| s.is_object())
+        .ok_or_else(|| protocol("a partition without a storage descriptor"))?;
+    let serde = sd.get("SerdeInfo");
+    Ok(GluePartitionRaw {
+        values,
+        location: opt_str(sd, "Location"),
+        input_format: opt_str(sd, "InputFormat"),
+        serde: serde.and_then(|s| opt_str(s, "SerializationLibrary")),
+        serde_parameters: serde_parameters(serde)?,
+        parameters: texts(p.get("Parameters"), "partition")?,
+    })
+}
+
+/// The parameters of a `SerdeInfo`.
+fn serde_parameters(serde: Option<&Value>) -> Result<BTreeMap<String, String>, GlueError> {
+    texts(serde.and_then(|s| s.get("Parameters")), "serde")
+}
+
+/// The `parameters` of a serde or a partition. Dropping one could read the files with the wrong delimiter, so one
+/// that is no text is an error.
+fn texts(parameters: Option<&Value>, of: &str) -> Result<BTreeMap<String, String>, GlueError> {
+    match parameters {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(Value::Object(o)) => o
+            .iter()
+            .map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
+            .collect::<Option<_>>()
+            .ok_or_else(|| protocol(&format!("a {of} parameter that is not a string"))),
+        Some(_) => Err(protocol(&format!("{of} parameters that are not an object"))),
+    }
+}
+
 fn parse_table(v: &Value, max_columns: usize) -> Result<GlueTableRaw, GlueError> {
     let t = v
         .get("Table")
@@ -459,7 +584,10 @@ fn parse_table(v: &Value, max_columns: usize) -> Result<GlueTableRaw, GlueError>
         serde: sd
             .and_then(|s| s.get("SerdeInfo"))
             .and_then(|s| opt_str(s, "SerializationLibrary")),
+        serde_parameters: serde_parameters(sd.and_then(|s| s.get("SerdeInfo")))?,
         table_type: opt_str(t, "TableType"),
+        view_original_text: opt_str(t, "ViewOriginalText"),
+        view_expanded_text: opt_str(t, "ViewExpandedText"),
         parameters,
     })
 }

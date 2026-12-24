@@ -37,6 +37,7 @@ pub mod csv;
 mod error;
 pub mod excel;
 mod format;
+pub mod hive_text;
 pub mod io;
 pub mod json;
 mod local_path;
@@ -115,8 +116,9 @@ pub use options::{
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
-pub use constants::{FileConstants, scalar_column};
+pub use constants::{FileConstants, scalar_at, scalar_column};
 pub use held_reads::HeldReads;
+pub use hive_text::{HiveTextFormat, HiveTextPartition, HiveTextPartitions};
 pub use name_mapping::{MappedField, NameMapping};
 pub use partition::{
     DEFAULT_PARTITION, check_partition_column,

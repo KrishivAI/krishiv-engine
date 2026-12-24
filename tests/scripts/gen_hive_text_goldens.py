@@ -24,6 +24,7 @@ import bz2
 import gzip
 import json
 import pathlib
+import random
 import sys
 
 from pyspark.sql import SparkSession
@@ -554,6 +555,187 @@ case("csv_quote_is_escape", AB, f"{CSV} WITH SERDEPROPERTIES ('escapeChar'='\"')
 case("csv_same_characters", AB, f"{CSV} WITH SERDEPROPERTIES ('separatorChar'='\"') {TEXT}", b'1"x"2\n')
 case("csv_header_property", AB, f"{CSV} {TEXT} TBLPROPERTIES ('skip.header.line.count'='1')", b"a,b,c\n1,x,2\n")
 case("csv_crlf_and_gzip", AB, f"{CSV} {TEXT}", {"a": b"1,x,2\r\n3,y,4\r\n", "b.gz": gzip.compress(b"5,z,6\n", mtime=0)})
+
+# Corners the reader depends on.
+MORE_INTEGERS = ["+.", "-.", "+.0", ".", "..", "1.2.3", "1.-2", "N123", "NUL1", "0000000000000000000000001", "1.\u0663"]
+values("more_int", "INT", MORE_INTEGERS)
+MORE_FLOATS = [
+    "N1.5",
+    "NaN\x0b",
+    "NaN\t ",
+    "Nan1",
+    "1f",
+    ".f",
+    "1.f",
+    "1ff",
+    "0x1.8p1f",
+    "0X1P-2",
+    "0x1p",
+    "-0x1p1",
+    "\u0661",
+    "1e5\x01",
+    "\x7f1",
+]
+values("more_float", "FLOAT", MORE_FLOATS)
+values("more_double", "DOUBLE", MORE_FLOATS)
+NINES = "0." + "004" + "9" * 40
+MORE_DECIMALS = [
+    NINES,
+    "0.0049",
+    "0.00" + "4" + "9" * 34,
+    "+.5",
+    "+",
+    "1e",
+    "1e+2",
+    "1e-2",
+    "1.5e1.5",
+    "00000000000000000000000000000000000000000000001.5",
+    "1.50000000000000000000000000000000000000000000000",
+    "1e2147483648",
+    "1e-2147483649",
+    "0e999",
+    "0e99999999999",
+    "1.2.3",
+    "\x001",
+    "12345678901234567890123456789012345678.4",
+    "1E+007",
+    "1_0",
+    "5e-3",
+    "0." + "9" * 38,
+    "0.5" + "0" * 37,
+    "0.4" + "9" * 37,
+    "49999999999999999999999999999999999999999e-43",
+]
+values("more_decimal_10_2", "DECIMAL(10,2)", MORE_DECIMALS)
+values("more_decimal_38_0", "DECIMAL(38,0)", MORE_DECIMALS)
+values("more_decimal_38_38", "DECIMAL(38,38)", MORE_DECIMALS)
+DAYS = ["1582-10-05", "1582-10-14", "1582-10-31", "1582-09-31", "1582-09-30", "1582-02-30", "1500-02-29", "1500-02-30"]
+DAYS += ["1581-12-31", "1583-02-29", "1700-02-29", "0004-02-29", "0004-02-30", "0001-02-29", "0000-02-29", "0000-02-30"]
+DAYS += ["2024-+1-02", "2024-1-+2", "2024--1-2", "+024-01-02", "-024-01-02", "2024-02-31", "2024-04-31", "2024-12-31"]
+DAYS += ["2024-1-", "2024-1", "2024--1", "2024-1-2-", "\x002024-01-02", "9999-02-31"]
+values("more_date", "DATE", DAYS)
+TIMES = [
+    "+3:04:05",
+    "-3:04:05",
+    "3:-4:05",
+    "3:04:-5",
+    "100:00:00",
+    "3:04:05.+5",
+    "3:04:05.5 ",
+    "3:04:05.5x",
+    "03:04:05:06",
+]
+TIMES += [
+    "3:04",
+    "3::5",
+    ":4:5",
+    "3:4:",
+    "2147483647:0:0",
+    "3000000000:0:0",
+    "03:04:05.000000001",
+    "003:0004:00005",
+    "\u0663:04:05",
+]
+MORE_TIMES = [f"{d} 12:00:00" for d in DAYS] + [f"2024-01-02 {t}" for t in TIMES] + ["\t\x002024-01-02 03:04:05\x01"]
+values("more_timestamp", "TIMESTAMP", MORE_TIMES)
+values(
+    "more_binary",
+    "BINARY",
+    [
+        "a",
+        "=",
+        "==",
+        "a=",
+        "YW",
+        "YWJjZ",
+        "YW Jj",
+        " ",
+        "    ",
+        "YWJj\t",
+        "YWJj-",
+        "YWJj_w",
+        "YWJj/w",
+        "YW=Jj",
+        "Y=WJj",
+        "\\",
+    ],
+)
+values("more_boolean", "BOOLEAN", ["trUE", "nULL", "\\Nx", "fALSe", "true ", "\x00true"])
+values("more_varchar", "VARCHAR(2)", [b"\xff\xfea", "a\u0301b", "  a", "\\Nab"])
+values("more_char", "CHAR(2)", [b"\xff\xfea", "a\u0301b", "   ", "\\Nab"])
+ESCAPED = "ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' ESCAPED BY '\\\\' STORED AS TEXTFILE"
+case("more_escape_at_end", "a STRING, b STRING", ESCAPED, b"x,a\\\nx,\\\nx,a\\\\\nx\\,\nx,\\\\\\\n")
+case("more_escape_binary", "a BINARY, b CHAR(3), c VARCHAR(2)", ESCAPED, b"YW\\Jj,a\\,b,\\,ab\n\\N,\\N,\\N\n")
+case("more_escape_map", "a MAP<STRING,STRING>", ESCAPED, b"k\\n\x03v\\\x02w\x02k\\n\x03x\n")
+KEYS = "a MAP<DOUBLE,INT>, b MAP<DATE,INT>, c MAP<BOOLEAN,INT>, d MAP<DECIMAL(5,2),INT>, e MAP<CHAR(3),INT>"
+KEY_ROW = b"1\x031\x021.0\x032\x02NaN\x033\x02NaN\x034\x020\x035\x02-0\x036\x01"
+KEY_ROW += b"2024-1-1\x031\x022024-01-01\x032\x01true\x031\x02TRUE\x032\x02x\x033\x01"
+KEY_ROW += b"1\x031\x021.00\x032\x021.001\x033\x01a\x031\x02a \x032\n"
+case("more_map_keys", KEYS, TEXT, KEY_ROW)
+case(
+    "more_last_takes_rest",
+    "a INT, b ARRAY<STRING>",
+    f"{S}('serialization.last.column.takes.rest'='TRUE') {TEXT}",
+    b"1\x01a\x02b\x01c\n1\n",
+)
+case("more_escape_empty", AB, f"{S}('field.delim'=',', 'escape.delim'='') {TEXT}", b"1,a\\,b,2\n")
+case("more_escape_number", AB, f"{S}('field.delim'=',', 'escape.delim'='35') {TEXT}", b"1,a#,b,2\n")
+case(
+    "more_latin1",
+    AB,
+    f"{S}('field.delim'='\u00e9', 'serialization.encoding'='ISO-8859-1') {TEXT}",
+    b"1\xe9x\xe9\x32\n1,\xc3\xa9,2\n",
+)
+case("more_utf8_name", AB, f"{S}('field.delim'=',', 'serialization.encoding'='utf-8') {TEXT}", b"1,\xff,2\n")
+
+case("more_float_keys", "a MAP<FLOAT,INT>", TEXT, b"0\x031\x02-0\x032\x02NaN\x033\x02NaN\x034\n-0\x031\x020\x032\n")
+case(
+    "more_nested_takes_rest",
+    "a INT, b STRUCT<x:INT,y:STRING>, c INT",
+    f"{S}('serialization.last.column.takes.rest'='true') {TEXT}",
+    b"1\x012\x02p\x02q\x013\n",
+)
+
+# HiveDecimal's own reading of long digits and exponents.
+EXPONENTS = [f"{m}e{e}" for m in ("0", "0.0", "00.10", "1", "12.5") for e in (1, 2, 36, 37, 38, 39, 40, 99, 100, 999)]
+EXPONENTS += [
+    f"{m}e-{e}" for m in ("0", "1", "5", "9" * 38) for e in (1, 37, 38, 39, 40, 75, 76, 77, 99, 100, 999, 9999)
+]
+EXPONENTS += [f"1e-{e}" for e in (10000, 99999, 999999999, 2147483647, 2147483648)]
+DIGITS = random.Random(7)
+
+
+def digits(most):
+    return "".join(DIGITS.choices("0123456789", k=DIGITS.randint(0, most))) or "0"
+
+
+def number(whole, fraction, exponent):
+    lead = DIGITS.choice(["", "", "-", "0", "000"])
+    tail = "." + digits(fraction) if DIGITS.random() < 0.7 else ""
+    return lead + digits(whole) + tail + (f"e{DIGITS.randint(-exponent, exponent)}" if DIGITS.random() < 0.6 else "")
+
+
+EXPONENTS += [number(*DIGITS.choice([(4, 6, 6), (40, 6, 45), (6, 45, 45), (40, 45, 12)])) for _ in range(900)]
+values("decimal_soup_38_18", "DECIMAL(38,18)", EXPONENTS)
+values("decimal_soup_38_38", "DECIMAL(38,38)", EXPONENTS)
+values("decimal_soup_12_3", "DECIMAL(12,3)", EXPONENTS)
+
+# OpenCSVSerde against lines made of its special characters.
+RANDOM = random.Random(42)
+SOUP = ['"', '"', ",", ",", "\\", " ", "a", "b", "\t", "\u00e9", "\U0001f600"]
+SOUP_LINES = ["".join(RANDOM.choices(SOUP, k=RANDOM.randint(1, 14))) for _ in range(1500)]
+case("csv_soup", AB, f"{CSV} {TEXT}", ("\n".join(SOUP_LINES) + "\n").encode())
+OWN = f"{CSV} WITH SERDEPROPERTIES ('separatorChar'='a', 'quoteChar'='b', 'escapeChar'=',') {TEXT}"
+case("csv_soup_own", AB, OWN, ("\n".join(SOUP_LINES[:600]) + "\n").encode())
+case("csv_encoding", AB, f"{CSV} WITH SERDEPROPERTIES ('serialization.encoding'='ISO-8859-1') {TEXT}", b"1,\xe9,2\n")
+case("csv_null_property", AB, f"{CSV} WITH SERDEPROPERTIES ('serialization.null.format'='x') {TEXT}", b"1,x,2\n")
+# LazySimpleSerDe against lines made of its separators.
+BITS = [b"\x01", b"\x02", b"\x02", b"\x03", b"\x03", b"\\", b"\\N", b"1", b"2", b"n", b"a"]
+BIT_LINES = [b"".join(RANDOM.choices(BITS, k=RANDOM.randint(0, 14))) for _ in range(1500)]
+NESTED = "a ARRAY<STRING>, b MAP<STRING,STRING>, c STRUCT<x:INT,y:ARRAY<INT>>"
+case("nested_soup", NESTED, TEXT, b"\n".join(BIT_LINES) + b"\n")
+ESCAPED_NESTED = f"{S}('escape.delim'='\\\\') {TEXT}"
+case("nested_soup_escaped", NESTED, ESCAPED_NESTED, b"\n".join(BIT_LINES) + b"\n")
 
 OUT.write_text(
     json.dumps(

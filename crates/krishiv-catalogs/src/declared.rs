@@ -352,6 +352,8 @@ mod metastore;
 #[cfg(feature = "sqlite")]
 mod sql;
 mod table;
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+mod text_table;
 #[cfg(feature = "unity-session")]
 mod unity;
 #[cfg(feature = "unity-session")]
@@ -383,7 +385,11 @@ mod dml_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
+mod hive_partition_tests;
+#[cfg(all(test, feature = "hive-session"))]
 mod hive_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_text_partition_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(test)]

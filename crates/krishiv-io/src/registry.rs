@@ -88,6 +88,15 @@ impl FormatRegistry {
         r
     }
 
+    /// [`Self::with_defaults`] and the text files of Hive tables (`hive_text`), which only a catalog
+    /// reads: `spark.read.format` has no such source.
+    #[must_use]
+    pub fn with_hive_text() -> Self {
+        let mut r = Self::with_defaults();
+        let _ = r.register(Arc::new(crate::hive_text::HiveTextFormat));
+        r
+    }
+
     /// Adds `format` under its [`FileFormat::name`]; names compare
     /// case-insensitively.
     ///

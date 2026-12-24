@@ -42,7 +42,8 @@ only the changed files).
 The generic `FileFormat` conformance suite (`file_format`, P2-T117: 13 checks over a `FormatFixture`,
 `file_format_conformance!(name, fixture)`) and its `MockFormat`; every format crate instantiates it, directly and
 through the executor (`file_format::drive::ThroughExecutor`, P2-T117b). `file_format::parquet::ParquetFixture`
-(P2-T080a) reads through the real Parquet reader and writes through a test-only `ArrowWriter` encoder.
+(P2-T080a) reads through the real Parquet reader and writes through a test-only `ArrowWriter` encoder;
+`hive_text::HiveTextFixture` reads through the read-only `HiveTextFormat` and has a test-only writer of its own.
 `tests/parquet_interop.rs`: other engines' Parquet files read to pyarrow's values; its TPC-H SF1 test is ignored
 until P2-T119 brings the datasets to the nightly box (~1 GB of generated data: `KRISHIV_TPCH_DIR`, see
 `tests/scripts/tpch_parquet_checksums.py`).

@@ -13,15 +13,24 @@ fn delta_and_catalog_limit_entries_parse_and_default() {
             c.get(&CATALOG_MAX_METADATA_BYTES)
                 .and_then(ConfigValue::as_size),
             c.get(&CATALOG_MAX_COLUMNS).and_then(ConfigValue::as_int),
+            c.get(&CATALOG_MAX_PARTITIONS).and_then(ConfigValue::as_int),
         )
     };
-    assert_eq!(get(&c), (Some(4), Some(256 << 20), Some(10_000)));
+    assert_eq!(
+        get(&c),
+        (Some(4), Some(256 << 20), Some(10_000), Some(100_000))
+    );
     c.set("krishiv.delta.logThreads", "8").unwrap();
     c.set("krishiv.catalog.maxMetadataBytes", "1g").unwrap();
     c.set("krishiv.catalog.maxColumns", "50000").unwrap();
-    assert_eq!(get(&c), (Some(8), Some(1 << 30), Some(50_000)));
+    c.set("krishiv.catalog.maxPartitions", "250000").unwrap();
+    assert_eq!(
+        get(&c),
+        (Some(8), Some(1 << 30), Some(50_000), Some(250_000))
+    );
     assert!(c.set("krishiv.delta.logThreads", "0").is_err());
     assert!(c.set("krishiv.catalog.maxColumns", "-1").is_err());
+    assert!(c.set("krishiv.catalog.maxPartitions", "-1").is_err());
     assert!(c.set("krishiv.catalog.maxMetadataBytes", "lots").is_err());
     let cache = |c: &Config| {
         c.get(&ICEBERG_MANIFEST_CACHE_BYTES)
@@ -40,6 +49,7 @@ fn delta_and_catalog_limit_entries_parse_and_default() {
         &DELTA_LOG_THREADS,
         &CATALOG_MAX_METADATA_BYTES,
         &CATALOG_MAX_COLUMNS,
+        &CATALOG_MAX_PARTITIONS,
         &ICEBERG_MANIFEST_CACHE_BYTES,
     ] {
         assert_eq!(e.scope, Scope::Cluster, "{}", e.key);

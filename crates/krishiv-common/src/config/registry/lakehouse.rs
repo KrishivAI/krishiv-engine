@@ -122,6 +122,21 @@ pub static CATALOG_MAX_COLUMNS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Most partitions a metastore catalog lists for one table.
+pub static CATALOG_MAX_PARTITIONS: ConfigEntry = ConfigEntry {
+    key: "krishiv.catalog.maxPartitions",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(100_000)),
+    doc: "Most partitions a Hive Metastore or AWS Glue catalog lists for one partitioned table. \
+          Every partition is listed when the table is opened, whatever the query's filter, so a \
+          table with more fails with `KRISHIV_CATALOG_LIMIT_EXCEEDED`; the list is never cut \
+          short.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Bytes of decoded Iceberg manifests kept for planning.
 pub static ICEBERG_MANIFEST_CACHE_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.iceberg.manifestCache.bytes",

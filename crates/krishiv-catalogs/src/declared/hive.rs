@@ -6,8 +6,9 @@
 //!
 //! `option.requestTimeout` overrides `krishiv.catalog.requestTimeout` for this catalog. A table
 //! is mapped by [`table_of`]: `table_type=ICEBERG` by its `metadata_location`; a Spark data source
-//! table by its provider (`delta`, `parquet`, `csv`) at the serde's `path` when it records one; a
-//! Hive table by its input format or serde (Parquet, OpenCSV); anything else is refused by name.
+//! table by its provider (`delta`, `parquet`, `orc`, `csv`) at the serde's `path` when it records one; a
+//! Hive table by its input format or serde (Parquet, ORC, OpenCSV); anything else, and a transactional
+//! (ACID) table, is refused by name.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,12 +23,15 @@ use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFacto
 
 use super::file_scan::refused;
 use super::hive_commit::{HmsPointerStore, HmsWriteSettings};
-use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable};
+use super::metastore::{
+    Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable, Partitioning,
+};
 use super::table::{EmbeddedLocations, METADATA_TTL};
-use super::{bool_option, key_of, quoted, unsupported, writes};
+use super::{bool_option, key_of, quoted, text_table, unsupported, writes};
 use crate::hive::catalog::{HiveCatalog, HiveTable};
 use crate::hive::client::HmsConfig;
 use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations, check_location};
+use crate::partition::CatalogPartition;
 
 /// Builds `hive` catalogs over Krishiv's thrift metastore client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -212,6 +216,22 @@ impl Metastore for HiveStore {
             .transpose()
     }
 
+    fn partitions(
+        &self,
+        database: &str,
+        table: &str,
+        of: &MetastoreTable,
+        max: usize,
+    ) -> Result<Vec<CatalogPartition>, KrishivError> {
+        self.catalog.load_partitions(
+            database,
+            table,
+            of.meta.columns.len(),
+            of.partition_columns.len(),
+            max,
+        )
+    }
+
     fn databases(&self) -> Result<Vec<String>, KrishivError> {
         self.catalog.list_databases()
     }
@@ -252,9 +272,15 @@ fn property(t: &HiveTable, key: &str) -> Option<String> {
 fn table_of(
     catalog: &str,
     relation: &str,
-    t: HiveTable,
+    mut t: HiveTable,
     policy: &dyn LocationPolicy,
 ) -> Result<MetastoreTable, KrishivError> {
+    let mut text = text_table::TextTable::of(
+        t.input_format.as_deref(),
+        t.serde.as_deref(),
+        &t.serde_parameters,
+        &t.properties,
+    );
     let (format, location) = if property(&t, "table_type").as_deref() == Some("iceberg") {
         let Some(location) = t.properties.iter().find_map(|(k, v)| {
             k.eq_ignore_ascii_case("metadata_location")
@@ -268,6 +294,12 @@ fn table_of(
         check_location(catalog, relation, &location, policy)?;
         (MetastoreFormat::Iceberg, location)
     } else {
+        if property(&t, "transactional").as_deref() == Some("true") {
+            return Err(refused(
+                relation,
+                "reading a transactional (ACID) Hive table",
+            ));
+        }
         let hive = |needle: &str| {
             [t.input_format.as_deref(), t.serde.as_deref()]
                 .into_iter()
@@ -282,14 +314,16 @@ fn table_of(
         {
             Some("delta") => MetastoreFormat::Delta,
             Some("parquet" | "org.apache.spark.sql.parquet") => MetastoreFormat::Parquet,
+            Some("orc" | "org.apache.spark.sql.hive.orc") => MetastoreFormat::Orc,
             Some("csv") => MetastoreFormat::Csv,
             Some("hive") | None if hive("parquet") => MetastoreFormat::Parquet,
-            Some("hive") | None if hive("opencsvserde") => MetastoreFormat::Csv,
+            Some("hive") | None if hive("orc") => MetastoreFormat::Orc,
+            Some("hive") | None if text.is_some() => MetastoreFormat::Text,
             _ => {
                 return Err(refused(
                     relation,
                     "reading a Hive metastore table whose format Krishiv does not read \
-                     (Iceberg, Delta and Parquet are)",
+                     (Iceberg, Delta, Parquet, ORC and text are)",
                 ));
             }
         };
@@ -300,7 +334,19 @@ fn table_of(
         };
         (format, location)
     };
+    let partitioning = Partitioning::of(
+        t.provider.as_deref(),
+        property(&t, "spark.sql.partitionProvider").as_deref(),
+    );
+    if format != MetastoreFormat::Text {
+        text = None;
+    }
+    if let Some(text) = &text {
+        text_table::apply_serde(&mut t.meta, &t.partition_columns, text);
+    }
     Ok(MetastoreTable {
+        partitioning,
+        text,
         meta: t.meta,
         format,
         location,

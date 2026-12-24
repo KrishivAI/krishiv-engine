@@ -31,6 +31,8 @@ use super::config::GlueConfig;
 use super::error::{quoted, shortened};
 use crate::location::{LocationPolicy, check_location};
 
+mod partitions;
+
 /// The longest `char(n)`/`varchar(n)` or column type string Krishiv parses.
 const MAX_DECLARED_LEN: usize = 4096;
 
@@ -43,8 +45,12 @@ pub enum GlueFormat {
     Delta,
     /// Parquet files at the storage location.
     Parquet,
-    /// CSV files at the storage location.
+    /// ORC files at the storage location.
+    Orc,
+    /// Files Spark's CSV data source reads, at the storage location.
     Csv,
+    /// Hive text files (`LazySimpleSerDe`, `OpenCSVSerde`) at the storage location.
+    Text,
 }
 
 /// What a Glue table is, read and checked: the planner's [`TableMeta`] plus what a reader of its files needs.
@@ -58,6 +64,12 @@ pub struct GlueTable {
     pub location: String,
     /// The partition columns, in order of the table's partition keys.
     pub partition_columns: Vec<String>,
+    /// The Hadoop input format class, when it records one.
+    pub input_format: Option<String>,
+    /// The serde class, when it records one.
+    pub serde: Option<String>,
+    /// The serde's parameters (delimiters, for a text table).
+    pub serde_parameters: BTreeMap<String, String>,
     /// `TableType` as Glue says (`EXTERNAL_TABLE`, `MANAGED_TABLE`), when it does.
     pub table_type: Option<String>,
     /// The table's string-valued properties.
@@ -304,6 +316,11 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
         };
         return Ok((GlueFormat::Iceberg, location));
     }
+    if param("transactional").as_deref() == Some("true") {
+        return Err(refused(
+            "reading a transactional (ACID) Hive table".to_owned(),
+        ));
+    }
     // A Spark data-source table keeps its real schema in `spark.sql.sources.schema*`; the Glue column list is a
     // placeholder, so reading it would give the wrong columns. Refused until a golden pins the Spark encoding.
     if raw.parameters.iter().any(|(k, _)| {
@@ -323,6 +340,7 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
     let format = match param("spark.sql.sources.provider").as_deref() {
         Some("delta") => GlueFormat::Delta,
         Some("parquet") => GlueFormat::Parquet,
+        Some("orc" | "org.apache.spark.sql.hive.orc") => GlueFormat::Orc,
         Some("csv") => GlueFormat::Csv,
         Some(other) => {
             return Err(refused(format!(
@@ -331,10 +349,13 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
             )));
         }
         None if hive("parquet") => GlueFormat::Parquet,
-        None if hive("opencsvserde") => GlueFormat::Csv,
+        None if hive("orc") => GlueFormat::Orc,
+        None if hive(".textinputformat") && (hive("opencsvserde") || hive("lazysimpleserde")) => {
+            GlueFormat::Text
+        }
         None => {
             return Err(refused(
-                "reading an AWS Glue table whose format Krishiv does not read (Iceberg, Delta, Parquet and CSV are)"
+                "reading an AWS Glue table whose format Krishiv does not read (Iceberg, Delta, Parquet, ORC and text are)"
                     .to_owned(),
             ));
         }
@@ -426,7 +447,12 @@ fn column(c: &GlueColumn, catalog: &str, relation: &str) -> Result<TableColumn, 
             feature: format!("an AWS Glue column type of {relation} that Krishiv does not support"),
         })
     })?;
-    Ok(TableColumn::new(&c.name, data_type, true))
+    let mut col = TableColumn::new(&c.name, data_type, true);
+    // One inside an array, map or struct: the declared type is kept, as Spark keeps it.
+    if declared.contains("char(") {
+        col.char_varchar = bounded_declared(&declared);
+    }
+    Ok(col)
 }
 
 fn convert(
@@ -481,6 +507,9 @@ fn convert(
         format,
         location,
         partition_columns,
+        input_format: raw.input_format,
+        serde: raw.serde,
+        serde_parameters: raw.serde_parameters,
         table_type: raw.table_type,
         properties: raw.parameters,
     })

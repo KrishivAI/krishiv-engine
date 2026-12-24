@@ -100,6 +100,7 @@ mod operator;
 mod operators;
 mod ordered;
 mod output_spill;
+pub mod partition_values;
 pub mod physical;
 mod pipeline;
 pub mod planner;
