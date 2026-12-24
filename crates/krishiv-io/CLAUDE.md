@@ -22,7 +22,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `options.rs` OptionSchema/FormatOptions
 - `schema_map.rs` SchemaMapper
 - `split.rs` Spark split planning
-- `scan.rs` ScanStream
+- `scan.rs` ScanStream; `unknown_columns.rs` the opt-in failure at a file column the table schema lacks
 - `take.rs` rows by position for a late fetch: `take`, `TakeRequest`, `TakeStream`, `RowFile`
 - `runtime_filter/bound.rs` a top-N's bound as a `KeyFilter`, run by the Parquet row filter as its own first pass
 - `runtime_filter/`: `RuntimeFilter`, `ScanFilter`, `KeyFilter` and `KeyFilterBuilder`, `KeyFilterOptions::side`, `merge.rs` `KeyFilter::merge`
@@ -63,7 +63,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Nanosecond timestamps in JSON/CSV: `csv/convert.rs` `Kind::TimestampNanos(p)`/`TimestampNtzNanos(p)`
 - `src/orc/` ORC read, forked from orc-rust 0.9.0
 - `src/excel/` the Excel reader, a Krishiv extension with Databricks Runtime 17.1's option names
-- `src/csv/mod.rs` CSV format; `src/text/codec.rs` the Hadoop codecs of CSV/JSON/text files and which suffixes name them per Spark line
+- `src/csv/mod.rs` CSV format (`header.rs`: columns by header name, unknown columns); `src/text/codec.rs` the Hadoop codecs of CSV/JSON/text files and which suffixes name them per Spark line
 - `src/xml_format/` the Spark `xml` data source
 
 ## Extension points
