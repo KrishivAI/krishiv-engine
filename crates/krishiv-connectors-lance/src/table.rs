@@ -25,8 +25,9 @@ use lance_table_runtime::fragment::FileFragment;
 use lance_table_runtime::{Table, TableBuilder};
 use url::Url;
 
-use crate::error::from_lance;
+use crate::error::{from_lance, internal};
 use crate::scan::{LanceScan, ReadSchemas};
+use crate::sink::IDEMPOTENCY_PROPERTY;
 use crate::{ElsewhereCheck, LanceCaches, LanceSession};
 
 /// Rows one scan unit reads.
@@ -127,7 +128,7 @@ impl LanceReadOptions {
 }
 
 /// `text` as a whole number above zero.
-fn positive<N: std::str::FromStr + Default + PartialEq>(
+pub(crate) fn positive<N: std::str::FromStr + Default + PartialEq>(
     key: &str,
     text: &str,
 ) -> Result<N, KrishivError> {
@@ -137,7 +138,7 @@ fn positive<N: std::str::FromStr + Default + PartialEq>(
     }
 }
 
-fn invalid(key: &str, value: &str, reason: &str) -> KrishivError {
+pub(crate) fn invalid(key: &str, value: &str, reason: &str) -> KrishivError {
     KrishivInvalidFormatOptionValue {
         value: format!("'{value}'"),
         option: format!("\"{key}\""),
@@ -147,9 +148,10 @@ fn invalid(key: &str, value: &str, reason: &str) -> KrishivError {
     .into()
 }
 
-/// What opens the table: once to plan, and once per scan with the running query's I/O budget.
+/// Where a table is or will be, and what its folder is opened with: once to plan, once per scan
+/// with the running query's I/O budget, and once per write.
 #[derive(Clone)]
-pub(crate) struct Opener {
+pub struct LanceLocation {
     ctx: IoContext,
     registry: Arc<StoreRegistry>,
     options: BTreeMap<String, OptionValue>,
@@ -160,20 +162,71 @@ pub(crate) struct Opener {
     pub(crate) name: String,
 }
 
-impl Opener {
-    /// The table at `at`, every request through `ctx`.
-    async fn open(&self, ctx: IoContext, at: &At<'_>) -> Result<Table, KrishivError> {
-        let session = LanceSession::new(
+impl fmt::Debug for LanceLocation {
+    /// Names no option: they can hold credentials.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LanceLocation")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LanceLocation {
+    /// The folder `url`, which the caller has checked. `registry` and `options` resolve the stores
+    /// and `elsewhere` allows other folders, as [`LanceSession::new`] describes.
+    #[must_use]
+    pub fn new(
+        ctx: IoContext,
+        registry: Arc<StoreRegistry>,
+        options: BTreeMap<String, OptionValue>,
+        caches: LanceCaches,
+        url: Url,
+        elsewhere: ElsewhereCheck,
+    ) -> Self {
+        let name = shown(&url);
+        Self {
+            ctx,
+            registry,
+            options,
+            caches,
+            url,
+            elsewhere,
+            name,
+        }
+    }
+
+    /// The folder as Spark shows it, for errors.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn io(&self) -> &IoContext {
+        &self.ctx
+    }
+
+    pub(crate) fn uri(&self) -> &str {
+        self.url.as_str()
+    }
+
+    /// A Lance session with every request through `ctx`.
+    pub(crate) fn session(&self, ctx: IoContext) -> Result<LanceSession, KrishivError> {
+        LanceSession::new(
             ctx,
             Arc::clone(&self.registry),
             self.options.clone(),
             self.url.clone(),
             Arc::clone(&self.elsewhere),
             &self.caches,
-        )?;
+        )
+    }
+
+    /// The table at `at`, every request through `ctx`.
+    async fn open(&self, ctx: IoContext, at: &At<'_>) -> Result<Table, KrishivError> {
+        let session = self.session(ctx)?.inner;
         let latest = || {
             TableBuilder::from_uri(self.url.as_str())
-                .with_session(Arc::clone(&session.inner))
+                .with_session(Arc::clone(&session))
                 // Lance picks one by the URL's scheme and does not know every scheme we accept.
                 .with_commit_handler(Arc::new(ConditionalPutCommitHandler))
         };
@@ -283,11 +336,13 @@ pub(crate) struct ScanUnit {
 /// A Lance table at one version. Cheap to clone.
 #[derive(Clone)]
 pub struct LanceTable {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 pub(crate) struct Inner {
-    pub(crate) opener: Opener,
+    pub(crate) opener: LanceLocation,
+    /// The opened table when it is the newest version of the main branch: what writes start from.
+    pub(crate) latest: Option<Arc<Table>>,
     branch: Option<String>,
     version: u64,
     /// When the version was committed: tells a table that was dropped and written again apart.
@@ -312,33 +367,16 @@ impl fmt::Debug for LanceTable {
 }
 
 impl LanceTable {
-    /// Opens the table in the folder `url`, which the caller has checked, and pins its version.
-    /// `registry` and `options` resolve the stores and `elsewhere` allows other folders, as
-    /// [`LanceSession::new`] describes.
+    /// Opens the table at `opener` and pins its version.
     ///
     /// # Errors
     /// `PATH_NOT_FOUND` when there is no table, `KRISHIV_TIME_TRAVEL_NOT_FOUND` when there is no
     /// such version, tag or branch, `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a column type or a
     /// file version we do not read, and any I/O error.
     pub async fn open(
-        ctx: IoContext,
-        registry: Arc<StoreRegistry>,
-        options: BTreeMap<String, OptionValue>,
-        caches: LanceCaches,
-        url: Url,
-        elsewhere: ElsewhereCheck,
+        opener: LanceLocation,
         read: &LanceReadOptions,
     ) -> Result<Self, KrishivError> {
-        let name = shown(&url);
-        let opener = Opener {
-            ctx,
-            registry,
-            options,
-            caches,
-            url,
-            elsewhere,
-            name,
-        };
         let table = opener.open_ref(&read.at).await?;
         let manifest = table.manifest();
         if manifest.data_storage_format.lance_file_format() == ConcreteFileVersion::V1 {
@@ -371,6 +409,7 @@ impl LanceTable {
                 units: units.into_iter().flatten().collect(),
                 rows,
                 batch_size: read.batch_size,
+                latest: matches!(read.at, LanceRef::Latest).then(|| Arc::new(table)),
                 opener,
             }),
         })
@@ -392,6 +431,38 @@ impl LanceTable {
     #[must_use]
     pub fn branch(&self) -> Option<&str> {
         self.inner.branch.as_deref()
+    }
+
+    /// Whether this version or one before it was made by a write with the idempotency key `key`.
+    ///
+    /// Reads the transaction of one version after the other, newest first, and ends at the first
+    /// version that was cleaned up: a key is remembered no longer than the versions since its
+    /// write are kept.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a table that was not opened at its newest version, and any I/O error.
+    pub async fn has_idempotency_key(&self, key: &str) -> Result<bool, KrishivError> {
+        let Some(table) = &self.inner.latest else {
+            return Err(internal("an idempotency key looked up in an old version"));
+        };
+        let mut transactions = futures::stream::iter((1..=self.inner.version).rev())
+            .map(|version| table.read_transaction_by_version(version))
+            .buffered(COUNTING);
+        while let Some(transaction) = transactions.next().await {
+            let transaction = match transaction {
+                Ok(transaction) => transaction,
+                Err(Error::DatasetNotFound { .. } | Error::VersionNotFound { .. }) => break,
+                Err(e) => return Err(from_lance(&e, &self.inner.opener.name)),
+            };
+            let recorded = transaction
+                .as_ref()
+                .and_then(|t| t.transaction_properties.as_ref())
+                .and_then(|p| p.get(IDEMPOTENCY_PROPERTY));
+            if recorded.is_some_and(|k| k == key) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

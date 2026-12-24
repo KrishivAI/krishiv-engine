@@ -28,6 +28,7 @@ krishiv-arrow-bridge = { path = "../krishiv-arrow-bridge", version = "=0.3.0", f
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 lance-core.workspace = true
@@ -37,10 +38,11 @@ lance-table.workspace = true
 lance-table-runtime.workspace = true
 object_store.workspace = true
 serde_json = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 url.workspace = true
 
 [dev-dependencies]
-krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
+arrow-buffer.workspace = true
+arrow-schema-59.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

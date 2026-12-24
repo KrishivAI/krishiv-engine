@@ -10,11 +10,12 @@ use krishiv_common::config::{
     Config, ConfigValue, LANCE_METADATA_CACHE_MAX_BYTES, SESSION_TIME_ZONE,
 };
 use krishiv_common::error::{
-    InvalidTimeTravelTimestampExprOption, KrishivError, MultipleTimeTravelSpec,
+    ErrorClass, InvalidTimeTravelTimestampExprOption, KrishivError, MultipleTimeTravelSpec,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_connectors_lance::{
-    ElsewhereCheck, LanceCaches, LanceReadOptions, LanceRef, LanceTable,
+    ElsewhereCheck, LanceCaches, LanceLocation, LanceReadOptions, LanceRef, LanceTable,
+    NewLanceTable,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::analyzer::{AllowAll, SessionZone, TableColumn, timestamp_micros};
@@ -178,18 +179,11 @@ impl LanceReads {
             return Err(internal("a Lance read that is not a read of files"));
         };
         let Wanted { root, read, key } = wanted;
-        let io = self.inputs.io.clone();
-        let stores = Arc::clone(&self.inputs.stores);
-        let options = options.clone();
-        let caches = self.inputs.cache.0.clone();
-        let elsewhere = elsewhere(&self.inputs.config, self.inputs.confine)?;
+        let location = self.location(options, root)?;
         // Lance starts tasks of its own while it opens a table, so this runs on the I/O runtime.
         // Boxed: its type is nested too deeply for the compiler to prove `Send` from the query's
         // own future.
-        let open = async move {
-            LanceTable::open(io, stores, options, caches, root, elsewhere, &read).await
-        }
-        .boxed();
+        let open = async move { LanceTable::open(location, &read).await }.boxed();
         let table = crate::catalog::run_on(&self.inputs.runtime, open).await?;
         let mut opened = self.lock();
         // Another scan may have opened it meanwhile; the first one stays, so that every scan of
@@ -199,6 +193,74 @@ impl LanceReads {
         }
         opened.push((key, table.clone()));
         Ok(table)
+    }
+
+    /// The table folder `root`, reached with `options`.
+    fn location(
+        &self,
+        options: &BTreeMap<String, OptionValue>,
+        root: Url,
+    ) -> Result<LanceLocation, KrishivError> {
+        Ok(LanceLocation::new(
+            self.inputs.io.clone(),
+            Arc::clone(&self.inputs.stores),
+            options.clone(),
+            self.inputs.cache.0.clone(),
+            root,
+            elsewhere(&self.inputs.config, self.inputs.confine)?,
+        ))
+    }
+
+    /// The columns of the table a write to `source` finds, `None` when there is no table.
+    ///
+    /// # Errors
+    /// As [`Self::columns`], but for a missing table.
+    pub(crate) async fn existing_columns(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Option<Vec<TableColumn>>, KrishivError> {
+        match self.columns(source).await {
+            Ok(columns) => Ok(Some(columns)),
+            Err(e) if e.error_class() == ErrorClass::PathNotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether a write with the idempotency key `key` already made a version of the table at
+    /// `source`.
+    ///
+    /// # Errors
+    /// As [`Self::columns`], and any error of reading the table's history.
+    pub(crate) async fn has_idempotency_key(
+        &self,
+        source: &ReadSource,
+        key: String,
+    ) -> Result<bool, KrishivError> {
+        let table = self.open(source).await?;
+        // Boxed for the reason given in `open`.
+        let found = async move { table.has_idempotency_key(&key).await }.boxed();
+        crate::catalog::run_on(&self.inputs.runtime, found).await
+    }
+
+    /// The table a write creates at `source` with the columns of `schema`. Nothing is written
+    /// before its writer runs.
+    ///
+    /// # Errors
+    /// A read `source` cannot be, or a column Lance cannot store.
+    pub(crate) fn new_table(
+        &self,
+        source: &ReadSource,
+        schema: arrow_schema::SchemaRef,
+    ) -> Result<NewLanceTable, KrishivError> {
+        let root = self.wanted(source)?.root;
+        let ReadSource::Files { options, .. } = source else {
+            return Err(internal("a Lance write that is not to a path"));
+        };
+        NewLanceTable::new(
+            self.location(options, root)?,
+            schema,
+            self.inputs.runtime.clone(),
+        )
     }
 
     /// The columns of the table `source` reads (opening it).
@@ -236,7 +298,8 @@ impl LanceReads {
         })
     }
 
-    /// The provider of the scan of `source`, whose table was opened before planning.
+    /// The provider of the scan of `source`, whose table was opened before planning. It takes
+    /// writes when the table is the newest version of the main branch.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` for a table this query did not open.
@@ -245,7 +308,7 @@ impl LanceReads {
         source: &ReadSource,
     ) -> Result<Arc<dyn TableProvider>, KrishivError> {
         self.find(&self.wanted(source)?.key)
-            .map(|t| Arc::new(t) as Arc<dyn TableProvider>)
+            .map(|t| Arc::new(t.writable(self.inputs.runtime.clone())) as Arc<dyn TableProvider>)
             .ok_or_else(|| internal("a Lance scan whose table was not opened before planning"))
     }
 }

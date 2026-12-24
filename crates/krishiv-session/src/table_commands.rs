@@ -1952,6 +1952,8 @@ mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;
 mod insert_default;
+#[cfg(feature = "lance")]
+mod lance_writes;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, delta_source};
 

@@ -400,6 +400,12 @@ struct Scanned {
 }
 
 impl QueryCatalog {
+    /// The Lance tables this query reads or writes.
+    #[cfg(feature = "lance")]
+    pub(crate) fn lance(&self) -> &crate::lance::LanceReads {
+        &self.scans.lance
+    }
+
     /// The query's SQL path snapshot.
     pub(crate) fn sql_path_snapshot(&self) -> Vec<Vec<String>> {
         self.path.clone()

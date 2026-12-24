@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Lance tables for Krishiv (layer L5), on Lance's storage crates.
 //!
-//! [`LanceTable`] is a table at one version, which the engine plans and scans. Every request,
+//! [`LanceTable`] is a table at one version, which the engine plans and scans;
+//! [`WritableLanceTable`] and [`NewLanceTable`] take the engine's writes. Every request,
 //! local files included, goes through the query's [`IoContext`](krishiv_io::IoContext), by a
 //! [`LanceSession`].
 //!
@@ -19,16 +20,22 @@
 mod blobs;
 mod error;
 mod matching;
+mod options;
 mod places;
 mod provider;
 mod scan;
+mod sink;
 mod store;
+mod stored;
 mod table;
+mod target;
 #[cfg(all(test, unix))]
 mod tests;
 mod types;
 mod upload;
 
+pub use options::LanceWriteOptions;
 pub use places::ElsewhereCheck;
 pub use provider::{LanceCaches, LanceSession};
-pub use table::{LanceReadOptions, LanceRef, LanceTable};
+pub use table::{LanceLocation, LanceReadOptions, LanceRef, LanceTable};
+pub use target::{NewLanceTable, WritableLanceTable};
