@@ -16,6 +16,7 @@ pub mod io;
 mod loop_core;
 pub mod retention;
 pub mod run;
+mod source_commit;
 pub mod store;
 pub mod watermark;
 pub mod write;

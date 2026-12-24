@@ -73,8 +73,10 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset>;
 
-    /// After a checkpoint is durable, with the manifest's offsets: cleanup hooks (file
-    /// `cleanSource`, Kafka consumer-group commit for monitoring).
+    /// After an epoch's commit marker is durable, with a committed manifest's offsets: cleanup
+    /// hooks (file `cleanSource`, Kafka consumer-group commit for monitoring). A destructive
+    /// source may be held one usable manifest behind. A restart repeats the last call, so it must
+    /// be idempotent.
     fn committed<'a>(
         &'a self,
         offsets: &'a BTreeMap<SplitId, SourceOffset>,

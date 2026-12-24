@@ -62,6 +62,7 @@ use super::io::{CoordinatorEvent, CoordinatorIo, Offsets};
 use super::loop_core::{Generation, LoopCore, internal, raced};
 use super::retention::{DEFAULT_MIN_EPOCHS_TO_RETAIN, Retention};
 use super::run::{CloseOutcome, EpochOutcome, LoopConfig, Resume};
+use super::source_commit::SourceCommits;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteDone, WriteKind};
@@ -266,6 +267,8 @@ impl<'a> ContinuousLoop<'a> {
         self.replay_through = newest_cut;
         self.stored_cuts = self.cuts.keys().copied().collect();
         self.core.ended_splits = resume.ended_splits;
+        self.core.source_commits =
+            SourceCommits::resume(resume.durable, resume.committed, resume.manifests);
         self.next = next;
         self.oldest = next;
         Ok(self)
@@ -346,6 +349,9 @@ impl<'a> ContinuousLoop<'a> {
             return Ok(None);
         };
         self.core.close.all_closed = Some(all);
+        if self.core.repeat_source_committed().await?.is_none() {
+            return Ok(None);
+        }
         // R2: every split's start, a new one resolved once into the first record created; a
         // stored record's starts are known (no start asked again).
         let mut listed = Vec::new();
@@ -861,6 +867,10 @@ impl<'a> ContinuousLoop<'a> {
             let _first = positions.entry(split).or_insert(at);
         }
         self.core.note_ended(epoch);
+        let checkpoint = self.core.tracker.is_checkpoint(epoch) == Some(true);
+        if checkpoint {
+            self.core.source_commits.note(epoch, positions.clone());
+        }
         if !self.stored_cuts.remove(&epoch) {
             let bytes = EpochCut {
                 epoch,
@@ -876,7 +886,7 @@ impl<'a> ContinuousLoop<'a> {
                 bytes,
             })?;
         }
-        if self.core.tracker.is_checkpoint(epoch) == Some(true) {
+        if checkpoint {
             // R16 (a): the close wait ran at the start; "tried" from before the create is sent.
             self.core.close.tried = true;
             let manifest = self.core.manifest(epoch)?;
@@ -911,6 +921,9 @@ impl<'a> ContinuousLoop<'a> {
             WriteKind::Commit => {
                 self.core.tracker.committed(epoch)?;
                 self.uncommitted = self.uncommitted.saturating_sub(1);
+                if self.core.source_committed(epoch).await?.is_none() {
+                    return Ok(());
+                }
                 let _cancelled = self.core.release(epoch).await?;
                 self.forget()?;
             }

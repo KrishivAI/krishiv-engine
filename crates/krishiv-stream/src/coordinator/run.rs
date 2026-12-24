@@ -48,6 +48,7 @@ use super::epoch::EpochPhase;
 use super::io::{CoordinatorIo, Offsets};
 use super::loop_core::{Generation, LoopCore, internal, raced};
 use super::retention::{DEFAULT_MIN_EPOCHS_TO_RETAIN, Retention};
+use super::source_commit::SourceCommits;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteKind};
@@ -100,6 +101,10 @@ pub struct LoopConfig {
     /// `krishiv.stream.cancelGracePeriod`: after a failure cancels the `foreachBatch` call, the
     /// call is waited for twice this long before the query fails instead of retrying (S0 §2.7).
     pub cancel_grace_period: Duration,
+    /// Whether a restart may fall back to the manifest before the newest one: a source whose
+    /// committed call is destructive is then told the positions of the newest manifest below
+    /// the committed epoch, not that epoch's own (S0 §5.4 step 3a (iv)).
+    pub destructive_hold_back: bool,
 }
 
 /// The generation before this one, as far as the close wait needs it (R16 (a)).
@@ -136,6 +141,12 @@ pub struct Resume {
     /// The continuous loop's stored cut files (R10 replay), any order; the epoch-batched loop
     /// has none and ignores them.
     pub cuts: Vec<crate::record::EpochCut>,
+    /// The newest epoch with a commit marker: its sources are told again (S0 §6.1), as the
+    /// attempt before may have ended before it told them. One past `durable` is ignored.
+    pub committed: Option<EpochId>,
+    /// The positions each retained usable manifest holds; the caller leaves unreadable ones
+    /// out, and those past `durable` are ignored.
+    pub manifests: BTreeMap<EpochId, Offsets>,
 }
 
 /// The epoch-batched coordinator loop; see the module docs.
@@ -259,6 +270,8 @@ impl<'a> EpochBatchedLoop<'a> {
             self.core.assignment.retire(split);
         }
         self.core.ended_splits = resume.ended_splits;
+        self.core.source_commits =
+            SourceCommits::resume(resume.durable, resume.committed, resume.manifests);
         self.resolved = resolved;
         self.previous_end = previous_end;
         self.replay = replay;
@@ -424,7 +437,7 @@ impl<'a> EpochBatchedLoop<'a> {
             return Ok(None);
         };
         self.core.tracker.committed(epoch)?;
-        Ok(Some(()))
+        self.core.source_committed(epoch).await
     }
 
     async fn epoch(
@@ -433,6 +446,9 @@ impl<'a> EpochBatchedLoop<'a> {
         operators: &[OperatorNoData],
     ) -> Result<EpochOutcome, KrishivError> {
         let epoch = self.next;
+        if self.core.repeat_source_committed().await?.is_none() {
+            return Ok(EpochOutcome::Cancelled);
+        }
         // A restart's pending record is replayed as it is (R2: no start asked again, no new cut,
         // its batch timestamp and watermark kept); otherwise the epoch is cut now.
         let (record, written) = match self.replay.take() {
@@ -543,6 +559,7 @@ impl<'a> EpochBatchedLoop<'a> {
             self.core.assignment.retire(split);
         }
         self.last_eviction_us = view.for_eviction_us;
+        self.core.source_commits.note(epoch, ends.clone());
         self.previous_end = Some(ends);
         // R16 (a): the first manifest create of the generation waits for the tasks' close, and
         // is "tried" from before it is sent.
