@@ -11,6 +11,7 @@ SQL goes over [Arrow Flight SQL](flight-sql.md), so the server needs the `flight
 
 ## Assets
 
+<!-- no-run: needs dagster and dagster-krishiv -->
 ```python
 from dagster import Definitions, EnvVar, MaterializeResult, asset
 from dagster_krishiv import KrishivResource
@@ -35,6 +36,7 @@ defs = Definitions(
 
 For DataFrame code, use a session:
 
+<!-- no-run: needs dagster and dagster-krishiv -->
 ```python
 @asset
 def by_region(krishiv: KrishivResource) -> None:
