@@ -1,6 +1,6 @@
 // ---- index.d.ts
 export { Session, SessionBuilder, Reader, Conf } from "./session.js";
-export { DataFrame, GroupedData, Column, col, lit, sum, avg, min, max, count } from "./dataframe.js";
+export { DataFrame, GroupedData, Column, Window, WindowSpec, col, lit, when, sum, avg, min, max, count } from "./dataframe.js";
 export type { Cols, Operand } from "./dataframe.js";
 export type { ColumnOrName } from "./functions/support.js";
 export { KrishivError } from "./errors.js";
@@ -11,15 +11,21 @@ export { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
 export type { RemoteOptions } from "./remote/flight.js";
 export * from "./functions/generated.js";
 // ---- dataframe.d.ts
-import type { Table, Schema, RecordBatch } from "apache-arrow";
+import { Table, type Schema, type RecordBatch } from "apache-arrow";
 import type { Backend } from "./backend.js";
 import { type ObjectOptions, type Row } from "./result.js";
+/** @internal */
+export declare const q: (name: string) => string;
+/** @internal The parts of a dotted name, split as Spark's `UnresolvedAttribute.parseAttributeName` splits it. */
+export declare function nameParts(name: string): string[];
 /** What a comparison or arithmetic method takes: a column, or a value used as a literal. */
 export type Operand = Column | string | number | boolean | bigint | null;
 /** A SQL expression. Built with `col`, `lit` and the functions; combine with the methods. */
 export declare class Column {
     readonly sql: string;
-    constructor(sql: string);
+    readonly caseBody?: string | undefined;
+    /** @internal `caseBody` is the text of an open CASE (before its END), so `when` and `otherwise` can extend it. */
+    constructor(sql: string, caseBody?: string | undefined);
     private bin;
     eq(o: Operand): Column;
     ne(o: Operand): Column;
@@ -39,6 +45,71 @@ export declare class Column {
     alias(name: string): Column;
     asc(): Column;
     desc(): Column;
+    ascNullsFirst(): Column;
+    ascNullsLast(): Column;
+    descNullsFirst(): Column;
+    descNullsLast(): Column;
+    /** Same as `alias`. */
+    name(name: string): Column;
+    /** This value as `type`, a Spark SQL type name. */
+    cast(type: string): Column;
+    astype(type: string): Column;
+    tryCast(type: string): Column;
+    /** `>= lower` and `<= upper`, as PySpark builds it. */
+    between(lower: Operand, upper: Operand): Column;
+    /** `<=>`: equal, and two NULLs are equal. */
+    eqNullSafe(o: Operand): Column;
+    isNaN(): Column;
+    /**
+     * True when the value is one of `values` (or of the one array passed). An empty list is false, for NULL too, as
+     * Spark 4 answers it; Spark 3.5 and `spark.sql.legacy.nullInEmptyListBehavior` answer NULL there, this does not.
+     */
+    isin(...values: (Operand | Operand[])[]): Column;
+    like(pattern: string): Column;
+    ilike(pattern: string): Column;
+    rlike(pattern: string): Column;
+    contains(o: Operand): Column;
+    startsWith(o: Operand): Column;
+    endsWith(o: Operand): Column;
+    /** `length` characters from the 1-based `start`. */
+    substr(start: number | Column, length: number | Column): Column;
+    bitwiseAND(o: Operand): Column;
+    bitwiseOR(o: Operand): Column;
+    bitwiseXOR(o: Operand): Column;
+    /** The element at a 0-based index of an array, or the value at a key of a map. */
+    getItem(key: Operand): Column;
+    /** The field of a struct. */
+    getField(name: string): Column;
+    /** Adds a branch to a `when(...)` chain. */
+    when(cond: Column, value: Operand): Column;
+    /** Closes a `when(...)` chain with the value for every other row. */
+    otherwise(value: Operand): Column;
+    /** This window function over `spec`. */
+    over(spec: WindowSpec): Column;
+}
+/** `CASE WHEN cond THEN value ...`; continue with `.when(...)` and close with `.otherwise(...)`. */
+export declare function when(cond: Column, value: Operand): Column;
+/** The partitioning, ordering and frame of a window function; start from `Window`. */
+export declare class WindowSpec {
+    private readonly by;
+    private readonly order;
+    private readonly frame;
+    /** @internal use `Window` */
+    constructor(by?: string[], order?: string[], frame?: string);
+    partitionBy(...cols: Cols): WindowSpec;
+    orderBy(...cols: Cols): WindowSpec;
+    rowsBetween(start: number | bigint, end: number | bigint): WindowSpec;
+    rangeBetween(start: number | bigint, end: number | bigint): WindowSpec;
+    /** @internal */ render(): string;
+}
+export declare class Window {
+    static readonly unboundedPreceding: bigint;
+    static readonly unboundedFollowing: bigint;
+    static readonly currentRow: bigint;
+    static partitionBy(...cols: Cols): WindowSpec;
+    static orderBy(...cols: Cols): WindowSpec;
+    static rowsBetween(start: number | bigint, end: number | bigint): WindowSpec;
+    static rangeBetween(start: number | bigint, end: number | bigint): WindowSpec;
 }
 /** A column by name: `a.b` is a nested name, a part in backticks is taken as written, `*` and `t.*` are stars. */
 export declare function col(name: string): Column;
@@ -69,17 +140,65 @@ export declare class DataFrame {
     where(cond: Column | string): DataFrame;
     orderBy(...cols: Cols): DataFrame;
     limit(n: number): DataFrame;
+    /** Same as `orderBy`. */
+    sort(...cols: Cols): DataFrame;
+    /** Skips the first `n` rows; Spark reads it after the ordering, so use it after `orderBy`. */
+    offset(n: number): DataFrame;
     distinct(): DataFrame;
+    selectExpr(...exprs: string[]): DataFrame;
+    /**
+     * Adds the columns. Unlike PySpark, a name the query already has is not replaced: the result has both, and a later
+     * reference to that name is ambiguous.
+     */
+    withColumns(cols: Record<string, Column>): DataFrame;
+    /** Applies `f` to this DataFrame; for chaining your own steps. */
+    transform(f: (df: DataFrame) => DataFrame): DataFrame;
+    /** A DataFrame built here is never a stream. */
+    get isStreaming(): boolean;
+    private setOp;
+    /** Rows of both, duplicates kept; columns match by position. */
+    union(other: DataFrame): DataFrame;
+    unionAll(other: DataFrame): DataFrame;
+    intersect(other: DataFrame): DataFrame;
+    intersectAll(other: DataFrame): DataFrame;
+    /** Rows of this one that are not in `other`, duplicates removed. */
+    subtract(other: DataFrame): DataFrame;
+    exceptAll(other: DataFrame): DataFrame;
+    crossJoin(other: DataFrame): DataFrame;
+    /** Adds one column; like `withColumns`, it does not replace a column of the same name. */
     withColumn(name: string, c: Column): DataFrame;
     groupBy(...cols: Cols): GroupedData;
+    rollup(...cols: Cols): GroupedData;
+    cube(...cols: Cols): GroupedData;
+    /** Aggregates the whole DataFrame into one row. */
+    agg(...aggs: Column[]): DataFrame;
     /** Join on a condition, or on shared column names (USING). */
     join(other: DataFrame, on: Column | string[], how?: "inner" | "left" | "right" | "full" | "cross"): DataFrame;
-    /** @internal */ grouped(keys: string[], aggs: Column[]): DataFrame;
+    /** @internal */ grouped(keys: string[], aggs: Column[], mode?: "ROLLUP" | "CUBE"): DataFrame;
+    private view;
+    /** A temporary view of this query; fails when the name is taken. */
+    createTempView(name: string): Promise<void>;
+    createOrReplaceTempView(name: string): Promise<void>;
+    createGlobalTempView(name: string): Promise<void>;
+    createOrReplaceGlobalTempView(name: string): Promise<void>;
     private run;
     toArrow(): Promise<Table>;
     collect(options?: ObjectOptions): Promise<Row[]>;
     schema(): Promise<Schema>;
     stream(): AsyncIterable<RecordBatch>;
+    /** The column names. */
+    columns(): Promise<string[]>;
+    isEmpty(): Promise<boolean>;
+    /** The first `n` rows. */
+    take(n: number, options?: ObjectOptions): Promise<Row[]>;
+    /** The first row (`undefined` when there is none), or with `n` the first `n` rows. */
+    head(): Promise<Row | undefined>;
+    head(n: number, options?: ObjectOptions): Promise<Row[]>;
+    first(options?: ObjectOptions): Promise<Row | undefined>;
+    /** The last `n` rows. Reads every row, as Spark does, and holds `n` of them and one batch at a time. */
+    tail(n: number, options?: ObjectOptions): Promise<Row[]>;
+    /** The rows one at a time, a batch in memory at once. */
+    toLocalIterator(options?: ObjectOptions): AsyncIterable<Row>;
     count(): Promise<number>;
     explain(): Promise<string>;
     show(n?: number): Promise<string>;
@@ -87,10 +206,21 @@ export declare class DataFrame {
 export declare class GroupedData {
     private readonly df;
     private readonly keys;
+    private readonly mode?;
     /** @internal use `DataFrame.groupBy` */
-    constructor(df: DataFrame, keys: string[]);
+    constructor(df: DataFrame, keys: string[], mode?: "ROLLUP" | "CUBE" | undefined);
     agg(...aggs: Column[]): DataFrame;
     count(): DataFrame;
+    private each;
+    /** The sum of each named column. Unlike PySpark, a non-numeric column is not refused: the SQL function decides. */
+    sum(...cols: string[]): DataFrame;
+    /** The average of each named column; see `sum` about non-numeric columns. */
+    avg(...cols: string[]): DataFrame;
+    mean(...cols: string[]): DataFrame;
+    /** The smallest value of each named column, of any orderable type (PySpark takes numeric columns only). */
+    min(...cols: string[]): DataFrame;
+    /** The largest value of each named column, of any orderable type (PySpark takes numeric columns only). */
+    max(...cols: string[]): DataFrame;
 }
 // ---- functions/support.d.ts
 import { Column, lit, type Operand } from "../dataframe.js";
