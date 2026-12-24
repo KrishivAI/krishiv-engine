@@ -130,7 +130,7 @@ fn an_unset_column_is_absent() {
 }
 
 #[test]
-fn the_querys_filters_are_the_writes() {
+fn the_filters_of_the_query_are_the_writes() {
     let mut q = query(&[(&["a"], Transform::Identity)]);
     q.filters.insert((FilterKind::Filter, leaf("f")));
     q.filters.insert((FilterKind::Join, leaf("k")));

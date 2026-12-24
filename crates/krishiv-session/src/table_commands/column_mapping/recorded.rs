@@ -288,6 +288,28 @@ fn a_delta_save_as_table_overwrite_is_mapped() {
     }
 }
 
+/// An `INSERT` into a temporary view over files writes the view's folder, and is mapped like any other.
+#[test]
+fn an_insert_into_a_view_over_files_is_mapped() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("files");
+    let path = path.display();
+    for sql in [
+        format!("INSERT OVERWRITE DIRECTORY '{path}' USING parquet SELECT a AS k, b AS v FROM src"),
+        format!("CREATE TEMPORARY VIEW fv (k INT, v INT) USING parquet OPTIONS (path '{path}')"),
+    ] {
+        block_on(s.sql(&sql)).unwrap();
+    }
+    for verb in ["INTO", "OVERWRITE"] {
+        assert_eq!(
+            recorded(&s, &format!("INSERT {verb} fv SELECT b, a + 1 FROM src")),
+            ["k <- src.b: identity", "v <- src.a: expression"],
+            "{verb}"
+        );
+    }
+}
+
 /// A multi-table insert checks every clause before it writes the first: the checks record nothing, and
 /// each write has its own mapping.
 #[test]
