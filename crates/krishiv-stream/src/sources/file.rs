@@ -49,6 +49,9 @@ pub trait FileStore: Send + Sync + std::fmt::Debug {
     fn list(&self) -> BoxFuture<'_, Result<Vec<FileEntry>>>;
     /// A file's bytes.
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
+    /// The file at `path` as it is now, or `None` when there is none. `path` may lie outside the
+    /// input path: a move looks at its target.
+    fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>>>;
     /// Removes a file (`cleanSource = delete`).
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<()>>;
     /// Moves a file to `to` (`cleanSource = archive`).

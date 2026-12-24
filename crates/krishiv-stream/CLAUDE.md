@@ -46,6 +46,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module.
 - `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it).
+- `sources/clean_policy.rs`, `clean_log.rs`, `cleaner.rs`, `path_glob.rs`: the parts for `cloudFiles.cleanSource`
+  and its path patterns, not wired into a source yet: the options and the move target; commit times and progress
+  beside the source log; the deletes and moves (best effort: a failed file is tried again at the next start).
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
   seam: `FrameInput::next` yields `(input index, frame)` and `barrier_positions`; `FrameStep::accept` then `next_output`
