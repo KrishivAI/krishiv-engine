@@ -72,8 +72,8 @@ spark.sql("UPDATE trips SET fare = round(fare * 1.1, 2) WHERE city = 'Pune'")
 spark.sql("DELETE FROM trips WHERE distance_km < 4")
 ```
 
-See [Changing rows in a Delta table](delta-dml.md) and
-[Iceberg and Delta tables, and catalogs](lakehouse-tables.md) for `MERGE` and the rest.
+See [Changing rows in a Delta table](../guides/delta-dml.md) and
+[Iceberg and Delta tables, and catalogs](../guides/lakehouse-tables.md) for `MERGE` and the rest.
 
 One thing differs from a Spark server in 0.3.0, and the notebook is written around it: `DataFrame.show()` is not
 served yet. Use `toPandas()` (a table in the notebook) or `collect()`.
@@ -116,7 +116,7 @@ file next to `compose.yaml`. The example's `README.md` lists them.
 
 The example is for one machine: default secrets, a self-signed certificate, every port published on `127.0.0.1` only.
 Change the token and the MinIO keys before anything else can reach those ports; for a server other machines reach,
-see [Deployment](deploy.md) and [Securing a single-node server](single-node-server-security.md). Give the `krishiv`
+see [Deployment](index.md) and [Securing a single-node server](single-node-server-security.md). Give the `krishiv`
 service a memory limit (`mem_limit`): its pool is 80% of it, less on a small limit (512 MiB at 1 GiB, about 1.39 GiB at 2 GiB).
 
 ## Stop and clean up
@@ -130,4 +130,4 @@ docker compose down -v     # also deletes them
 
 - Point Krishiv at your own bucket: change the `AWS_*` variables and the allowed prefix of the `krishiv` service, and
   use `s3://your-bucket/path` ([Connectors](../connectors/index.md)).
-- JDBC and ADBC clients connect to port `15002` with the Flight SQL driver ([Arrow Flight SQL](flight-sql.md)).
+- JDBC and ADBC clients connect to port `15002` with the Flight SQL driver ([Arrow Flight SQL](../guides/flight-sql.md)).

@@ -10,7 +10,7 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 
 `krishiv server` serves the admin API on its admin listener (port `8080` by default), over gRPC and over REST under
 `/api/admin/v1`. With authentication configured, every call needs a token, and the caller's role decides what it may do
-(viewer, operator or admin). See [Securing a single-node server](../guides/single-node-server-security.md).
+(viewer, operator or admin). See [Securing a single-node server](../deploy/single-node-server-security.md).
 
 | Method | REST | What it does |
 |---|---|---|
@@ -24,7 +24,7 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `GetReadiness` | `GET /readiness` | whether the server accepts new queries |
 | `GetDrainStatus`, `Drain`, `ResumeServing` | `GET`, `POST`, `DELETE /drain` | stop taking new queries, wait for running ones, resume |
 | `ListResourceGroups` | `GET /resourceGroups` | the resource groups and their current load |
-| `GetResourceGroupConfig`, `ValidateResourceGroupConfig`, `ReplaceResourceGroupConfig`, `ReloadResourceGroupConfig` | `GET`, `PUT /resourceGroups/config`, `POST /resourceGroups/config:validate`, `POST /resourceGroups/config:reload` | read, check, replace or reload the resource-group file ([Resource groups](../guides/resource-groups.md)) |
+| `GetResourceGroupConfig`, `ValidateResourceGroupConfig`, `ReplaceResourceGroupConfig`, `ReloadResourceGroupConfig` | `GET`, `PUT /resourceGroups/config`, `POST /resourceGroups/config:validate`, `POST /resourceGroups/config:reload` | read, check, replace or reload the resource-group file ([Resource groups](../deploy/resource-groups.md)) |
 | `GetConfig`, `SetConfigDefaults` | `GET /config`, `PATCH /config/defaults` | read the server's settings and change session defaults |
 
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
