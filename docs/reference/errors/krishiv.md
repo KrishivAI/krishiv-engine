@@ -1,5 +1,6 @@
 ---
 description: "Krishiv error classes (names starting KRISHIV_): SQLSTATE and message of each."
+hide: true
 ---
 
 # Krishiv error classes
