@@ -40,8 +40,9 @@ SELECT region, measure(total) FROM mv GROUP BY region ORDER BY region;
 ```
 
 ```text
-a  3
-b  5
+region,measure(total)
+a,3
+b,5
 ```
 
 A different grouping uses the same definition: `SELECT measure(total) FROM mv` returns 8.
