@@ -1068,6 +1068,14 @@ SQLSTATE `54000`.
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
 ~~~
 
+## KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The streaming query refused to start: the options that decide which files belong to source <source> (such as its path) have changed, but its log entry <file> was selected under the old ones and no checkpoint covers it yet. Start the query with the old options until a checkpoint completes, or give the changed source a new id.
+~~~
+
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
 
 SQLSTATE `54000`.
