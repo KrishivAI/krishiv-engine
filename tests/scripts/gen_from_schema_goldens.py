@@ -9,7 +9,7 @@ expressions are replayed against the `krishiv` package by `python/tests/test_fro
 
 Usage (from repo root; the containers are removed afterwards):
 
-    python3 tests/scripts/gen_from_schema_goldens.py --versions 3.5.9 4.2.0
+    python3 tests/scripts/gen_from_schema_goldens.py --versions 3.5.9 4.0.0 4.1.0 4.2.0 4.3.0
 """
 
 from __future__ import annotations
@@ -169,7 +169,7 @@ def run(version: str, cases: list[dict]) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--versions", nargs="+", default=["3.5.9", "4.2.0"])
+    parser.add_argument("--versions", nargs="+", default=["3.5.9", "4.0.0", "4.1.0", "4.2.0", "4.3.0"])
     args = parser.parse_args()
     cases = expr_cases() + sql_cases()
     results = {v: run(v, cases) for v in args.versions}

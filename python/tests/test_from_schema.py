@@ -21,8 +21,11 @@ from krishiv.sql import types as T
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/from_schema.json").read_text())
 CASES = {case["id"]: case for case in FIXTURE["cases"]}
 
-# Spark raises a Java error with no condition for these.
-NO_CONDITION = {"json_struct_failfast", "json_int_schema_arg"}
+# Spark raises a Java error with no condition for these, so each names what Krishiv raises.
+NO_CONDITION: dict[str, tuple[type[Exception], str | None]] = {
+    "json_struct_failfast": (PySparkException, "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION"),
+    "json_int_schema_arg": (PySparkException, "INVALID_SCHEMA.NON_STRING_LITERAL"),
+}
 
 
 @pytest.fixture(scope="module")
@@ -51,10 +54,15 @@ def test_case_matches_spark(spark: Any, name: str) -> None:
     if "error" not in want:
         assert run() == want
         return
-    with pytest.raises((PySparkException, TypeError)) as failure:
+    if name in NO_CONDITION:
+        raised, condition = NO_CONDITION[name]
+        with pytest.raises(raised) as failure:
+            run()
+        if condition is not None:
+            assert isinstance(failure.value, PySparkException)
+            assert failure.value.getCondition() == condition
+        return
+    with pytest.raises(PySparkException) as failure:
         run()
-    if name not in NO_CONDITION:
-        error = failure.value
-        assert isinstance(error, PySparkException)
-        assert error.getCondition() == want["error"]
-        assert error.getSqlState() == want["sqlState"]
+    assert failure.value.getCondition() == want["error"]
+    assert failure.value.getSqlState() == want["sqlState"]
