@@ -8,7 +8,9 @@
 
 pub mod events;
 pub mod flight;
+pub mod journal;
 pub mod leader;
+pub mod lease;
 pub mod messages;
 pub mod sched;
 pub mod session;

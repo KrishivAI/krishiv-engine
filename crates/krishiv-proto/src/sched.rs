@@ -10,6 +10,13 @@ use std::time::Duration;
 pub const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
 /// A query fails when no worker could take its tasks for this long.
 pub const NO_WORKER_TIMEOUT: Duration = Duration::from_secs(30);
+/// The error class of a query whose task ran out of tries or of workers it ran on.
+const TASK_RETRIES: &str = "KRISHIV_TASK_RETRIES_EXHAUSTED";
+/// The error class of a query whose stage lost its outputs more often than it may run again.
+const STAGE_RETRIES: &str = "KRISHIV_STAGE_RETRIES_EXHAUSTED";
+/// The error class of a query that waited too long without any worker.
+const NO_WORKER: &str = "KRISHIV_NO_WORKER_AVAILABLE";
+
 /// Failures of a task before its query fails.
 pub const MAX_ATTEMPTS: u32 = 4;
 /// Workers lost under a task before its query fails.
@@ -18,8 +25,14 @@ pub const MAX_WORKER_LOSSES: u32 = 8;
 pub const MAX_STAGE_ATTEMPTS: u32 = 4;
 /// Reruns of a stage in one query, complete in between or not.
 pub const MAX_RERUNS: u32 = 16;
+/// How long the workers that hold a resumed query's outputs may take to
+/// register with the new leader before their outputs count as lost.
+pub const ABSENT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a task waits after its first failure; the wait doubles with each
+/// further one.
+pub const RETRY_WAIT: Duration = Duration::from_millis(100);
 /// Tasks in one order.
-pub const MAX_BATCH: usize = 64;
+pub const MAX_BATCH: usize = 256;
 
 /// One attempt of one task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,11 +72,27 @@ pub struct Lost {
     pub partition: Option<u32>,
 }
 
+/// Where a committed map output is, as an earlier leader recorded it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// The stage that made it.
+    pub stage: u32,
+    /// The attempt of the stage.
+    pub stage_attempt: u32,
+    /// The map partition.
+    pub partition: u32,
+    /// The worker that holds it.
+    pub worker: u64,
+}
+
 /// Why a task attempt failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// Its own error; it counts towards [`MAX_ATTEMPTS`].
     Task(String),
+    /// An error that every attempt would repeat, such as a failed cast: it
+    /// ends the query at once.
+    Final(String),
     /// An input is gone; the stage that made it answers for that.
     Lost(Lost),
 }
@@ -80,6 +109,32 @@ pub enum Event {
         stages: Vec<StageSpec>,
         /// The stages the root reads.
         root_inputs: Vec<u32>,
+    },
+    /// A query that an earlier leader ran. Its recorded outputs count once
+    /// their workers registered here.
+    Resume {
+        /// Its id.
+        query: u64,
+        /// The map stages.
+        stages: Vec<StageSpec>,
+        /// The stages the root reads.
+        root_inputs: Vec<u32>,
+        /// The committed outputs.
+        outputs: Vec<Made>,
+        /// The first number for a new attempt of any of its tasks: above all
+        /// that earlier leaders gave out.
+        first_attempt: u32,
+    },
+    /// A worker of an earlier leader registered and named all it has.
+    Adopt {
+        /// Its id.
+        worker: u64,
+        /// How many tasks it runs at once.
+        slots: u32,
+        /// The outputs it holds, each with its committed attempt.
+        held: Vec<TaskKey>,
+        /// The attempts it runs.
+        running: Vec<TaskKey>,
     },
     /// A worker registered.
     WorkerUp {
@@ -98,14 +153,13 @@ pub enum Event {
         /// Its id.
         worker: u64,
     },
-    /// A task attempt ended.
-    Report {
-        /// The worker that ran it.
+    /// Task attempts ended. All of them count before free slots get new
+    /// tasks, so that a worker gets these in one batch too.
+    Reports {
+        /// The worker that ran them.
         worker: u64,
-        /// The attempt.
-        key: TaskKey,
-        /// The committed attempt, or why it failed.
-        outcome: Result<u32, Failure>,
+        /// Each attempt with the committed attempt, or why it failed.
+        reports: Vec<(TaskKey, Result<u32, Failure>)>,
     },
     /// A query's root stage stopped because an input is gone. It gets a new
     /// [`Action::RootReady`] once the input is there again.
@@ -251,6 +305,10 @@ struct Task {
     failures: u32,
     /// Workers lost while they ran it.
     losses: u32,
+    /// The worker it failed on last: another one is preferred.
+    avoid: Option<u64>,
+    /// It gets no new attempt before this time.
+    not_before: Duration,
     /// Where its output is.
     done: Option<Place>,
 }
@@ -265,6 +323,8 @@ struct Place {
 struct Stage {
     inputs: Vec<u32>,
     tasks: Vec<Task>,
+    /// How many of them have no output.
+    open: usize,
     waiting: BTreeSet<u32>,
     started: bool,
     /// Was complete at least once.
@@ -287,6 +347,7 @@ impl Stage {
         Self {
             inputs: spec.inputs.clone(),
             tasks: (0..spec.tasks).map(|_| Task::default()).collect(),
+            open: usize::try_from(spec.tasks).unwrap_or(usize::MAX),
             waiting: (0..spec.tasks).collect(),
             ..Self::default()
         }
@@ -297,7 +358,24 @@ impl Stage {
     }
 
     fn whole(&self) -> bool {
-        self.tasks.iter().all(|t| t.done.is_some())
+        self.open == 0
+    }
+
+    /// Notes where the output of a partition is.
+    fn place(&mut self, partition: u32, place: Place) {
+        let Some(task) = self.task(partition) else {
+            return;
+        };
+        if task.done.replace(place).is_none() {
+            self.open -= 1;
+        }
+        self.waiting.remove(&partition);
+    }
+
+    /// Whether an output of it is at one of `workers`.
+    fn is_at(&self, workers: &BTreeMap<u64, Duration>) -> bool {
+        let mut places = self.tasks.iter().filter_map(|t| t.done);
+        !workers.is_empty() && places.any(|p| workers.contains_key(&p.worker))
     }
 
     /// Gives up the outputs that `gone` picks.
@@ -307,6 +385,7 @@ impl Stage {
                 continue;
             };
             task.done = None;
+            self.open += 1;
             self.waiting.insert(partition);
             self.lost.insert(partition);
             self.stale |= place.stage_attempt == self.attempt;
@@ -348,6 +427,29 @@ impl Query {
         first
     }
 
+    /// The first task that waits and may run at `now`, and the worker that it
+    /// should not go to.
+    fn next_task(&self, now: Duration) -> Option<(u32, Option<u64>)> {
+        let stage = self.stages.get(self.current?)?;
+        stage.waiting.iter().find_map(|&partition| {
+            let task = stage.tasks.get(usize::try_from(partition).ok()?)?;
+            (task.not_before <= now).then_some((partition, task.avoid))
+        })
+    }
+
+    /// Whether one of `stages` has an output at one of `workers`.
+    fn any_at(&self, stages: &[u32], workers: &BTreeMap<u64, Duration>) -> bool {
+        let mut stages = stages.iter().filter_map(|&i| usize::try_from(i).ok());
+        stages.any(|i| self.stages.get(i).is_some_and(|s| s.is_at(workers)))
+    }
+
+    /// Whether the stage to run has to wait for a worker of an earlier
+    /// leader: outputs it reads, or some of its own, are there.
+    fn held_up(&self, absent: &BTreeMap<u64, Duration>) -> bool {
+        let stage = self.current.and_then(|i| self.stages.get(i));
+        stage.is_some_and(|s| s.is_at(absent) || self.any_at(&s.inputs, absent))
+    }
+
     /// Gives up what a reader could not get.
     fn give_up(&mut self, lost: Lost) {
         if let Some(stage) = self.stage(lost.stage) {
@@ -365,6 +467,9 @@ impl Query {
 pub struct Sched {
     workers: BTreeMap<u64, Worker>,
     queries: BTreeMap<u64, Query>,
+    /// Workers that hold outputs of resumed queries and did not register
+    /// yet, and until when they may.
+    absent: BTreeMap<u64, Duration>,
 }
 
 impl Sched {
@@ -396,32 +501,51 @@ impl Sched {
                 }));
                 self.advance(query, &mut out);
             }
-            Event::WorkerUp { worker, slots } => {
-                self.workers.insert(
-                    worker,
-                    Worker {
-                        slots: usize::try_from(slots).unwrap_or(usize::MAX).max(1),
-                        seen: now,
-                        running: BTreeSet::new(),
-                    },
+            Event::Resume {
+                query,
+                stages,
+                root_inputs,
+                outputs,
+                first_attempt,
+            } => {
+                let stages = stages.iter().map(Stage::new).collect();
+                self.resume(
+                    now,
+                    query,
+                    (stages, root_inputs),
+                    &outputs,
+                    first_attempt,
+                    &mut out,
                 );
-                out.push(Action::Record(Record::WorkerUp { worker }));
             }
+            Event::Adopt {
+                worker,
+                slots,
+                held,
+                running,
+            } => {
+                if let Some(w) = self.workers.get_mut(&worker) {
+                    // The answer to the first call was lost.
+                    w.seen = now;
+                } else {
+                    self.arrive(now, worker, slots, &mut out);
+                    self.adopt(worker, &held, &running, &mut out);
+                }
+            }
+            Event::WorkerUp { worker, slots } => self.arrive(now, worker, slots, &mut out),
             Event::WorkerLost { worker } => self.lose(worker, &mut out),
             Event::Heartbeat { worker } => {
                 if let Some(w) = self.workers.get_mut(&worker) {
                     w.seen = now;
                 }
             }
-            Event::Report {
-                worker,
-                key,
-                outcome,
-            } => {
+            Event::Reports { worker, reports } => {
                 if let Some(w) = self.workers.get_mut(&worker) {
                     w.seen = now;
                 }
-                self.report(worker, key, outcome, &mut out);
+                for (key, outcome) in reports {
+                    self.report(now, worker, key, outcome, &mut out);
+                }
             }
             Event::RootLost { query, lost } => {
                 if let Some(q) = self.queries.get_mut(&query) {
@@ -434,14 +558,140 @@ impl Sched {
             Event::Tick => {}
         }
         self.expire(now, &mut out);
-        self.assign(&mut out);
+        self.assign(now, &mut out);
         out
+    }
+
+    fn arrive(&mut self, now: Duration, worker: u64, slots: u32, out: &mut Vec<Action>) {
+        self.workers.insert(
+            worker,
+            Worker {
+                slots: usize::try_from(slots).unwrap_or(usize::MAX).max(1),
+                seen: now,
+                running: BTreeSet::new(),
+            },
+        );
+        out.push(Action::Record(Record::WorkerUp { worker }));
+    }
+
+    fn resume(
+        &mut self,
+        now: Duration,
+        query: u64,
+        (stages, root_inputs): (Vec<Stage>, Vec<u32>),
+        outputs: &[Made],
+        first_attempt: u32,
+        out: &mut Vec<Action>,
+    ) {
+        let mut q = Query {
+            stages,
+            root_inputs,
+            current: None,
+            root_runs: false,
+            used: BTreeSet::new(),
+            starved: None,
+        };
+        for task in q.stages.iter_mut().flat_map(|s| &mut s.tasks) {
+            task.started = first_attempt;
+        }
+        for made in outputs {
+            let Some(stage) = q.stage(made.stage) else {
+                continue;
+            };
+            if stage.task(made.partition).is_none() {
+                continue;
+            }
+            let place = Place {
+                stage_attempt: made.stage_attempt,
+                worker: made.worker,
+            };
+            stage.place(made.partition, place);
+            stage.attempt = stage.attempt.max(made.stage_attempt);
+            q.used.insert(made.worker);
+            if !self.workers.contains_key(&made.worker) {
+                let until = now.saturating_add(ABSENT_TIMEOUT);
+                self.absent.entry(made.worker).or_insert(until);
+            }
+        }
+        for (stage, s) in (0u32..).zip(&mut q.stages) {
+            if !s.tasks.is_empty() && s.whole() {
+                s.started = true;
+                s.completed = true;
+                out.push(Action::StageDone { query, stage });
+            }
+        }
+        self.queries.insert(query, q);
+        self.advance(query, out);
+    }
+
+    /// Takes over what a worker of an earlier leader has: outputs that no
+    /// record names, and running attempts of tasks that nobody else got yet.
+    fn adopt(&mut self, worker: u64, held: &[TaskKey], running: &[TaskKey], out: &mut Vec<Action>) {
+        self.absent.remove(&worker);
+        let has: BTreeSet<(u64, u32, u32, u32)> = held
+            .iter()
+            .map(|k| (k.query, k.stage, k.stage_attempt, k.partition))
+            .collect();
+        for (&id, q) in &mut self.queries {
+            for (i, stage) in (0u32..).zip(&mut q.stages) {
+                stage.give_up(|partition, place| {
+                    place.worker == worker
+                        && !has.contains(&(id, i, place.stage_attempt, partition))
+                });
+            }
+        }
+        for key in held.iter().chain(running) {
+            let Some(q) = self.queries.get_mut(&key.query) else {
+                continue;
+            };
+            q.used.insert(worker);
+            let Some(stage) = q.stage(key.stage) else {
+                continue;
+            };
+            if key.stage_attempt > stage.attempt {
+                stage.attempt = key.stage_attempt;
+                stage.stale = false;
+                stage.told.clear();
+            }
+        }
+        for &key in held {
+            let stage = self
+                .queries
+                .get_mut(&key.query)
+                .and_then(|q| q.stage(key.stage));
+            let open = stage.and_then(|s| s.task(key.partition));
+            if open.is_some_and(|t| t.done.is_none()) {
+                self.done(worker, key, out);
+            }
+        }
+        for &key in running {
+            let stage = self
+                .queries
+                .get_mut(&key.query)
+                .and_then(|q| q.stage(key.stage));
+            if stage.is_some_and(|s| s.waiting.remove(&key.partition))
+                && let Some(w) = self.workers.get_mut(&worker)
+            {
+                w.running.insert(key);
+            }
+        }
+        let ids: Vec<u64> = self.queries.keys().copied().collect();
+        for query in ids {
+            self.advance(query, out);
+        }
     }
 
     /// Whether `worker` is registered and not lost.
     #[must_use]
     pub fn knows(&self, worker: u64) -> bool {
         self.workers.contains_key(&worker)
+    }
+
+    /// Whether `worker` holds outputs of a resumed query and may still
+    /// register.
+    #[must_use]
+    pub fn awaits(&self, worker: u64) -> bool {
+        self.absent.contains_key(&worker)
     }
 
     /// Whether `worker` may get new tasks. X4 makes this a policy.
@@ -459,7 +709,7 @@ impl Sched {
         loop {
             q.current = q.next_stage();
             let Some((i, s)) = q.current.and_then(|i| Some((i, q.stages.get_mut(i)?))) else {
-                if !q.root_runs {
+                if !q.root_runs && !q.any_at(&q.root_inputs, &self.absent) {
                     q.root_runs = true;
                     out.push(Action::RootReady { query });
                 }
@@ -486,7 +736,7 @@ impl Sched {
             }
             if s.since > MAX_STAGE_ATTEMPTS || s.reruns > MAX_RERUNS {
                 let error = format!(
-                    "stage {stage} lost outputs too often: {} attempts since it was last \
+                    "{STAGE_RETRIES}: stage {stage} lost outputs too often: {} attempts since it was last \
                      complete, {} reruns",
                     s.since, s.reruns
                 );
@@ -503,8 +753,48 @@ impl Sched {
         }
     }
 
+    /// The output of `key`, whose attempt is the committed one, is at
+    /// `worker`.
+    fn done(&mut self, worker: u64, key: TaskKey, out: &mut Vec<Action>) {
+        let Some(q) = self.queries.get_mut(&key.query) else {
+            return;
+        };
+        let Some(stage) = q.stage(key.stage) else {
+            return;
+        };
+        if stage.task(key.partition).is_none() {
+            return;
+        }
+        let place = Place {
+            stage_attempt: key.stage_attempt,
+            worker,
+        };
+        stage.place(key.partition, place);
+        stage.lost.remove(&key.partition);
+        out.push(Action::Record(Record::TaskDone { key, worker }));
+        if !stage.whole() {
+            return;
+        }
+        stage.since = 0;
+        stage.started = true;
+        if !std::mem::replace(&mut stage.completed, true) {
+            out.push(Action::StageDone {
+                query: key.query,
+                stage: key.stage,
+            });
+        }
+        // Its readers have to learn where the outputs are now.
+        for reader in &mut q.stages {
+            if reader.inputs.contains(&key.stage) {
+                reader.told.clear();
+            }
+        }
+        self.advance(key.query, out);
+    }
+
     fn report(
         &mut self,
+        now: Duration,
         worker: u64,
         key: TaskKey,
         outcome: Result<u32, Failure>,
@@ -529,41 +819,27 @@ impl Sched {
         let Some(task) = stage.task(key.partition) else {
             return;
         };
+        let over = task.done.is_some();
         let error = match outcome {
-            Ok(committed) => {
-                task.done = Some(Place {
-                    stage_attempt: key.stage_attempt,
-                    worker,
-                });
-                out.push(Action::Record(Record::TaskDone {
-                    key: TaskKey {
-                        attempt: committed,
-                        ..key
-                    },
-                    worker,
-                }));
-                if stage.whole() {
-                    stage.since = 0;
-                    if !std::mem::replace(&mut stage.completed, true) {
-                        out.push(Action::StageDone {
-                            query: key.query,
-                            stage: key.stage,
-                        });
-                    }
-                    // Its readers have to learn where the outputs are now.
-                    for reader in &mut q.stages {
-                        if reader.inputs.contains(&key.stage) {
-                            reader.told.clear();
-                        }
-                    }
-                    self.advance(key.query, out);
+            Ok(attempt) => {
+                // A worker that came from an earlier leader may have named
+                // this output meanwhile: the first one stays.
+                if !over {
+                    self.done(worker, TaskKey { attempt, ..key }, out);
                 }
                 return;
             }
             Err(Failure::Lost(lost)) if reads => {
-                stage.waiting.insert(key.partition);
+                if !over {
+                    stage.waiting.insert(key.partition);
+                }
                 q.give_up(lost);
                 self.advance(key.query, out);
+                return;
+            }
+            _ if over => return,
+            Err(Failure::Final(error)) => {
+                self.fail(key.query, error, out);
                 return;
             }
             Err(Failure::Lost(lost)) => format!("cannot read {lost:?}, which is no input"),
@@ -571,11 +847,14 @@ impl Sched {
         };
         task.failures += 1;
         if task.failures < MAX_ATTEMPTS {
+            let wait = RETRY_WAIT.saturating_mul(1 << (task.failures - 1));
+            task.not_before = now.saturating_add(wait);
+            task.avoid = Some(worker);
             stage.waiting.insert(key.partition);
             return;
         }
         let error = format!(
-            "task {} of stage {} failed {MAX_ATTEMPTS} times, the last time with: {error}",
+            "{TASK_RETRIES}: task {} of stage {} failed {MAX_ATTEMPTS} times, the last time with: {error}",
             key.partition, key.stage
         );
         self.fail(key.query, error, out);
@@ -584,28 +863,33 @@ impl Sched {
     /// Drops `worker`: its tasks go to others, and the outputs it held are
     /// made again if something still reads them.
     fn lose(&mut self, worker: u64, out: &mut Vec<Action>) {
-        let Some(gone) = self.workers.remove(&worker) else {
+        let gone = self.workers.remove(&worker);
+        let awaited = self.absent.remove(&worker).is_some();
+        if gone.is_none() && !awaited {
             return;
-        };
+        }
         out.push(Action::Record(Record::WorkerLost { worker }));
         let mut failed = BTreeMap::new();
-        for key in gone.running {
+        for key in gone.map(|w| w.running).unwrap_or_default() {
             let stage = self
                 .queries
                 .get_mut(&key.query)
                 .and_then(|q| q.stage(key.stage));
             let Some(stage) = stage else { continue };
-            stage.waiting.insert(key.partition);
             if let Some(task) = stage.task(key.partition) {
+                if task.done.is_some() {
+                    continue;
+                }
                 task.losses += 1;
                 if task.losses >= MAX_WORKER_LOSSES {
                     let error = format!(
-                        "task {} of stage {} lost its worker {MAX_WORKER_LOSSES} times",
+                        "{TASK_RETRIES}: task {} of stage {} lost its worker {MAX_WORKER_LOSSES} times",
                         key.partition, key.stage
                     );
                     failed.insert(key.query, error);
                 }
             }
+            stage.waiting.insert(key.partition);
         }
         let mut hit = Vec::new();
         for (&id, q) in &mut self.queries {
@@ -655,6 +939,12 @@ impl Sched {
             .iter()
             .filter(|(_, w)| now.saturating_sub(w.seen) >= WORKER_TIMEOUT)
             .map(|(&id, _)| id)
+            .chain(
+                self.absent
+                    .iter()
+                    .filter(|&(_, &until)| now >= until)
+                    .map(|(&id, _)| id),
+            )
             .collect();
         for worker in silent {
             self.lose(worker, out);
@@ -673,23 +963,34 @@ impl Sched {
             }
         }
         for query in starved {
-            let error = format!("no worker for {} s", NO_WORKER_TIMEOUT.as_secs());
+            let error = format!(
+                "{NO_WORKER}: no worker for {} s",
+                NO_WORKER_TIMEOUT.as_secs()
+            );
             self.fail(query, error, out);
         }
     }
 
     /// Hands waiting tasks to free slots: queries by age, tasks by
-    /// partition, each to the worker with the fewest running tasks.
-    fn assign(&mut self, out: &mut Vec<Action>) {
+    /// partition, each to the worker with the fewest running tasks, and not
+    /// to the one it failed on if another is free.
+    fn assign(&mut self, now: Duration, out: &mut Vec<Action>) {
         let ids: Vec<u64> = self.queries.keys().copied().collect();
         for query in ids {
             let mut given: BTreeMap<u64, Vec<TaskKey>> = BTreeMap::new();
+            if (self.queries.get(&query)).is_none_or(|q| q.held_up(&self.absent)) {
+                continue;
+            }
             loop {
+                let next = self.queries.get(&query).and_then(|q| q.next_task(now));
+                let Some((partition, avoid)) = next else {
+                    break;
+                };
                 let free = self
                     .workers
                     .iter()
                     .filter(|&(&id, w)| w.running.len() < w.slots && self.eligible(id))
-                    .min_by_key(|(id, w)| (w.running.len(), **id))
+                    .min_by_key(|&(&id, w)| (Some(id) == avoid, w.running.len(), id))
                     .map(|(&id, _)| id);
                 let Some(worker) = free else { break };
                 let Some(q) = self.queries.get_mut(&query) else {
@@ -699,9 +1000,7 @@ impl Sched {
                 else {
                     break;
                 };
-                let Some(partition) = stage.waiting.pop_first() else {
-                    break;
-                };
+                stage.waiting.remove(&partition);
                 let stage_attempt = stage.attempt;
                 let Some(task) = stage.task(partition) else {
                     continue;
@@ -799,10 +1098,9 @@ mod tests {
         let outcome = Err(Failure::Lost(lost));
         s.handle(
             T0,
-            Event::Report {
+            Event::Reports {
                 worker,
-                key,
-                outcome,
+                reports: vec![(key, outcome)],
             },
         )
     }
@@ -847,14 +1145,190 @@ mod tests {
         } else {
             Err(Failure::Task("boom".into()))
         };
+        let mut out = s.handle(
+            T0,
+            Event::Reports {
+                worker,
+                reports: vec![(key, outcome)],
+            },
+        );
+        if !ok {
+            // The wait before the next try passes at once.
+            out.extend(s.handle(LATER, Event::Tick));
+        }
+        out
+    }
+
+    /// After every wait between tries, before any worker counts as silent.
+    const LATER: Duration = Duration::from_secs(2);
+
+    fn key(stage: u32, stage_attempt: u32, partition: u32, attempt: u32) -> TaskKey {
+        TaskKey {
+            query: 1,
+            stage,
+            stage_attempt,
+            partition,
+            attempt,
+        }
+    }
+
+    fn made(stage: u32, partition: u32, worker: u64) -> Made {
+        Made {
+            stage,
+            stage_attempt: 0,
+            partition,
+            worker,
+        }
+    }
+
+    /// Takes over query 1, a chain as in [`submit`], as the first new leader.
+    fn resume(s: &mut Sched, stages: &[u32], outputs: Vec<Made>) -> Vec<Action> {
+        let mut inputs = Vec::new();
+        let mut specs = Vec::new();
+        for (i, &tasks) in (0u32..).zip(stages) {
+            specs.push(StageSpec { tasks, inputs });
+            inputs = vec![i];
+        }
         s.handle(
             T0,
-            Event::Report {
-                worker,
-                key,
-                outcome,
+            Event::Resume {
+                query: 1,
+                stages: specs,
+                root_inputs: inputs,
+                outputs,
+                first_attempt: 1024,
             },
         )
+    }
+
+    fn adopt(s: &mut Sched, worker: u64, held: &[TaskKey], running: &[TaskKey]) -> Vec<Action> {
+        s.handle(
+            T0,
+            Event::Adopt {
+                worker,
+                slots: 2,
+                held: held.to_vec(),
+                running: running.to_vec(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_resumed_query_goes_on_once_the_workers_of_its_outputs_are_back() {
+        let mut s = Sched::default();
+        let out = resume(&mut s, &[2, 1], vec![made(0, 0, 7), made(0, 1, 7)]);
+        assert!(out.contains(&Action::StageDone { query: 1, stage: 0 }));
+        assert!(s.awaits(7) && !s.knows(7));
+        let out = adopt(&mut s, 7, &[key(0, 0, 0, 0), key(0, 0, 1, 0)], &[]);
+        assert!(!s.awaits(7) && s.knows(7));
+        let run = orders(&out);
+        assert_eq!(run, [(7, key(1, 0, 0, 1024))], "above every old attempt");
+        assert_eq!(
+            adopt(&mut s, 7, &[key(0, 0, 0, 0), key(0, 0, 1, 0)], &[]),
+            []
+        );
+        assert_eq!(finish(&mut s, run).last(), Some(&READY));
+    }
+
+    #[test]
+    fn a_resumed_root_waits_for_its_inputs() {
+        let mut s = Sched::default();
+        let out = resume(&mut s, &[1], vec![made(0, 0, 7)]);
+        assert!(!out.contains(&READY));
+        let out = adopt(&mut s, 7, &[key(0, 0, 0, 0)], &[]);
+        assert_eq!(out.last(), Some(&READY));
+    }
+
+    #[test]
+    fn an_absent_worker_that_never_comes_costs_its_outputs() {
+        let mut s = sched(1, 2);
+        let out = resume(&mut s, &[2, 1], vec![made(0, 0, 1), made(0, 1, 7)]);
+        assert_eq!(orders(&out), []);
+        s.handle(LATER, Event::Heartbeat { worker: 1 });
+        let out = s.handle(ABSENT_TIMEOUT, Event::Tick);
+        assert!(!s.awaits(7));
+        assert_eq!(reruns(&out), [(0, 1, vec![1])]);
+        let run = orders(&out);
+        assert_eq!(run, [(1, key(0, 1, 1, 1024))]);
+        assert_eq!(finish(&mut s, run).last(), Some(&READY));
+    }
+
+    #[test]
+    fn what_a_worker_holds_counts_even_when_no_record_names_it() {
+        let mut s = Sched::default();
+        resume(&mut s, &[3], vec![made(0, 0, 7)]);
+        // Output 0 is recorded but gone, 1 is new, 2 still runs.
+        let out = adopt(&mut s, 7, &[key(0, 0, 1, 3)], &[key(0, 0, 2, 0)]);
+        assert!(out.contains(&Action::Record(Record::TaskDone {
+            key: key(0, 0, 1, 3),
+            worker: 7
+        })));
+        assert_eq!(reruns(&out), [(0, 1, vec![0])]);
+        let run = orders(&out);
+        assert_eq!(run, [(7, key(0, 1, 0, 1024))]);
+        assert!(!report(&mut s, (7, key(0, 0, 2, 0)), true).contains(&READY));
+        assert_eq!(report(&mut s, run[0], true).last(), Some(&READY));
+    }
+
+    #[test]
+    fn a_newer_stage_attempt_at_a_worker_is_taken_over() {
+        let mut s = Sched::default();
+        resume(&mut s, &[2], Vec::new());
+        let out = adopt(&mut s, 7, &[], &[key(0, 3, 0, 5)]);
+        assert_eq!(orders(&out), [(7, key(0, 3, 1, 1024))]);
+    }
+
+    #[test]
+    fn reports_that_come_together_are_answered_with_one_batch() {
+        let mut s = sched(1, 8);
+        let first = orders(&submit(&mut s, &[24]));
+        assert_eq!(first.len(), 8);
+        let reports = first.iter().map(|&(_, key)| (key, Ok(key.attempt)));
+        let event = Event::Reports {
+            worker: 1,
+            reports: reports.collect(),
+        };
+        let out = s.handle(T0, event);
+        let batches = out.iter().filter_map(|a| match a {
+            Action::RunTasks { tasks, .. } => Some(tasks.len()),
+            _ => None,
+        });
+        assert_eq!(batches.collect::<Vec<_>>(), [8]);
+    }
+
+    #[test]
+    fn a_final_error_ends_the_query_at_once() {
+        let mut s = sched(1, 1);
+        let (worker, key) = orders(&submit(&mut s, &[1]))[0];
+        let outcome = Err(Failure::Final("bad cast".into()));
+        let out = s.handle(
+            T0,
+            Event::Reports {
+                worker,
+                reports: vec![(key, outcome)],
+            },
+        );
+        assert!(matches!(&out[0], Action::Failed { error, .. } if error.contains("bad cast")));
+        assert_eq!(orders(&out), []);
+    }
+
+    #[test]
+    fn a_retry_waits_and_goes_to_another_worker() {
+        let mut s = sched(2, 1);
+        let (worker, key) = orders(&submit(&mut s, &[1]))[0];
+        let outcome = Err(Failure::Task("boom".into()));
+        let out = s.handle(
+            T0,
+            Event::Reports {
+                worker,
+                reports: vec![(key, outcome)],
+            },
+        );
+        assert_eq!(orders(&out), []);
+        assert_eq!(orders(&s.handle(RETRY_WAIT / 2, Event::Tick)), []);
+        let run = orders(&s.handle(RETRY_WAIT, Event::Tick));
+        assert_eq!(run.len(), 1);
+        assert_ne!(run[0].0, worker);
     }
 
     #[test]
@@ -918,7 +1392,9 @@ mod tests {
             let next = report(&mut s, run[0], false);
             run = orders(&next);
             if attempt + 1 == MAX_ATTEMPTS {
-                assert!(matches!(&next[0], Action::Failed { error, .. } if error.contains("boom")));
+                assert!(
+                    matches!(&next[0], Action::Failed { error, .. } if error.starts_with(TASK_RETRIES) && error.contains("boom"))
+                );
             }
         }
         assert_eq!(run, []);
@@ -1093,7 +1569,7 @@ mod tests {
             let out = fail_fetch(&mut s, run[0], lost);
             if attempt == MAX_RERUNS {
                 assert!(out.iter().any(
-                    |a| matches!(a, Action::Failed { error, .. } if error.contains("too often"))
+                    |a| matches!(a, Action::Failed { error, .. } if error.starts_with(STAGE_RETRIES))
                 ));
                 break;
             }
@@ -1157,7 +1633,7 @@ mod tests {
         assert_eq!(orders(&submit(&mut s, &[1])), []);
         assert_eq!(s.handle(NO_WORKER_TIMEOUT / 2, Event::Tick), []);
         let out = s.handle(NO_WORKER_TIMEOUT, Event::Tick);
-        assert!(matches!(&out[0], Action::Failed { error, .. } if error.contains("no worker")));
+        assert!(matches!(&out[0], Action::Failed { error, .. } if error.starts_with(NO_WORKER)));
 
         let mut s = Sched::default();
         submit(&mut s, &[1]);
@@ -1170,8 +1646,9 @@ mod tests {
 
     #[test]
     fn a_large_stage_goes_out_in_batches() {
-        let mut s = sched(1, 200);
-        let out = submit(&mut s, &[150]);
+        let tasks = u32::try_from(2 * MAX_BATCH + 22).unwrap();
+        let mut s = sched(1, tasks);
+        let out = submit(&mut s, &[tasks]);
         let sizes: Vec<usize> = out
             .iter()
             .filter_map(|a| match a {
@@ -1179,6 +1656,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(sizes, [64, 64, 22]);
+        assert_eq!(sizes, [MAX_BATCH, MAX_BATCH, 22]);
     }
 }

@@ -5,7 +5,10 @@
 //! until the leader releases the query.
 
 use std::collections::HashMap;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,7 +19,7 @@ use krishiv_exec::exchange::Exchange;
 use krishiv_exec::physical::{ExchangeId, PhysNode, PhysicalPlan, TaskSpec, instantiate_task};
 use krishiv_exec::values::{LocalValues, ValueService};
 use krishiv_exec::{BroadcastTables, ExecConfig, QueryContext};
-use krishiv_memory::MemoryPool as _;
+use krishiv_memory::MemoryPool;
 use krishiv_scheduler::produced;
 use krishiv_shuffle::LocalShuffle;
 use serde_json::json;
@@ -27,11 +30,13 @@ use tonic::{Request, Response, Status};
 
 use crate::events::emit;
 use crate::flight::{
-    Outputs, Peers, RowSender, RowSource, RowTicket, TaskExchange, send_outputs, serve, status_text,
+    Outputs, Peers, RowSender, RowSource, RowTicket, SharedLoss, TaskExchange, send_outputs, serve,
+    status_text,
 };
 use crate::messages::{
-    CancelTasks, Envelope, Heartbeat, HeartbeatReply, Kind, LostOutput, Node, Register, Registered,
-    ReleaseQuery, RunStage, RunTasks, Task, TaskReport, TaskReports, Term, call,
+    CancelTasks, Envelope, Heartbeat, HeartbeatReply, HeldOutputs, HeldQuery, HeldTask, Kind,
+    LostOutput, Node, Register, Registered, ReleaseQuery, RunStage, RunTasks, Task, TaskReport,
+    TaskReports, Term, call,
 };
 use crate::session::{Host, HostArgs};
 use crate::task::{decode_task, encode_partials};
@@ -44,7 +49,7 @@ const HEARTBEAT: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_millis(250);
 
 /// The most task reports in one call.
-const MAX_REPORTS: usize = 64;
+const MAX_REPORTS: usize = 256;
 
 /// What a worker process is started with.
 #[derive(Debug, Clone, clap::Args)]
@@ -52,15 +57,23 @@ pub struct WorkerArgs {
     /// Its tables, directory, threads and memory.
     #[command(flatten)]
     pub host: HostArgs,
-    /// The leader's address, `host:port`.
-    #[arg(long, env = "KRISHIV_PROTO_LEADER")]
-    pub leader: String,
+    /// The coordinators' addresses, `host:port`, with commas between them.
+    #[arg(
+        long = "leader",
+        env = "KRISHIV_PROTO_LEADER",
+        value_delimiter = ',',
+        required = true
+    )]
+    pub leaders: Vec<String>,
     /// Where to serve; port 0 takes a free one.
     #[arg(long, env = "KRISHIV_PROTO_LISTEN", default_value = "127.0.0.1:0")]
     pub listen: SocketAddr,
     /// For tests: the process dies when a stage starts that reads an output this worker holds.
     #[arg(long)]
     pub die_holding_outputs: bool,
+    /// For tests: the first map output with rows is damaged on disk after its commit.
+    #[arg(long)]
+    pub damage_output: bool,
 }
 
 /// Runs a worker until `stop` resolves.
@@ -85,6 +98,7 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
         jobs: Mutex::default(),
         reports,
         die_holding_outputs: args.die_holding_outputs,
+        damage: Mutex::new(args.damage_output.then(|| args.host.dir.clone())),
     });
     emit("listening", json!({ "addr": address, "mode": "worker" }));
     // Heartbeats have a thread and connections of their own, so that busy tasks cannot delay them.
@@ -94,7 +108,8 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
         .map_err(|e| internal(format!("the heartbeat runtime: {e}")))?;
     let link = Arc::new(Link {
         worker: Arc::clone(&worker),
-        leader: args.leader,
+        leaders: args.leaders,
+        at: AtomicUsize::new(0),
         beats: Peers::new(pulse.handle().clone()),
         address,
         slots: args.host.slots.max(1),
@@ -122,6 +137,16 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
     result
 }
 
+/// Whether another try of the task must fail the same way: the statement or its data is at fault (a cast, an overflow,
+/// a missing column), and not the memory, the files or the processes it met.
+fn repeats(error: &KrishivError) -> bool {
+    error.sql_state().is_some_and(|state| {
+        ["0A", "21", "22", "23", "42"]
+            .iter()
+            .any(|class| state.starts_with(class))
+    })
+}
+
 /// Who this worker is to the leader.
 #[derive(Debug, Clone, Copy)]
 struct Identity {
@@ -129,6 +154,8 @@ struct Identity {
     worker: u64,
     /// New for every registration, and known here before the leader can send an order for it.
     incarnation: u64,
+    /// The term of the leader that knows it.
+    term: u64,
 }
 
 impl Identity {
@@ -136,6 +163,7 @@ impl Identity {
         Self {
             worker: 0,
             incarnation: incarnation(),
+            term: 0,
         }
     }
 }
@@ -163,6 +191,32 @@ struct Worker {
     reports: mpsc::UnboundedSender<(u64, TaskReport)>,
     /// See [`WorkerArgs::die_holding_outputs`].
     die_holding_outputs: bool,
+    /// See [`WorkerArgs::damage_output`]: this process's directory until an output was damaged.
+    damage: Mutex<Option<PathBuf>>,
+}
+
+/// Changes the last byte of the first file under `dir` whose name starts with `name`; false if there is none with data.
+fn flip_last_byte(dir: &Path, name: &str) -> std::io::Result<bool> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            if flip_last_byte(&path, name)? {
+                return Ok(true);
+            }
+        } else if entry.file_name().to_string_lossy().starts_with(name)
+            && entry.metadata()?.len() > 0
+        {
+            let mut file = std::fs::File::options().read(true).write(true).open(path)?;
+            let mut last = [0];
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            file.seek(SeekFrom::End(-1))?;
+            file.write_all(&[!last[0]])?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A stage as this worker read it, or why it cannot run here.
@@ -171,10 +225,31 @@ type KnownStage = std::result::Result<Arc<StageRun>, String>;
 /// One query's state on this worker.
 struct Job {
     shuffle: Arc<LocalShuffle>,
-    broadcasts: Arc<BroadcastTables>,
+    broadcasts: Mutex<Broadcasts>,
+    /// The memory of the broadcast tables.
+    pool: Arc<dyn MemoryPool>,
     /// By stage and stage attempt; the text says why a stage cannot run here.
     stages: Mutex<HashMap<(u32, u32), KnownStage>>,
     running: Mutex<Running>,
+}
+
+/// The broadcast tables the tasks of a query share. A table that could not be built stays failed in them, so a task
+/// that fails leaves new ones to those that start after it.
+#[derive(Clone)]
+struct Broadcasts {
+    tables: Arc<BroadcastTables>,
+    /// The map output that one of the tasks could not read.
+    lost: SharedLoss,
+}
+
+impl Broadcasts {
+    fn new(host: &Host, pool: &Arc<dyn MemoryPool>) -> Self {
+        let executor = Arc::clone(&host.executor) as _;
+        Self {
+            tables: Arc::new(BroadcastTables::new(executor, Arc::clone(pool))),
+            lost: SharedLoss::default(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -210,6 +285,25 @@ impl StageRun {
 }
 
 impl Job {
+    /// The map outputs committed here.
+    fn outputs(&self) -> Vec<HeldTask> {
+        let mut outputs = Vec::new();
+        for (&(stage, stage_attempt), run) in &*lock(&self.stages) {
+            let Ok(run) = run else { continue };
+            let PhysNode::Exchange(sink) = run.plan.root() else {
+                continue;
+            };
+            let committed = self.shuffle.committed(sink.id, stage_attempt);
+            outputs.extend(committed.into_iter().map(|(partition, attempt)| HeldTask {
+                stage,
+                stage_attempt,
+                partition,
+                attempt,
+            }));
+        }
+        outputs
+    }
+
     fn cancel(&self) {
         let mut running = lock(&self.running);
         running.cancelled = true;
@@ -229,6 +323,46 @@ impl Worker {
         for job in jobs.into_values() {
             job.cancel();
         }
+    }
+
+    /// Cancels and forgets the queries that are not in `keep`.
+    fn keep_jobs(&self, keep: &[u64]) {
+        let mut jobs = lock(&self.jobs);
+        jobs.retain(|query, job| {
+            let kept = keep.contains(query);
+            if !kept {
+                job.cancel();
+            }
+            kept
+        });
+    }
+
+    /// What this worker has of every query, for a leader that takes over.
+    fn held(&self) -> Vec<HeldQuery> {
+        let jobs: Vec<_> = lock(&self.jobs)
+            .iter()
+            .map(|(query, job)| (*query, Arc::clone(job)))
+            .collect();
+        jobs.into_iter()
+            .map(|(query, job)| {
+                // Before the outputs: a task that ends in between is then in both lists, not in none.
+                let running = lock(&job.running)
+                    .tasks
+                    .keys()
+                    .map(|&(stage, stage_attempt, partition, attempt)| HeldTask {
+                        stage,
+                        stage_attempt,
+                        partition,
+                        attempt,
+                    })
+                    .collect();
+                HeldQuery {
+                    query,
+                    outputs: job.outputs(),
+                    running,
+                }
+            })
+            .collect()
     }
 
     /// Takes a stage; the first one of a query opens its shuffle directory.
@@ -262,10 +396,8 @@ impl Worker {
                 let pool = self.host.pool.child(&name, shared);
                 let job = Arc::new(Job {
                     shuffle: Arc::new(LocalShuffle::on_disk(self.host.scope()?)),
-                    broadcasts: Arc::new(BroadcastTables::new(
-                        Arc::clone(&self.host.executor) as _,
-                        pool,
-                    )),
+                    broadcasts: Mutex::new(Broadcasts::new(&self.host, &pool)),
+                    pool,
                     stages: Mutex::default(),
                     running: Mutex::default(),
                 });
@@ -323,6 +455,7 @@ impl Worker {
                         report.partials = done.partials;
                     }
                     Err(e) => {
+                        report.last = lost.is_none() && repeats(&e);
                         report.lost = lost;
                         let text = e.to_string();
                         // An empty error would read as success.
@@ -388,17 +521,30 @@ impl Worker {
             }
             running.tasks.insert(id, Arc::clone(&context));
         }
+        let broadcasts = lock(&job.broadcasts).clone();
         let inputs = Arc::new(TaskExchange::new(
             Some((lock(&self.id).worker, Arc::clone(&job.shuffle))),
             query,
             Arc::clone(&stage.outputs),
             Arc::clone(&self.peers),
+            Arc::clone(&broadcasts.lost),
         ));
+        let tables = Arc::clone(&broadcasts.tables);
         let result = self
-            .drive(job, stage, &spec, &context, Arc::clone(&inputs))
+            .drive(stage, &spec, &context, Arc::clone(&inputs), tables)
             .await;
         lock(&job.running).tasks.remove(&id);
-        *lost = inputs.lost();
+        if let Err(e) = &result {
+            *lost = inputs.lost();
+            // An error of this task alone is not taken for the loss that another one met.
+            if lost.is_none() && !repeats(e) {
+                *lost = *lock(&broadcasts.lost);
+            }
+            let mut current = lock(&job.broadcasts);
+            if Arc::ptr_eq(&current.tables, &broadcasts.tables) {
+                *current = Broadcasts::new(&self.host, &job.pool);
+            }
+        }
         let (partials, bytes_read) = result?;
         let committed = job
             .shuffle
@@ -406,6 +552,7 @@ impl Worker {
             .get(&spec.partition)
             .copied()
             .ok_or_else(|| internal("the task ended without a committed output"))?;
+        self.damage(query, exchange, &spec);
         Ok(Done {
             committed,
             bytes_read,
@@ -413,14 +560,35 @@ impl Worker {
         })
     }
 
+    /// Damages the output `spec` just wrote if the worker was started to damage one and it has rows.
+    fn damage(&self, query: u64, exchange: ExchangeId, spec: &TaskSpec) {
+        let mut dir = lock(&self.damage);
+        let Some(root) = &*dir else { return };
+        let name = format!(
+            "x{}-s{}-m{}-a{}-",
+            exchange.0, spec.stage_attempt, spec.partition, spec.attempt
+        );
+        match flip_last_byte(root, &name) {
+            Ok(false) => {}
+            Ok(true) => {
+                *dir = None;
+                emit(
+                    "damaged",
+                    json!({ "query": query, "stage": spec.stage, "map": spec.partition }),
+                );
+            }
+            Err(e) => emit("damage_failed", json!({ "error": e.to_string() })),
+        }
+    }
+
     /// Runs the task's plan to its end and returns its filter partials and the bytes it read.
     async fn drive(
         &self,
-        job: &Job,
         stage: &StageRun,
         spec: &TaskSpec,
         context: &Arc<QueryContext>,
         inputs: Arc<TaskExchange>,
+        tables: Arc<BroadcastTables>,
     ) -> Result<(Vec<u8>, u64)> {
         let values = Arc::new(LocalValues::new());
         let worker = self
@@ -428,7 +596,7 @@ impl Worker {
             .worker
             .clone()
             .with_exchange(inputs as Arc<dyn Exchange>)
-            .with_broadcasts(Arc::clone(&job.broadcasts))
+            .with_broadcasts(tables)
             .with_values(Arc::clone(&values) as Arc<dyn ValueService>);
         let node = instantiate_task(&stage.plan, &worker, spec)?;
         let reads = krishiv_io::ReadBudget::new(u64::MAX, Box::new(|_| {}));
@@ -546,7 +714,10 @@ impl RowSource for Held {
 /// The worker's own calls to the leader.
 struct Link {
     worker: Arc<Worker>,
-    leader: String,
+    /// Every coordinator; one of them leads.
+    leaders: Vec<String>,
+    /// Which one to call, counted on without end.
+    at: AtomicUsize,
     /// The heartbeat thread's connection.
     beats: Peers,
     address: String,
@@ -560,8 +731,35 @@ impl Link {
         kind: Kind,
         body: &impl prost::Message,
     ) -> std::result::Result<Envelope, Status> {
+        let at = self.at.load(Ordering::Acquire);
+        let result = self.call_at(at, peers, kind, body).await;
+        // `NotFound` comes from the leader itself: this worker has to register with it first.
+        if result
+            .as_ref()
+            .is_err_and(|s| s.code() != tonic::Code::NotFound)
+        {
+            // Only from the address this call used, so that two callers do not skip one.
+            let next = at.wrapping_add(1);
+            let _ = self
+                .at
+                .compare_exchange(at, next, Ordering::AcqRel, Ordering::Acquire);
+        }
+        result
+    }
+
+    async fn call_at(
+        &self,
+        at: usize,
+        peers: &Peers,
+        kind: Kind,
+        body: &impl prost::Message,
+    ) -> std::result::Result<Envelope, Status> {
+        let leader = self
+            .leaders
+            .get(at % self.leaders.len().max(1))
+            .ok_or_else(|| Status::unavailable("no leader address"))?;
         let channel = peers
-            .channel(&self.leader)
+            .channel(leader)
             .map_err(|e| Status::unavailable(e.to_string()))?;
         let reply = call(channel, Envelope::new(kind, self.worker.term.known(), body)).await?;
         self.worker.term.admit(&reply)?;
@@ -591,18 +789,18 @@ impl Link {
     }
 
     async fn beat(&self) -> std::result::Result<(), Status> {
-        let Identity {
-            worker,
-            incarnation,
-        } = *lock(&self.worker.id);
-        if worker != 0 {
+        let me = *lock(&self.worker.id);
+        if me.worker != 0 {
             let beat = Heartbeat {
-                worker,
-                incarnation,
+                worker: me.worker,
+                incarnation: me.incarnation,
             };
             let reply = self.call(&self.beats, Kind::Heartbeat, &beat).await?;
             if reply.open::<HeartbeatReply>()?.known {
                 return Ok(());
+            }
+            if reply.term > me.term {
+                return self.rejoin(me).await;
             }
             // The leader gave this worker's tasks and outputs up. It comes back as a new worker, and what the old
             // tasks still report carries the old incarnation.
@@ -613,11 +811,42 @@ impl Link {
             address: self.address.clone(),
             slots: self.slots,
             incarnation: lock(&self.worker.id).incarnation,
+            worker: 0,
         };
         let reply = self.call(&self.beats, Kind::Register, &register).await?;
         let id = reply.open::<Registered>()?.worker;
-        lock(&self.worker.id).worker = id;
+        {
+            let mut me = lock(&self.worker.id);
+            me.worker = id;
+            me.term = reply.term;
+        }
         emit("registered", json!({ "worker": id, "term": reply.term }));
+        Ok(())
+    }
+
+    /// Goes over to a new leader with what this worker has. When a call fails, the next heartbeat finds the worker
+    /// still unknown and all of it is done again.
+    async fn rejoin(&self, me: Identity) -> std::result::Result<(), Status> {
+        let register = Register {
+            address: self.address.clone(),
+            slots: self.slots,
+            incarnation: me.incarnation,
+            worker: me.worker,
+        };
+        let reply = self.call(&self.beats, Kind::Register, &register).await?;
+        let Registered { worker, keep } = reply.open()?;
+        self.worker.keep_jobs(&keep);
+        let held = HeldOutputs {
+            worker: me.worker,
+            incarnation: me.incarnation,
+            queries: self.worker.held(),
+        };
+        self.call(&self.beats, Kind::HeldOutputs, &held).await?;
+        lock(&self.worker.id).term = reply.term;
+        emit(
+            "registered",
+            json!({ "worker": worker, "term": reply.term }),
+        );
         Ok(())
     }
 
@@ -632,6 +861,10 @@ impl Link {
                 };
                 let peers = &self.worker.peers;
                 while self.call(peers, Kind::TaskReports, &message).await.is_err() {
+                    // The leader gave that registration up: nobody waits for its reports.
+                    if message.incarnation != lock(&self.worker.id).incarnation {
+                        break;
+                    }
                     tokio::time::sleep(RETRY).await;
                 }
             }
@@ -645,6 +878,15 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn only_errors_of_the_query_itself_are_final() {
+        let divide = KrishivError::from(krishiv_common::error::DivideByZero {
+            config: "\"spark.sql.ansi.enabled\"".to_owned(),
+        });
+        assert!(repeats(&divide));
+        assert!(!repeats(&internal("a disk")));
+    }
 
     #[test]
     fn a_task_seed_depends_on_the_task_and_not_on_its_attempt() {

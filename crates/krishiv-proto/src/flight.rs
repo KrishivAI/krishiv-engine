@@ -404,8 +404,18 @@ pub struct TaskExchange {
     lost: LostSlot,
 }
 
-/// The first map output a task could not read.
-type LostSlot = Arc<Mutex<Option<LostOutput>>>;
+/// The first map output that could not be read, of all the tasks that share this.
+pub type SharedLoss = Arc<Mutex<Option<LostOutput>>>;
+
+/// Where a reader notes the map output it could not read.
+#[derive(Debug, Clone, Default)]
+struct LostSlot {
+    /// The first one of the task.
+    own: SharedLoss,
+    /// The first one of the tasks that share their broadcast tables: one task reads the input of a table, and the
+    /// others get only the text of its error.
+    shared: SharedLoss,
+}
 
 /// The bytes a task holds of map outputs no reader took yet.
 #[derive(Debug, Default)]
@@ -439,13 +449,14 @@ impl Ahead {
 }
 
 impl TaskExchange {
-    /// An exchange with no stream open yet.
+    /// An exchange with no stream open yet; what it cannot read is noted in `shared` too.
     #[must_use]
     pub fn new(
         local: Option<(u64, Arc<LocalShuffle>)>,
         query: u64,
         outputs: Arc<Outputs>,
         peers: Arc<Peers>,
+        shared: SharedLoss,
     ) -> Self {
         Self {
             local,
@@ -455,14 +466,17 @@ impl TaskExchange {
             streams: Mutex::new(HashMap::new()),
             ahead: Arc::default(),
             fetches: Mutex::default(),
-            lost: LostSlot::default(),
+            lost: LostSlot {
+                own: SharedLoss::default(),
+                shared,
+            },
         }
     }
 
     /// The first map output that could not be read, if one could not.
     #[must_use]
     pub fn lost(&self) -> Option<LostOutput> {
-        *lock(&self.lost)
+        *lock(&self.lost.own)
     }
 
     /// A stream of `maps`, which all come from the worker and stage attempt of `output`.
@@ -484,7 +498,7 @@ impl TaskExchange {
         let channel = self.peers.channel(&output.address)?;
         let mut stream = PeerStream::new(channel, ticket, &output.address);
         stream.ahead = Arc::clone(&self.ahead);
-        stream.held_by = Some((output.worker, Arc::clone(&self.lost)));
+        stream.held_by = Some((output.worker, self.lost.clone()));
         Ok(Arc::new(stream))
     }
 
@@ -582,7 +596,7 @@ impl Exchange for TaskExchange {
             return Ok(Box::new(LocalReader {
                 reader,
                 lost,
-                slot: Arc::clone(&self.lost),
+                slot: self.lost.clone(),
             }));
         }
         let shared = self.shared(exchange, reduce, maps, output)?;
@@ -607,7 +621,8 @@ fn part(map: u32, output: &Output) -> MapPart {
 
 /// Keeps the first output that could not be read.
 fn note(slot: &LostSlot, lost: LostOutput) {
-    lock(slot).get_or_insert(lost);
+    lock(&slot.own).get_or_insert(lost);
+    lock(&slot.shared).get_or_insert(lost);
 }
 
 /// Reads one map partition of this process, and notes it when it cannot be read.
@@ -654,6 +669,8 @@ struct Broken {
     map: Option<u32>,
     /// Whether opening the stream again may help.
     again: bool,
+    /// Whether the other side answered with the query's own error, and did not just go away.
+    answered: bool,
 }
 
 impl Broken {
@@ -662,6 +679,7 @@ impl Broken {
             text: text.into(),
             map: None,
             again: true,
+            answered: false,
         }
     }
 
@@ -672,6 +690,7 @@ impl Broken {
             text: status_text(status),
             map: map.ok().filter(|_| named),
             again: !named,
+            answered: matches!(status.code(), Code::Aborted | Code::NotFound),
         }
     }
 }
@@ -744,6 +763,11 @@ impl PeerStream {
             },
             None => Queued::End,
         }
+    }
+
+    /// Whether the stream failed with an answer of the other side, which another try would only repeat.
+    pub(crate) async fn answered(&self) -> bool {
+        matches!(&*self.wire.lock().await, Wire::Failed(broken) if broken.answered)
     }
 
     /// The next rows of `map`; `None` at its end.

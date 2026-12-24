@@ -62,7 +62,7 @@ pub enum Kind {
     RunTasks = 4,
     /// [`TaskReports`].
     TaskReports = 5,
-    /// The outputs a worker holds, after a change of leader (step 3).
+    /// [`HeldOutputs`].
     HeldOutputs = 18,
     /// [`ReleaseQuery`].
     ReleaseQuery = 7,
@@ -206,6 +206,9 @@ pub struct Register {
     /// Distinguishes two processes that had the same address.
     #[prost(uint64, tag = "3")]
     pub incarnation: u64,
+    /// The id a leader of an earlier term gave it, or 0.
+    #[prost(uint64, tag = "4")]
+    pub worker: u64,
 }
 
 /// The leader's answer to [`Register`].
@@ -214,6 +217,54 @@ pub struct Registered {
     /// The worker's id with this leader.
     #[prost(uint64, tag = "1")]
     pub worker: u64,
+    /// The queries that go on; the worker drops what it has of any other.
+    #[prost(uint64, repeated, tag = "2")]
+    pub keep: Vec<u64>,
+}
+
+/// What a worker still has of the queries a new leader goes on with.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+pub struct HeldOutputs {
+    /// Its id.
+    #[prost(uint64, tag = "1")]
+    pub worker: u64,
+    /// Its incarnation.
+    #[prost(uint64, tag = "2")]
+    pub incarnation: u64,
+    /// One entry per query.
+    #[prost(message, repeated, tag = "3")]
+    pub queries: Vec<HeldQuery>,
+}
+
+/// What a worker has of one query.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+pub struct HeldQuery {
+    /// The query.
+    #[prost(uint64, tag = "1")]
+    pub query: u64,
+    /// The committed outputs.
+    #[prost(message, repeated, tag = "2")]
+    pub outputs: Vec<HeldTask>,
+    /// The task attempts that run.
+    #[prost(message, repeated, tag = "3")]
+    pub running: Vec<HeldTask>,
+}
+
+/// A task attempt that runs at a worker or whose output it holds.
+#[derive(Clone, Copy, PartialEq, Eq, prost::Message)]
+pub struct HeldTask {
+    /// The stage.
+    #[prost(uint32, tag = "1")]
+    pub stage: u32,
+    /// The attempt of the stage.
+    #[prost(uint32, tag = "2")]
+    pub stage_attempt: u32,
+    /// The partition.
+    #[prost(uint32, tag = "3")]
+    pub partition: u32,
+    /// The attempt.
+    #[prost(uint32, tag = "4")]
+    pub attempt: u32,
 }
 
 /// A worker is alive.
@@ -378,6 +429,9 @@ pub struct TaskReport {
     /// The map output it could not read, when that is why it failed.
     #[prost(message, optional, tag = "10")]
     pub lost: Option<LostOutput>,
+    /// Whether another attempt would fail in the same way.
+    #[prost(bool, tag = "11")]
+    pub last: bool,
 }
 
 /// A map output that a task could not read.

@@ -89,66 +89,98 @@ impl Drop for Process {
 
 struct Cluster {
     root: tempfile::TempDir,
-    address: String,
+    client: Client,
     leader: Process,
     workers: Vec<Process>,
 }
 
+/// What a client process needs to know of a cluster.
+#[derive(Clone)]
+struct Client {
+    root: PathBuf,
+    /// The addresses of all leaders, with commas.
+    leaders: String,
+}
+
+/// A leader that serves on a free port, and its address.
+fn leader(root: &Path, name: &str, options: &[&str]) -> (Process, String) {
+    let shared = root.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    let mut leader = command("coordinator", &root.join(name));
+    // Small splits, so that both workers scan.
+    leader
+        .arg("--shared")
+        .arg(&shared)
+        .args(["--max-partition-bytes", "400000"])
+        .args(options);
+    let mut leader = Process::start(leader);
+    let address = leader.event("listening")["addr"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (leader, address)
+}
+
 impl Cluster {
     fn start(workers: usize) -> Self {
-        Self::start_with(workers, 0)
+        Self::start_with(workers, &[])
     }
 
-    /// The first `doomed` workers die when a stage starts that reads an output they hold.
-    fn start_with(workers: usize, doomed: usize) -> Self {
+    /// The first worker gets the options `first`.
+    fn start_with(workers: usize, first: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let shared = root.path().join("shared");
-        std::fs::create_dir_all(&shared).unwrap();
-        let mut leader = command("coordinator", &root.path().join("leader"));
-        // Small splits, so that both workers scan.
-        leader
-            .arg("--shared")
-            .arg(&shared)
-            .args(["--max-partition-bytes", "400000"]);
-        let mut leader = Process::start(leader);
-        let address = leader.event("listening")["addr"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let (leader, address) = leader(root.path(), "leader", &[]);
+        Self::with_leader(root, leader, address, workers, first)
+    }
+
+    fn with_leader(
+        root: tempfile::TempDir,
+        leader: Process,
+        leaders: String,
+        workers: usize,
+        first: &[&str],
+    ) -> Self {
         let workers = (0..workers)
             .map(|i| {
                 let mut worker = command("worker", &root.path().join(format!("worker-{i}")));
-                worker.args(["--leader", &address]);
-                if i < doomed {
-                    worker.arg("--die-holding-outputs");
+                worker.args(["--leader", &leaders]);
+                if i == 0 {
+                    worker.args(first);
                 }
                 let mut worker = Process::start(worker);
                 worker.event("registered");
                 worker
             })
             .collect();
+        let client = Client {
+            root: root.path().to_owned(),
+            leaders,
+        };
         Self {
             root,
-            address,
+            client,
             leader,
             workers,
         }
     }
 
+    fn submit(&self, name: &str, sql: &Path, local: bool) -> Result<Vec<String>, String> {
+        self.client.submit(name, sql, local)
+    }
+}
+
+impl Client {
     /// The sorted result lines of a client process, or its error.
     fn submit(&self, name: &str, sql: &Path, local: bool) -> Result<Vec<String>, String> {
-        let out = self.root.path().join(format!("{name}-{local}.tsv"));
-        let mut client = command(
-            "submit",
-            &self.root.path().join(format!("client-{name}-{local}")),
-        );
+        let out = self.root.join(format!("{name}-{local}.tsv"));
+        let mut client = command("submit", &self.root.join(format!("client-{name}-{local}")));
         client.arg("--sql").arg(sql).arg("--out").arg(&out);
         if local {
             client.arg("--local");
         } else {
             client
-                .args(["--leader", &self.address, "--shared"])
-                .arg(self.root.path().join("shared"));
+                .args(["--leader", &self.leaders, "--shared"])
+                .arg(self.root.join("shared"));
         }
         let output = client.output().unwrap();
         if !output.status.success() {
@@ -222,7 +254,7 @@ fn a_query_that_fails_on_a_worker_reports_its_error_and_the_next_one_runs() {
 
 #[test]
 fn a_worker_that_dies_with_needed_outputs_does_not_change_the_answer() {
-    let mut cluster = Cluster::start_with(3, 1);
+    let mut cluster = Cluster::start_with(3, &["--die-holding-outputs"]);
     let q18 = repo().join("bench/queries/tpch/q18.sql");
     let one = cluster.submit("q18", &q18, true).unwrap();
     assert_eq!(cluster.submit("q18", &q18, false).unwrap(), one);
@@ -251,11 +283,113 @@ fn a_worker_that_dies_with_needed_outputs_does_not_change_the_answer() {
 }
 
 #[test]
+fn a_damaged_output_is_made_again_and_its_worker_stays() {
+    let mut cluster = Cluster::start_with(2, &["--damage-output"]);
+    let q18 = repo().join("bench/queries/tpch/q18.sql");
+    let one = cluster.submit("q18", &q18, true).unwrap();
+    assert_eq!(cluster.submit("q18", &q18, false).unwrap(), one);
+    let damaged = cluster.workers[0].event("damaged");
+    let done = cluster.leader.event("query_done");
+    assert!(done["error"].is_null(), "{done}");
+    let seen = |name| {
+        let events = cluster.leader.seen.iter();
+        events.filter(|e| e["event"] == name).collect::<Vec<_>>()
+    };
+    assert!(seen("worker_lost").is_empty());
+    // Only the damaged partition ran again.
+    let reruns = seen("stage_rerun");
+    assert_eq!(reruns.len(), 1, "{reruns:?}");
+    assert_eq!(reruns[0]["stage"], damaged["stage"]);
+    assert_eq!(reruns[0]["maps"], serde_json::json!([damaged["map"]]));
+}
+
+#[test]
 fn a_query_fails_when_no_worker_is_left() {
-    let mut cluster = Cluster::start_with(1, 1);
+    let mut cluster = Cluster::start_with(1, &["--die-holding-outputs"]);
     let q18 = repo().join("bench/queries/tpch/q18.sql");
     let error = cluster.submit("q18", &q18, false).unwrap_err();
-    assert!(error.contains("worker"), "{error}");
+    assert!(error.contains("KRISHIV_NO_WORKER_AVAILABLE"), "{error}");
     cluster.workers[0].event("dying");
     assert!(!cluster.leader.event("query_done")["error"].is_null());
+}
+
+/// A store, a leader that stops for good at a saved record, a standby and two workers.
+struct Pair {
+    cluster: Cluster,
+    standby: Process,
+    _store: Process,
+}
+
+impl Pair {
+    fn start(pause_at: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Command::new(BINARY);
+        store
+            .args(["store", "--listen", "127.0.0.1:0", "--file"])
+            .arg(root.path().join("store.log"));
+        let mut store = Process::start(store);
+        let address = store.event("listening")["addr"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let options = ["--store", &address, "--pause-at", pause_at];
+        let (mut first, one) = leader(root.path(), "leader-1", &options);
+        first.event("leading");
+        let (standby, two) = leader(root.path(), "leader-2", &["--store", &address]);
+        Self {
+            cluster: Cluster::with_leader(root, first, format!("{one},{two}"), 2, &[]),
+            standby,
+            _store: store,
+        }
+    }
+
+    /// Runs a query whose leader is killed at its record; the answer comes from the standby.
+    fn submit_and_kill(&mut self, name: &str) -> Result<Vec<String>, String> {
+        let sql = repo().join(format!("bench/queries/tpch/{name}.sql"));
+        let client = self.cluster.client.clone();
+        let name = name.to_owned();
+        let answer = std::thread::spawn(move || client.submit(&name, &sql, false));
+        self.cluster.leader.event("paused");
+        self.cluster.leader.child.kill().unwrap();
+        self.standby.event("leading");
+        answer.join().unwrap()
+    }
+
+    fn one_process(&self, name: &str) -> Vec<String> {
+        let sql = repo().join(format!("bench/queries/tpch/{name}.sql"));
+        self.cluster.submit(name, &sql, true).unwrap()
+    }
+}
+
+#[test]
+fn a_standby_takes_over_a_query_and_keeps_its_finished_outputs() {
+    let mut pair = Pair::start("output:2");
+    let one = pair.one_process("q18");
+    assert_eq!(pair.submit_and_kill("q18").unwrap(), one);
+    let resumed = pair.standby.event("query_resumed");
+    assert!(resumed["outputs"].as_u64().unwrap() > 0, "{resumed}");
+    let done = pair.standby.event("query_done");
+    assert!(done["error"].is_null(), "{done}");
+    // The standby is a full leader: the same workers run the next query for it.
+    let one = pair.one_process("q03");
+    let q03 = repo().join("bench/queries/tpch/q03.sql");
+    assert_eq!(pair.cluster.submit("q03", &q03, false).unwrap(), one);
+}
+
+#[test]
+fn a_query_is_taken_over_before_its_client_has_an_answer() {
+    let mut pair = Pair::start("query:1");
+    let one = pair.one_process("q06");
+    assert_eq!(pair.submit_and_kill("q06").unwrap(), one);
+}
+
+#[test]
+fn rows_that_may_have_left_are_not_sent_twice() {
+    let mut pair = Pair::start("released:1");
+    let error = pair.submit_and_kill("q06").unwrap_err();
+    assert!(error.contains("KRISHIV_RESULT_STREAM_LOST"), "{error}");
+    // Only that query is lost.
+    let one = pair.one_process("q03");
+    let q03 = repo().join("bench/queries/tpch/q03.sql");
+    assert_eq!(pair.cluster.submit("q03", &q03, false).unwrap(), one);
 }

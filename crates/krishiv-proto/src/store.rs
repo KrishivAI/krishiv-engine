@@ -95,9 +95,28 @@ pub struct Snapshot {
 pub type LogPart = (Option<Snapshot>, Vec<(Index, Batch)>);
 
 /// A fenced log that a leader keeps its state in.
+///
+/// Rules for the caller:
+/// - A node name belongs to one start of one process. Two processes with one
+///   name would depose each other without ever seeing `Held`.
+/// - At most one append is in flight, and an append that ended in `Unknown`
+///   is settled (sent again until it is saved or refused) before the next
+///   append or snapshot.
+/// - A leader whose append ends in `Deposed`, or in `Conflict` while `read`
+///   does not give its own batch at that index, stops being leader. Which of
+///   the two a store gives for an index that a snapshot covers is open.
 pub trait MetaStore: Send + Sync {
     /// Starts a new term for `node`; `Held` while another node's lease is
     /// valid.
+    ///
+    /// Once it returned a term, no append of an older term can be
+    /// acknowledged, and `next` is past every entry of older terms. A store
+    /// may write an entry of its own for this, so the indexes of the caller's
+    /// batches can have gaps; `read` gives such an entry as a batch without
+    /// records or leaves it out.
+    ///
+    /// `Unknown` may have raised the term: the caller campaigns again and
+    /// never goes on with its old term.
     fn campaign(&self, node: &str) -> impl Future<Output = StoreResult<Leadership>> + Send;
     /// Extends the lease of `term`.
     fn renew(&self, term: Term) -> impl Future<Output = StoreResult<()>> + Send;

@@ -2,13 +2,15 @@
 //! The client process: plans a SQL query, gives it to the leader and prints its rows.
 
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use krishiv_common::error::KrishivError;
 use krishiv_exec::ExecConfig;
 use krishiv_exec::physical::{PhysicalPlan, TaskSpec};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tokio::runtime::Handle;
+use tonic::Code;
 
 use crate::events::emit;
 use crate::flight::{MapPart, PeerStream, Peers, RowTicket, status_text};
@@ -16,6 +18,12 @@ use crate::messages::{Envelope, Kind, Submit, Submitted, call};
 use crate::session::{Host, HostArgs, text};
 use crate::task::encode_task;
 use crate::{Result, internal};
+
+/// How long the client looks for a leader after it last heard one.
+const NO_LEADER: Duration = Duration::from_secs(30);
+
+/// The pause before the next coordinator is asked.
+const PAUSE: Duration = Duration::from_millis(250);
 
 /// What a client process is started with.
 #[derive(Debug, Clone, clap::Args)]
@@ -26,9 +34,14 @@ pub struct SubmitArgs {
     /// The file with the SQL text.
     #[arg(long)]
     pub sql: PathBuf,
-    /// The leader's address, `host:port`.
-    #[arg(long, env = "KRISHIV_PROTO_LEADER", required_unless_present = "local")]
-    pub leader: Option<String>,
+    /// The coordinators' addresses, `host:port`, with commas between them.
+    #[arg(
+        long = "leader",
+        env = "KRISHIV_PROTO_LEADER",
+        value_delimiter = ',',
+        required_unless_present = "local"
+    )]
+    pub leaders: Vec<String>,
     /// The directory where the leader reads plans.
     #[arg(long, env = "KRISHIV_PROTO_SHARED", required_unless_present = "local")]
     pub shared: Option<PathBuf>,
@@ -61,10 +74,8 @@ pub async fn run(args: SubmitArgs) -> Result<()> {
         ..ExecConfig::default()
     };
     let started = Instant::now();
-    let rows = match (&args.leader, &args.shared) {
-        (Some(leader), Some(shared)) if !args.local => {
-            remote(&args, leader, shared, &plan, &config).await?
-        }
+    let rows = match &args.shared {
+        Some(shared) if !args.local => remote(&args, shared, &plan, &config).await?,
         _ => host.run(plan, config).await?,
     };
     let seconds = started.elapsed().as_secs_f64();
@@ -80,7 +91,6 @@ pub async fn run(args: SubmitArgs) -> Result<()> {
 
 async fn remote(
     args: &SubmitArgs,
-    leader: &str,
     shared: &std::path::Path,
     plan: &PhysicalPlan,
     config: &ExecConfig,
@@ -100,35 +110,102 @@ async fn remote(
         .map_err(|e| internal(format!("writing {}: {e}", path.display())))?;
     let key = args.key.clone().unwrap_or(unique);
     let submit = Submit {
-        key: key.clone(),
+        key,
         location,
         digest: digest.to_vec(),
         settings: encode_task(&TaskSpec::whole(), config)?,
     };
-    let peers = Peers::new(Handle::current());
-    let reply = call(
-        peers.channel(leader)?,
-        Envelope::new(Kind::Submit, 0, &submit),
-    )
-    .await;
-    // The leader has read the plan by the time it answers.
+    let rows = follow(&args.leaders, &submit).await;
+    // Kept until now: a leader that takes over before the query is recorded reads it again.
     let _ = tokio::fs::remove_file(&path).await;
-    let reply = reply.map_err(|s| internal(status_text(&s)))?;
-    let submitted: Submitted = reply.open().map_err(|s| internal(status_text(&s)))?;
+    rows
+}
+
+/// Why a try at one coordinator gave no rows.
+enum Missed {
+    /// It does not lead, or went away; `heard` when it had taken the query.
+    Gone { why: String, heard: bool },
+    /// The query itself failed.
+    Failed(KrishivError),
+}
+
+/// Gives the query to whichever coordinator leads, and again under the same key when that one goes away before the
+/// first row.
+async fn follow(leaders: &[String], submit: &Submit) -> Result<Vec<arrow_array::RecordBatch>> {
+    let peers = Peers::new(Handle::current());
+    let mut contact = Instant::now();
+    let mut last = "no leader address".to_owned();
+    for leader in leaders.iter().cycle() {
+        match attempt(&peers, leader, submit).await {
+            Ok(rows) => return Ok(rows),
+            Err(Missed::Failed(error)) => return Err(error),
+            Err(Missed::Gone { why, heard }) => {
+                if heard {
+                    contact = Instant::now();
+                }
+                if why != last {
+                    emit("leader_gone", json!({ "leader": leader, "error": why }));
+                    last = why;
+                }
+            }
+        }
+        if contact.elapsed() > NO_LEADER {
+            break;
+        }
+        tokio::time::sleep(PAUSE).await;
+    }
+    Err(internal(format!("no coordinator took the query: {last}")))
+}
+
+async fn attempt(
+    peers: &Peers,
+    leader: &str,
+    submit: &Submit,
+) -> std::result::Result<Vec<arrow_array::RecordBatch>, Missed> {
+    let channel = peers.channel(leader).map_err(Missed::Failed)?;
+    let reply = call(channel.clone(), Envelope::new(Kind::Submit, 0, submit)).await;
+    let reply = reply.map_err(|status| {
+        let why = status_text(&status);
+        match status.code() {
+            Code::InvalidArgument
+            | Code::Aborted
+            | Code::FailedPrecondition
+            | Code::Unimplemented => Missed::Failed(internal(why)),
+            _ => Missed::Gone { why, heard: false },
+        }
+    })?;
+    let submitted: Submitted = reply
+        .open()
+        .map_err(|s| Missed::Failed(internal(status_text(&s))))?;
     emit(
         "submitted",
-        json!({ "query": submitted.query, "key": key, "term": reply.term }),
+        json!({ "query": submitted.query, "key": submit.key, "term": reply.term }),
     );
     let ticket = RowTicket {
         query: submitted.query,
         maps: vec![MapPart { map: 0, attempt: 0 }],
-        result_key: key,
+        result_key: submit.key.clone(),
         ..RowTicket::default()
     };
-    let stream = PeerStream::new(peers.channel(leader)?, ticket, leader);
+    let stream = PeerStream::new(channel, ticket, leader);
     let mut rows = Vec::new();
-    while let Some(batch) = stream.next(0).await? {
-        rows.push(batch);
+    loop {
+        match stream.next(0).await {
+            Ok(Some(batch)) => rows.push(batch),
+            Ok(None) => return Ok(rows),
+            Err(error) if stream.answered().await => return Err(Missed::Failed(error)),
+            Err(error) if rows.is_empty() => {
+                return Err(Missed::Gone {
+                    why: error.to_string(),
+                    heard: true,
+                });
+            }
+            // Some rows are out, and a second run may give them in another order.
+            Err(error) => {
+                return Err(Missed::Failed(internal(format!(
+                    "KRISHIV_RESULT_STREAM_LOST: the leader went away after the first rows: {error}"
+                ))));
+            }
+        }
     }
-    Ok(rows)
 }
