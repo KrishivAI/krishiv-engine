@@ -255,8 +255,11 @@ fn a_delete_or_overwrite_snapshot_is_refused_unless_skipped() {
     let message = refused.err().map(|e| e.to_string()).unwrap_or_default();
     assert!(message.contains("Cannot process"), "{message}");
     let g = open("pos_deletes", start_options(true));
-    let ok = cut(&g, &initial(&g), &ReadLimit::All);
-    assert!(decode(&ok).snapshot_id != -1);
+    let from = initial(&g);
+    let ok = cut(&g, &from, &ReadLimit::All);
+    assert_ne!(decode(&ok), decode(&from));
+    assert!(!files(&g, &from, Some(&ok)).is_empty());
+    assert_eq!(cut(&g, &ok, &ReadLimit::All), ok);
 }
 
 #[test]
@@ -404,4 +407,108 @@ fn a_schema_change_while_streaming_is_refused() {
     let refused = f.rt.block_on(f.source.reader(units.remove(0)));
     let message = refused.err().map(|e| e.to_string()).unwrap_or_default();
     assert!(message.contains("schema"), "{message}");
+}
+
+fn snapshot_id(n: usize) -> i64 {
+    expected()["basic"]["snapshots"][n].as_i64().unwrap()
+}
+
+fn read_error(f: &Fixture, from: &SourceOffset, to: &SourceOffset) -> String {
+    let read =
+        f.rt.block_on(f.source.read_units(split(), from.clone(), Some(to.clone())));
+    read.err().map(|e| e.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn an_end_before_the_start_is_refused() {
+    let f = open("basic", IcebergStreamOptions::default());
+    let start = initial(&f);
+    let first = cut(&f, &start, &ReadLimit::MaxFiles(1));
+    let end = cut(&f, &start, &ReadLimit::All);
+    for (from, to) in [(&end, &first), (&end, &start), (&first, &start)] {
+        let message = read_error(&f, from, to);
+        assert!(message.contains("before the start"), "{message}");
+    }
+    let message = read_error(&f, &start, &waiting(7));
+    assert!(message.contains("no longer"), "{message}");
+}
+
+#[test]
+fn an_offset_of_another_version_is_refused() {
+    let f = open("basic", IcebergStreamOptions::default());
+    let newer = encoded(&IcebergOffset {
+        version: 2,
+        snapshot_id: snapshot_id(0),
+        position: 0,
+        scan_all_files: true,
+    });
+    let message = read_error(&f, &newer, &newer);
+    assert!(message.contains("version 2"), "{message}");
+}
+
+#[test]
+fn a_timestamp_inside_the_history_starts_at_its_snapshot() {
+    let whole = open("basic", IcebergStreamOptions::default());
+    let second = snapshot_id(1);
+    let committed = whole.table.table.metadata().snapshot_by_id(second);
+    let options = IcebergStreamOptions {
+        from_timestamp_ms: committed.map(|s| s.timestamp_ms()),
+        ..IcebergStreamOptions::default()
+    };
+    let f = open("basic", options);
+    let start = initial(&f);
+    assert_eq!(decode(&start).snapshot_id, second);
+    assert!(!decode(&start).scan_all_files);
+    let end = cut(&f, &start, &ReadLimit::All);
+    let after_first = waiting(snapshot_id(0));
+    let want = files(
+        &whole,
+        &after_first,
+        Some(&cut(&whole, &after_first, &ReadLimit::All)),
+    );
+    assert_eq!(files(&f, &start, Some(&end)), want);
+    // A later bound passes over the snapshots already there.
+    let never = IcebergStreamOptions {
+        from_timestamp_ms: Some(i64::MAX),
+        ..IcebergStreamOptions::default()
+    };
+    let g = open("basic", never);
+    assert_eq!(cut(&g, &after_first, &ReadLimit::All), after_first);
+}
+
+#[test]
+fn each_limit_cuts_the_batch() {
+    let f = open("basic", IcebergStreamOptions::default());
+    let count = |f: &Fixture, limit: &ReadLimit| {
+        let from = initial(f);
+        files(f, &from, Some(&cut(f, &from, limit))).len()
+    };
+    let whole = count(&f, &ReadLimit::All);
+    assert!(whole >= 2);
+    assert_eq!(count(&f, &ReadLimit::MaxRows(1)), 1);
+    assert_eq!(count(&f, &ReadLimit::MaxBytes(1)), 1);
+    assert_eq!(count(&f, &ReadLimit::MaxRows(u64::MAX)), whole);
+    let both = ReadLimit::Composite(vec![ReadLimit::MaxFiles(2), ReadLimit::MaxBytes(u64::MAX)]);
+    assert_eq!(count(&f, &both), 2);
+    let option = IcebergStreamOptions {
+        max_rows: Some(1),
+        ..IcebergStreamOptions::default()
+    };
+    assert_eq!(count(&open("basic", option), &ReadLimit::All), 1);
+}
+
+#[test]
+fn a_table_without_snapshots_starts_before_the_first() {
+    let all = [snapshot_id(0), snapshot_id(1)];
+    let empty: Edit = Arc::new(move |t| with_metadata(t, |b| b.remove_snapshots(&all)));
+    for from_timestamp_ms in [None, Some(0)] {
+        let options = IcebergStreamOptions {
+            from_timestamp_ms,
+            ..IcebergStreamOptions::default()
+        };
+        let f = open_edited("basic", options, Arc::clone(&empty));
+        let start = initial(&f);
+        assert_eq!(decode(&start).snapshot_id, -1);
+        assert_eq!(cut(&f, &start, &ReadLimit::All), start);
+    }
 }

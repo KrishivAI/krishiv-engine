@@ -141,8 +141,15 @@ impl IcebergOffset {
                 offset.version
             )));
         }
-        serde_json::from_slice(&offset.bytes)
-            .map_err(|e| internal(format!("an Iceberg source offset: {e}")))
+        let parsed: Self = serde_json::from_slice(&offset.bytes)
+            .map_err(|e| internal(format!("an Iceberg source offset: {e}")))?;
+        if parsed.version != Self::START.version {
+            return Err(internal(format!(
+                "an Iceberg offset of version {} is not supported",
+                parsed.version
+            )));
+        }
+        Ok(parsed)
     }
 }
 
@@ -338,6 +345,25 @@ impl IcebergStreamSource {
                 })?;
             (at, start.position, start.scan_all_files)
         };
+        // The end must be in the history and not before the start: the walk would never meet
+        // it and would take every later file, which the next batch would read again.
+        if let Until::Offset(to) = until {
+            let at = chain
+                .iter()
+                .position(|id| *id == to.snapshot_id)
+                .ok_or_else(|| {
+                    internal(format!(
+                        "snapshot {} is no longer in the table's history",
+                        to.snapshot_id
+                    ))
+                })?;
+            if at < first || (at == first && to.position < skip) {
+                return Err(internal(format!(
+                    "the end offset in snapshot {} is before the start offset",
+                    to.snapshot_id
+                )));
+            }
+        }
         let mut out = Vec::new();
         for id in &chain[first..] {
             let metadata = table.table.metadata();
@@ -403,14 +429,6 @@ impl IcebergStreamSource {
             }
             skip = 0;
             scan_all = false;
-        }
-        if let Until::Offset(to) = until
-            && !chain.contains(&to.snapshot_id)
-        {
-            return Err(internal(format!(
-                "snapshot {} is no longer in the table's history",
-                to.snapshot_id
-            )));
         }
         Ok(out)
     }
