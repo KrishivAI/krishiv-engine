@@ -279,7 +279,13 @@ fn an_unmet_requirement_is_a_conflict_and_writes_nothing() {
         vec![set_property("k", "1")],
     );
     assert!(
-        matches!(outcome, CommitOutcome::Conflict { stale: false }),
+        matches!(
+            outcome,
+            CommitOutcome::Conflict {
+                stale: false,
+                class: None
+            }
+        ),
         "{outcome:?}"
     );
     assert!(f.store.swaps().is_empty());
@@ -338,7 +344,13 @@ fn each_swap_answer_cleans_up_as_its_outcome_says() {
 
     let outcome = f.set("k", "1");
     assert!(
-        matches!(outcome, CommitOutcome::Conflict { stale: false }),
+        matches!(
+            outcome,
+            CommitOutcome::Conflict {
+                stale: false,
+                class: None
+            }
+        ),
         "{outcome:?}"
     );
     assert_eq!(f.metadata_files(), before);

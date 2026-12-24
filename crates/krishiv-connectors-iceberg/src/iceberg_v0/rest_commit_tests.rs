@@ -20,7 +20,7 @@ use super::append::WRITE_ID_PROP;
 use super::append_tests::{MAX, iceberg_rust_files, ids, rows};
 use super::commit::{CommitContext, CommitOutcome, commit_append};
 use super::commit_tests::{
-    Case, INIT, MINE, OUR_KEY, OURS, Refusal, TestCatalog, case, exists, refs_only,
+    Case, INIT, MINE, OUR_KEY, OURS, Refusal, TestCatalog, case, case_on, exists, refs_only,
 };
 use super::rest_commit::{RestCommitTable, outcome, request_body};
 use crate::rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
@@ -80,13 +80,22 @@ fn a_409_is_a_conflict() {
         "Requirement failed: branch main has changed: expected id 1 != 2",
     ));
     assert!(
-        matches!(o, CommitOutcome::Conflict { stale: false }),
+        matches!(
+            o,
+            CommitOutcome::Conflict {
+                stale: false,
+                class: None
+            }
+        ),
         "{o:?}"
     );
     // No body at all is still a conflict.
     assert!(matches!(
         map(reply(409, "")),
-        CommitOutcome::Conflict { stale: false }
+        CommitOutcome::Conflict {
+            stale: false,
+            class: None
+        }
     ));
 }
 
@@ -113,7 +122,13 @@ fn stale_answers_are_stale_conflicts() {
     ] {
         let o = map(model(status, "ValidationException", text));
         assert!(
-            matches!(o, CommitOutcome::Conflict { stale: true }),
+            matches!(
+                o,
+                CommitOutcome::Conflict {
+                    stale: true,
+                    class: None
+                }
+            ),
             "{status} {text}: {o:?}"
         );
     }
@@ -219,6 +234,70 @@ fn the_request_body_is_a_commit_table_request() {
     assert_eq!(body["updates"][0]["action"], "set-properties");
 }
 
+fn classed_body(status: u16, kind: &str, class: &str, message: &str) -> String {
+    serde_json::json!({"error": {
+        "message": message, "type": kind, "code": status, "krishiv_error_class": class,
+    }})
+    .to_string()
+}
+
+/// A 4xx with a class and another type than `CommitFailedException` is final, whatever its
+/// message says; the class is kept as sent (ADR 0075 A point 8).
+#[test]
+fn a_classed_4xx_is_refused_before_its_message_is_read() {
+    for (status, kind, sent, message) in [
+        (403, "ForbiddenException", "KRISHIV_LEASE_LOST", "lost"),
+        (429, "QuotaException", "quota_exceeded", "too many"),
+        (
+            400,
+            "BadRequestException",
+            "X",
+            "Snapshot already exists for id: 7000",
+        ),
+        (
+            409,
+            "AlreadyExistsException",
+            "X",
+            "Validation failed, please retry",
+        ),
+    ] {
+        match map(reply(status, &classed_body(status, kind, sent, message))) {
+            CommitOutcome::Refused { class, status: s } => {
+                assert_eq!((class.as_str(), s), (sent, status));
+            }
+            other => panic!("{status} {sent}: {other:?}"),
+        }
+    }
+    // An empty class is no class.
+    let o = map(reply(
+        403,
+        &classed_body(403, "ForbiddenException", "", "no"),
+    ));
+    assert_eq!(failed_class(&o), ErrorClass::KrishivIcebergCommitFailed);
+}
+
+/// A lost race stays a conflict and a server error stays unknown, class or not.
+#[test]
+fn a_class_does_not_change_a_lost_race_or_a_server_error() {
+    let body = classed_body(
+        409,
+        "CommitFailedException",
+        "KRISHIV_COMMIT_DEADLINE",
+        "late",
+    );
+    match map(reply(409, &body)) {
+        CommitOutcome::Conflict {
+            stale: false,
+            class,
+        } => {
+            assert_eq!(class.as_deref(), Some("KRISHIV_COMMIT_DEADLINE"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let body = classed_body(503, "ServiceUnavailableException", "X", "later");
+    assert!(matches!(map(reply(503, &body)), CommitOutcome::Unknown(_)));
+}
+
 /// What the wire does with one request.
 #[derive(Debug, Clone, Copy)]
 enum Wire {
@@ -228,10 +307,14 @@ enum Wire {
     LostAfterApply,
     /// Answered with this status without landing.
     Status(u16),
+    /// Refused with this status, `type` and `krishiv_error_class` without landing.
+    Classed(u16, &'static str, &'static str),
     /// Landed, but the answer is this 2xx status with an empty body (a proxy's 202 or 204).
     LandedWith(u16),
     /// Delivered twice: the first copy landed, the client sees the second's answer.
     Duplicated,
+    /// Delivered twice: the first copy landed, the second is refused with a class.
+    LandedClassed,
     /// Refused before it left (the egress policy).
     NeverSent,
 }
@@ -327,6 +410,7 @@ impl RestCommitTransport for Server {
                 return Err(TransportFailure::new(true, "the connection was reset"));
             }
             Wire::Status(s) => (s, String::new()),
+            Wire::Classed(s, kind, class) => (s, classed_body(s, kind, class, "no")),
             Wire::LandedWith(s) => {
                 let _ = self.land(&request);
                 (s, String::new())
@@ -334,6 +418,13 @@ impl RestCommitTransport for Server {
             Wire::Duplicated => {
                 let _ = self.land(&request);
                 self.land(&request)
+            }
+            Wire::LandedClassed => {
+                let _ = self.land(&request);
+                (
+                    403,
+                    classed_body(403, "ForbiddenException", "KRISHIV_LEASE_LOST", "no"),
+                )
             }
             Wire::NeverSent => unreachable!(),
         };
@@ -527,6 +618,109 @@ fn a_401_to_a_resend_after_a_503_stays_unknown() {
     assert_eq!(m.current_snapshot_id(), Some(OURS));
     assert_eq!(*server.posts.lock().unwrap(), 3);
     check(&c, &server, &[INIT, MINE]);
+}
+
+const LEASE_LOST: Wire = Wire::Classed(403, "ForbiddenException", "KRISHIV_LEASE_LOST");
+
+/// A lost lease: one request, the class in the error, the write's files deleted.
+#[test]
+fn a_classed_refusal_sends_one_request_and_names_the_class() {
+    let mut c = case();
+    let server = wire(&mut c, &[LEASE_LOST]);
+    let e = run(&mut c, &server).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivIcebergCommitRefused);
+    assert_eq!(e.sql_state(), Some("40000"));
+    let text = e.to_string();
+    assert!(
+        text.contains("KRISHIV_LEASE_LOST") && text.contains("403"),
+        "{e}"
+    );
+    assert_eq!(*server.posts.lock().unwrap(), 1);
+    assert_eq!(*server.loads.lock().unwrap(), [true]);
+    assert!(!exists(&c.list(1)) && !exists(&c.manifest()) && !exists(&c.data()));
+    check(&c, &server, &[INIT]);
+}
+
+/// The refusal is about the write: it is not sent again without its statistics.
+#[test]
+fn a_classed_refusal_of_a_request_with_statistics_is_not_resent() {
+    let mut c = case_on(2, &[], Some((0..100, 100..200)));
+    let server = wire(&mut c, &[LEASE_LOST]);
+    let e = run(&mut c, &server).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivIcebergCommitRefused);
+    assert_eq!(*server.posts.lock().unwrap(), 1);
+}
+
+/// An unanswered request, then a lost lease: unknown, naming the class, nothing deleted and
+/// nothing sent again.
+#[test]
+fn a_classed_refusal_after_an_unknown_answer_stays_unknown() {
+    let mut c = case();
+    let server = wire(&mut c, &[Wire::Status(503), LEASE_LOST]);
+    let e = run(&mut c, &server).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitStateUnknown
+    );
+    assert!(e.to_string().contains("KRISHIV_LEASE_LOST"), "{e}");
+    assert_eq!(*server.posts.lock().unwrap(), 2);
+    assert!(exists(&c.list(1)) && exists(&c.manifest()) && exists(&c.data()));
+    check(&c, &server, &[INIT]);
+}
+
+/// The same after the branch moved: the first attempt is settled, the write is still unknown.
+#[test]
+fn a_classed_refusal_of_a_rebase_after_an_unknown_answer_stays_unknown() {
+    let mut c = case();
+    let foreign = c.foreign("f.parquet", 900, "main");
+    let server = wire(&mut c, &[Wire::Status(503), LEASE_LOST]);
+    let request = c.env.rt.block_on(foreign(server.cat.metadata().0));
+    server
+        .cat
+        .state
+        .lock()
+        .unwrap()
+        .land(&request)
+        .ok()
+        .unwrap();
+    let e = run(&mut c, &server).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitStateUnknown
+    );
+    assert!(e.to_string().contains("KRISHIV_LEASE_LOST"), "{e}");
+    assert_eq!(*server.posts.lock().unwrap(), 2);
+    assert!(exists(&c.list(1)) && exists(&c.data()));
+}
+
+/// A request that landed without an answer, then a duplicate answered with a refusal: the look
+/// for the key finds the commit.
+#[test]
+fn a_classed_refusal_of_a_landed_request_is_the_commit() {
+    let mut c = case();
+    let server = wire(&mut c, &[Wire::LandedClassed]);
+    let m = run(&mut c, &server).unwrap();
+    assert!(m.snapshot_by_id(OURS).is_some());
+    assert_eq!(*server.posts.lock().unwrap(), 1);
+    assert!(exists(&c.list(1)) && exists(&c.data()));
+    check(&c, &server, &[INIT, MINE]);
+}
+
+/// A 409 that carries a class is retried; the class is in the error once the budget is spent.
+#[test]
+fn a_classed_conflict_is_retried_and_its_class_named_at_the_end() {
+    let late = Wire::Classed(409, "CommitFailedException", "KRISHIV_COMMIT_DEADLINE");
+    let mut c = case();
+    let server = wire(&mut c, &[late]);
+    let m = run(&mut c, &server).unwrap();
+    assert_eq!(m.current_snapshot_id(), Some(OURS));
+    assert_eq!(*server.posts.lock().unwrap(), 2);
+
+    let mut c = case();
+    let server = wire(&mut c, &[late; 50]);
+    let e = run(&mut c, &server).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivIcebergCommitFailed);
+    assert!(e.to_string().contains("KRISHIV_COMMIT_DEADLINE"), "{e}");
 }
 
 /// A request the egress policy refused never left: a known failure, nothing reached the

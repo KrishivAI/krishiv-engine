@@ -281,6 +281,14 @@ SQLSTATE `40001`.
 The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> was not applied in any of <attempts> requests, the last answered with: <reason>. The write is not committed; <files>. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
 ~~~
 
+## KRISHIV_ICEBERG_COMMIT_REFUSED
+
+SQLSTATE `40000`.
+
+~~~text
+The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again.
+~~~
+
 ## KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN
 
 SQLSTATE `40003`.

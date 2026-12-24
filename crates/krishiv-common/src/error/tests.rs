@@ -811,6 +811,17 @@ fn iceberg_commit_classes_match_java_exceptions() {
         "{failed}"
     );
 
+    // A catalog's classed refusal is final: 40000, not the retryable 40001.
+    let refused = KrishivError::from(KrishivIcebergCommitRefused {
+        table: "db.t".to_owned(),
+        catalog_class: "quota_exceeded".to_owned(),
+        status: "403".to_owned(),
+    });
+    assert_eq!(refused.sql_state(), Some("40000"));
+    for part in ["db.t", "quota_exceeded", "HTTP 403"] {
+        assert!(refused.message().contains(part), "{refused}");
+    }
+
     let unknown = KrishivError::from(KrishivIcebergCommitStateUnknown {
         table: "db.t".to_owned(),
         snapshot_id: "7".to_owned(),

@@ -37,7 +37,12 @@ pub(super) enum Fault {
     Answer,
     /// Applied; the connection closes without an answer.
     LostAfterApply,
+    /// Not applied: a 403 with a `krishiv_error_class` ([`LEASE_LOST`]).
+    RefusedWithClass,
 }
+
+/// The class of a [`Fault::RefusedWithClass`] answer.
+pub(super) const LEASE_LOST: &str = "KRISHIV_TRACKING_LEASE_LOST";
 
 /// The catalog's one table.
 pub(super) struct Lake {
@@ -60,6 +65,15 @@ impl Lake {
 
     fn commit(&mut self, body: &[u8]) -> Reply {
         let fault = self.script.pop_front().unwrap_or(Fault::Answer);
+        if matches!(fault, Fault::RefusedWithClass) {
+            let error = serde_json::json!({"error": {
+                "message": "the writer no longer holds the lease",
+                "type": "ForbiddenException",
+                "code": 403,
+                "krishiv_error_class": LEASE_LOST,
+            }});
+            return Reply::Json(403, error.to_string());
+        }
         self.version += 1;
         let next = format!(
             "{}/metadata/v{}-rest.metadata.json",
@@ -71,7 +85,8 @@ impl Lake {
                 self.location = next;
                 match fault {
                     Fault::Answer => Reply::Json(200, self.load_body()),
-                    Fault::LostAfterApply => Reply::Raw(Vec::new()),
+                    // `RefusedWithClass` returned above.
+                    Fault::LostAfterApply | Fault::RefusedWithClass => Reply::Raw(Vec::new()),
                 }
             }
             Err(refusal) => Reply::Json(refusal.status, refusal.body()),

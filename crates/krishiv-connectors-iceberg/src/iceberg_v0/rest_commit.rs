@@ -10,7 +10,8 @@
 //! | 200 | `Committed`, the `metadata` of the `LoadTableResult` (one that does not parse: `Unknown`) |
 //! | 400 or 409 "Snapshot already exists for" (duplicate snapshot id) | `Unknown`: probably committed |
 //! | 400 or 409 stale (sequence number, `first-row-id` or `timestamp-ms` behind; Java's "Validation failed, please retry") | `Conflict { stale: true }` |
-//! | other 409 (`CommitFailedException`) | `Conflict { stale: false }` |
+//! | any 4xx whose error carries a `krishiv_error_class` and whose `type` is not `CommitFailedException` | `Refused { class, status }`: final, checked before every message (ADR 0075 A point 8) |
+//! | other 409 (`CommitFailedException`) | `Conflict { stale: false }`, with its class when it has one |
 //! | 500, 502, 503, 504; no answer after the request may have left | `Unknown` (a `Retry-After` named in the reason) |
 //! | no answer and the request provably never left (egress refusal, no token, no connection) | `Failed` |
 //! | any other 2xx (201, 202, 204, ...): the request was accepted | `Unknown`: it may have landed |
@@ -18,7 +19,8 @@
 //!
 //! A `Failed` answer is `KRISHIV_ICEBERG_COMMIT_FAILED` naming the status (never the server's
 //! message); the loop decides that a failure answered to a resend is still unknown. The server's
-//! message is read only to tell stale and duplicate answers apart, then logged, cut short.
+//! message is read only to tell stale and duplicate answers apart, then logged, cut short. A
+//! `krishiv_error_class` is kept as sent; it need not be in the engine's registry.
 //!
 //! `Retry-After` is kept in the reason only: the loop's probe waits follow
 //! `commit.status-check.*` (a follow-up may let a 503's `Retry-After` set the next wait).
@@ -34,6 +36,9 @@ use serde_json::Value;
 use super::append::WRITE_ID_PROP;
 use super::commit::{CommitOutcome, CommitTable, REMOVED};
 use crate::rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
+
+/// The `type` of a commit that lost a race: retried even when it carries a class.
+const COMMIT_FAILED: &str = "CommitFailedException";
 
 /// The common prefix of Java's "Snapshot already exists for id: N" and iceberg-rust's
 /// "Snapshot already exists for: 'N'" (design note §7.2).
@@ -108,14 +113,26 @@ fn load_result(body: &[u8]) -> Result<(TableMetadata, Option<String>), String> {
     Ok((metadata, location))
 }
 
-/// The `ErrorModel` of a body: its `type` and `message`, when present.
-fn error_model(body: &[u8]) -> (Option<String>, Option<String>) {
+/// The members of a body's `ErrorModel` that are read, when present.
+#[derive(Default)]
+struct ErrorModel {
+    kind: Option<String>,
+    message: Option<String>,
+    /// A Krishiv catalog's `krishiv_error_class`, as sent; an empty one is no class.
+    class: Option<String>,
+}
+
+fn error_model(body: &[u8]) -> ErrorModel {
     let Ok(value) = serde_json::from_slice::<Value>(body) else {
-        return (None, None);
+        return ErrorModel::default();
     };
     let error = value.get("error").unwrap_or(&value);
     let text = |k: &str| error.get(k).and_then(Value::as_str).map(str::to_owned);
-    (text("type"), text("message"))
+    ErrorModel {
+        kind: text("type"),
+        message: text("message"),
+        class: text("krishiv_error_class").filter(|c| !c.is_empty()),
+    }
 }
 
 fn shortened(text: &str) -> String {
@@ -185,27 +202,42 @@ pub(crate) fn outcome(
             "an HTTP {status} answer that is not the commit's result"
         ));
     }
-    let (kind, message) = error_model(&reply.body);
+    let ErrorModel {
+        kind,
+        message,
+        class,
+    } = error_model(&reply.body);
     let message = message.unwrap_or_default();
-    if !message.is_empty() {
+    if !message.is_empty() || class.is_some() {
         tracing::warn!(
             target: "krishiv::catalog",
             table,
             status,
             kind = kind.as_deref().unwrap_or(""),
+            class = class.as_deref().unwrap_or(""),
             message = shortened(&message).as_str(),
             "an Iceberg REST catalog refused a commit request"
         );
     }
+    // Before any message is matched: a class says the catalog decided, whatever its text says.
+    let class = match class {
+        Some(class) if (400..500).contains(&status) && kind.as_deref() != Some(COMMIT_FAILED) => {
+            return CommitOutcome::Refused { class, status };
+        }
+        class => class,
+    };
     let kind_text = kind.map(|k| format!(" ({k})")).unwrap_or_default();
     match status {
         400 | 409 if message.contains(DUPLICATE) => CommitOutcome::Unknown(format!(
             "HTTP {status}: the snapshot id is already in the table (probably committed)"
         )),
         400 | 409 if STALE.iter().any(|s| message.contains(s)) => {
-            CommitOutcome::Conflict { stale: true }
+            CommitOutcome::Conflict { stale: true, class }
         }
-        409 => CommitOutcome::Conflict { stale: false },
+        409 => CommitOutcome::Conflict {
+            stale: false,
+            class,
+        },
         500 | 502 | 503 | 504 => {
             let wait = reply
                 .retry_after

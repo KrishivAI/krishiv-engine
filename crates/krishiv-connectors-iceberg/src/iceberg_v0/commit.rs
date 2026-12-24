@@ -76,6 +76,10 @@
 //!   never cleans up after an unknown outcome either). The error then says
 //!   the files were kept (`<files>`), except a plain failure
 //!   ([`CommitOutcome::Failed`] or a local error), which is returned as is.
+//!   A [`CommitOutcome::Refused`] is final (ADR 0075 A point 8): the write's
+//!   key is looked for once, then the write stops with
+//!   `KRISHIV_ICEBERG_COMMIT_REFUSED`, or, when any request of the write had
+//!   an unknown answer, as state unknown naming the refusal.
 //!   The error can still be wrong in that schedule (`FAILED`, then the rows
 //!   appear): the accepted remainder. Any outcome unresolved →
 //!   `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN` (40003) and **nothing is deleted**:
@@ -89,7 +93,8 @@
 //!   a refused update: one extra request on a failure that was fatal anyway)
 //!   of a request carrying `set-statistics` is resent once without it, the
 //!   statistics dropped for the rest of the write (counted as skipped), so a
-//!   catalog that does not take the update never fails the data commit.
+//!   catalog that does not take the update never fails the data commit. A
+//!   [`CommitOutcome::Refused`] is about the write, not the update: no resend.
 //!
 //! This differs from Java, which never resends and throws
 //! `CommitStateUnknownException` once its status check gives up (R:B2).
@@ -104,8 +109,8 @@ use iceberg::spec::{FormatVersion, Snapshot, TableMetadata};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
     KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
-    KrishivIcebergCommitStateUnknown, KrishivIcebergOverwritePartialFile,
-    KrishivUnsupportedFeature,
+    KrishivIcebergCommitRefused, KrishivIcebergCommitStateUnknown,
+    KrishivIcebergOverwritePartialFile, KrishivUnsupportedFeature,
 };
 
 use super::append::{
@@ -148,6 +153,7 @@ const COMMIT_STATUS_CHECKS_MAX_WAIT_MS: &str = "commit.status-check.max-wait-ms"
 /// | Response | Outcome |
 /// |---|---|
 /// | 200 | [`Committed`](Self::Committed), the response's metadata |
+/// | any 4xx with a `krishiv_error_class` and another `type` than `CommitFailedException` (checked before the rows below) | [`Refused`](Self::Refused) |
 /// | 409 `CommitFailedException` | [`Conflict`](Self::Conflict) `{ stale: false }` |
 /// | 400 or 409 *stale* (sequence number, `first-row-id` or `timestamp-ms` behind the table) | [`Conflict`](Self::Conflict) `{ stale: true }` |
 /// | 400 *duplicate snapshot id* | [`Unknown`](Self::Unknown): probably committed, never "failed" |
@@ -164,11 +170,32 @@ pub(crate) enum CommitOutcome {
     Conflict {
         /// The request was behind the table (a commit on another branch).
         stale: bool,
+        /// The catalog's `krishiv_error_class`, for the last error's text.
+        class: Option<String>,
     },
     /// It may have been applied; why the answer says nothing.
     Unknown(String),
-    /// Refused.
+    /// The catalog decided against this write and said why (a lost lease, a
+    /// quota): final, never sent again (ADR 0075 A point 8).
+    Refused {
+        /// The catalog's `krishiv_error_class` as sent; it need not be in the
+        /// engine's registry.
+        class: String,
+        /// The HTTP status.
+        status: u16,
+    },
+    /// Refused without a class.
     Failed(KrishivError),
+}
+
+/// The error of a [`CommitOutcome::Refused`] to a commit to `table`.
+pub(crate) fn refused_error(table: String, class: String, status: u16) -> KrishivError {
+    KrishivIcebergCommitRefused {
+        table,
+        catalog_class: class,
+        status: status.to_string(),
+    }
+    .into()
 }
 
 /// A catalog's commit endpoint for one table (design note §7.2: Krishiv's,
@@ -245,7 +272,8 @@ pub(crate) struct CommitContext<'a> {
 /// `KRISHIV_ICEBERG_COMMIT_CONFLICT` for a format-version change other than
 /// v2 → v3 or a replaced table, `KRISHIV_UNSUPPORTED_FEATURE` for a commit
 /// property that is not a number, a failure answered to an attempt's first
-/// request, or [`prepare_attempt`](super::append::prepare_attempt)'s errors. A refresh after a conflict that
+/// request, `KRISHIV_ICEBERG_COMMIT_REFUSED` for a refusal with a class (state
+/// unknown instead once any request had an unknown answer), or [`prepare_attempt`](super::append::prepare_attempt)'s errors. A refresh after a conflict that
 /// never succeeds is `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`.
 ///
 /// # Cancellation
@@ -335,6 +363,13 @@ pub(crate) async fn commit_validated(
 
 /// Why the loop stopped without a commit.
 enum End {
+    /// The catalog's final refusal ([`CommitOutcome::Refused`]).
+    Refused {
+        /// The catalog's class.
+        class: String,
+        /// The HTTP status.
+        status: u16,
+    },
     /// The budget (requests or time) ran out.
     Exhausted,
     /// A conflict with the table (§7.3), kept apart so that a run with a
@@ -570,6 +605,17 @@ impl Loop<'_> {
                         return Err(End::Error(e));
                     }
                     CommitOutcome::Failed(e) => self.last_answer = e.to_string(),
+                    CommitOutcome::Refused { class, status } => {
+                        // One look for the key, outside the budget: a lost or
+                        // duplicated request may have landed before the
+                        // refusal. A failed look changes nothing.
+                        if let Ok(m) = self.table.load(true).await
+                            && matches!(self.found(&m), Ok(Some(_)))
+                        {
+                            return Ok(m);
+                        }
+                        return Err(End::Refused { class, status });
+                    }
                     CommitOutcome::Unknown(reason) => {
                         if !unknown {
                             unknown = true;
@@ -578,12 +624,15 @@ impl Loop<'_> {
                         }
                         self.last_answer = reason;
                     }
-                    CommitOutcome::Conflict { stale } => {
+                    CommitOutcome::Conflict { stale, class } => {
                         self.last_answer = if stale {
                             "a stale request (the table moved on another branch)".to_owned()
                         } else {
                             "a conflict (the branch moved)".to_owned()
                         };
+                        if let Some(class) = class {
+                            self.last_answer = format!("{}, class {class}", self.last_answer);
+                        }
                         // A 409 is known for this request, not for the
                         // write: until the own-key search has run on a
                         // successful load, the write is unresolved (§7.3
@@ -966,7 +1015,10 @@ impl Loop<'_> {
 
     /// The error of a run that ended without a commit, after its cleanup.
     async fn finish(&self, end: End, new: &NewManifests) -> KrishivError {
-        if !self.unresolved.is_empty() || self.searching {
+        // A refusal after any unknown answer is reported as unknown even when
+        // the branch has left that attempt's base (ADR 0075 A point 4).
+        let refused_after_unknown = self.ever_unknown && matches!(end, End::Refused { .. });
+        if !self.unresolved.is_empty() || self.searching || refused_after_unknown {
             let reason = match end {
                 End::Exhausted => format!(
                     "the retry budget ran out after {} requests, the last answered with: {}",
@@ -978,6 +1030,10 @@ impl Loop<'_> {
                 ),
                 End::Partial { filter, file } => FilterError::partial_text(&filter, &file),
                 End::Error(e) => e.to_string(),
+                End::Refused { class, status } => format!(
+                    "an earlier request had no definite answer, and the catalog then refused \
+                     the write with {class} (HTTP {status})"
+                ),
             };
             return KrishivIcebergCommitStateUnknown {
                 table: self.table.name(),
@@ -1016,6 +1072,7 @@ impl Loop<'_> {
             }
             .into(),
             End::Error(e) => e,
+            End::Refused { class, status } => refused_error(self.table.name(), class, status),
         }
     }
 }

@@ -39,6 +39,8 @@ enum Before {
     Unknown,
     /// A conflict with a commit the table no longer shows.
     Refused,
+    /// Refused with a class: final.
+    Classed,
     /// The request applies, but its duplicate answers a conflict.
     Duplicated,
     /// Another table takes the name.
@@ -120,10 +122,24 @@ impl CommitTable for Memory {
             None => {}
             Some(Before::Other(other)) => *meta = updated(&meta, other),
             Some(Before::Unknown) => return CommitOutcome::Unknown("a reset".to_owned()),
-            Some(Before::Refused) => return CommitOutcome::Conflict { stale: true },
+            Some(Before::Refused) => {
+                return CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                };
+            }
+            Some(Before::Classed) => {
+                return CommitOutcome::Refused {
+                    class: "KRISHIV_LEASE_LOST".to_owned(),
+                    status: 403,
+                };
+            }
             Some(Before::Duplicated) => {
                 *meta = updated(&meta, updates);
-                return CommitOutcome::Conflict { stale: false };
+                return CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                };
             }
             Some(Before::Replaced) => {
                 let mut json = serde_json::to_value(&*meta).unwrap();
@@ -132,7 +148,10 @@ impl CommitTable for Memory {
             }
         }
         if requirements.iter().any(|r| r.check(Some(&meta)).is_err()) {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         *meta = updated(&meta, updates);
         CommitOutcome::Committed(Box::new(meta.clone()))
@@ -797,4 +816,15 @@ fn a_retried_empty_branch_writes_a_list_per_attempt() {
     assert_eq!(e.error_class(), ErrorClass::KrishivIcebergRefsCommitFailed);
     assert_eq!(t.kept_lists(), [false; 5]);
     assert_eq!(refs_rows(&t.metadata()), json!([]));
+}
+
+/// A refusal with a class sends one request, names the class and removes the snapshot's files.
+#[test]
+fn a_classed_refusal_ends_the_ref_change() {
+    let t = Memory::new(table(&[], json!({}))).then(Before::Classed);
+    let e = run(&t, &create(RefKind::Branch, "b")).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivIcebergCommitRefused);
+    assert!(e.to_string().contains("KRISHIV_LEASE_LOST"), "{e}");
+    assert_eq!(t.requests(), 1);
+    assert_eq!(t.kept_lists(), [false]);
 }

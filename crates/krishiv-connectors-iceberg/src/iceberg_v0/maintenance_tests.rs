@@ -198,7 +198,10 @@ fn a_replaced_table_stops_the_expire() {
             } else if self.unknown {
                 CommitOutcome::Unknown("503 service unavailable".to_owned())
             } else {
-                CommitOutcome::Conflict { stale: false }
+                CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                }
             }
         }
         async fn load(&self, all: bool) -> Result<TableMetadata, KrishivError> {
@@ -505,6 +508,8 @@ fn an_unreached_spec_is_removed() {
 struct Refusing {
     inner: std::sync::Arc<Catalog>,
     unknown: bool,
+    /// Answer with a refusal that carries a class.
+    classed: bool,
     fail_reload: bool,
     loads: std::sync::atomic::AtomicUsize,
 }
@@ -516,10 +521,18 @@ impl CommitTable for Refusing {
     }
 
     async fn commit(&self, _: Vec<TableRequirement>, _: Vec<TableUpdate>) -> CommitOutcome {
-        if self.unknown {
+        if self.classed {
+            CommitOutcome::Refused {
+                class: "KRISHIV_LEASE_LOST".to_owned(),
+                status: 403,
+            }
+        } else if self.unknown {
             CommitOutcome::Unknown("503 service unavailable".to_owned())
         } else {
-            CommitOutcome::Conflict { stale: false }
+            CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            }
         }
     }
 
@@ -546,6 +559,7 @@ fn refusing(catalog: std::sync::Arc<Catalog>, unknown: bool, fail_reload: bool) 
     Refusing {
         inner: catalog,
         unknown,
+        classed: false,
         fail_reload,
         loads: std::sync::atomic::AtomicUsize::new(0),
     }
@@ -593,6 +607,18 @@ fn an_unknown_spec_only_removal_is_expire_state_unknown() {
         e.error_class(),
         ErrorClass::KrishivIcebergExpireStateUnknown
     );
+}
+
+/// A refusal with a class ends the expire at once, naming the class.
+#[test]
+fn a_classed_refusal_ends_the_expire() {
+    let env = env();
+    let mut table = refusing(five_snapshots(&env), false, false);
+    table.classed = true;
+    let e = run_expire(&env, &table, &args(Some(1)));
+    assert_eq!(e.error_class(), ErrorClass::KrishivIcebergCommitRefused);
+    assert!(e.to_string().contains("KRISHIV_LEASE_LOST"), "{e}");
+    assert_eq!(table.loads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -810,7 +836,10 @@ impl CommitTable for ForeignTagFirst {
                 self.inner.commit(Vec::new(), vec![tag]).await,
                 CommitOutcome::Committed(_)
             ));
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         self.inner.commit(r, u).await
     }
@@ -917,7 +946,10 @@ impl CommitTable for GcTurnedOff {
                 self.inner.commit(Vec::new(), vec![off]).await,
                 CommitOutcome::Committed(_)
             ));
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         self.inner.commit(r, u).await
     }
@@ -1044,7 +1076,10 @@ impl CommitTable for StaleStart {
         let out = self.inner.commit(r, u).await;
         if self.land_first && n == 0 {
             assert!(matches!(out, CommitOutcome::Committed(_)));
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         out
     }

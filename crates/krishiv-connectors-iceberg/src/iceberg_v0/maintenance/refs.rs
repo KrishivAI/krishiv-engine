@@ -28,7 +28,7 @@ use krishiv_common::error::{
 };
 
 use super::super::append::{NewManifests, WriteIds, prepare_attempt, write_new_manifests};
-use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable};
+use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, refused_error};
 use super::super::scan::snapshot_refs;
 use super::super::sink::{random_uuid, snapshot_id};
 
@@ -608,6 +608,9 @@ async fn commit_op(
                     reason,
                 }
                 .into());
+            }
+            CommitOutcome::Refused { class, status } => {
+                return Err(refused_error(table.name(), class, status));
             }
             CommitOutcome::Failed(e) => return Err(e),
         }
