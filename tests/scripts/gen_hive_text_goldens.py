@@ -76,7 +76,8 @@ def case(name, columns, clause, files):
     if isinstance(files, bytes):
         files = {"data": files}
     ddl = f"CREATE TABLE {name} ({columns}) {clause}"
-    out = cases[name] = {"ddl": ddl, "files": {f: b.decode("latin-1") for f, b in files.items()}}
+    out: dict[str, object] = {"ddl": ddl, "files": {f: b.decode("latin-1") for f, b in files.items()}}
+    cases[name] = out
     try:
         sql(ddl)
     except Exception as e:
@@ -339,7 +340,7 @@ for label, formats in (
         f"{serde}('timestamp.formats'=\"{formats}\") {TEXT}",
     )
 values("timestamp_ntz", "TIMESTAMP_NTZ", ["2024-01-02 03:04:05"])
-STRINGS = [
+STRINGS: list[str | bytes] = [
     "a",
     "",
     "\\N",

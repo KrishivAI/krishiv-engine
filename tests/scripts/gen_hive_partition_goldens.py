@@ -50,7 +50,7 @@ conf = jvm.org.apache.hadoop.hive.conf.HiveConf(
 )
 hms = jvm.org.apache.hadoop.hive.metastore.HiveMetaStoreClient(conf)
 
-cases = {}
+cases: dict[str, dict] = {}
 
 
 def tidy(root):
