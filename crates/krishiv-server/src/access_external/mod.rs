@@ -92,6 +92,8 @@ pub enum CallFailure {
     Timeout,
     /// A `Check` answer without exactly one decision per item.
     DecisionCount,
+    /// A `Check` answer with a row filter or column masks for an item that was not asked about.
+    PolicyItem,
 }
 
 /// A change in whether the policy service answers, as told to [`ExternalAccess::report_to`].
@@ -112,6 +114,9 @@ impl std::fmt::Display for ServiceState {
             Self::Failing(CallFailure::Status(code)) => format!("gRPC status {code:?}"),
             Self::Failing(CallFailure::Timeout) => "no answer in time".to_owned(),
             Self::Failing(CallFailure::DecisionCount) => "wrong number of decisions".to_owned(),
+            Self::Failing(CallFailure::PolicyItem) => {
+                "a row filter or column masks for an unknown item".to_owned()
+            }
         };
         write!(
             f,
@@ -374,7 +379,7 @@ impl ExternalAccess {
             if let Some(v) = answer
                 .as_ref()
                 .ok()
-                .filter(|a| a.decisions.len() == chunk.len())
+                .filter(|a| malformed(a, chunk.len()).is_none())
                 .map(|a| a.policy_version)
             {
                 one_version &= version.is_none_or(|seen| seen == v);
@@ -386,7 +391,7 @@ impl ExternalAccess {
     }
 
     /// The decisions of one response for the items `chunk`: all denials unless it holds exactly
-    /// one decision per item; an allow only for `DECISION_ALLOW`, or `DECISION_ALLOW_WITH` on a
+    /// one decision per item and every policy names one of them; an allow only for `DECISION_ALLOW`, or `DECISION_ALLOW_WITH` on a
     /// table's `Select` with exactly one policy that parses (`convert::row_column_policy`).
     fn read_answer(
         &self,
@@ -402,15 +407,15 @@ impl ExternalAccess {
                 return vec![decision(false); n];
             }
         };
-        if answer.decisions.len() != n {
+        if let Some(cause) = malformed(&answer, n) {
             // A malformed answer is a failed call: the version it names is not trusted.
-            self.note(seq, Err(CallFailure::DecisionCount), true);
+            self.note(seq, Err(cause), true);
             tracing::warn!(
                 target: "krishiv::access",
                 provider = "external",
                 items = n,
                 decisions = answer.decisions.len(),
-                "the policy service answered the wrong number of decisions; denying"
+                "the policy service gave a malformed answer ({cause:?}); denying"
             );
             return vec![decision(false); n];
         }
@@ -742,6 +747,17 @@ impl ExternalPolicy {
         let (answer, at) = self.stages().of(analysis).memo.remove(key)?;
         (at.elapsed() < PREFETCH_LIFETIME).then_some(answer)
     }
+}
+
+/// Why an answer to `items` items cannot be used at all, or `None`: it must hold one decision per
+/// item, and a policy only for one of them. A policy for an unknown item was meant for some table
+/// of the call, whose plain `ALLOW` would then read every row.
+fn malformed(answer: &pb::CheckResponse, items: usize) -> Option<CallFailure> {
+    if answer.decisions.len() != items {
+        return Some(CallFailure::DecisionCount);
+    }
+    let known = |p: &pb::RowColumnPolicy| usize::try_from(p.item).is_ok_and(|i| i < items);
+    (!answer.policies.iter().all(known)).then_some(CallFailure::PolicyItem)
 }
 
 fn decision(allow: bool) -> AccessDecision {

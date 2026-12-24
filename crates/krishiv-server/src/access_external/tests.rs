@@ -110,6 +110,10 @@ impl AccessPolicyService for Fake {
                     Some(3) => policies.push(policy("a >")),
                     Some(4) => policies.push(policy("  ")),
                     _ if t.name.starts_with("plainallow") => policies.push(policy("a > 1")),
+                    _ if t.name.starts_with("stray") => policies.push(pb::RowColumnPolicy {
+                        item: u32::try_from(message.items.len()).unwrap(),
+                        ..policy("a > 1")
+                    }),
                     _ => {}
                 }
             }
@@ -482,6 +486,46 @@ async fn a_wrong_length_answer_leaves_the_version_untrusted() {
     let v = s.access.current_version();
     assert_ne!(v.0, 41);
     assert_ne!(v.0 & (1 << 63), 0, "{v:?}");
+}
+
+/// E14: a policy for an item that was not asked about denies the whole answer: the `ALLOW` it was
+/// meant for would otherwise read every row. The answer is a failed call, so its version is not
+/// trusted either.
+#[tokio::test]
+async fn a_policy_for_an_unknown_item_denies_the_whole_answer() {
+    let s = serve(Mode::Filtered, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let policy = s.access.policy();
+    let items = [
+        (table("plain"), Privilege::Select),
+        (table("rows"), Privilege::Select),
+        (table("stray"), Privilege::Select),
+    ];
+    policy.prefetch(&ana(), &items).await;
+    assert_eq!(s.requests().len(), 1);
+    assert_eq!(
+        *told.lock().unwrap(),
+        [ServiceState::Failing(CallFailure::PolicyItem)]
+    );
+    let v = s.access.current_version();
+    assert_ne!(v.0 & (1 << 63), 0, "{v:?}");
+    let d = policy
+        .check(&ana(), &table("stray"), Privilege::Select)
+        .await
+        .unwrap();
+    assert!(matches!(d, AccessDecision::Deny { .. }), "{d:?}");
+    // The other items of a malformed answer are denied with it.
+    let (answers, version, _) = s.access.decide_versioned(&ana(), &items).await;
+    assert!(
+        answers
+            .iter()
+            .all(|d| matches!(d, AccessDecision::Deny { .. })),
+        "{answers:?}"
+    );
+    assert_eq!(version, None);
 }
 
 /// A prefetch whose calls report two policy versions keeps none of their answers: each check

@@ -125,7 +125,8 @@ pub struct CheckResponse {
 /// not keep its column's type, or a column the table does not have denies the read.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RowColumnPolicy {
-    /// Index into `CheckRequest.items` of the call this answers.
+    /// Index into `CheckRequest.items` of the call this answers. An index past the end denies every
+    /// item of the call.
     #[prost(uint32, tag = "1")]
     pub item: u32,
     /// A boolean expression: the rows the principal may read. Empty: every row.
