@@ -2506,7 +2506,9 @@ Calls the registry function `printf`.
 def product(col: ColumnOrName) -> Column
 ```
 
-Not available: the engine has no `product` aggregate.
+The product of the non-NULL values of `col` as a double, as `pyspark.sql.functions.product`.
+
+SQL has no `product`: the DataFrame call takes the engine's internal name.
 
 ### `quarter`
 

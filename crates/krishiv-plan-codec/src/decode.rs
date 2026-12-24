@@ -1370,6 +1370,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         Corr => AggregateFunction::Corr,
         CovarSamp => AggregateFunction::CovarSamp,
         CovarPop => AggregateFunction::CovarPop,
+        Product => AggregateFunction::Product,
         AnyValue => AggregateFunction::AnyValue { ignore_nulls: ignore },
         MaxBy => AggregateFunction::MaxBy,
         MinBy => AggregateFunction::MinBy,

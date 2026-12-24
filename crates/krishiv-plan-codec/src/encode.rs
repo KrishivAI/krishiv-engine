@@ -1513,6 +1513,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         AggregateFunction::Corr => (pb::AggregateFunction::Corr, false),
         AggregateFunction::CovarSamp => (pb::AggregateFunction::CovarSamp, false),
         AggregateFunction::CovarPop => (pb::AggregateFunction::CovarPop, false),
+        AggregateFunction::Product => (pb::AggregateFunction::Product, false),
         AggregateFunction::AnyValue { ignore_nulls } => {
             (pb::AggregateFunction::AnyValue, *ignore_nulls)
         }

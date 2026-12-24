@@ -416,9 +416,10 @@ pub(super) fn pretty_node(
                 format!("{}({})", f.id.name().to_lowercase(), kids.join(", "))
             } else {
                 // `window_time` runs as the internal registry scalar `__window_time`; a name shows Spark's.
-                // `random` prints as `rand`. A session UDF keeps its own name in both cases.
+                // `random` prints as `rand` and the DataFrame `__product` as `product`. A session UDF keeps its own name.
                 let name = match f.id.name() {
                     "__window_time" if matches!(f.id, FunctionId::Registry { .. }) => "window_time",
+                    "__product" if matches!(f.id, FunctionId::Registry { .. }) => "product",
                     "random" if !matches!(f.id, FunctionId::Udf { .. }) => "rand",
                     name => name,
                 };

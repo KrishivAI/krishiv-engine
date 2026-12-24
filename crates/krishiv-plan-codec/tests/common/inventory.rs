@@ -1729,6 +1729,26 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "aggregate_product",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
+                    group_by: vec![0],
+                    aggregates: vec![AggregateExpr::new(
+                        AggregateFunction::Product,
+                        0,
+                        ArrowType::Float64,
+                        "x",
+                    )],
+                    distinct: vec![false],
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
+                },
+            },
+        ),
+        (
             "aggregate_any_value",
             PhysNode::Aggregate {
                 input: boxed(scan()),

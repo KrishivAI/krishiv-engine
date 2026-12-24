@@ -145,7 +145,7 @@ pub(crate) use udf::{accumulator_of, check_udaf, plan_udaf_state};
 use crate::error::{Result, internal};
 
 /// Whether `f` is a moment aggregate (`stddev`, `variance`, `skewness`,
-/// `kurtosis`, `covar_*`, `corr`, `regr_*`): it reads its arguments as doubles, and
+/// `kurtosis`, `covar_*`, `corr`, `regr_*`) or `product`: it reads its arguments as doubles, and
 /// the window planner refuses it.
 pub fn is_moment(f: &AggregateFunction) -> bool {
     moments::buffer(f).is_some()
@@ -194,6 +194,9 @@ pub enum AggregateFunction {
     Skewness,
     /// `kurtosis(x)`, as `Skewness`.
     Kurtosis,
+    /// `product(x)`, of the DataFrame API only (Spark registers no SQL name): the `double` product of the
+    /// non-NULL values, NULL without one.
+    Product,
     /// `corr(x, y)`: Pearson correlation, `double`; both arguments are read
     /// as `double` and a row with a NULL in either is skipped. NULL for no
     /// rows, and for one row unless `moments.legacy_nan` (then NaN). Over
@@ -926,6 +929,7 @@ impl AggregateExpr {
                 | F::VarPop
                 | F::Skewness
                 | F::Kurtosis
+                | F::Product
                 | F::Corr
                 | F::CovarSamp
                 | F::CovarPop
