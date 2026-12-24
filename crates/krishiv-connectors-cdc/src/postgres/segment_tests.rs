@@ -129,7 +129,7 @@ async fn rows_come_back_with_the_end_of_their_transaction() {
                 one_batch,
                 "{batches} batches at {batch_bytes}"
             );
-            assert_eq!((part.file.from, part.file.to), (Lsn(100), Lsn(450)));
+            assert_eq!((part.file.from, part.file.to), (Lsn(100), Lsn(400)));
         }
     }
 }

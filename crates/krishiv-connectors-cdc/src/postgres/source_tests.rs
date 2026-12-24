@@ -422,7 +422,7 @@ async fn what_is_not_from_this_source_is_refused() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_new_column_ends_the_query_and_the_next_one_reads_both_sides() {
+async fn a_new_column_ends_the_query_and_the_next_one_goes_on_with_it() {
     let mut place = Place::new();
     let mut run = place.run(START, LIMITS).await;
     run.relations().await;
@@ -451,15 +451,109 @@ async fn a_new_column_ends_the_query_and_the_next_one_reads_both_sides() {
     let new = run.reader.source(SourceId(0), 1, Arc::clone(&schema)).await;
     let new = new.unwrap();
     assert_eq!(latest(&new, 111, &ReadLimit::All).await.unwrap(), 121);
-    // A replay from before the change has the new column too.
-    let rows = batches(&new, START, 121).await.unwrap();
+    let rows = batches(&new, 111, 121).await.unwrap();
     assert!(rows.iter().all(|b| b.schema() == schema));
     let w = rows.iter().map(|b| b.column_by_name("w").unwrap());
     let w: Vec<_> = w
         .flat_map(|w| w.as_primitive::<Int64Type>().iter().collect::<Vec<_>>())
         .collect();
-    assert_eq!(w, [None, Some(9)]);
+    assert_eq!(w, [Some(9)]);
     assert_eq!(latest(&run.two, START, &ReadLimit::All).await.unwrap(), 121);
+}
+
+/// The query of table 1 after its column `v` made way for `columns`, with the transaction of the change up to 121.
+async fn without_v(place: &mut Place, columns: &[(&str, u32)], row: &[&str]) -> Run {
+    let mut run = place.run(START, LIMITS).await;
+    run.relations().await;
+    run.transaction(110, &[(1, "1")]).await;
+    run.server.columns(1, columns).await;
+    run.server.begin(120).await;
+    run.server.row(119, 1, row).await;
+    run.server.commit(120).await;
+    run.until(121).await;
+    run
+}
+
+fn mapping(columns: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
+    let columns = columns.iter();
+    let columns = columns.map(|(c, to)| ((*c).to_owned(), to.map(str::to_owned)));
+    columns.collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renamed_column_stops_its_table_until_the_user_maps_it() {
+    let mut place = Place::new();
+    let run = without_v(&mut place, &[("w", TEXT)], &["2", "y"]).await;
+    let old = &run.one;
+    let end = latest(old, START, &ReadLimit::All).await.unwrap();
+    assert_eq!(end, 111, "everything before the change is read");
+    let error = latest(old, 111, &ReadLimit::All).await.unwrap_err();
+    let columns = "v dropped or renamed (new columns: w Utf8View)";
+    let changed = [("table", "t1"), ("position", "0/6F"), ("columns", columns)];
+    let class = ErrorClass::KrishivPostgresCdcSchemaChanged;
+    check(&error, class, "55000", &changed);
+    assert_eq!(latest(&run.two, START, &ReadLimit::All).await.unwrap(), 121);
+
+    let schema = old.schema();
+    let source = run.reader.source(SourceId(0), 1, schema).await.unwrap();
+    let new = source.with_columns(mapping(&[("v", Some("w"))])).unwrap();
+    // The files from before the change have the column's old name.
+    assert_eq!(latest(&new, START, &ReadLimit::All).await.unwrap(), 121);
+    let rows = batches(&new, START, 121).await.unwrap();
+    let v = rows.iter().map(|b| b.column_by_name("v").unwrap());
+    let v: Vec<_> = v
+        .flat_map(|v| v.as_string_view().iter().map(|v| v.map(str::to_owned)))
+        .collect();
+    assert_eq!(v.last().unwrap().as_deref(), Some("y"));
+    assert_eq!(v.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_column_stops_its_table_until_the_user_says_so() {
+    let mut place = Place::new();
+    let run = without_v(&mut place, &[], &["2"]).await;
+    let error = latest(&run.one, 111, &ReadLimit::All).await.unwrap_err();
+    let columns = "v dropped or renamed (new columns: none)";
+    let changed = [("table", "t1"), ("position", "0/6F"), ("columns", columns)];
+    let class = ErrorClass::KrishivPostgresCdcSchemaChanged;
+    check(&error, class, "55000", &changed);
+    assert_eq!(latest(&run.two, START, &ReadLimit::All).await.unwrap(), 121);
+
+    let schema = run.one.schema();
+    let source = run.reader.source(SourceId(0), 1, schema).await.unwrap();
+    let new = source.with_columns(mapping(&[("v", None)])).unwrap();
+    let rows = batches(&new, 111, 121).await.unwrap();
+    assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+    let v = |b: &RecordBatch| b.column_by_name("v").unwrap().null_count();
+    assert_eq!(rows.iter().map(v).sum::<usize>(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mapping_is_checked_at_the_start_and_against_the_table() {
+    let mut place = Place::new();
+    let both = [("v", TEXT), ("w", TEXT)];
+    let run = without_v(&mut place, &both, &["2", "x", "y"]).await;
+    let source = async || {
+        let schema = run.one.schema();
+        run.reader.source(SourceId(0), 1, schema).await.unwrap()
+    };
+    let refused = source().await.with_columns(mapping(&[("x", None)]));
+    let error = KrishivError::from(refused.unwrap_err());
+    let option = [
+        ("value", r#"'{"x":null}'"#),
+        ("option", "\"columnMapping\""),
+        ("format", "\"postgres-cdc\""),
+        ("reason", "table `t1`: the query does not read a column `x`"),
+    ];
+    let class = ErrorClass::KrishivInvalidFormatOptionValue;
+    check(&error, class, "22023", &option);
+
+    let mapped = source().await.with_columns(mapping(&[("v", Some("w"))]));
+    let error = latest(&mapped.unwrap(), 111, &ReadLimit::All).await;
+    let columns = "v is there again and is mapped to w";
+    let changed = [("table", "t1"), ("position", "0/6F"), ("columns", columns)];
+    let class = ErrorClass::KrishivPostgresCdcSchemaChanged;
+    check(&error.unwrap_err(), class, "55000", &changed);
 }
 
 #[tokio::test(start_paused = true)]

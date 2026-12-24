@@ -82,16 +82,6 @@ pub enum StopReason {
     /// The table no longer has a replica identity, so its updates and deletes have no key.
     #[error("the table lost its replica identity: give it a primary key or set REPLICA IDENTITY")]
     NoKey,
-    /// A column may have been renamed. Read as a dropped and an added one, its values would be lost.
-    #[error(
-        "column `{old}` was renamed to `{new}`, or dropped and `{new}` added: the server does not say which"
-    )]
-    Renamed {
-        /// The column that is gone.
-        old: String,
-        /// The column in its place.
-        new: String,
-    },
     /// One of its changes cannot be read.
     #[error(transparent)]
     Change(SegmentError),
@@ -359,10 +349,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Feed<S> {
         let Some(old) = self.schemas.get(&relation.id) else {
             return Ok(Some(new));
         };
-        if let Some((name, old)) = new.renamed(old) {
-            let new = name.to_owned();
-            return Err(StopReason::Renamed { old, new });
-        }
         Ok((**old != new).then_some(new))
     }
 

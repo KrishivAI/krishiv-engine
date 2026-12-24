@@ -81,8 +81,14 @@ fn log() -> Log {
 }
 
 fn latest(log: &Log, table: u32, start: u64, limit: &ReadLimit) -> Result<u64, Halt> {
-    log.latest(table, v().rows(), Lsn(start), limit)
-        .map(|end| end.0)
+    log.latest(
+        table,
+        v().rows(),
+        &ColumnMapping::default(),
+        Lsn(start),
+        limit,
+    )
+    .map(|end| end.0)
 }
 
 fn paths(files: &[PartFile]) -> Vec<&str> {
@@ -125,7 +131,15 @@ fn an_idle_server_makes_no_list() {
 fn the_files_of_a_range_are_those_that_overlap_it() {
     let log = log();
     let files = |table, from, to| {
-        let files = log.files(table, v().rows(), Lsn(from), Lsn(to)).unwrap();
+        let files = log
+            .files(
+                table,
+                v().rows(),
+                &ColumnMapping::default(),
+                Lsn(from),
+                Lsn(to),
+            )
+            .unwrap();
         paths(&files)
             .into_iter()
             .map(str::to_owned)
@@ -163,6 +177,7 @@ fn files_go_when_the_slowest_table_has_passed_them() {
 
 #[test]
 fn a_query_stops_before_new_columns_and_then_says_so() {
+    let none = ColumnMapping::default();
     let log = log();
     let new = schema(&[("v", TEXT), ("w", TEXT)]);
     let parts = vec![part(1, &v(), 30, 35), part(1, &new, 35, 40)];
@@ -175,11 +190,14 @@ fn a_query_stops_before_new_columns_and_then_says_so() {
         panic!("`w` is new");
     };
     assert_eq!(&merged, new.rows());
-    let end = log.latest(1, &merged, Lsn(35), &ReadLimit::All);
+    let end = log.latest(1, &merged, &none, Lsn(35), &ReadLimit::All);
     assert_eq!(end.unwrap(), Lsn(40));
-    assert!(log.files(1, v().rows(), Lsn(30), Lsn(40)).is_err());
-    let files = log.files(1, &merged, Lsn(30), Lsn(40)).unwrap();
-    assert_eq!(files.len(), 2);
+    assert!(log.files(1, v().rows(), &none, Lsn(30), Lsn(40)).is_err());
+    let files = log.files(1, &merged, &none, Lsn(35), Lsn(40)).unwrap();
+    assert_eq!(files.len(), 1);
+    // To the new columns the file from before the change lacks one.
+    let before = log.files(1, &merged, &none, Lsn(30), Lsn(40));
+    assert!(matches!(before, Err(Halt::Gone { columns, .. }) if columns == ["w"]));
 
     let other = schema(&[("v", BIGINT)]);
     log.push(delivery(40, 50, vec![part(2, &other, 40, 50)], &[]));
@@ -205,9 +223,11 @@ fn a_stopped_table_is_read_up_to_its_stop_and_holds_nothing_after_it() {
         )
     };
     assert!(stopped(latest(&log, 2, 35, &ReadLimit::All).unwrap_err()));
-    let past = log.files(2, v().rows(), Lsn(30), Lsn(36));
+    let past = log.files(2, v().rows(), &ColumnMapping::default(), Lsn(30), Lsn(36));
     assert!(stopped(past.unwrap_err()));
-    let before = log.files(2, v().rows(), Lsn(30), Lsn(35)).unwrap();
+    let before = log
+        .files(2, v().rows(), &ColumnMapping::default(), Lsn(30), Lsn(35))
+        .unwrap();
     assert_eq!(paths(&before), ["2-30"]);
 
     log.passed(1, Lsn(50));
@@ -216,7 +236,13 @@ fn a_stopped_table_is_read_up_to_its_stop_and_holds_nothing_after_it() {
     log.passed(2, Lsn(35));
     assert_eq!(paths(&log.release()), ["1-30", "2-30", "1-40"]);
     // Also when its segment is gone.
-    let later = log.latest(2, v().rows(), Lsn(50), &ReadLimit::All);
+    let later = log.latest(
+        2,
+        v().rows(),
+        &ColumnMapping::default(),
+        Lsn(50),
+        &ReadLimit::All,
+    );
     assert!(stopped(later.unwrap_err()));
 }
 

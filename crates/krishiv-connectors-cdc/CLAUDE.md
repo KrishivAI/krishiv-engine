@@ -42,8 +42,12 @@ Change data capture source connectors. Today: the PostgreSQL replication client 
 - `Value::Unchanged` is not NULL, and the non-key values of `OldRow::Key` are not NULL either: both mean "not sent".
 - A row's `commit_lsn` is the transaction's **end**. It is known only at the commit, so spooled rows do not have it and
   `TableSchema::complete` adds it.
-- The server never says that a column was renamed. The feed compares two descriptions of one connection and stops the
-  table when a new column stands in the place of a missing one; a rename between two connections can go unseen.
+- The server never says that a column was renamed. The query compares its columns with those of each file (`rows::fit`):
+  a new one ends it and joins the next start; one that is gone, or has another type, stops its table alone. The user's
+  `ColumnMapping` says where the values of a gone column are, or that it is NULL. Never fill in NULL without that. A
+  column dropped and added again with the same name and type goes unseen.
+- A file reaches to the end of its last transaction, not to where the log is by then: else a query that starts again
+  with new columns would be given a file with the old ones.
 - An error names the table and column, never the value: it is the customer's data.
 - Sign-in is SCRAM-SHA-256 only, and `AuthenticationOk` before the server's own proof is refused.
 - After a half-read answer, a half-sent message or a stream message that cannot be read, the connection gives

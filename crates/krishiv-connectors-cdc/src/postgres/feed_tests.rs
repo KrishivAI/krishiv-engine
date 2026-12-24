@@ -483,7 +483,7 @@ async fn a_table_that_cannot_be_read_stops_alone() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_lost_key_and_a_renamed_column_stop_their_table() {
+async fn a_lost_key_stops_its_table_and_a_renamed_column_does_not() {
     let Setup {
         mut server,
         mut feed,
@@ -501,17 +501,13 @@ async fn a_lost_key_and_a_renamed_column_stop_their_table() {
     server.insert(117, 3, "2", "x").await;
     server.commit(120).await;
     let delivery = feed.next().await.unwrap().unwrap();
-    assert_eq!(
-        delivery.segment.stopped,
-        BTreeMap::from([(1, Lsn(111)), (2, Lsn(111))])
-    );
+    assert_eq!(delivery.segment.stopped, BTreeMap::from([(1, Lsn(111))]));
     assert!(matches!(delivery.reasons[&1], StopReason::NoKey));
-    let renamed = &delivery.reasons[&2];
-    assert!(
-        matches!(renamed, StopReason::Renamed { old, new } if old == "v" && new == "w"),
-        "{renamed}"
-    );
-    assert_eq!(delivery.reasons.len(), 2);
+    assert_eq!(delivery.reasons.len(), 1);
+    // The query of the table compares its columns with each file's.
+    let parts = delivery.segment.parts.iter().filter(|p| p.table == 2);
+    let parts: Vec<_> = parts.map(|p| (p.file.from, p.file.to)).collect();
+    assert_eq!(parts, [(Lsn(100), Lsn(111)), (Lsn(111), Lsn(121))]);
 }
 
 #[tokio::test(start_paused = true)]

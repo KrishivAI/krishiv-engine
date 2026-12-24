@@ -6,13 +6,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{FieldRef, SchemaRef};
 use krishiv_stream::source::ReadLimit;
 use tokio::sync::watch;
 
 use super::Lsn;
 use super::feed::{Delivery, FeedError, StopReason};
-use super::rows::{Fit, fit};
+use super::rows::{ColumnMapping, Fit, fit};
 use super::segment::{Part, PartFile};
 
 /// Why no more segments come.
@@ -36,6 +36,13 @@ pub(super) enum Halt {
     Gap { from: Lsn },
     /// The table has columns the query does not read yet; the schema has them too.
     NewColumns(SchemaRef),
+    /// The table lacks columns the query reads, and has these that it does not read.
+    Gone {
+        columns: Vec<String>,
+        new: Vec<FieldRef>,
+    },
+    /// The table has a column of the query and the one it is mapped to.
+    Both { column: String, target: String },
     /// A column has another type than the query reads.
     OtherType {
         column: String,
@@ -221,6 +228,7 @@ impl Log {
         &self,
         table: u32,
         query: &SchemaRef,
+        mapping: &ColumnMapping,
         start: Lsn,
         limit: &ReadLimit,
     ) -> Result<Lsn, Halt> {
@@ -234,7 +242,7 @@ impl Log {
             let before = taken;
             let mut halt: Option<(Lsn, Halt)> = None;
             for part in parts {
-                if let Err(why) = readable(part, query) {
+                if let Err(why) = readable(part, query, mapping) {
                     halt = Some((part.file.from, why));
                     break;
                 }
@@ -292,6 +300,7 @@ impl Log {
         &self,
         table: u32,
         query: &SchemaRef,
+        mapping: &ColumnMapping,
         from: Lsn,
         to: Lsn,
     ) -> Result<Vec<PartFile>, Halt> {
@@ -306,15 +315,17 @@ impl Log {
         let parts = state.segments.iter().flat_map(|s| &s.parts);
         parts
             .filter(|p| p.table == table && p.file.to > from && p.file.from < to)
-            .map(|p| readable(p, query).map(|()| p.file.clone()))
+            .map(|p| readable(p, query, mapping).map(|()| p.file.clone()))
             .collect()
     }
 }
 
-fn readable(part: &Part, query: &SchemaRef) -> Result<(), Halt> {
-    match fit(part.schema.rows(), query) {
+fn readable(part: &Part, query: &SchemaRef, mapping: &ColumnMapping) -> Result<(), Halt> {
+    match fit(part.schema.rows(), query, mapping) {
         Fit::Fits => Ok(()),
         Fit::NewColumns(merged) => Err(Halt::NewColumns(merged)),
+        Fit::Gone { columns, new } => Err(Halt::Gone { columns, new }),
+        Fit::Both { column, target } => Err(Halt::Both { column, target }),
         Fit::OtherType {
             column,
             file,
