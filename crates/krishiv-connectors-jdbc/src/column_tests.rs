@@ -27,13 +27,14 @@ fn read(decoder: Decoder, ntz: bool, fields: &[Option<&[u8]>]) -> Result<ArrayRe
     Ok(column.finish())
 }
 
-const DECODERS: [Decoder; 20] = [
+const DECODERS: [Decoder; 21] = [
     Decoder::Bool,
     Decoder::OneBit,
     Decoder::Int2,
     Decoder::Int4,
     Decoder::Int8,
     Decoder::Oid,
+    Decoder::ElementOid,
     Decoder::Float4,
     Decoder::Float8,
     Decoder::Numeric {

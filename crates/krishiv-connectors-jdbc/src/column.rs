@@ -98,7 +98,10 @@ impl Column {
             }),
             Values::Int16(values) => values.append_value(i16::from_be_bytes(fixed(field)?)),
             Values::Int32(values) => values.append_value(i32::from_be_bytes(fixed(field)?)),
-            Values::Int64(values) => values.append_value(i64::from_be_bytes(fixed(field)?)),
+            Values::Int64(values) => values.append_value(match decoder {
+                Decoder::ElementOid => i64::from(u32::from_be_bytes(fixed(field)?)),
+                _ => i64::from_be_bytes(fixed(field)?),
+            }),
             Values::Float32(values) => values.append_value(f32::from_be_bytes(fixed(field)?)),
             Values::Float64(values) => values.append_value(f64::from_be_bytes(fixed(field)?)),
             Values::Decimal(values) => values.append_value(match decoder {
@@ -138,6 +141,16 @@ impl Column {
                 values.append_value(moment(decoder, self.ntz, field, clock)?);
             }
         }
+        Ok(())
+    }
+
+    /// Appends `bytes` as they are to a binary column.
+    pub(crate) fn append_bytes(&mut self, bytes: &[u8]) -> Result<(), ValueError> {
+        let Values::Binary(values) = &mut self.values else {
+            return Err(ValueError::Malformed);
+        };
+        room(values.values_slice().len(), bytes.len())?;
+        values.append_value(bytes);
         Ok(())
     }
 

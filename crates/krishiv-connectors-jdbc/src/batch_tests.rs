@@ -6,10 +6,15 @@ use arrow_array::RecordBatch;
 use arrow_schema::{Field, Schema};
 use krishiv_kernels::datetime::resolve_zone;
 
-use super::{BatchError, Batches};
+use super::{BatchError, Batches, ReadAs};
 use crate::clock::{Clock, SparkLine};
 use crate::copy::{CopyError, CopyRows};
 use crate::types::Decoder;
+
+const INT4: ReadAs = ReadAs {
+    decoder: Decoder::Int4,
+    dimensions: 0,
+};
 
 /// The batches made of `rows`, each of one optional `int4`, with `columns` of them in the schema.
 fn read(
@@ -22,8 +27,8 @@ fn read(
         .map(|i| Field::new(i.to_string(), Decoder::Int4.arrow_type(false), true))
         .collect();
     let schema = Arc::new(Schema::new(fields));
-    let decoders = vec![Decoder::Int4; columns];
-    let mut batches = Batches::new(schema, &decoders, false, max_rows, max_bytes).unwrap();
+    let mut batches =
+        Batches::new(schema, &vec![INT4; columns], false, max_rows, max_bytes).unwrap();
 
     let mut stream = b"PGCOPY\n\xff\r\n\0".to_vec();
     stream.extend([0; 8]);
@@ -82,7 +87,7 @@ fn no_column_still_counts_the_rows() {
 #[test]
 fn a_decoder_for_each_column() {
     let schema = Arc::new(Schema::empty());
-    let error = Batches::new(schema, &[Decoder::Int4], false, 1, 1).unwrap_err();
+    let error = Batches::new(schema, &[INT4], false, 1, 1).unwrap_err();
     assert!(matches!(
         error,
         BatchError::Width {
@@ -90,4 +95,30 @@ fn a_decoder_for_each_column() {
             found: 1
         }
     ));
+}
+
+#[test]
+fn an_array_column_makes_a_list_of_the_schema() {
+    let array = ReadAs {
+        decoder: Decoder::Int4,
+        dimensions: 2,
+    };
+    let data_type = crate::array::arrow_type(Decoder::Int4, false, 2);
+    let schema = Arc::new(Schema::new(vec![Field::new("a", data_type, true)]));
+    let mut batches = Batches::new(schema, &[array], false, 1, usize::MAX).unwrap();
+    let zone = resolve_zone("UTC").unwrap();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    let mut stream = b"PGCOPY\n\xff\r\n\0".to_vec();
+    stream.extend([0; 8]);
+    stream.extend(1_i16.to_be_bytes());
+    stream.extend((-1_i32).to_be_bytes());
+    stream.extend((-1_i16).to_be_bytes());
+    let mut out = Vec::new();
+    CopyRows::new(1, 1024)
+        .push::<CopyError>(&stream, |row| {
+            out.extend(batches.push(&row, &clock).unwrap());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(rows(&out), [1]);
 }

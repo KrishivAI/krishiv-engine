@@ -4,9 +4,10 @@
 
 use std::sync::Arc;
 
-use arrow_array::{RecordBatch, RecordBatchOptions};
+use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{ArrowError, SchemaRef};
 
+use crate::array::ArrayColumn;
 use crate::binary::ValueError;
 use crate::clock::Clock;
 use crate::column::Column;
@@ -15,6 +16,41 @@ use crate::types::Decoder;
 
 /// What a value takes in a builder beyond its bytes on the wire, at most for the fixed widths.
 const VALUE_OVERHEAD: usize = 16;
+
+/// What an array's bytes on the wire can grow to: a NULL element takes four there, and its slot
+/// in a builder up to sixteen.
+const ARRAY_GROWTH: usize = 4;
+
+/// How one column's fields are read.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadAs {
+    /// The decoder of the value, or of an array's elements.
+    pub decoder: Decoder,
+    /// The dimensions of an array column; 0 for a column that is not an array.
+    pub dimensions: usize,
+}
+
+#[derive(Debug)]
+enum Builder {
+    Value(Column),
+    Array(ArrayColumn),
+}
+
+impl Builder {
+    fn append(&mut self, field: Option<&[u8]>, clock: &Clock<'_>) -> Result<(), ValueError> {
+        match self {
+            Self::Value(column) => column.append(field, clock),
+            Self::Array(column) => column.append(field, clock),
+        }
+    }
+
+    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+        match self {
+            Self::Value(column) => Ok(column.finish()),
+            Self::Array(column) => column.finish(),
+        }
+    }
+}
 
 /// Why a row or a batch could not be built. No variant holds a value.
 #[derive(Debug, thiserror::Error)]
@@ -46,7 +82,7 @@ pub enum BatchError {
 #[derive(Debug)]
 pub struct Batches {
     schema: SchemaRef,
-    columns: Vec<Column>,
+    columns: Vec<Builder>,
     max_rows: usize,
     max_bytes: usize,
     rows: usize,
@@ -54,29 +90,35 @@ pub struct Batches {
 }
 
 impl Batches {
-    /// Batches of `schema`, its columns read by `decoders` in order; `ntz` as in
+    /// Batches of `schema`, its columns read as `columns` says, in order; `ntz` as in
     /// [`Decoder::arrow_type`]. A schema without columns, as for a count, takes rows of any width.
     ///
     /// # Errors
-    /// [`BatchError`] when there is not one decoder for each column of the schema.
+    /// [`BatchError`] when there is not one [`ReadAs`] for each column of the schema.
     pub fn new(
         schema: SchemaRef,
-        decoders: &[Decoder],
+        columns: &[ReadAs],
         ntz: bool,
         max_rows: usize,
         max_bytes: usize,
     ) -> Result<Self, BatchError> {
-        if decoders.len() != schema.fields().len() {
+        if columns.len() != schema.fields().len() {
             return Err(BatchError::Width {
                 expected: schema.fields().len(),
-                found: decoders.len(),
+                found: columns.len(),
             });
         }
-        let columns = decoders
+        let columns = columns
             .iter()
             .enumerate()
-            .map(|(column, decoder)| {
-                Column::new(*decoder, ntz).map_err(|source| BatchError::Value { column, source })
+            .map(|(column, read)| {
+                match read.dimensions {
+                    0 => Column::new(read.decoder, ntz).map(Builder::Value),
+                    dimensions => {
+                        ArrayColumn::new(read.decoder, ntz, dimensions).map(Builder::Array)
+                    }
+                }
+                .map_err(|source| BatchError::Value { column, source })
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
@@ -115,9 +157,13 @@ impl Batches {
             values
                 .append(field, clock)
                 .map_err(|source| BatchError::Value { column, source })?;
+            let growth = match values {
+                Builder::Value(_) => 1,
+                Builder::Array(_) => ARRAY_GROWTH,
+            };
             self.bytes = self
                 .bytes
-                .saturating_add(field.map_or(0, <[u8]>::len))
+                .saturating_add(field.map_or(0, <[u8]>::len).saturating_mul(growth))
                 .saturating_add(VALUE_OVERHEAD);
         }
         self.rows += 1;
@@ -141,7 +187,11 @@ impl Batches {
     }
 
     fn take(&mut self) -> Result<RecordBatch, BatchError> {
-        let columns = self.columns.iter_mut().map(Column::finish).collect();
+        let columns = self
+            .columns
+            .iter_mut()
+            .map(Builder::finish)
+            .collect::<Result<_, _>>()?;
         let options = RecordBatchOptions::new().with_row_count(Some(self.rows));
         self.rows = 0;
         self.bytes = 0;
