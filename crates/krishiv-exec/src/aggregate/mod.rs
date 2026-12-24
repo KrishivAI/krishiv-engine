@@ -71,6 +71,7 @@ mod chunks;
 mod collect;
 mod count_min;
 mod distinct;
+mod estimate;
 mod finalize;
 mod histogram;
 mod hll;
@@ -89,6 +90,7 @@ mod quantile;
 mod rowtable;
 mod sink;
 mod table;
+pub(crate) use estimate::{AggregateInput, aggregate_estimate};
 /// `maxItemsTracked`'s limit, and the size of an `approx_top_k_combine` without one.
 pub use krishiv_functions::registry::approx_top_k::{
     MAX_ITEMS_TRACKED_LIMIT, VOID_MAX_ITEMS_TRACKED,

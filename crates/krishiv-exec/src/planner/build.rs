@@ -389,9 +389,11 @@ impl<'a> Planner<'a> {
                         input,
                         self.window_group_limit_threshold(),
                     );
+                    let below_plan = below;
                     let below = self.plan(below)?;
                     let window =
                         self.window_relation(below, exprs, partition_by, order_by, limit)?;
+                    let window = self.annotate_window(below_plan, window)?;
                     return self.filter(window, predicate);
                 }
                 self.demand = with_columns_of(demand, predicate);
@@ -558,8 +560,9 @@ impl<'a> Planner<'a> {
                 order,
                 global,
             } => {
+                let logical = input;
                 let input = self.plan(input)?;
-                self.sort(input, order, *global)
+                self.sort(logical, input, order, *global)
             }
             PlanNode::SecurityBarrier { input, .. } => self.barrier(input),
             PlanNode::JoinHint { input, strategy } => {
@@ -621,8 +624,9 @@ impl<'a> Planner<'a> {
                 partition_by,
                 order_by,
             } => {
-                let input = self.plan(input)?;
-                self.window_relation(input, exprs, partition_by, order_by, None)
+                let planned = self.plan(input)?;
+                let window = self.window_relation(planned, exprs, partition_by, order_by, None)?;
+                self.annotate_window(input, window)
             }
             PlanNode::UnionLoop {
                 id,
@@ -875,8 +879,9 @@ impl<'a> Planner<'a> {
             if let Some(fetched) = self.late_fetch(sorted, order, skip, n, deterministic)? {
                 return Ok(fetched);
             }
+            let logical_sorted = sorted;
             let sorted = self.plan(sorted)?;
-            let top = self.top_n(sorted, order, total, deterministic)?;
+            let top = self.top_n(logical_sorted, sorted, order, total, deterministic)?;
             if skip == 0 {
                 return Ok(top);
             }
@@ -1807,8 +1812,19 @@ impl<'a> Planner<'a> {
 
     /// A sort; a global one (`ORDER BY`) needs its input in ranges of the
     /// keys, a local one (`SORT BY`) sorts each partition.
-    fn sort(&mut self, input: Planned, order: &[SortOrder], global: bool) -> Result<Planned> {
+    fn sort(
+        &mut self,
+        logical: &LogicalPlan,
+        input: Planned,
+        order: &[SortOrder],
+        global: bool,
+    ) -> Result<Planned> {
         let (input, keys) = self.sort_keys(input, order)?;
+        let memory = self.sort_memory(
+            logical,
+            &input,
+            &keys.iter().map(|k| k.column).collect::<Vec<_>>(),
+        );
         let input = if global {
             let by = range_keys(&keys, &input.layout)?;
             self.require(input, Distribution::Ordered(&by))?
@@ -1825,6 +1841,10 @@ impl<'a> Planner<'a> {
             layout,
             ("Sort", orders(order)),
         );
+        planned.explain = planned.explain.with_facts(super::NodeFacts {
+            memory: Some(memory),
+            ..super::NodeFacts::default()
+        });
         planned.sites = sites;
         planned.ordering = ordering;
         Ok(planned)
@@ -1950,12 +1970,19 @@ impl<'a> Planner<'a> {
 
     pub(super) fn top_n(
         &mut self,
+        logical: &LogicalPlan,
         input: Planned,
         order: &[SortOrder],
         n: u64,
         deterministic: bool,
     ) -> Result<Planned> {
         let (input, keys) = self.sort_keys(input, order)?;
+        let memory = self.topn_memory(
+            logical,
+            &input,
+            &keys.iter().map(|k| k.column).collect::<Vec<_>>(),
+            n,
+        );
         let bound = self.top_n_bound(&input, &keys, n, deterministic);
         let detail = |bound: Option<FilterId>| match bound {
             Some(id) => format!("{n}, {}, bound {id}", orders(order)),
@@ -1983,6 +2010,10 @@ impl<'a> Planner<'a> {
             layout,
             ("TopN", detail(bound)),
         );
+        planned.explain = planned.explain.with_facts(super::NodeFacts {
+            memory: Some(memory),
+            ..super::NodeFacts::default()
+        });
         planned.sites.clear();
         Ok(planned)
     }

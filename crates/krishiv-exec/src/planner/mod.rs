@@ -39,6 +39,7 @@ mod footer_summary;
 mod join;
 mod key_count;
 mod late_fetch;
+mod memory;
 mod metadata_answer;
 mod ndv_sample;
 pub(crate) mod nodes;
@@ -73,6 +74,7 @@ pub(crate) use build::concat_schemas;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
+pub use memory::{MemoryBasis, MemoryEstimate, MemoryTarget, operator_total};
 pub use metadata_answer::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFilter, PartitionFold,
 };
@@ -152,6 +154,9 @@ pub struct PlanningContext {
     /// (`krishiv.optimizer.metadataAnswers`). Off unless the caller only reads: a statement that writes
     /// scans, so its commit's conflict check knows what it read.
     pub metadata_answers: bool,
+    /// What the plan's memory estimates are made for (MEM-EST, design 4.3):
+    /// this process by default.
+    pub memory_target: MemoryTarget,
 }
 
 impl PlanningContext {
@@ -168,7 +173,15 @@ impl PlanningContext {
             spark_version: krishiv_kernels::SparkVersion::default(),
             decisions: true,
             metadata_answers: false,
+            memory_target: MemoryTarget::this_process(),
         }
+    }
+
+    /// The same context estimating memory for `target`.
+    #[must_use]
+    pub fn with_memory_target(mut self, target: MemoryTarget) -> Self {
+        self.memory_target = target;
+        self
     }
 
     /// The same context reproducing Spark `version`.

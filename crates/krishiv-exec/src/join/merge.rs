@@ -84,15 +84,18 @@ const RETAINED_GROUP_BYTES: usize = 64 << 10;
 /// The bytes a group may hold before it spills: `configured`, or (0) a
 /// quarter of the pool's limit shared by the drivers.
 pub(crate) fn group_bytes(configured: usize, handle: &ConsumerHandle, drivers: usize) -> usize {
+    group_bytes_under(configured, handle.pool().effective_limit(), drivers)
+}
+
+/// [`group_bytes`] under a pool limit of `limit` bytes (`None`: no limit);
+/// the planner's memory estimate reads it too (MEM-EST).
+pub(crate) fn group_bytes_under(configured: usize, limit: Option<usize>, drivers: usize) -> usize {
     if configured > 0 {
         return configured;
     }
-    handle
-        .pool()
-        .effective_limit()
-        .map_or(UNLIMITED_POOL_GROUP_BYTES, |l| {
-            (l / 4 / drivers.max(1)).max(MIN_GROUP_BYTES)
-        })
+    limit.map_or(UNLIMITED_POOL_GROUP_BYTES, |l| {
+        (l / 4 / drivers.max(1)).max(MIN_GROUP_BYTES)
+    })
 }
 
 /// What a merge runs with, owned: a source has no context in `get_data`.
