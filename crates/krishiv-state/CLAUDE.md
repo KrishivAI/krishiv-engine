@@ -27,6 +27,11 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   (format 1) = epoch + key-group range; restore drops the range's versions after the snapshot epoch, opening empty
   forgets the range; a refused write (outside the handle's range: internal error; over `MAX_KEY_BYTES`: `KRISHIV_STATE_KEY_TOO_LARGE`)
   is sticky: `put`/`delete` cannot fail (S0 §4), so it fails the next `flush` and every later `commit_epoch`. Tests `memory/tests.rs`.
+- `instances.rs` (+ `instances/`): `InstanceBudget` / `InstanceReservation`, the process-wide limit on open instances
+  (`krishiv.state.maxInstancesPerWorker`); a query reserves all it needs before it opens one, else
+  `KRISHIV_STATE_INSTANCE_LIMIT` (54000).
+- `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
+- `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
   `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle at a new
   path `state/<op>/<name>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
@@ -44,6 +49,14 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   unnamed checkpoint without expiry) loses its named checkpoints and gets a collector pass with the backend's own
   options (never a lower minimum age). Fencing and durability
   tests: `slate/tests.rs`.
+  `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; any other
+  store must come from the store registry for a remote scheme). `slate/verify.rs` (+ `slate/verify/`): the read-only
+  snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
+  `slate/simulation.rs` (feature `test-store`): `with_simulation`, the clock on tokio's time and the random seed that
+  make a krishiv-sim run repeat.
+- Feature `test-store` (tests, benches and krishiv-sim only): `StateStore::for_tests` over any store, and the above.
+- `benches/state_idle.rs`: memory, tasks and CPU of 200, 600 and 1,024 idle instances (sizes
+  `krishiv.state.maxInstancesPerWorker`).
 - `tests/conformance.rs`: the suite every backend passes (Memory and SlateDb): committed-only reads, restore and
   narrower restore, relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
   proptest against a `BTreeMap` model.

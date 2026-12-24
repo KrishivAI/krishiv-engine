@@ -8,7 +8,7 @@ use std::time::Instant;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use krishiv_common::error::InternalError;
-use krishiv_state::{StateHandle, StateNamespace};
+use krishiv_state::{StateHandle, StateNamespace, VerifyDepth, VerifyError};
 
 use super::super::store::MemoryCheckpointStore;
 use super::*;
@@ -39,6 +39,14 @@ impl StateBackend for Recorder {
         _from: Option<&'a StateSnapshot>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>, KrishivError>> {
         async { Err(refused()) }.boxed()
+    }
+
+    fn verify<'a>(
+        &'a self,
+        _snapshot: &'a StateSnapshot,
+        _depth: VerifyDepth,
+    ) -> BoxFuture<'a, Result<(), VerifyError>> {
+        async { Err(VerifyError::Store(refused())) }.boxed()
     }
 
     fn sweep<'a>(

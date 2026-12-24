@@ -4,6 +4,7 @@
 //! the generation ended), and the downgrade check of S0 §5.4 step 3 (design D5, r5).
 
 use krishiv_common::error::{InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError};
+pub use krishiv_state::VerifyDepth;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
@@ -25,16 +26,6 @@ pub enum OnCorruptCheckpoint {
     Fail,
     /// A corrupt newest manifest falls back to the previous readable one.
     Previous,
-}
-
-/// How much of each restored state snapshot a start verifies (S0 §5.4 step 3a, design D4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerifyDepth {
-    /// Every file the handle names exists with its size; footers and indexes pass their checksums.
-    Structure,
-    /// Every block.
-    Full,
 }
 
 /// `generations/<g>`: created at S0 §5.4 step 2 with what is known then (r30).

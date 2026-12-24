@@ -1003,6 +1003,14 @@ SQLSTATE `0A000`.
 The statement API cannot answer in <format>: <reason>.
 ~~~
 
+## KRISHIV_STATE_INSTANCE_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query needs <needed> state store instances, and this worker does not have that many free: it opens at most <limit> for all its queries together. Stop another query, raise "krishiv.state.maxInstancesPerWorker" (read when the process starts), start with a new checkpoint and fewer "spark.sql.shuffle.partitions", or run without a checkpoint location. A query restarted from its checkpoint keeps its partition count.
+~~~
+
 ## KRISHIV_STATE_KEY_TOO_LARGE
 
 SQLSTATE `54000`.

@@ -314,7 +314,7 @@ fn state_entries_parse_and_default() {
                 .and_then(ConfigValue::as_size),
         )
     };
-    assert_eq!(get(&c), (Some(128), Some(64 << 20), Some(256 << 20)));
+    assert_eq!(get(&c), (Some(1024), Some(64 << 20), Some(256 << 20)));
     c.set("krishiv.state.maxInstancesPerWorker", "16").unwrap();
     c.set("krishiv.state.putBufferBytes", "8m").unwrap();
     c.set("krishiv.state.blockCacheBytes", "1g").unwrap();

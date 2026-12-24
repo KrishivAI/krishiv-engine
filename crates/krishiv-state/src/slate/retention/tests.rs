@@ -8,7 +8,7 @@ use krishiv_types::stream::{EpochId, QueryId};
 use object_store::PutPayload;
 use object_store::memory::InMemory;
 
-use super::super::SlateDbOptions;
+use super::super::{SlateDbOptions, StateStore};
 use super::*;
 use crate::backend::{StateBackend as _, StateHandle};
 use crate::key::{KeyRef, encode_key};
@@ -33,7 +33,7 @@ fn key(k: &str) -> Bytes {
 
 fn backend() -> SlateDbBackend {
     SlateDbBackend::new(
-        Arc::new(InMemory::new()),
+        StateStore::for_tests(Arc::new(InMemory::new())),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )

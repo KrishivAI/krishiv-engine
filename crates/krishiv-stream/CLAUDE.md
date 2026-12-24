@@ -37,6 +37,14 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   under `previous` (`Started::background`, `BackgroundCheck`: the manifests held until it passes, `run` over
   `FullCheckFiles`, `VerifiedFiles` kept across in-run retries; a bad file ends as `state_read_error`, `pending`);
   `Started::end_verify` gives the end record's `verify`.
+  `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
+  `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
+  feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
+  anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
+  of a start that restores nothing) and `open` -> `OpenState`; the checkpoint's partition count wins on a restart.
+  `recovery/slate.rs` (feature `slatedb`): `FullCheckFiles` for `SlateDbBackend`.
+- Features: `slatedb` adds the durable backend (off: a stateful query with a checkpoint location is refused);
+  `test-store` is for tests only.
 - `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
   `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`, `StoredOperator` and
   `check_manifest_operators` (the manifest's operators in ordinal order; `LINEAGE_VERSION`); Spark 4.2.0 goldens

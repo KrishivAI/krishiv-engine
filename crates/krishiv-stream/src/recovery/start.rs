@@ -31,6 +31,7 @@ use krishiv_common::error::{
 };
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::StateSnapshot;
+pub use krishiv_state::VerifyError;
 use krishiv_types::stream::EpochId;
 
 use super::FailedStarts;
@@ -79,27 +80,6 @@ pub struct StartConfig {
     pub started_at_ms: i64,
 }
 
-/// Why a snapshot cannot be used, from [`StartChecks::verify`].
-#[derive(Debug)]
-pub enum VerifyError {
-    /// A file read in full failed its checksum, format or decode: the manifest may be fallen back
-    /// from.
-    Damaged {
-        /// The file.
-        file: String,
-        /// What failed.
-        cause: String,
-    },
-    /// A file the snapshot references is missing. The start lists `manifests/` again before it
-    /// treats the file as lost (D3's race with a live older coordinator).
-    Missing {
-        /// The file.
-        file: String,
-    },
-    /// The store failed after its retries: the start fails and never discards progress.
-    Store(KrishivError),
-}
-
 /// What a start needs from the plan and the state backend.
 pub trait StartChecks {
     /// D1 and D2: the plan's operators and their key and value schemas against `manifest`'s.
@@ -108,6 +88,15 @@ pub trait StartChecks {
     /// # Errors
     /// The refusal, which ends the start.
     fn check_plan(&self, manifest: &Manifest) -> Result<(), KrishivError>;
+
+    /// The checks of a start that restores nothing. Runs before `.restore` is written, so a
+    /// refusal is recorded as any other.
+    ///
+    /// # Errors
+    /// The refusal, which ends the start.
+    fn check_fresh(&self) -> Result<(), KrishivError> {
+        Ok(())
+    }
 
     /// The ancestry depth `snapshot` records (S6 `SlateDbBackend::ancestry_depth`); `None` for a
     /// backend without ancestry.
@@ -391,7 +380,12 @@ async fn restore_point<C: StartChecks + Sync>(
         (None, Some((file, cause, state))) => {
             return Err(refusal.unusable(file, cause, state).await);
         }
-        (None, None) => (None, 0),
+        (None, None) => {
+            if let Err(e) = checks.check_fresh() {
+                return Err(refusal.failed(e).await);
+            }
+            (None, 0)
+        }
     };
     let fall_back = (!skipped.is_empty()).then(|| FallBack {
         skipped,

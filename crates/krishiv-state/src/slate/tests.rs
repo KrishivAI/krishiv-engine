@@ -32,7 +32,7 @@ fn key(g: u32, k: &str) -> Bytes {
 
 fn backend() -> SlateDbBackend {
     SlateDbBackend::new(
-        Arc::new(InMemory::new()),
+        StateStore::for_tests(Arc::new(InMemory::new())),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
@@ -259,7 +259,7 @@ async fn rows(h: &dyn StateHandle, at: EpochId) -> Vec<(Bytes, Bytes)> {
 async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads() {
     let store = Arc::new(InMemory::new());
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
@@ -444,7 +444,7 @@ async fn commit_waits_until_its_objects_are_durable() {
         held,
     });
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     );
@@ -471,7 +471,7 @@ async fn commit_waits_until_its_objects_are_durable() {
     // never closed, and a new backend (its own block cache, so no cached block hides a missing
     // object) restores the snapshot from the store alone.
     let fresh = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     );
@@ -560,7 +560,7 @@ impl Stall {
 async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
     let store = Arc::new(InMemory::new());
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
@@ -731,4 +731,60 @@ async fn misuse_is_refused_and_the_handle_reports_its_buffer() {
     let mut other = s1.clone();
     other.backend = Arc::from("memory");
     assert_eq!(SlateDbBackend::ancestry_depth(&other), None);
+}
+
+#[test]
+fn a_missing_directory_is_refused_and_never_created() {
+    let dir = std::env::temp_dir().join(format!("krishiv-no-state-{}", Uuid::new_v4()));
+    let refused = StateStore::local(&dir).err();
+    assert!(
+        refused.as_ref().is_some_and(|e| e.error_class()
+            == ErrorClass::CannotLoadStateStoreUncategorized
+            && e.causes().any(|c| c.message().contains("krishiv-no-state"))),
+        "{refused:?}"
+    );
+    assert!(!dir.exists());
+}
+
+#[test]
+fn a_read_only_scheme_cannot_hold_state() {
+    let registry = krishiv_store::StoreRegistry::new(Arc::new(Config::default()));
+    for url in ["https://example.com/ck", "hf://datasets/a/b/ck"] {
+        let parsed = krishiv_store::parse_object_url(url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let refused = StateStore::remote(&registry, &parsed).err();
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|e| e.error_class() == ErrorClass::KrishivUnsupportedFeature
+                    && e.to_string().contains("read-only")),
+            "{url}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_handle_leaves_its_checkpoint_and_drops_what_was_not_committed() {
+    let b = backend();
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 1, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.put(key(1, "a"), Bytes::from_static(b"1"));
+    let s1 = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.put(key(1, "b"), Bytes::from_static(b"2"));
+    h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+    h.close().await;
+    let again = b
+        .open(&ns, 2, 0..16, Some(&s1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        rows(again.as_ref(), EpochId(1)).await,
+        vec![(key(1, "a"), Bytes::from_static(b"1"))]
+    );
+    again.close().await;
 }

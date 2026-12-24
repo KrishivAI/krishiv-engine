@@ -18,6 +18,7 @@ use krishiv_types::stream::EpochId;
 use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name a `Memory` snapshot carries.
 pub const MEMORY_BACKEND: &str = "memory";
@@ -159,6 +160,26 @@ impl StateBackend for MemoryBackend {
             }) as Box<dyn StateHandle>)
         })();
         future::ready(opened).boxed()
+    }
+
+    /// Checks the handle; the values live in this process and have no files.
+    fn verify<'a>(
+        &'a self,
+        snapshot: &'a StateSnapshot,
+        _depth: VerifyDepth,
+    ) -> BoxFuture<'a, Result<(), VerifyError>> {
+        let checked = check_snapshot(&snapshot.namespace, &snapshot.groups, snapshot);
+        future::ready(checked.map(|_| ()).map_err(|e| {
+            if snapshot.checksum_ok() {
+                VerifyError::Store(e)
+            } else {
+                VerifyError::Damaged {
+                    file: format!("state snapshot of {:?}", snapshot.namespace),
+                    cause: e.to_string(),
+                }
+            }
+        }))
+        .boxed()
     }
 
     /// Nothing to do: a restore already drops what its range wrote later, and nothing is durable.

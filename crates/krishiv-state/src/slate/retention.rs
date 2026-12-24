@@ -192,7 +192,7 @@ impl SlateDbBackend {
             }
             return Ok(Swept::Deleted);
         }
-        let admin = Admin::builder(full.clone(), std::sync::Arc::clone(&self.store)).build();
+        let admin = self.admin(full.clone());
         let marker = full.clone().join(".deleting");
         if !objects.contains(&marker) {
             let (pins, others): (Vec<_>, Vec<_>) = admin
