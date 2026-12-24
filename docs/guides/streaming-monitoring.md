@@ -15,7 +15,8 @@ There are two views of the same numbers:
 - **`/metrics`** has the `krishiv_stream_*` gauges: counts by state, and the worst value over the running streams.
   Every role may scrape `/metrics`, so no gauge names a stream, its owner or its error.
 
-Use the gauges to notice a problem and `system.streams` to find which stream has it.
+Use the gauges to notice a problem and `system.streams` to find which stream has it. The console of `krishiv server`
+shows the same values per stream: see [Streams, views and pipelines in the console](console-streams-and-views.md).
 
 ## What to watch
 

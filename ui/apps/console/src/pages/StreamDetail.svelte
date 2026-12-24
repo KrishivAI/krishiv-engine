@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The console's page of one stream (T051a): `id` is the stream's name, or its id when it has none (the server
-  // looks a name up first). The page polls every 5 s and hands each row to the shared view, which keeps the history.
+  // The console's page of one stream (T051a): `id` is the stream's id or its name (the server
+  // matches an id first). The page polls every 5 s and hands each row to the shared view, which keeps the history.
   // `embed` (T056): the embedded view reads through its signed link (a stream's, or its pipeline's), where `id` is
   // always the stream's id, and shows no navigation. A link refused on the first read is not valid; one refused
   // later has expired: the last values stay, greyed, and the page stops asking.
