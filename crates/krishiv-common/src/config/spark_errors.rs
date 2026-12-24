@@ -119,3 +119,30 @@ pub(super) fn spark_error(key: &str, raw: &str, value_type: ValueType) -> Option
         ValueType::Duration | ValueType::Millis | ValueType::String | ValueType::TimeZone => None,
     }
 }
+
+/// Spark's `checkValue` of an unregistered Spark key whose value Spark restricts: the
+/// key and the requirement text (`SQLConf`, v4.2.0), with the accepted values, which
+/// Spark compares case-insensitively and without trimming.
+const UNREGISTERED_CHOICES: &[(&str, &[&str], &str)] = &[(
+    "spark.sql.streaming.multipleWatermarkPolicy",
+    &["min", "max"],
+    "Invalid value for 'spark.sql.streaming.multipleWatermarkPolicy'. Valid values are 'min' and 'max'",
+)];
+
+/// Spark's `INVALID_CONF_VALUE.REQUIREMENT` for `value` under an unregistered Spark
+/// key that restricts its values; `Ok` for any other key or an accepted value.
+pub(super) fn check_unregistered(key: &str, value: &str) -> Result<(), KrishivError> {
+    let Some((_, allowed, requirement)) = UNREGISTERED_CHOICES.iter().find(|(k, _, _)| *k == key)
+    else {
+        return Ok(());
+    };
+    if allowed.iter().any(|a| a.eq_ignore_ascii_case(value)) {
+        return Ok(());
+    }
+    Err(InvalidConfValueRequirement {
+        conf_value: value.to_owned(),
+        conf_name: key.to_owned(),
+        conf_requirement: (*requirement).to_owned(),
+    }
+    .into())
+}

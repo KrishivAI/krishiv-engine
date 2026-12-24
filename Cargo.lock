@@ -4080,6 +4080,7 @@ name = "krishiv-stream"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
  "async-trait",
@@ -4092,6 +4093,7 @@ dependencies = [
  "krishiv-state",
  "krishiv-types",
  "object_store",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
