@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Kafka source's options, checked in the order Spark 4.2.0 checks them (`KafkaSourceProvider`:
 //! `includeHeaders` when the table is built, then `validateStreamOptions`, `validateGeneralOptions`,
-//! the starting offsets, the strategy's JSON and `failOnDataLoss`).
+//! the starting offsets, the strategy's JSON and `failOnDataLoss`). `partition.metadata.cache.ttl.ms`,
+//! new in Spark 4.3.0, is taken for every Spark version.
 //!
 //! Spark raises most of these as a Java `IllegalArgumentException` with no error class; Krishiv raises
 //! `KRISHIV_INVALID_FORMAT_OPTION_VALUE` with Spark's message as the reason. The value of a
@@ -17,7 +18,12 @@ use krishiv_common::error::{
 };
 use krishiv_common::secret::REDACTED;
 use krishiv_exec::Result;
+use krishiv_functions::scalar::Find;
+use krishiv_stream::sources::time_string_ms;
 use serde_json::Value;
+
+/// Spark's default `maxTriggerDelay`: 15 minutes.
+const DEFAULT_MAX_TRIGGER_DELAY_MS: i64 = 900_000;
 
 /// The data source name in error messages.
 pub(crate) const FORMAT: &str = "kafka";
@@ -29,6 +35,45 @@ pub(crate) enum Strategy {
     Assign(Vec<(String, i32)>),
     /// `subscribe`: every partition of these topics, sorted, without repeats.
     Subscribe(Vec<String>),
+    /// `subscribePattern`: every partition of the topics the pattern matches at each listing.
+    Pattern(TopicPattern),
+}
+
+/// A `subscribePattern`: a Java regex that may match any part of a topic's name, as in Spark.
+#[derive(Debug, Clone)]
+pub(crate) struct TopicPattern {
+    text: String,
+    regex: Arc<Find>,
+}
+
+impl PartialEq for TopicPattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for TopicPattern {}
+
+impl TopicPattern {
+    fn new(text: &str) -> Result<Self> {
+        let regex = Find::new(text, "`subscribePattern`")
+            .map_err(|e| invalid("subscribePattern", text, &e.to_string()))?;
+        Ok(Self {
+            text: text.to_owned(),
+            regex: Arc::new(regex),
+        })
+    }
+
+    /// The topics of `all` the pattern matches.
+    pub(crate) fn select(&self, all: Vec<String>) -> Result<Vec<String>> {
+        let mut topics = Vec::new();
+        for topic in all {
+            if self.regex.is_match(&topic)? {
+                topics.push(topic);
+            }
+        }
+        Ok(topics)
+    }
 }
 
 /// Where a new query starts reading.
@@ -40,6 +85,15 @@ pub(crate) enum StartingOffsets {
     Latest,
     /// An offset per partition: `-2` earliest, `-1` latest.
     Specific(BTreeMap<(String, i32), i64>),
+    /// `startingTimestamp`: the first offset at or after this time, in every partition.
+    Timestamp { at: i64, or_latest: bool },
+    /// `startingOffsetsByTimestamp`: the first offset at or after each partition's time.
+    /// `or_latest` (`startingOffsetsByTimestampStrategy` is `latest`): a partition without such an
+    /// offset starts at its latest one; otherwise the query fails.
+    ByTimestamp {
+        at: BTreeMap<(String, i32), i64>,
+        or_latest: bool,
+    },
 }
 
 /// Spark's `-2` in specific starting offsets.
@@ -53,7 +107,16 @@ pub(crate) struct KafkaOptions {
     pub(crate) strategy: Strategy,
     pub(crate) starting: StartingOffsets,
     pub(crate) fail_on_data_loss: bool,
+    /// `minOffsetsPerTrigger`: a batch waits for this many offsets, up to `max_trigger_delay`.
+    pub(crate) min_offsets_per_trigger: Option<i64>,
+    /// `maxTriggerDelay` in milliseconds; a batch always goes when it is not positive.
+    pub(crate) max_trigger_delay: i64,
     pub(crate) max_offsets_per_trigger: Option<i64>,
+    /// `minPartitions`: an epoch is read in about this many units, when it has fewer ranges.
+    pub(crate) min_partitions: Option<i32>,
+    /// `partition.metadata.cache.ttl.ms` (Spark 4.3): how long a listing of the partitions is used
+    /// again; `None` lists them every time.
+    pub(crate) partition_cache_ttl: Option<Duration>,
     pub(crate) max_records_per_partition: Option<i64>,
     pub(crate) include_headers: bool,
     /// `kafka.group.id`: offsets are committed to this group, best effort.
@@ -124,13 +187,13 @@ impl KafkaOptions {
             ));
         }
         let strategy_text = check_strategy(&get)?;
-        let max_records_per_partition = check_general(&get)?;
+        let general = check_general(&get)?;
         let (min_trigger, max_trigger) = trigger_bounds(&get)?;
         let starting = starting_offsets(&get)?;
         let strategy = match strategy_text {
             StrategyText::Assign(text) => Strategy::Assign(assign_partitions(text)?),
             StrategyText::Subscribe(topics) => Strategy::Subscribe(topics),
-            StrategyText::Pattern => return Err(unsupported("the Kafka option subscribePattern")),
+            StrategyText::Pattern(text) => Strategy::Pattern(TopicPattern::new(text)?),
         };
         let fail_on_data_loss = match get("failOnDataLoss") {
             None => true,
@@ -144,12 +207,12 @@ impl KafkaOptions {
                 ));
             }
         };
-        if min_trigger.is_some() {
-            return Err(unsupported("the Kafka option minOffsetsPerTrigger"));
-        }
-        if get("maxTriggerDelay").is_some() {
-            return Err(unsupported("the Kafka option maxTriggerDelay"));
-        }
+        let max_trigger_delay = match get("maxTriggerDelay") {
+            None => DEFAULT_MAX_TRIGGER_DELAY_MS,
+            Some(v) => {
+                time_string_ms(v).map_err(|reason| invalid("maxTriggerDelay", v, &reason))?
+            }
+        };
         if let Some(max) = max_trigger
             && max < 1
         {
@@ -179,8 +242,12 @@ impl KafkaOptions {
             strategy,
             starting,
             fail_on_data_loss,
+            min_offsets_per_trigger: min_trigger,
+            max_trigger_delay,
             max_offsets_per_trigger: max_trigger,
-            max_records_per_partition,
+            min_partitions: general.min_partitions,
+            partition_cache_ttl: general.partition_cache_ttl,
+            max_records_per_partition: general.max_records,
             include_headers,
             group_id,
             read_committed,
@@ -206,7 +273,7 @@ fn number<'a>(get: &impl Fn(&str) -> Option<&'a str>, name: &str) -> Result<Opti
 enum StrategyText<'a> {
     Assign(&'a str),
     Subscribe(Vec<String>),
-    Pattern,
+    Pattern(&'a str),
 }
 
 fn check_strategy<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<StrategyText<'a>> {
@@ -271,15 +338,23 @@ fn check_strategy<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Strategy
                     ),
                 ))
             } else {
-                Ok(StrategyText::Pattern)
+                Ok(StrategyText::Pattern(value.trim()))
             }
         }
     }
 }
 
-/// `minPartitions`, `maxRecordsPerPartition` and the unsupported `kafka.*` keys, in Spark's order;
-/// returns `maxRecordsPerPartition`.
-fn check_general<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Option<i64>> {
+/// What [`check_general`] reads.
+struct General {
+    min_partitions: Option<i32>,
+    partition_cache_ttl: Option<Duration>,
+    max_records: Option<i64>,
+}
+
+/// `minPartitions`, `partition.metadata.cache.ttl.ms`, `maxRecordsPerPartition` and the unsupported
+/// `kafka.*` keys, in Spark's order.
+fn check_general<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<General> {
+    let mut min_partitions = None;
     if let Some(v) = get("minPartitions") {
         let n: i32 = v
             .parse()
@@ -291,10 +366,23 @@ fn check_general<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Option<i6
                 "minPartitions must be positive",
             ));
         }
-        tracing::warn!(
-            "The Kafka option minPartitions is ignored: a topic partition is one split. Use \
-             maxRecordsPerPartition to read it in smaller pieces."
-        );
+        min_partitions = Some(n);
+    }
+    let mut partition_cache_ttl = None;
+    let name = "partition.metadata.cache.ttl.ms";
+    if let Some(v) = get(name) {
+        let ttl: i64 = v
+            .parse()
+            .map_err(|_| invalid(name, v, &format!("For input string: \"{v}\"")))?;
+        if ttl != -1 && ttl <= 0 {
+            return Err(invalid(
+                name,
+                v,
+                "Option 'partition.metadata.cache.ttl.ms' must be a positive number of \
+                 milliseconds, or -1 to disable caching",
+            ));
+        }
+        partition_cache_ttl = u64::try_from(ttl).ok().map(Duration::from_millis);
     }
     let max_records = match get("maxRecordsPerPartition") {
         None => None,
@@ -354,7 +442,11 @@ fn check_general<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Option<i6
             "Option 'kafka.bootstrap.servers' must be specified for configuring Kafka consumer",
         ));
     }
-    Ok(max_records)
+    Ok(General {
+        min_partitions,
+        partition_cache_ttl,
+        max_records,
+    })
 }
 
 /// `minOffsetsPerTrigger` and `maxOffsetsPerTrigger`. Spark compares them only when both are set,
@@ -397,11 +489,25 @@ fn starting_offsets<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Starti
             &format!("No value found for '{}'", v.to_uppercase()),
         ));
     }
-    if get("startingTimestamp").is_some() {
-        return Err(unsupported("the Kafka option startingTimestamp"));
+    let or_latest =
+        get("startingOffsetsByTimestampStrategy").is_some_and(|v| v.eq_ignore_ascii_case("latest"));
+    if let Some(v) = get("startingTimestamp") {
+        let at = v.trim().parse().map_err(|_| {
+            let reason = format!("Expected a single long value, got {}", v.trim());
+            invalid("startingTimestamp", v, &reason)
+        })?;
+        return Ok(StartingOffsets::Timestamp { at, or_latest });
     }
-    if get("startingOffsetsByTimestamp").is_some() {
-        return Err(unsupported("the Kafka option startingOffsetsByTimestamp"));
+    if let Some(v) = get("startingOffsetsByTimestamp") {
+        let at = partition_numbers(v.trim()).ok_or_else(|| {
+            let reason = format!(
+                "Expected e.g. {{\"topicA\": {{\"0\": 123456789, \"1\": 123456789}},\n\
+                 \"topicB\": {{\"0\": 123456789, \"1\": 123456789}}}}, got {}",
+                v.trim()
+            );
+            invalid("startingOffsetsByTimestamp", v, &reason)
+        })?;
+        return Ok(StartingOffsets::ByTimestamp { at, or_latest });
     }
     let Some(text) = get("startingOffsets") else {
         return Ok(StartingOffsets::Latest);
@@ -413,7 +519,7 @@ fn starting_offsets<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Starti
     if trimmed.eq_ignore_ascii_case("earliest") {
         return Ok(StartingOffsets::Earliest);
     }
-    let fail = || {
+    let offsets = partition_numbers(trimmed).ok_or_else(|| {
         invalid(
             "startingOffsets",
             text,
@@ -421,22 +527,22 @@ fn starting_offsets<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Starti
                 r#"Expected e.g. {{"topicA":{{"0":23,"1":-1}},"topicB":{{"0":-2}}}}, got {trimmed}"#
             ),
         )
+    })?;
+    Ok(StartingOffsets::Specific(offsets))
+}
+
+/// Spark's JSON of a number per topic partition, `{"topic":{"0":1}}`; `None` for any other text.
+fn partition_numbers(text: &str) -> Option<BTreeMap<(String, i32), i64>> {
+    let Ok(Value::Object(topics)) = serde_json::from_str::<Value>(text) else {
+        return None;
     };
-    let Ok(Value::Object(topics)) = serde_json::from_str::<Value>(trimmed) else {
-        return Err(fail());
-    };
-    let mut offsets = BTreeMap::new();
+    let mut numbers = BTreeMap::new();
     for (topic, parts) in topics {
-        let Value::Object(parts) = parts else {
-            return Err(fail());
-        };
-        for (part, offset) in parts {
-            let part: i32 = part.parse().map_err(|_| fail())?;
-            let offset = offset.as_i64().ok_or_else(fail)?;
-            offsets.insert((topic.clone(), part), offset);
+        for (part, number) in parts.as_object()? {
+            numbers.insert((topic.clone(), part.parse().ok()?), number.as_i64()?);
         }
     }
-    Ok(StartingOffsets::Specific(offsets))
+    Some(numbers)
 }
 
 fn assign_partitions(text: &str) -> Result<Vec<(String, i32)>> {

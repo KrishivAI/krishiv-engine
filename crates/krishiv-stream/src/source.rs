@@ -60,6 +60,25 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         to: Option<SourceOffset>,
     ) -> BoxFuture<'_, Result<Vec<ReadUnit>>>;
 
+    /// The read units of one bounded epoch: `ranges` gives each split's `[from, to)`. A source
+    /// that plans over the whole epoch (Kafka's `minPartitions`) overrides this. Deterministic, as
+    /// [`Self::read_units`]. Default: each split's own units, in split order.
+    fn read_epoch_units<'a>(
+        &'a self,
+        ranges: &'a BTreeMap<SplitId, (SourceOffset, SourceOffset)>,
+    ) -> BoxFuture<'a, Result<Vec<ReadUnit>>> {
+        Box::pin(async move {
+            let mut units = Vec::new();
+            for (split, (from, to)) in ranges {
+                units.extend(
+                    self.read_units(split.clone(), from.clone(), Some(to.clone()))
+                        .await?,
+                );
+            }
+            Ok(units)
+        })
+    }
+
     /// A reader of one unit.
     fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>>;
 

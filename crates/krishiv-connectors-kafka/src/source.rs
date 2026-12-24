@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Kafka [`StreamSource`]: one split per topic partition, named `topic-partition` as Spark's
 //! `TopicPartition` prints. A split's offset is the next Kafka offset to read; a read unit is a range
-//! `[from, to)` of one partition, cut into `maxRecordsPerPartition` pieces as Spark's
-//! `KafkaOffsetRangeCalculator` cuts it.
+//! `[from, to)` of one partition, cut for `maxRecordsPerPartition` and, over a whole epoch, for
+//! `minPartitions` as Spark's `KafkaOffsetRangeCalculator` cuts it.
 //!
 //! The client connects on first use. Offsets come from the admin client (`ListOffsets` at the
 //! source's isolation level, so `read_committed` reads up to the last stable offset). Data loss is
@@ -22,7 +22,7 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krafka::admin::{
     AlterConsumerGroupOffsetsOptions, DescribeTopicsOptions, ListConsumerGroupOffsetsOptions,
-    ListOffsetsOptions, OffsetSpec, TopicPartition,
+    ListOffsetsOptions, ListTopicsOptions, OffsetSpec, TopicPartition,
 };
 use krafka::error::ErrorCode;
 use krafka::{Kafka, KrafkaError};
@@ -37,8 +37,10 @@ use krishiv_stream::{ReadLimit, ReadUnit, SplitReader, StreamSource};
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use krishiv_types::{ArrayType, DataType, StructField, StructType};
 use tokio::sync::{Mutex, OnceCell};
+use tokio::time::Instant;
 
 use crate::options::{EARLIEST, KafkaOptions, LATEST, StartingOffsets, Strategy, invalid};
+use crate::ranges::{Range, at_least, cut, pieces};
 use crate::reader::KafkaReader;
 
 /// Version of a split offset: the next offset, `i64` little-endian.
@@ -47,7 +49,7 @@ const OFFSET_VERSION: u16 = 1;
 const UNIT_VERSION: u16 = 1;
 /// Spark's `ConsumerConfig.GROUP_ID_CONFIG`, named by `PARTITIONS_DELETED_AND_GROUP_ID_CONFIG_PRESENT`.
 const GROUP_ID_CONFIG: &str = "group.id";
-/// The most read units one split is cut into. Spark has no limit and runs out of driver memory.
+/// The most read units an epoch is cut into. Spark has no limit and runs out of driver memory.
 const MAX_UNITS: i64 = 1_000_000;
 
 /// A topic partition.
@@ -67,6 +69,11 @@ pub struct KafkaSource {
     /// The offsets last committed to the group, so a commit never moves one back. Locked for the whole
     /// of a commit: of two at once, the lower offset could otherwise reach the broker last.
     committed: Mutex<BTreeMap<Tp, i64>>,
+    /// When the last batch went, for `minOffsetsPerTrigger`; `None` before the first, which never
+    /// waits.
+    last_trigger: Mutex<Option<Instant>>,
+    /// The partitions last listed and when, for `partition.metadata.cache.ttl.ms`.
+    listed: Mutex<Option<(Instant, Vec<Tp>)>>,
 }
 
 impl KafkaSource {
@@ -88,6 +95,8 @@ impl KafkaSource {
             specific_checked: OnceCell::new(),
             lost: Arc::new(AtomicBool::new(false)),
             committed: Mutex::new(BTreeMap::new()),
+            last_trigger: Mutex::new(None),
+            listed: Mutex::new(None),
         })
     }
 
@@ -109,14 +118,19 @@ impl KafkaSource {
     }
 
     /// Spark's `withRetries`: tries `fetch` up to `fetchOffset.numRetries` times with
-    /// `fetchOffset.retryIntervalMs` between, then returns the last error.
+    /// `fetchOffset.retryIntervalMs` between, then returns the last error. A failure also drops the
+    /// cached partitions, so the next attempt lists them.
     async fn with_retries<T, F>(&self, fetch: impl Fn() -> F) -> Result<T>
     where
         F: Future<Output = Result<T>>,
     {
         let mut attempt = 1;
         loop {
-            match fetch().await {
+            let result = fetch().await;
+            if result.is_err() {
+                *self.listed.lock().await = None;
+            }
+            match result {
                 Err(e) if attempt < self.options.offset_attempts => {
                     tracing::warn!(attempt, error = %e, "Error in attempt to get Kafka offsets");
                     attempt += 1;
@@ -132,11 +146,37 @@ impl KafkaSource {
         self.with_retries(|| self.describe()).await
     }
 
-    /// Spark's `ConsumerStrategy.retrieveAllPartitions`: a topic the cluster does not have is an
-    /// error for both strategies, internal topics are left out, and `assign` keeps those of its
-    /// partitions that exist.
+    /// The partitions, listed again when the last listing is `partition.metadata.cache.ttl.ms` old.
     async fn describe(&self) -> Result<Vec<Tp>> {
+        let Some(ttl) = self.options.partition_cache_ttl else {
+            return self.discover().await;
+        };
+        let mut listed = self.listed.lock().await;
+        if let Some((at, partitions)) = &*listed
+            && at.elapsed() < ttl
+        {
+            return Ok(partitions.clone());
+        }
+        let partitions = self.discover().await?;
+        *listed = Some((Instant::now(), partitions.clone()));
+        Ok(partitions)
+    }
+
+    /// Spark's `ConsumerStrategy.retrieveAllPartitions`: a topic the cluster does not have is an
+    /// error for `subscribe` and `assign`, internal topics are left out, and `assign` keeps those of
+    /// its partitions that exist. `subscribePattern` reads the topics it matches now, maybe none.
+    async fn discover(&self) -> Result<Vec<Tp>> {
         let (topics, assigned) = match &self.options.strategy {
+            Strategy::Pattern(pattern) => {
+                let all = self
+                    .client()
+                    .await?
+                    .admin()
+                    .list_topics(ListTopicsOptions::default())
+                    .await
+                    .map_err(|e| self.options.hidden.client_error("list the topics", &e))?;
+                (pattern.select(all)?.into_iter().collect(), None)
+            }
             Strategy::Subscribe(topics) => (topics.iter().cloned().collect(), None),
             Strategy::Assign(partitions) => (
                 partitions.iter().map(|(topic, _)| topic.clone()).collect(),
@@ -144,6 +184,9 @@ impl KafkaSource {
             ),
         };
         let topics: BTreeSet<String> = topics;
+        if topics.is_empty() {
+            return Ok(Vec::new());
+        }
         let described = self
             .client()
             .await?
@@ -263,50 +306,92 @@ impl KafkaSource {
         Ok(())
     }
 
-    /// Spark's check of specific starting offsets against the partitions read
-    /// (`KafkaOffsetReaderAdmin.fetchSpecificOffsets`).
-    async fn check_specific(&self, specified: &BTreeMap<Tp, i64>) -> Result<()> {
+    /// Spark's check of specific starting offsets or timestamps against the partitions read
+    /// (`KafkaOffsetReaderAdmin.fetchSpecificOffsets` and `fetchSpecificTimestampBasedOffsets`).
+    async fn check_specific(
+        &self,
+        specified: &BTreeMap<Tp, i64>,
+        mismatch: impl Fn(&[Tp], &[Tp]) -> KrishivError,
+    ) -> Result<()> {
         self.specific_checked
             .get_or_try_init(|| async {
                 let assigned = self.partitions().await?;
-                let specified_set: Vec<Tp> = specified.keys().cloned().collect();
-                if assigned == specified_set {
+                let specified: Vec<Tp> = specified.keys().cloned().collect();
+                if assigned == specified {
                     return Ok(());
                 }
-                let reason = format!(
-                    "If startingOffsets contains specific offsets, you must specify all \
-                     TopicPartitions.\nUse -1 for latest, -2 for earliest, if you don't care.\n\
-                     Specified: {} Assigned: Set({})",
-                    scala_set(&specified_set),
-                    names(&assigned).join(", "),
-                );
-                Err(crate::options::invalid("startingOffsets", "...", &reason))
+                Err(mismatch(&specified, &assigned))
             })
             .await
             .map(|_| ())
+    }
+
+    /// The first offset of `tp` at or after `at` (milliseconds). Without one the query fails, or
+    /// starts at the latest offset with `or_latest`. `option` is the option that gave the time.
+    /// `None` when the partition is gone.
+    async fn offset_at(
+        &self,
+        tp: &Tp,
+        at: i64,
+        or_latest: bool,
+        option: &str,
+    ) -> Result<Option<i64>> {
+        let find = |spec: OffsetSpec| async move {
+            self.with_retries(|| self.list([tp.clone()], || spec))
+                .await
+                .map(|listed| listed.get(tp).copied().flatten())
+        };
+        match find(OffsetSpec::Timestamp(at)).await? {
+            Some(offset) if offset < 0 => {}
+            found => return Ok(found),
+        }
+        if or_latest {
+            return find(OffsetSpec::Latest).await;
+        }
+        let reason = format!(
+            "No offset matched from request of topic-partition {} and timestamp {at}.",
+            name(tp)
+        );
+        Err(invalid(option, &at.to_string(), &reason))
     }
 
     async fn start_offset(&self, tp: &Tp, at_query_start: bool) -> Result<i64> {
         if !at_query_start {
             return self.added_partition(tp).await;
         }
-        let resolved = match &self.options.starting {
-            StartingOffsets::Earliest => EARLIEST,
-            StartingOffsets::Latest => LATEST,
+        let spec = match &self.options.starting {
+            StartingOffsets::Earliest => OffsetSpec::Earliest,
+            StartingOffsets::Latest => OffsetSpec::Latest,
             StartingOffsets::Specific(offsets) => {
-                self.check_specific(offsets).await?;
-                offsets.get(tp).copied().unwrap_or(LATEST)
+                self.check_specific(offsets, offsets_mismatch).await?;
+                match offsets.get(tp).copied().unwrap_or(LATEST) {
+                    EARLIEST => OffsetSpec::Earliest,
+                    LATEST => OffsetSpec::Latest,
+                    offset => return Ok(offset),
+                }
             }
-        };
-        let spec = match resolved {
-            EARLIEST => OffsetSpec::Earliest,
-            LATEST => OffsetSpec::Latest,
-            offset => return Ok(offset),
+            StartingOffsets::Timestamp { at, or_latest } => {
+                let found = self.offset_at(tp, *at, *or_latest, "startingTimestamp");
+                return self.initial(tp, found.await?);
+            }
+            StartingOffsets::ByTimestamp { at, or_latest } => {
+                self.check_specific(at, timestamps_mismatch).await?;
+                let Some(&at) = at.get(tp) else {
+                    return Err(internal("a Kafka partition has no starting timestamp"));
+                };
+                let found = self.offset_at(tp, at, *or_latest, "startingOffsetsByTimestamp");
+                return self.initial(tp, found.await?);
+            }
         };
         let listed = self
             .with_retries(|| self.list([tp.clone()], || spec))
             .await?;
-        match listed.get(tp).copied().flatten() {
+        self.initial(tp, listed.get(tp).copied().flatten())
+    }
+
+    /// The initial offset `found` for `tp`; none is data loss, and reading starts at 0.
+    fn initial(&self, tp: &Tp, found: Option<i64>) -> Result<i64> {
+        match found {
             Some(offset) => Ok(offset),
             None => {
                 self.data_loss(
@@ -409,6 +494,9 @@ impl KafkaSource {
             }
             until.insert(tp.clone(), latest);
         }
+        if self.wait_for_more(&from, &until).await {
+            return Ok(start.clone());
+        }
         if let Some(max) = row_limit(self.options.max_offsets_per_trigger, limit) {
             until = rate_limit(max, &from, until);
         }
@@ -418,56 +506,96 @@ impl KafkaSource {
             .collect())
     }
 
+    /// Spark's `delayBatch`: whether a batch waits, as it has fewer than `minOffsetsPerTrigger` new
+    /// offsets and the last one went less than `maxTriggerDelay` ago.
+    async fn wait_for_more(&self, from: &BTreeMap<Tp, i64>, until: &BTreeMap<Tp, i64>) -> bool {
+        let Some(min) = self.options.min_offsets_per_trigger else {
+            return false;
+        };
+        let mut last = self.last_trigger.lock().await;
+        let due = last.is_none_or(|at| {
+            u128::try_from(self.options.max_trigger_delay)
+                .map_or(true, |delay| at.elapsed().as_millis() >= delay)
+        });
+        if !due {
+            let new = until.iter().fold(0_i64, |new, (tp, &end)| {
+                let begin = from.get(tp).copied().unwrap_or(0);
+                new.saturating_add(end.saturating_sub(begin))
+            });
+            if new < min {
+                tracing::debug!(new, min, "Delaying a batch for minOffsetsPerTrigger");
+                return true;
+            }
+        }
+        *last = Some(Instant::now());
+        false
+    }
+
     fn units(
         &self,
         split: &SplitId,
         from: &SourceOffset,
         to: Option<&SourceOffset>,
     ) -> Result<Vec<ReadUnit>> {
-        parse_split(split)?;
-        let from = decode_offset(from)?;
-        let to = match to {
-            Some(to) => decode_offset(to)?,
-            None => i64::MAX,
+        let Some(to) = to else {
+            return match range(split, from, None)? {
+                Some((from, to)) => Ok(vec![unit(split, 0, from, to)]),
+                None => Ok(Vec::new()),
+            };
         };
-        if to <= from {
-            return Ok(Vec::new());
+        self.plan([(split, from, to)], None)
+    }
+
+    /// The read units of the ranges of an epoch, in the order of the ranges: Spark's `getRanges`.
+    fn plan<'a>(
+        &self,
+        ranges: impl IntoIterator<Item = (&'a SplitId, &'a SourceOffset, &'a SourceOffset)>,
+        min: Option<i32>,
+    ) -> Result<Vec<ReadUnit>> {
+        let mut splits = Vec::new();
+        let mut whole: Vec<Range> = Vec::new();
+        for (split, from, to) in ranges {
+            if let Some((from, to)) = range(split, from, Some(to))? {
+                whole.push((splits.len(), from, to));
+                splits.push(split);
+            }
         }
-        if from < 0 {
-            return Err(internal("a Kafka offset to read from is negative"));
-        }
-        if let Some(max) = self.options.max_records_per_partition
-            && to != i64::MAX
-            && pieces(to - from, max) > MAX_UNITS
-        {
-            return Err(invalid(
-                "maxRecordsPerPartition",
-                &max.to_string(),
-                &format!(
-                    "it cuts the {} records of {} into {} parts, and Krishiv plans at most \
-                     {MAX_UNITS}; set a higher value, or read less at a time with \
-                     maxOffsetsPerTrigger",
-                    to - from,
-                    split.as_str(),
-                    pieces(to - from, max)
-                ),
-            ));
-        }
-        let ranges = match (self.options.max_records_per_partition, to) {
-            (_, i64::MAX) | (None, _) => vec![(from, to)],
-            (Some(max), _) => cut(from, to, max),
-        };
-        let mut units = Vec::with_capacity(ranges.len());
-        for (index, (begin, end)) in ranges.into_iter().enumerate() {
-            let mut descriptor = [0; 16];
-            descriptor[..8].copy_from_slice(&begin.to_le_bytes());
-            descriptor[8..].copy_from_slice(&end.to_le_bytes());
-            units.push(ReadUnit {
-                split: split.clone(),
-                index: u32::try_from(index).map_err(|_| internal("too many Kafka read units"))?,
-                version: UNIT_VERSION,
-                descriptor: Arc::from(descriptor.as_slice()),
+        let mut cuts = whole;
+        if let Some(max) = self.options.max_records_per_partition {
+            let parts = cuts.iter().fold(0_i64, |parts, (_, from, to)| {
+                parts.saturating_add(pieces(to - from, max))
             });
+            if parts > MAX_UNITS {
+                let reason = format!(
+                    "it cuts the records to read into {parts} parts, and Krishiv plans at most \
+                     {MAX_UNITS}; set a higher value, or read less at a time with \
+                     maxOffsetsPerTrigger"
+                );
+                return Err(invalid("maxRecordsPerPartition", &max.to_string(), &reason));
+            }
+            cuts = cuts
+                .into_iter()
+                .flat_map(|(split, from, to)| {
+                    let parts = cut(from, to, max).into_iter();
+                    parts.map(move |(from, to)| (split, from, to))
+                })
+                .collect();
+        }
+        if let Some(min) = min {
+            cuts = at_least(i64::from(min), cuts, MAX_UNITS).ok_or_else(|| {
+                let reason = format!("Krishiv plans at most {MAX_UNITS} parts; set a lower value");
+                invalid("minPartitions", &min.to_string(), &reason)
+            })?;
+        }
+        let mut next = vec![0_u32; splits.len()];
+        let mut units = Vec::with_capacity(cuts.len());
+        for (number, from, to) in cuts {
+            let (Some(split), Some(index)) = (splits.get(number), next.get_mut(number)) else {
+                return Err(internal("a Kafka read range has no partition"));
+            };
+            units.push(unit(split, *index, from, to));
+            // At most MAX_UNITS of them.
+            *index += 1;
         }
         Ok(units)
     }
@@ -657,6 +785,14 @@ impl StreamSource for KafkaSource {
         ready(self.units(&split, &from, to.as_ref())).boxed()
     }
 
+    fn read_epoch_units<'a>(
+        &'a self,
+        ranges: &'a BTreeMap<SplitId, (SourceOffset, SourceOffset)>,
+    ) -> BoxFuture<'a, Result<Vec<ReadUnit>>> {
+        let ranges = ranges.iter().map(|(split, (from, to))| (split, from, to));
+        ready(self.plan(ranges, self.options.min_partitions)).boxed()
+    }
+
     fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>> {
         self.open(unit).boxed()
     }
@@ -777,28 +913,59 @@ pub(crate) fn rate_limit(
     out
 }
 
-/// `ceil(size / max)`, at least 1; `max` below 1 is no limit.
-fn pieces(size: i64, max: i64) -> i64 {
-    if max <= 0 || size <= max {
-        1
-    } else {
-        size / max + i64::from(size % max != 0)
+/// `[from, to)` to read of a split, to the end of time without `to`; `None` when it is empty.
+fn range(
+    split: &SplitId,
+    from: &SourceOffset,
+    to: Option<&SourceOffset>,
+) -> Result<Option<(i64, i64)>> {
+    parse_split(split)?;
+    let from = decode_offset(from)?;
+    let to = to.map_or(Ok(i64::MAX), decode_offset)?;
+    if to <= from {
+        return Ok(None);
+    }
+    if from < 0 {
+        return Err(internal("a Kafka offset to read from is negative"));
+    }
+    Ok(Some((from, to)))
+}
+
+fn unit(split: &SplitId, index: u32, from: i64, to: i64) -> ReadUnit {
+    let mut descriptor = [0; 16];
+    descriptor[..8].copy_from_slice(&from.to_le_bytes());
+    descriptor[8..].copy_from_slice(&to.to_le_bytes());
+    ReadUnit {
+        split: split.clone(),
+        index,
+        version: UNIT_VERSION,
+        descriptor: Arc::from(descriptor.as_slice()),
     }
 }
 
-/// Spark's `KafkaOffsetRangeCalculator.getDividedPartition`: `[from, to)` in `ceil(size / max)`
-/// pieces, each the integer share of what is left (10 in 4 pieces: 2, 2, 3, 3).
-pub(crate) fn cut(from: i64, to: i64, max: i64) -> Vec<(i64, i64)> {
-    let size = to - from;
-    let parts = pieces(size, max);
-    let (mut out, mut begin, mut remaining) = (Vec::new(), from, size);
-    for part in 0..parts {
-        let step = remaining / (parts - part);
-        remaining -= step;
-        out.push((begin, begin + step));
-        begin += step;
-    }
-    out
+/// Spark's error when `startingOffsets` does not name the partitions read.
+fn offsets_mismatch(specified: &[Tp], assigned: &[Tp]) -> KrishivError {
+    let reason = format!(
+        "If startingOffsets contains specific offsets, you must specify all TopicPartitions.\n\
+         Use -1 for latest, -2 for earliest, if you don't care.\n\
+         Specified: {} Assigned: Set({})",
+        scala_set(specified),
+        names(assigned).join(", "),
+    );
+    invalid("startingOffsets", "...", &reason)
+}
+
+/// Spark's `KAFKA_TIMESTAMP_OFFSET_DOES_NOT_MATCH_ASSIGNED`, whose class has no SQLSTATE, as the
+/// option's error.
+fn timestamps_mismatch(specified: &[Tp], assigned: &[Tp]) -> KrishivError {
+    let reason = format!(
+        "Partitions specified for Kafka timestamp based start offsets don't match what are \
+         assigned. Maybe topic partitions are created \nor deleted while the query is running, or \
+         you didn't specify all the partitions.\nSpecified: {} Assigned: {}",
+        scala_set(specified),
+        scala_set(assigned),
+    );
+    invalid("startingOffsetsByTimestamp", "...", &reason)
 }
 
 /// Spark's `TopicPartition.toString`.
