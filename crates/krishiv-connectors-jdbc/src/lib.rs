@@ -3,10 +3,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod binary;
+pub mod clock;
+
 #[cfg(feature = "postgres")]
 mod certhash;
 #[cfg(feature = "postgres")]
 pub mod connect;
+pub mod copy;
 mod decimal;
 pub mod dial;
 mod java;
@@ -15,4 +19,5 @@ pub mod options;
 pub mod partition;
 pub mod signin;
 pub mod tls;
+pub mod types;
 pub mod url;
