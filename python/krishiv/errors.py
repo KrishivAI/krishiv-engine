@@ -607,6 +607,10 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     # Spark's legacy analysis errors (`_LEGACY_ERROR_TEMP_1xxx`) are `AnalysisException`s.
     ("_LEGACY_ERROR_TEMP_1", AnalysisException),
     ("PARSE_", ParseException),
+    # Both are 0A000. Spark raises the `@` syntax one from `QueryParsingErrors` and the other from
+    # `QueryCompilationErrors`; the longer prefix comes first.
+    ("UNSUPPORTED_FEATURE.TIME_TRAVEL_AT_SYNTAX", ParseException),
+    ("UNSUPPORTED_FEATURE.TIME_TRAVEL", AnalysisException),
     # Spark raises it from `QueryCompilationErrors` for every `action`/`type` pair.
     ("PYTHON_DATA_SOURCE_ERROR", AnalysisException),
     # `CANNOT_MODIFY_CONFIG` and `CANNOT_MODIFY_STATIC_CONFIG` (46110) come from `QueryCompilationErrors`.
