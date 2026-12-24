@@ -4,8 +4,8 @@
 **Plan:** P4-T021; design `../krishiv-internal/design/0.4-postgres-cdc.md`.
 
 ## Purpose
-Change data capture source connectors. Today: the PostgreSQL replication client and messages (feature
-`postgres-cdc`); no source yet, so no artifact links the crate.
+Change data capture source connectors. Today: the PostgreSQL source (feature `postgres-cdc`). `readStream` does not
+reach it yet, so no artifact links the crate.
 
 ## Layout
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
@@ -31,7 +31,11 @@ Change data capture source connectors. Today: the PostgreSQL replication client 
 - `src/postgres/source.rs` (tests in `source_tests.rs`; kills and slow sinks in
   `source_faults_tests.rs`): one `StreamSource` per table over the slot's one reader.
 - `src/postgres/server.rs` (tests in `server_tests.rs`): the start checks (server, slot, publication) and the log a slot
-  holds back. It only reads.
+  holds back, with its warnings and its present reader. It only reads.
+- `src/postgres/create.rs` (tests in `create_tests.rs`): makes the slot and the publication when the caller permits it,
+  and checks those that exist; managed and provided publications.
+- `src/postgres/options.rs` (tests in `options_tests.rs`): the options of a slot and of a table.
+- `src/postgres/progress.rs` (tests in `progress_tests.rs`): what each table of the slot is doing, and how far behind.
 - `tests/golden.rs` over `tests/data/pgoutput-<major>.txt`, written by `tests/data/generate.sh` (needs Docker).
 - `tests/live.rs`: the client against a real Postgres (ignored by default, needs Docker).
 
@@ -39,6 +43,8 @@ Change data capture source connectors. Today: the PostgreSQL replication client 
 - Resume from `Commit::end`, never from `Begin::commit` or `Commit::commit`.
 - `standby_status(durable)` lets the server drop its log: pass only a position whose commit is durable in every
   attached table. `Slot::advance` is the only place that works it out.
+- Only `create.rs` makes the pipeline's own slot and publication, and only as `Permission` allows. A provided publication
+  is never changed. Nothing drops a slot to free the server's disk: that loses changes, so it is a warning.
 - A change of the slot's tables counts only after its file is written; a damaged newest file is an error, never a
   reason to read the one before.
 - `Value::Unchanged` is not NULL, and the non-key values of `OldRow::Key` are not NULL either: both mean "not sent".

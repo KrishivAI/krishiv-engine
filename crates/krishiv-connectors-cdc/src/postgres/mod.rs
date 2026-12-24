@@ -4,11 +4,14 @@
 pub mod boundary;
 pub mod client;
 pub mod copy;
+pub mod create;
 pub mod feed;
 pub mod frame;
 mod log;
 mod lsn;
+pub mod options;
 pub mod pgoutput;
+pub mod progress;
 mod reader;
 pub mod rows;
 pub mod segment;

@@ -40,6 +40,7 @@ use super::client::ReplicationStream;
 use super::feed::{Feed, FeedLimits, Progress, StopReason};
 pub use super::log::Ended;
 use super::log::{Halt, Log};
+use super::progress::{self, TableProgress};
 use super::rows::{ColumnMapping, MappingError};
 use super::segment::{PartFile, PartReader, SegmentError, Spool};
 use super::slot::{Slot, SlotError, TableState};
@@ -598,6 +599,12 @@ impl PostgresReader {
     /// The table has no copy, or the record could not be written.
     pub async fn attach(&self, table: &str) -> Result<(), SourceError> {
         Ok(self.0.owned.lock().await.slot.attach(table).await?)
+    }
+
+    /// Where each table of the slot stands, also those that this reader does not follow. `flushed` is the server's
+    /// position now ([`Identity::flushed`](super::server::Identity::flushed)).
+    pub async fn tables(&self, flushed: Lsn) -> Vec<TableProgress> {
+        progress::tables(&self.0.owned.lock().await.slot, flushed)
     }
 
     /// What the reader has done and holds.

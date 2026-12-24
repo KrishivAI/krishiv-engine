@@ -85,20 +85,7 @@ pub async fn publish<S: AsyncRead + AsyncWrite + Unpin>(
         Err(ServerError::NotPublished { .. }) => {}
         Err(other) => return Err(other.into()),
     }
-    let rows = client
-        .query(&format!(
-            "SELECT {HAS_IDENTITY} FROM pg_catalog.pg_class c \
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = {} AND c.relname = {} AND c.relkind IN ('r', 'p')",
-            literal(schema),
-            literal(table),
-        ))
-        .await?;
-    let shown = || format!("{schema}.{table}");
-    let row = rows.first().ok_or_else(|| CopyError::NoTable(shown()))?;
-    if !truth(row, 0, "replica identity")? {
-        return Err(ServerError::NoIdentity(shown()).into());
-    }
+    check_identity(client, schema, table).await?;
     // `ONLY`: the tables that inherit from this one are tables of their own.
     let added = client
         .query(&format!(
@@ -116,6 +103,30 @@ pub async fn publish<S: AsyncRead + AsyncWrite + Unpin>(
         .await?
         .table(schema, table)?
         .clone())
+}
+
+/// Whether `schema.table` exists and may be published. Without a usable replica identity it may not: once it is
+/// published, the server refuses the customer's own updates and deletes of it.
+pub(super) async fn check_identity<S: AsyncRead + AsyncWrite + Unpin>(
+    client: &mut Client<S>,
+    schema: &str,
+    table: &str,
+) -> Result<(), CopyError> {
+    let rows = client
+        .query(&format!(
+            "SELECT {HAS_IDENTITY} FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = {} AND c.relname = {} AND c.relkind IN ('r', 'p')",
+            literal(schema),
+            literal(table),
+        ))
+        .await?;
+    let shown = || format!("{schema}.{table}");
+    let row = rows.first().ok_or_else(|| CopyError::NoTable(shown()))?;
+    if !truth(row, 0, "replica identity")? {
+        return Err(ServerError::NoIdentity(shown()).into());
+    }
+    Ok(())
 }
 
 /// A snapshot of the database at a position of its log. It can be taken until the connection that made it does
@@ -177,6 +188,8 @@ pub struct TableCopy<S> {
     point: Lsn,
     /// When the snapshot was taken by the server's clock, in microseconds since 2000.
     time: i64,
+    /// The rows given so far.
+    read: u64,
     state: State,
 }
 
@@ -268,6 +281,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TableCopy<S> {
             schema,
             point: exported.point,
             time: header.time,
+            read: 0,
             state: State::Reading,
         })
     }
@@ -282,6 +296,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TableCopy<S> {
     #[must_use]
     pub fn point(&self) -> Lsn {
         self.point
+    }
+
+    /// How many rows [`Self::next`] has given. The target has them only after the copy's one commit.
+    #[must_use]
+    pub fn rows_read(&self) -> u64 {
+        self.read
     }
 
     /// The next rows, about `max_bytes` of them and at least one, each an insert at [`Self::point`]. `None` only
@@ -322,6 +342,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TableCopy<S> {
         } else {
             let count = self.rows.len();
             let spooled = self.rows.finish()?;
+            self.read = self.read.saturating_add(count as u64);
             Some(self.schema.complete(&spooled, [(count, self.point)])?)
         };
         self.state = state;
@@ -475,7 +496,7 @@ fn gone(error: ClientError, table: &str) -> CopyError {
     }
 }
 
-fn quoted(schema: &str, table: &str) -> String {
+pub(super) fn quoted(schema: &str, table: &str) -> String {
     format!("{}.{}", identifier(schema), identifier(table))
 }
 

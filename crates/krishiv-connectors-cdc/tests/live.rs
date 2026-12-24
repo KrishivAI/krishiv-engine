@@ -21,10 +21,13 @@ use krishiv_connectors_cdc::postgres::client::{
     Client, ClientError, ReplicationStream, Row, SignIn,
 };
 use krishiv_connectors_cdc::postgres::copy::{CopyError, TableCopy, export, publish, release};
+use krishiv_connectors_cdc::postgres::create::{
+    CreateError, Permission, PublicationChoice, TableName, prepare,
+};
 use krishiv_connectors_cdc::postgres::frame::ServerFrame;
 use krishiv_connectors_cdc::postgres::pgoutput::{Message, Value};
 use krishiv_connectors_cdc::postgres::server::{
-    ServerError, WalStatus, identify, publication, slot_status,
+    ServerError, SlotWarning, WalStatus, identify, publication, slot_reader, slot_status,
 };
 use krishiv_connectors_cdc::postgres::slot::{ServerId, Slot, SlotKey};
 use krishiv_stream::checkpoint_root::CheckpointRoot;
@@ -551,4 +554,165 @@ async fn a_copy_has_what_the_publication_has() {
         ids.sort_unstable();
         assert_eq!(ids, expected, "{name}");
     }
+}
+
+const PIPELINE: &str = "01hzy3v7k9m2n4p6q8r0s1t3w5";
+const NAME: &str = "krishiv_01hzy3v7k9m2n4p6q8r0s1t3w5";
+
+#[tokio::test]
+#[ignore = "needs Docker and, on a cold cache, the network (the postgres image): --run-ignored only"]
+async fn a_start_makes_only_what_it_may() {
+    let server = Server::start().await;
+    server.sql("create table t (id int primary key); create table stray (id int primary key)");
+    let mut client = server.sign_in(&server.password).await.unwrap();
+    let managed = PublicationChoice::Managed;
+    let tables = [TableName {
+        schema: "public".to_owned(),
+        name: "t".to_owned(),
+    }];
+
+    let absent = prepare(
+        &mut client,
+        Permission::Existing,
+        PIPELINE,
+        &managed,
+        &tables,
+    )
+    .await;
+    assert!(
+        matches!(
+            absent,
+            Err(CreateError::Server(ServerError::NoPublication(_)))
+        ),
+        "{absent:?}"
+    );
+
+    let first = Permission::CreateConfirmed;
+    let made = prepare(&mut client, first, PIPELINE, &managed, &tables)
+        .await
+        .unwrap();
+    assert!(made.made_publication && made.made_slot);
+    assert_eq!(made.publication.name, NAME);
+    assert!(made.publication.tables.is_empty());
+    assert!(made.publication.leaves_out.is_empty());
+    made.slot.check().unwrap();
+
+    let again = prepare(&mut client, first, PIPELINE, &managed, &tables).await;
+    assert!(
+        matches!(&again, Err(CreateError::PublicationExists(name)) if name == NAME),
+        "{again:?}"
+    );
+    server.sql(&format!("drop publication {NAME}"));
+    let again = prepare(&mut client, first, PIPELINE, &managed, &tables).await;
+    assert!(
+        matches!(&again, Err(CreateError::SlotExists { slot, left: None }) if slot == NAME),
+        "{again:?}"
+    );
+    assert!(matches!(
+        publication(&mut client, NAME).await,
+        Err(ServerError::NoPublication(_))
+    ));
+
+    let resume = Permission::ResumeCreation;
+    let resumed = prepare(&mut client, resume, PIPELINE, &managed, &tables)
+        .await
+        .unwrap();
+    assert!(resumed.made_publication && !resumed.made_slot);
+    assert_eq!(resumed.slot.confirmed, made.slot.confirmed);
+
+    server.sql(&format!("alter publication {NAME} add table t, stray"));
+    let resumed = prepare(&mut client, resume, PIPELINE, &managed, &tables)
+        .await
+        .unwrap();
+    assert!(!resumed.made_publication && !resumed.made_slot);
+    let names: Vec<_> = resumed.publication.tables.iter().map(|t| &t.name).collect();
+    assert_eq!(names, ["t"]);
+    prepare(
+        &mut client,
+        Permission::Existing,
+        PIPELINE,
+        &managed,
+        &tables,
+    )
+    .await
+    .unwrap();
+
+    // Objects with the engine's name that the engine did not make.
+    server.sql(&format!("select pg_drop_replication_slot('{NAME}')"));
+    server.sql(&format!(
+        "select pg_create_logical_replication_slot('{NAME}', 'test_decoding')"
+    ));
+    let other = prepare(&mut client, resume, PIPELINE, &managed, &tables).await;
+    assert!(
+        matches!(&other, Err(CreateError::OtherSlot { field, .. }) if field == "plugin"),
+        "{other:?}"
+    );
+    server.sql(&format!(
+        "create role somebody superuser; alter publication {NAME} owner to somebody"
+    ));
+    let other = prepare(&mut client, resume, PIPELINE, &managed, &tables).await;
+    assert!(
+        matches!(&other, Err(CreateError::OtherPublication { field, .. }) if field == "owner"),
+        "{other:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Docker and, on a cold cache, the network (the postgres image): --run-ignored only"]
+async fn a_provided_publication_is_checked_and_a_reader_is_seen() {
+    let server = Server::start().await;
+    server.sql(
+        "create table t (id int primary key); create table \"it's \"\"T\" (id int primary key); \
+         create publication theirs for table t with (publish_via_partition_root = true)",
+    );
+    let mut client = server.sign_in(&server.password).await.unwrap();
+    let theirs = PublicationChoice::Provided("theirs".to_owned());
+    let tables = ["t", "it's \"T"].map(|name| TableName {
+        schema: "public".to_owned(),
+        name: name.to_owned(),
+    });
+    let first = Permission::CreateConfirmed;
+    let refused = prepare(&mut client, first, PIPELINE, &theirs, &tables).await;
+    let Err(CreateError::Unpublished { statement, .. }) = refused else {
+        panic!("{refused:?}")
+    };
+    assert!(matches!(
+        slot_status(&mut client, NAME).await,
+        Err(ServerError::NoSlot(_))
+    ));
+    server.sql(&statement);
+    let made = prepare(&mut client, first, PIPELINE, &theirs, &tables)
+        .await
+        .unwrap();
+    assert!(!made.made_publication && made.made_slot);
+    assert_eq!(made.publication.name, "theirs");
+    assert_eq!(made.publication.tables.len(), 2);
+
+    server.sql("insert into t select generate_series(1, 1000)");
+    let flushed = identify(&mut client).await.unwrap().flushed;
+    let status = slot_status(&mut client, NAME).await.unwrap();
+    assert_eq!(status.warnings(flushed, None), []);
+    let warnings = status.warnings(flushed, Some(1));
+    assert!(
+        matches!(&warnings[..], [SlotWarning::KeepsLog { limit: 1, .. }]),
+        "{warnings:?}"
+    );
+
+    assert_eq!(slot_reader(&mut client, NAME).await.unwrap(), None);
+    let reading = server.sign_in(&server.password).await.unwrap();
+    let stream = reading
+        .start_replication(NAME, made.slot.confirmed, &["theirs"])
+        .await
+        .unwrap();
+    let reader = slot_reader(&mut client, NAME).await.unwrap().unwrap();
+    assert_eq!(reader.user.as_deref(), Some("postgres"));
+    assert_eq!(reader.application_name.as_deref(), Some("krishiv-live"));
+    assert!(reader.address.is_some() && reader.started.is_some());
+    let resume = Permission::ResumeCreation;
+    let busy = prepare(&mut client, resume, PIPELINE, &theirs, &tables).await;
+    assert!(
+        matches!(&busy, Err(CreateError::Server(ServerError::InUse { pid, .. })) if *pid == reader.pid),
+        "{busy:?}"
+    );
+    drop(stream);
 }

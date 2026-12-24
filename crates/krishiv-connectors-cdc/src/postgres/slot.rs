@@ -259,6 +259,18 @@ impl Slot {
         &self.record
     }
 
+    /// The position up to which `table` is durable in its target: its last report. An attached table that has not
+    /// reported since the start is at least at the end of its copy and at the confirmed position. `None` for a table
+    /// that is being copied, is detached or is not in the set.
+    #[must_use]
+    pub fn position(&self, table: &str) -> Option<Lsn> {
+        match *self.record.tables.get(table)? {
+            TableState::Attached { start } => Some(self.durable(table, start)),
+            TableState::Stopped { position } => Some(position),
+            TableState::Joining { .. } | TableState::Detached => None,
+        }
+    }
+
     /// Whether `table` can go on from `position`, its last durable one. `flushed` is the server's
     /// own flushed position.
     ///
@@ -377,9 +389,8 @@ impl Slot {
         let Some(&TableState::Attached { start }) = self.record.tables.get(table) else {
             return Err(self.state_error(table, "stop"));
         };
-        let position = self.reported.get(table).copied();
         // Changes from before the end of the copy are in the copy: they must not be read again.
-        let position = position.unwrap_or(self.record.confirmed.max(start));
+        let position = self.durable(table, start);
         self.set(table, TableState::Stopped { position }).await
     }
 
@@ -406,6 +417,12 @@ impl Slot {
             None | Some(TableState::Detached) => Err(self.state_error(table, "leave")),
             Some(_) => self.set(table, TableState::Detached).await,
         }
+    }
+
+    /// Where an attached table is, whose copy ended at `start`.
+    fn durable(&self, table: &str, start: Lsn) -> Lsn {
+        let reported = self.reported.get(table).copied();
+        reported.unwrap_or(self.record.confirmed.max(start))
     }
 
     fn check_gap(&self, table: &str, position: Lsn) -> Result<(), SlotError> {
