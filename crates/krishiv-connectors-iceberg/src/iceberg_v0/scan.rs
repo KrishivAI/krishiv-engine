@@ -42,7 +42,7 @@ use crate::plan::types::{
 };
 
 /// Manifests read at once by one plan.
-const MANIFEST_CONCURRENCY: usize = 8;
+pub(super) const MANIFEST_CONCURRENCY: usize = 8;
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()

@@ -28,6 +28,11 @@ the `*.crc` files, and replace `procedures/`.
 `iceberg_v0/changelog/spark_tests.rs`. Regenerate with `tests/scripts/gen_iceberg_changelog_goldens.py` (command in its
 docstring), delete the `*.crc` files, and replace `changelog/wh/`.
 
+`changelog-view-spark-<version>.json` (ADR 0017, for each of Spark 3.5.9, 4.0.0 and 4.1.0): 112 calls of
+`create_changelog_view` and `ancestors_of`, and reads of `<table>.changes`, with their schema, rows or error. Snapshot
+ids and times are stored as `{s0}`/`{t0}` (the table's first snapshot) and `_commit_snapshot_id` as the snapshot's
+index. Regenerate with `tests/scripts/gen_iceberg_changelog_view_goldens.py` (command in its docstring).
+
 `variant/` (VS4): format v3 tables with VARIANT columns, shredded and not (`variant/wh/EXPECTED.json`: Spark's
 `to_json` of every row), read by `iceberg_v0/oracle_tests.rs`. Iceberg 1.12 shreds a Spark write only under
 `write.parquet.shred-variants` and the session conf, infers the shape from a file's first 100 rows, shreds top-level
