@@ -209,7 +209,10 @@ async fn built_in_names_are_refused_and_an_unknown_format_is_not_found() {
     let run = start(None).await;
     for name in ["parquet", "csv", "json", "jdbc", "rate", "noop"] {
         let plan = register_source(None, name, &plain("v1"));
-        check(&run, plan, &format!("builtin_{name}"), "register").await;
+        let case = format!("builtin_{name}");
+        let want = golden(&case, "register");
+        assert_eq!(want["condition"], "DATA_SOURCE_ALREADY_EXISTS", "{case}");
+        check(&run, plan, &case, "register").await;
     }
     check(&run, load("reg_never_registered"), "unknown", "load").await;
     assert_eq!(run.pool.live_workers(), 0);
