@@ -8,7 +8,7 @@
 //! A scan of any other table opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
 //! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open; `REFRESH
 //! TABLE` drops them. With `option.write = true` (UC-6, default `false`) an `EXTERNAL` Delta table
-//! opened as a write target writes, with a `READ_WRITE` answer under `storage = vended`. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
+//! opened as a write target writes (the session routes no `INSERT` to declared tables yet, so only the write-open path is reachable), with a `READ_WRITE` answer under `storage = vended`. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
 //! with Unity Catalog's connector say otherwise.
 
 use std::sync::Arc;
@@ -21,8 +21,7 @@ use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerWrite, CatalogCaller, CatalogDeps, CatalogFactory, IdentityKey,
-    LoadedDeclared,
+    CallerCatalog, CallerWrite, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared,
 };
 use krishiv_store::{PolicyConnector, Redirects};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::table::{RestCatalog, is_metadata_table};
 use super::unity_scan::UnityScan;
 use super::unity_vended::UnityRefetch;
-use super::vended::{Instance, VendedCache, VendedOp, VendedRead};
+use super::vended::{Instance, VendedCache, VendedOp, VendedRead, cache_identity};
 use super::{
     key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported, writes,
 };
@@ -165,11 +164,7 @@ impl UnityDeclared {
     ) -> Option<VendedRead> {
         (self.storage == CatalogStorage::Vended).then(|| {
             // Per caller on a delegated catalog, per catalog otherwise (as Iceberg REST's, §3.5).
-            let identity = if self.delegated {
-                caller.identity.clone()
-            } else {
-                IdentityKey::server(self.name.clone())
-            };
+            let identity = cache_identity(&caller.identity, &self.name, self.delegated);
             VendedRead {
                 cache: Arc::clone(&self.vended),
                 key: (
@@ -455,7 +450,7 @@ impl CallerCatalog for UnityDeclared {
             let [schema] = namespace else {
                 return Ok(None);
             };
-            // The trait carries no name form, so the listing folds as `reload_table` does and as a case-insensitive
+            // The trait carries no name form, so the listing folds as `refresh` does and as a case-insensitive
             // session's table loads do (review thread on `list_tables`).
             let (who, schema) = (rest_caller(caller), folded(schema, false));
             let relation = format!("{}.{}", quoted(&self.name), quoted(&schema));

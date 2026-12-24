@@ -273,10 +273,12 @@ impl Session {
             self.refuse_replace_into_view(&name, &env)?;
         }
         let (table, delta_name) = match (target, &declared) {
-            (_, Some(d)) => (d.entry().1, None),
+            (_, Some(d)) => (self.with_declared_defaults(d, &env).await?, None),
             (Some(target), None) => target,
             (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
+        // A Delta table's defaults are the log's now, not the entry's copy (and a table by path has none).
+        let table = self.with_logged_defaults(table, &env).await?;
         if replace {
             if c.replace_where.is_some() {
                 // Spark 4.3.0 runs REPLACE WHERE on DSv2 tables only; a Parquet or Hive table (every table
@@ -336,8 +338,25 @@ impl Session {
                 );
             }
         }
+        let defaulted = {
+            let listed_names: Vec<String> = c
+                .columns
+                .iter()
+                .filter_map(|n| match n {
+                    ColumnName::Ident(i) => Some(i.value.clone()),
+                    _ => None,
+                })
+                .collect();
+            let data_columns: Vec<StoreColumn> = table
+                .columns
+                .iter()
+                .filter(|col| !statics.iter().any(|(k, _)| *k == col.name))
+                .cloned()
+                .collect();
+            self.fill_default_keywords(&c.query, &listed_names, &data_columns)?
+        };
         let plan = krishiv_sql::lower_identified(
-            &c.query,
+            defaulted.as_ref().unwrap_or(&c.query),
             self.next_source_id(),
             self.parser_options().case_sensitive,
             ids,
@@ -394,6 +413,12 @@ impl Session {
             ..
         } = *target;
         let env = self.query_env();
+        // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
+        // included), not the entry's copy.
+        let table = &match target.declared {
+            Some(declared) => self.with_declared_defaults(declared, &env).await?,
+            None => self.with_logged_defaults(Arc::clone(table), &env).await?,
+        };
         let analysis = source.analyzed_in(self.query_env()).await?;
         #[cfg(feature = "delta")]
         let delta = is_delta_table(table);

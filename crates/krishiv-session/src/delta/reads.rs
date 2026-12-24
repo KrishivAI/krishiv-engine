@@ -33,6 +33,16 @@ const REFUSED_OPTIONS: &[&str] = &["versionasof", "timestampasof"];
 /// The change data feed's range options, taken only on a `readChangeFeed` read (P4-T026).
 const CHANGE_RANGE_OPTIONS: &[&str] = &["startingversion", "startingtimestamp"];
 
+/// Whether `key` is `readChangeFeed` or its older name.
+pub(crate) fn is_change_feed_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("readchangefeed") || key.eq_ignore_ascii_case("readchangedata")
+}
+
+/// Whether one of `keys` bounds a change feed read; `table_changes` always sets a start.
+pub(crate) fn names_change_range<'a>(mut keys: impl Iterator<Item = &'a String>) -> bool {
+    keys.any(|k| CHANGE_RANGE_OPTIONS.contains(&k.to_ascii_lowercase().as_str()))
+}
+
 /// Whether `options` ask for the change data feed: `readChangeFeed` or its older name
 /// `readChangeData` read with Scala's `toBoolean` (delta-spark's `DeltaOptions.readChangeFeed`);
 /// keys without regard to case. A value other than `true`/`false` is refused by name.
@@ -359,6 +369,27 @@ impl DeltaReads {
             return fields_columns(&self.open_feed(source, name).await?.feed().schema());
         }
         columns_of(&*self.open(source, name).await?)
+    }
+
+    /// The `CURRENT_DEFAULT` of each top-level column of the table `source` reads (opening it,
+    /// see [`Self::open`]), by name: what an `INSERT` into the table fills an omitted column with.
+    pub(crate) async fn column_defaults(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+    ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
+        let table = self.open(source, name).await?;
+        Ok(table
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| {
+                (
+                    f.name().clone(),
+                    f.metadata().get("CURRENT_DEFAULT").cloned(),
+                )
+            })
+            .collect())
     }
 
     /// The change data feed `source` reads (a `readChangeFeed` read), opened now unless this
