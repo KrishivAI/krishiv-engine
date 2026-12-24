@@ -1373,6 +1373,7 @@ impl Session {
             io,
             config,
             history_hold: None,
+            memory_target: None,
             parser,
             analysis,
             catalog,

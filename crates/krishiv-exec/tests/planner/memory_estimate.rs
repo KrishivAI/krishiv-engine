@@ -121,6 +121,14 @@ fn a_sort_merge_join_holds_one_key_group_per_driver() {
     config
         .set("krishiv.exec.join.smj.bufferBytes", "1m")
         .unwrap();
+    let plan = env(30.0).plan_with(JOIN, config.clone()).unwrap();
+    // Each input is sorted, and each sort carries its own estimate.
+    let join = find(plan.explain(), "SortMergeJoin").unwrap();
+    for sort in &join.children {
+        assert_eq!(sort.name, "Sort", "{join}");
+        let held = sort.facts.as_ref().and_then(|f| f.memory);
+        assert!(held.is_some_and(|m| m.peak_bytes > 0), "{join}");
+    }
     let m = memory(&env(30.0), JOIN, "SortMergeJoin", config);
     let drivers = ExecutorConfig::default().compute_threads as u64;
     assert_eq!((m.peak_bytes, m.min_bytes), (drivers << 20, drivers << 20));

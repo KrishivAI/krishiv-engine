@@ -20,9 +20,10 @@ use krishiv_plan::{
 use krishiv_types::DataType;
 
 use super::super::build::{Planned, Planner, unsupported};
-use super::super::explain::ExplainNode;
+use super::super::explain::{ExplainNode, NodeFacts};
 use super::super::properties::Distribution;
 use super::{equality, residual_of, sides, split_and, text};
+use crate::context::ExecConfig;
 use crate::error::{Result, internal};
 use crate::join::{AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns, JoinType};
 use crate::physical::{PhysNode, SortMergeJoinPlan, sort_merge_join};
@@ -306,6 +307,18 @@ impl Planner<'_> {
             detail.push_str(&format!(", residual: {}", r.join(" AND ")));
         }
         let (probe_schema, build_schema) = (Arc::clone(&probe.schema), Arc::clone(&build.schema));
+        // Both inputs are sorted by the keys and the as-of operand; the merge
+        // holds one key group, as a sort-merge join does.
+        let mut probe_columns = probe_keys.clone();
+        let mut build_columns = build_keys.clone();
+        if let Some(sort) = sort {
+            probe_columns.push(sort.left);
+            build_columns.push(sort.right);
+        }
+        let probe_sort = self.sort_memory(left, &probe, &probe_columns);
+        let build_sort = self.sort_memory(right, &build, &build_columns);
+        let exec_config = ExecConfig::from_config(&self.cx.config);
+        let merge_memory = self.merge_join_memory(right, &exec_config);
         let plan = SortMergeJoinPlan {
             probe: Box::new(probe.node),
             build: Box::new(build.node),
@@ -331,7 +344,11 @@ impl Planner<'_> {
         // Validates the join and gives its schema.
         let schema =
             sort_merge_join(&probe_schema, &build_schema, &plan, &self.env, None)?.schema();
-        let sorted = |input, keys: &[Arc<Expr>], value: &Arc<Expr>| {
+        let holding = |memory| NodeFacts {
+            memory: Some(memory),
+            ..NodeFacts::default()
+        };
+        let sorted = |input, keys: &[Arc<Expr>], value: &Arc<Expr>, memory| {
             ExplainNode::new(
                 "Sort",
                 format!(
@@ -341,6 +358,7 @@ impl Planner<'_> {
                 ),
                 vec![input],
             )
+            .with_facts(holding(memory))
         };
         let (probe_keys_shown, build_keys_shown) = if constant {
             (Vec::new(), Vec::new())
@@ -348,15 +366,16 @@ impl Planner<'_> {
             (probe_exprs, build_exprs)
         };
         let inputs = vec![
-            sorted(probe.explain, &probe_keys_shown, left_sort),
-            sorted(build.explain, &build_keys_shown, right_sort),
+            sorted(probe.explain, &probe_keys_shown, left_sort, probe_sort),
+            sorted(build.explain, &build_keys_shown, right_sort, build_sort),
         ];
         Ok(Planned {
             ordering: Vec::new(),
             schema,
             node: PhysNode::SortMergeJoin(plan),
             layout,
-            explain: ExplainNode::new("SortMergeAsOfJoin", detail, inputs),
+            explain: ExplainNode::new("SortMergeAsOfJoin", detail, inputs)
+                .with_facts(holding(merge_memory)),
             sites,
             placement,
         })

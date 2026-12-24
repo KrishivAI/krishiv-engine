@@ -117,6 +117,8 @@ fn a_join_has_an_estimated_peak_and_a_smaller_minimum() {
     // The build side holds 100,000 eight-byte keys at least.
     assert!(peak >= 800_000, "{e:?}");
     assert!(min <= peak, "{e:?}");
+    assert!(!e.memory_lower_bound, "{e:?}");
+    assert!(e.memory_drivers >= 1, "{e:?}");
 }
 
 #[test]
@@ -135,4 +137,21 @@ fn memory_is_unknown_without_statistics() {
     let e = block_on(df.estimate()).unwrap();
     assert_eq!(e.peak_memory_bytes, None, "{e:?}");
     assert_eq!(e.min_memory_bytes, None, "{e:?}");
+    assert!(!e.memory_lower_bound, "{e:?}");
+}
+
+#[test]
+fn memory_totals_are_for_the_asked_target() {
+    let s = session_with(1000);
+    let query = "SELECT a FROM t ORDER BY a";
+    let df = block_on(s.sql(query)).unwrap();
+    let e = block_on(df.estimate_for(Some(3), Some(1 << 30))).unwrap();
+    assert_eq!((e.memory_drivers, e.memory_limit), (3, Some(1 << 30)));
+    let by_sql = block_on(s.estimate_sql_for(query, Some(3), Some(1 << 30)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(by_sql, e);
+    // Every driver's sort costs at least one reservation quantum (design 4.3).
+    let many = block_on(df.estimate_for(Some(64), None)).unwrap();
+    assert!(many.peak_memory_bytes.unwrap() >= 64 << 20, "{many:?}");
 }

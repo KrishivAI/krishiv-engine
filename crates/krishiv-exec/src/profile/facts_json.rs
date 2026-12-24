@@ -19,7 +19,7 @@ pub(super) fn facts_json(f: &NodeFacts) -> Value {
     v
 }
 
-fn memory_json(m: &MemoryEstimate) -> Value {
+pub(super) fn memory_json(m: &MemoryEstimate) -> Value {
     json!({
         "peak_bytes": m.peak_bytes,
         "min_bytes": m.min_bytes,
@@ -31,7 +31,7 @@ fn memory_json(m: &MemoryEstimate) -> Value {
     })
 }
 
-fn memory_of(v: &Value) -> Option<MemoryEstimate> {
+pub(super) fn memory_of(v: &Value) -> Option<MemoryEstimate> {
     let basis = match v.get("basis")?.as_str()? {
         "statistics" => MemoryBasis::Statistics,
         "default" => MemoryBasis::Default,

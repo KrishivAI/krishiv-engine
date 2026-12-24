@@ -22,6 +22,7 @@ use std::time::Duration;
 use super::{ProfileNode, QueryProfile};
 use crate::context::OperatorId;
 use crate::metrics::{Metric, OperatorEntry, OperatorRole};
+use crate::planner::{MemoryBasis, MemoryEstimate};
 
 /// How [`QueryProfile::to_text`] prints.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,6 +51,8 @@ impl QueryProfile {
         let p = Printer {
             opts,
             by_node: by_node(self),
+            estimates: estimates(self),
+            distributed: self.metrics.workers > 1,
         };
         let m = &self.metrics;
         let mut out = String::from("== Physical Plan (analyzed) ==\n");
@@ -76,6 +79,9 @@ impl QueryProfile {
                 p.bytes(mem.peak_reserved),
                 mem.limit.map_or_else(|| "none".to_owned(), |l| p.bytes(l))
             );
+            if let Some(e) = self.memory_estimate {
+                let _ = write!(out, " (operators {})", p.estimate(e));
+            }
             if scan {
                 let _ = write!(
                     out,
@@ -184,9 +190,34 @@ const VOLATILE: [&str; 6] = [
     "max_probe_length",
 ];
 
+/// Each estimated node's estimate, by the operator of the node it prints on: the one that held
+/// the most memory. A node none of whose operators reserved any prints none.
+fn estimates(p: &QueryProfile) -> BTreeMap<OperatorId, MemoryEstimate> {
+    let by_node = by_node(p);
+    let mut out = BTreeMap::new();
+    p.plan.walk(&mut |n| {
+        let Some(estimate) = n.facts.as_ref().and_then(|f| f.memory) else {
+            return;
+        };
+        let largest =
+            n.id.and_then(|i| by_node.get(&i))
+                .into_iter()
+                .flatten()
+                .filter(|(_, e)| e.metrics.peak_reserved > 0)
+                .max_by_key(|(_, e)| e.metrics.peak_reserved);
+        if let Some((id, _)) = largest {
+            out.insert(*id, estimate);
+        }
+    });
+    out
+}
+
 struct Printer<'a> {
     opts: TextOptions,
     by_node: BTreeMap<u32, Vec<(OperatorId, &'a OperatorEntry)>>,
+    estimates: BTreeMap<OperatorId, MemoryEstimate>,
+    /// A distributed run's peaks are sums over its tasks, not concurrent peaks.
+    distributed: bool,
 }
 
 impl Printer<'_> {
@@ -223,6 +254,15 @@ impl Printer<'_> {
             self.node(child, prefix, out);
             prefix.truncate(len);
         }
+    }
+
+    /// `est 58.0 MiB`; `est unknown` for a number made from default statistics.
+    fn estimate(&self, m: MemoryEstimate) -> String {
+        if m.basis != MemoryBasis::Statistics {
+            return "est unknown".to_owned();
+        }
+        let at_least = if m.lower_bound { ">= " } else { "" };
+        format!("est {at_least}{}", self.bytes(m.peak_bytes))
     }
 
     fn operator(&self, id: OperatorId, e: &OperatorEntry) -> String {
@@ -269,7 +309,20 @@ impl Printer<'_> {
             parts.push(format!("sink wait {}", self.time(m.blocked_on_sink)));
         }
         if m.peak_reserved > 0 {
-            parts.push(format!("peak mem {}", self.bytes(m.peak_reserved)));
+            let sum = if self.distributed {
+                ", sum of tasks"
+            } else {
+                ""
+            };
+            let estimate = self
+                .estimates
+                .get(&id)
+                .map(|e| format!(" ({})", self.estimate(*e)))
+                .unwrap_or_default();
+            parts.push(format!(
+                "peak mem {}{sum}{estimate}",
+                self.bytes(m.peak_reserved)
+            ));
         }
         if m.spills > 0 {
             parts.push(format!(

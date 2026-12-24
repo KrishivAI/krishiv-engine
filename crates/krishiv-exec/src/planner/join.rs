@@ -438,12 +438,20 @@ impl Planner<'_> {
             ));
         }
         let (probe_schema, build_schema) = (Arc::clone(&probe.schema), Arc::clone(&build.schema));
+        // The plans `probe` and `build` came from (the sides may have swapped).
+        let (p_plan, b_plan) = if preferred.is_some() {
+            (build_plan, probe_plan)
+        } else {
+            (probe_plan, build_plan)
+        };
+        // A sort-merge join sorts both inputs; each sort holds its input's rows.
+        let sort_memories = merge.then(|| {
+            [
+                self.sort_memory(p_plan, &probe, &probe_keys),
+                self.sort_memory(b_plan, &build, &build_keys),
+            ]
+        });
         let facts = {
-            let (p_plan, b_plan) = if preferred.is_some() {
-                (build_plan, probe_plan)
-            } else {
-                (probe_plan, build_plan)
-            };
             let config = crate::context::ExecConfig::from_config(&self.cx.config);
             let memory = if merge {
                 self.merge_join_memory(b_plan, &config)
@@ -460,7 +468,7 @@ impl Planner<'_> {
                 ..NodeFacts::default()
             }
         };
-        if merge {
+        if let Some([probe_sort, build_sort]) = sort_memories {
             let plan = SortMergeJoinPlan {
                 probe: Box::new(probe.node),
                 build: Box::new(build.node),
@@ -476,12 +484,17 @@ impl Planner<'_> {
             let schema =
                 sort_merge_join(&probe_schema, &build_schema, &plan, &self.env, None)?.schema();
             // The sorts belong to the join; `EXPLAIN` shows them as Spark does.
-            let sorted = |input, keys: &[Arc<Expr>]| {
-                ExplainNode::new("Sort", format!("[{}]", text(keys)), vec![input])
+            let sorted = |input, keys: &[Arc<Expr>], memory| {
+                ExplainNode::new("Sort", format!("[{}]", text(keys)), vec![input]).with_facts(
+                    NodeFacts {
+                        memory: Some(memory),
+                        ..NodeFacts::default()
+                    },
+                )
             };
             let inputs = vec![
-                sorted(probe.explain, &probe_exprs),
-                sorted(build.explain, &build_exprs),
+                sorted(probe.explain, &probe_exprs, probe_sort),
+                sorted(build.explain, &build_exprs, build_sort),
             ];
             return Ok(Planned {
                 ordering: Vec::new(),
