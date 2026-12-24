@@ -2259,3 +2259,32 @@ fn a_row_column_policy_is_still_refused_and_no_plan_holds_a_barrier() {
     assert!(text.contains("Filter"), "{text}");
     assert!(!text.contains("SecurityBarrier"), "{text}");
 }
+
+/// The checks of the views in function bodies ask no right on a function that the query does not call.
+#[test]
+fn checking_a_function_body_asks_no_right_on_an_uncalled_function() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session_in(
+        Policy::new(|securable, privilege| match securable {
+            Securable::Function(name)
+                if privilege == Privilege::Select && name.last().is_some_and(|n| n == "pf") =>
+            {
+                deny()
+            }
+            _ => AccessDecision::Allow,
+        }),
+        dir.path().to_str().unwrap(),
+    );
+    let run = |sql: &str| rows(&s, sql);
+    for sql in [
+        "CREATE TABLE base(a INT) USING PARQUET",
+        "CREATE VIEW v AS SELECT * FROM base",
+        "CREATE FUNCTION pf() RETURNS INT RETURN SELECT max(a) FROM v",
+        // A column named like the function: the text may call it, the plan does not.
+        "SELECT pf FROM (SELECT a AS pf FROM v)",
+        "SELECT a FROM v",
+    ] {
+        run(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(class(run("SELECT pf()")), DENIED);
+}

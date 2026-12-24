@@ -1521,6 +1521,8 @@ impl Session {
                 .feed_conflict_failure(env, &views, !expansion.definers.is_empty(), e)
                 .await;
         }
+        // The stored views the bodies of SQL functions read get the same checks; a failure is the call's.
+        Box::pin(self.prepare_function_bodies(&expansion.plan, env)).await;
         // `SQL SECURITY DEFINER` views (P3-T062 §2.4): the reader may read the view (asked above);
         // its text is read with its definer's rights, and the reader's analysis skips what it reads.
         let definers = std::mem::take(&mut expansion.definers);
@@ -1648,7 +1650,7 @@ impl Session {
         // here an `AnalyzePlan` must not write the catalog (a viewer has `Browse` only and no side effects).
         // It returns the evolved schema all the same, and the next ordinary query stores it.
         if env.analysis.mode == krishiv_plan::analyzer::AnalysisMode::Execute {
-            for (found, changed) in synced {
+            for (found, changed) in synced.into_iter().chain(env.sql_functions.take_evolved()) {
                 crate::store::CatalogStore::replace_table(
                     &*self.state.catalog.store,
                     &found,
