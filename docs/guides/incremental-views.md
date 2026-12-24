@@ -56,7 +56,7 @@ Operator Annotations.
 | `anti_join` | NOT IN, NOT EXISTS, EXCEPT or LEFT ANTI JOIN (anti join) | accept a full refresh |
 | `non_equi_join` | a join with no equality condition | add an equality key |
 | `cross_join` | CROSS JOIN, a join with no condition, or an uncorrelated scalar subquery | add a join key |
-| `non_linear_aggregate` | an aggregate that cannot be kept incrementally, such as min or max | use an aggregate from the incremental list |
+| `non_linear_aggregate` | an aggregate that cannot be kept incrementally, such as a percentile or a median | use an aggregate from the incremental list |
 | `multi_distinct_aggregate` | several DISTINCT argument sets in one aggregate, or DISTINCT with FILTER | keep one distinct argument set per view |
 | `limit` | LIMIT, OFFSET or TAIL with no ORDER BY | accept a full refresh |
 | `sort_limit` | ORDER BY with LIMIT, OFFSET or TAIL (top-N) | accept a full refresh |
