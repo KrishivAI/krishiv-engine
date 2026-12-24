@@ -6,7 +6,6 @@
 //! the reason `no_runtime` until [`McpConfig::with_runtime`](crate::McpConfig::with_runtime) hands
 //! the server a runtime's registry.
 
-use krishiv_common::error::KrishivMcpNotAPipelineDataset;
 use krishiv_session::{Principal, StreamInfo, StreamRegistry};
 use serde_json::{Value, json};
 
@@ -89,12 +88,14 @@ fn line(s: &Value) -> String {
 
 /// `stream_status`: the streams of the runtime, or the one `dataset` names.
 ///
-/// `system.streams` has no target column yet, so `dataset` matches a stream's name or id.
+/// `system.streams` has no target column yet, so `dataset` matches a stream's name or id, not the
+/// table it writes. Without that column the server cannot tell a table no stream writes from a
+/// name that does not exist, so a miss says only that no such stream is known.
 pub(crate) fn stream_status(
-    streams: Option<&StreamRegistry>,
+    runtime: Option<(&StreamRegistry, &Principal)>,
     address: Address<'_>,
 ) -> Result<Answer, Answer> {
-    let Some(registry) = streams else {
+    let Some((registry, caller)) = runtime else {
         return Ok(empty(
             "streams",
             NO_RUNTIME,
@@ -102,17 +103,18 @@ pub(crate) fn stream_status(
         ));
     };
     no_pipelines(address.pipeline)?;
-    // The own-rows rule of every `system` table: this server's sessions are the local user.
-    let me = Principal::local_user();
+    // The own-rows rule of every `system` table.
     let mut all: Vec<StreamInfo> = registry
         .snapshot()
         .into_iter()
-        .filter(|s| s.is_owned_by(&me))
+        .filter(|s| s.is_owned_by(caller))
         .collect();
     if let Some(n) = address.dataset {
         all.retain(|s| s.stream_id == n || s.name.as_deref() == Some(n));
         if all.is_empty() {
-            return Err(not_a_pipeline_dataset(n));
+            return Err(crate::tools::arg_err(format!(
+                "no stream of yours has the name or id `{n}`"
+            )));
         }
     }
     // Newest change first.
@@ -137,12 +139,12 @@ pub(crate) fn stream_status(
 }
 
 /// `mv_status`: the materialized views of the runtime. No registry of them exists yet
-/// (`system.materialized_views` is not served), so a named view is not a pipeline dataset.
+/// (`system.materialized_views` is not served), so the answer is empty whatever `dataset` says.
 pub(crate) fn mv_status(
-    streams: Option<&StreamRegistry>,
+    runtime: Option<(&StreamRegistry, &Principal)>,
     address: Address<'_>,
 ) -> Result<Answer, Answer> {
-    if streams.is_none() {
+    if runtime.is_none() {
         return Ok(empty(
             "materialized_views",
             NO_RUNTIME,
@@ -150,9 +152,6 @@ pub(crate) fn mv_status(
         ));
     }
     no_pipelines(address.pipeline)?;
-    if let Some(n) = address.dataset {
-        return Err(not_a_pipeline_dataset(n));
-    }
     Ok(empty(
         "materialized_views",
         MVS_NOT_SERVED,
@@ -176,20 +175,15 @@ fn empty(key: &str, status: &str, why: &str) -> Answer {
     a
 }
 
-fn not_a_pipeline_dataset(name: &str) -> Answer {
-    crate::tools::plain_error(
-        &KrishivMcpNotAPipelineDataset {
-            name: name.to_owned(),
-        }
-        .into(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use krishiv_session::{DeliveryGuarantee, Principal};
+    use krishiv_session::{DeliveryGuarantee, Principal, PrincipalKind};
 
     use super::*;
+
+    fn me() -> Principal {
+        Principal::local_user()
+    }
 
     fn stream(id: &str, started_ms: i64) -> StreamInfo {
         StreamInfo::new(
@@ -231,24 +225,32 @@ mod tests {
     #[test]
     fn lists_and_finds_by_name_or_id() {
         let r = registry();
-        let all = structured(stream_status(Some(&r), Address::default()));
+        let all = structured(stream_status(Some((&r, &me())), Address::default()));
         assert_eq!(all["status"], "ok");
         assert_eq!(all["truncated"], false);
         assert_eq!(all["streams"][0]["state"], "starting");
         assert_eq!(all["streams"][0]["source_lag"], Value::Null);
         assert!(all["streams"][0].get("principal").is_none());
         for key in ["clicks", "s1"] {
-            let one = structured(stream_status(Some(&r), named(key)));
+            let one = structured(stream_status(Some((&r, &me())), named(key)));
             assert_eq!(one["streams"].as_array().unwrap().len(), 1);
         }
-        let e = stream_status(Some(&r), named("nope")).unwrap_err();
-        assert!(e.is_error && e.text.contains("KRISHIV_MCP_NOT_A_PIPELINE_DATASET"));
+        let e = stream_status(Some((&r, &me())), named("nope")).unwrap_err();
+        assert!(
+            e.is_error && e.text.contains("no stream of yours"),
+            "{}",
+            e.text
+        );
         let pipeline = Address {
             dataset: None,
             pipeline: Some("p"),
         };
-        assert!(stream_status(Some(&r), pipeline).unwrap_err().is_error);
-        assert!(mv_status(Some(&r), pipeline).unwrap_err().is_error);
+        assert!(
+            stream_status(Some((&r, &me())), pipeline)
+                .unwrap_err()
+                .is_error
+        );
+        assert!(mv_status(Some((&r, &me())), pipeline).unwrap_err().is_error);
     }
 
     #[test]
@@ -258,7 +260,7 @@ mod tests {
         let text = "[DIVIDE_BY_ZERO] Division by zero\nin 'a' SQLSTATE: 22012";
         s.error = Some(text.to_owned());
         r.upsert(s);
-        let a = stream_status(Some(&r), Address::default()).unwrap();
+        let a = stream_status(Some((&r, &me())), Address::default()).unwrap();
         // One header line and one row.
         assert_eq!(a.text.lines().count(), 2, "{}", a.text);
         let row = a.structured.unwrap()["streams"][0].clone();
@@ -274,7 +276,7 @@ mod tests {
         for i in 0..=LIST_ROWS {
             r.upsert(stream(&format!("s{i:03}"), i64::try_from(i).unwrap()));
         }
-        let v = structured(stream_status(Some(&r), Address::default()));
+        let v = structured(stream_status(Some((&r, &me())), Address::default()));
         assert_eq!(v["truncated"], true);
         let rows = v["streams"].as_array().unwrap();
         assert_eq!(rows.len(), LIST_ROWS);
@@ -282,10 +284,31 @@ mod tests {
     }
 
     #[test]
-    fn mv_status_names_nothing_yet() {
+    fn mv_status_is_empty_for_any_name() {
         let r = registry();
-        let v = structured(mv_status(Some(&r), Address::default()));
-        assert_eq!(v["status"], "materialized_views_not_served");
-        assert!(mv_status(Some(&r), named("m")).is_err());
+        for address in [Address::default(), named("clicks"), named("m")] {
+            let v = structured(mv_status(Some((&r, &me())), address));
+            assert_eq!(v["status"], "materialized_views_not_served");
+            assert_eq!(v["materialized_views"], json!([]));
+        }
+    }
+
+    #[test]
+    fn a_caller_sees_only_its_own_streams() {
+        let other = Principal::new("other", PrincipalKind::User);
+        let r = registry();
+        r.upsert(StreamInfo::new(
+            "s2",
+            &other,
+            2_000,
+            DeliveryGuarantee::AtLeastOnce,
+        ));
+        for (caller, own, hidden) in [(me(), "s1", "s2"), (other, "s2", "s1")] {
+            let v = structured(stream_status(Some((&r, &caller)), Address::default()));
+            let rows = v["streams"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["stream_id"], own);
+            assert!(stream_status(Some((&r, &caller)), named(hidden)).is_err());
+        }
     }
 }

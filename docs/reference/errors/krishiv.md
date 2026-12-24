@@ -579,14 +579,6 @@ SQLSTATE `22018`.
 The JSON string <json> is malformed. Provide valid JSON.
 ~~~
 
-## KRISHIV_MCP_NOT_A_PIPELINE_DATASET
-
-SQLSTATE `42704`.
-
-~~~text
-<name> is not a pipeline dataset, so it has no stream or materialized view status. Name a stream or materialized view listed in system.streams or system.materialized_views.
-~~~
-
 ## KRISHIV_MCP_QUEUE_FULL
 
 SQLSTATE `53400`.

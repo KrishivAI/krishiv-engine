@@ -66,8 +66,9 @@ pub struct McpConfig {
     /// Estimated scan bytes that need `allow_heavy`.
     pub gate_bytes: u64,
     /// The runtime's streaming queries, when the server runs inside one (the HTTP
-    /// server). `None` for stdio, which builds a fresh session per call and so sees no streams.
-    pub streams: Option<std::sync::Arc<StreamRegistry>>,
+    /// server), and the caller whose rows the status tools report. `None` for stdio, which builds
+    /// a fresh session per call and so sees no streams.
+    pub streams: Option<(std::sync::Arc<StreamRegistry>, Principal)>,
 }
 
 impl McpConfig {
@@ -84,10 +85,16 @@ impl McpConfig {
     }
 
     /// Hands the server the streams of the runtime it runs in, so the stream and
-    /// materialized view tools can report them.
+    /// materialized view tools can report them. Every call of this server is answered as
+    /// `caller`, who sees only its own streams; a server with several callers must not share one
+    /// config between them.
     #[must_use]
-    pub fn with_runtime(mut self, streams: std::sync::Arc<StreamRegistry>) -> Self {
-        self.streams = Some(streams);
+    pub fn with_runtime(
+        mut self,
+        streams: std::sync::Arc<StreamRegistry>,
+        caller: Principal,
+    ) -> Self {
+        self.streams = Some((streams, caller));
         self
     }
 }
@@ -606,17 +613,19 @@ impl Tools {
                 return Ok(function_reference(str_arg(args, "function")?));
             }
             "stream_status" => {
-                return crate::pipelines::stream_status(
-                    self.config.streams.as_deref(),
-                    address(args)?,
-                );
+                return crate::pipelines::stream_status(self.runtime(), address(args)?);
             }
             "mv_status" => {
-                return crate::pipelines::mv_status(self.config.streams.as_deref(), address(args)?);
+                return crate::pipelines::mv_status(self.runtime(), address(args)?);
             }
             _ => return Err(arg_err(format!("unknown tool `{name}`"))),
         };
         Ok(self.run(&sql, &limits).await)
+    }
+
+    /// The runtime the status tools read, and the caller they answer as.
+    fn runtime(&self) -> Option<(&StreamRegistry, &Principal)> {
+        self.config.streams.as_ref().map(|(s, p)| (&**s, p))
     }
 
     fn record(&self, id: &str, started: Instant, ok: bool, sql: &str) {
@@ -1168,10 +1177,6 @@ fn function_reference(filter: Option<&str>) -> Answer {
     let mut answer = Answer::ok(out);
     answer.structured = Some(serde_json::json!({"functions": functions}));
     answer
-}
-
-pub(crate) fn plain_error(e: &KrishivError) -> Answer {
-    plain_err(e)
 }
 
 fn plain_err(e: &KrishivError) -> Answer {
