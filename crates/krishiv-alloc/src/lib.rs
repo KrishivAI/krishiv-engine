@@ -201,7 +201,7 @@ mod cpu_check {
     /// [`super::install`] keeps it linked). Only an executable may have this section,
     /// and only binaries link this crate.
     #[used]
-    #[unsafe(link_section = ".preinit_array")]
+    #[cfg_attr(not(miri), unsafe(link_section = ".preinit_array"))]
     pub(super) static CHECK: extern "C" fn() = check;
 }
 
@@ -351,7 +351,8 @@ mod init {
     /// Runs [`init`] before the Rust runtime's first allocation (a reference
     /// from [`super::install`] keeps it linked).
     #[used]
-    #[unsafe(link_section = ".init_array")]
+    // Not a constructor under Miri, which cannot call mimalloc.
+    #[cfg_attr(not(miri), unsafe(link_section = ".init_array"))]
     pub(super) static INIT: extern "C" fn(c_int, *const *const c_char, *const *const c_char) = init;
 
     #[cfg(test)]
