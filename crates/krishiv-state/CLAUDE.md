@@ -50,7 +50,11 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `(kg)(key)0x01(sort cut at 256)(seq u64 BE)`, matched marker = row key + `0x01`. `header.rs` header format v1
   (rows, bytes, `next_seq` from 1, earliest expiry, inline rows or not; `UNEXPECTED_VERSION` for a newer one) and the
   row value. `overlay.rs` reads that see the epoch's own writes (an `EpochOnly` barrier commits nothing); it holds
-  them until `commit_epoch`, and a scan jumps over the ranges the epoch deleted. `state.rs` `WideKeyState`:
+  them until `commit_epoch`, and a scan jumps over the ranges the epoch deleted. With an `OverlaySpill`, `flush` moves
+  them to a sorted run on local disk (`runs.rs`: 64 KiB frames in krishiv-memory spill files, one frame per run in
+  memory, merged from 16 runs on; a range delete hides rows of older runs through `ranges.rs`), reads merge memory,
+  runs and committed rows, and the commit deletes the runs. A failed spill keeps the writes in memory. The caller
+  supplies the blocking-work runner and the reservations. `state.rs` `WideKeyState`:
   `append`, `upsert`, `get`, `delete`, `set_matched`, chunked `rows` by byte budget and cursor, `evict_below` (counts the range in chunks, then one `delete_range`;
   the header's expiry becomes that of the first remaining row that has one, so expiries, where present, must not
   decrease with `sort`),
@@ -60,7 +64,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `memory_bytes` counts the epoch's writes and the loaded headers with their inline rows. `expiry.rs` `ExpiryIndex` (idle keys, per-entry TTL; `take_expired` removes what it returns, one range
   delete per key group). `topk.rs` SpaceSaving, k = 32. Tests
   `tests/wide.rs` (model proptest over both backends, hysteresis, the v1 fixture `tests/fixtures/wide-header-v1.hex`
-  with `KRISHIV_BLESS=1` to rewrite it, pinned key bytes, bounded memory).
+  with `KRISHIV_BLESS=1` to rewrite it, pinned key bytes, bounded memory) and `tests/wide/spill.rs`
+  (one epoch over its budget, merges of many runs, failed spills; `KRISHIV_WIDE_KEY_MB=2048` for the full size).
 - `tests/conformance.rs`: the suite every backend passes (Memory and SlateDb): committed-only reads, restore and
   narrower restore, relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
   proptest against a `BTreeMap` model.

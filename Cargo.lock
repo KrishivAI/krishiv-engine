@@ -4047,6 +4047,8 @@ dependencies = [
 name = "krishiv-state"
 version = "0.3.0"
 dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
  "async-trait",
  "bytes",
  "codspeed-criterion-compat",
@@ -4054,6 +4056,7 @@ dependencies = [
  "krishiv-alloc",
  "krishiv-common",
  "krishiv-kernels",
+ "krishiv-memory",
  "krishiv-types",
  "mimalloc",
  "object_store",

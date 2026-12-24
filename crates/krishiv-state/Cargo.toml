@@ -18,11 +18,14 @@ default = ["slatedb"]
 slatedb = ["dep:async-trait", "dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
 
 [dependencies]
+arrow-array.workspace = true
+arrow-schema.workspace = true
 async-trait = { workspace = true, optional = true }
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }
 krishiv-kernels = { path = "../krishiv-kernels" }
+krishiv-memory = { path = "../krishiv-memory" }
 krishiv-types = { path = "../krishiv-types" }
 object_store = { workspace = true, optional = true, features = ["fs"] }
 # `moka`: the block cache (`krishiv.state.blockCacheBytes`; not `foyer`, whose foyer-common pulls the unmaintained

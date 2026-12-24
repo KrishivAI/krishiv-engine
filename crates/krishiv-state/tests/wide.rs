@@ -21,7 +21,8 @@ use krishiv_state::wide::encode::{
     header_key, key_prefix, marker_key, row_key, sort_bytes, sort_i64, take_escaped,
 };
 use krishiv_state::wide::{
-    ExpiryIndex, Form, Header, HotKey, Overlay, Row, RowValue, WideKey, WideKeyLimits, WideKeyState,
+    ExpiryIndex, Form, Header, HotKey, Overlay, OverlaySpill, Row, RowValue, WideKey,
+    WideKeyLimits, WideKeyState,
 };
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
@@ -33,7 +34,10 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use proptest::prelude::*;
 
-/// The binaries' allocator, counting live bytes for `one_wide_key_in_bounded_memory`.
+#[path = "wide/spill.rs"]
+mod spill;
+
+/// The binaries' allocator, counting live bytes for the bounded-memory tests.
 #[global_allocator]
 static GLOBAL: krishiv_alloc::heap::Counting<mimalloc::MiMalloc> =
     krishiv_alloc::heap::Counting(mimalloc::MiMalloc);
@@ -141,6 +145,8 @@ enum Step {
     Evict(usize, i8),
     /// Clear key `k`.
     Clear(usize),
+    /// Flush: with a spill, the epoch's writes become a run.
+    Flush,
     /// An `EpochOnly` barrier (no commit).
     Barrier,
     /// Commit the epoch.
@@ -157,6 +163,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (0..2usize, any::<u8>()).prop_map(|(k, i)| Step::Match(k, i)),
         1 => (0..2usize, any::<i8>()).prop_map(|(k, t)| Step::Evict(k, t)),
         1 => (0..4usize).prop_map(Step::Clear),
+        3 => Just(Step::Flush),
         1 => Just(Step::Barrier),
         1 => Just(Step::Commit),
         1 => Just(Step::Restore),
@@ -233,8 +240,13 @@ async fn check(s: &mut WideKeyState, model: &Model, at: &str) -> Result<(), Stri
     Ok(())
 }
 
-async fn run_model(be: &dyn StateBackend, steps: &[Step]) -> Result<(), String> {
-    let mut s = WideKeyState::new(open(be, "m", None).await, small());
+async fn run_model(
+    be: &dyn StateBackend,
+    steps: &[Step],
+    spill: Option<&OverlaySpill>,
+) -> Result<(), String> {
+    // Opening empty forgets what an earlier run under this name left.
+    let mut s = WideKeyState::with_spill(open(be, "m", None).await, small(), spill.cloned());
     let mut model = new_model();
     let mut epoch = 0;
     for (n, st) in steps.iter().enumerate() {
@@ -321,6 +333,7 @@ async fn run_model(be: &dyn StateBackend, steps: &[Step]) -> Result<(), String> 
                     next_seq: 1,
                 };
             }
+            Step::Flush => s.flush().await.map_err(|e| e.to_string())?,
             Step::Barrier => {
                 s.barrier().await.map_err(|e| e.to_string())?;
             }
@@ -332,7 +345,8 @@ async fn run_model(be: &dyn StateBackend, steps: &[Step]) -> Result<(), String> 
                     .map_err(|e| e.to_string())?;
                 if matches!(st, Step::Restore) {
                     drop(s);
-                    s = WideKeyState::new(open(be, "m", Some(&snap)).await, small());
+                    let handle = open(be, "m", Some(&snap)).await;
+                    s = WideKeyState::with_spill(handle, small(), spill.cloned());
                 }
             }
         }
@@ -355,9 +369,13 @@ proptest! {
     #[test]
     fn wide_keys_match_a_model(steps in proptest::collection::vec(step(), 1..60)) {
         let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| panic!("{e}"));
-        for (name, be) in backends() {
-            let r = rt.block_on(run_model(&*be, &steps));
-            prop_assert!(r.is_ok(), "{}: {:?}", name, r);
+        // With the spill, every flush makes a run.
+        let disk = spill::Disk::new(None, u64::MAX);
+        for spill in [None, Some(&disk.overlay(1))] {
+            for (name, be) in backends() {
+                let r = rt.block_on(run_model(&*be, &steps, spill));
+                prop_assert!(r.is_ok(), "{}, spill {}: {:?}", name, spill.is_some(), r);
+            }
         }
     }
 }

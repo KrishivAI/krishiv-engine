@@ -3,6 +3,8 @@
 //! over SlateDb is killed before and after each step of an epoch's barriers, and at every
 //! simulated millisecond of a commit, then restarts from a retained epoch. After every restore,
 //! and at the end from every retained epoch, the keys equal a plain model of the same operations.
+//! Each case runs twice: with the epoch's writes in memory, and with spill runs on local disk
+//! (`OverlaySpill`), one after every barrier; a killed host leaves none of their files.
 //!
 //! Only the object store and [`Observer`] outlive a crash. `Observer` stands in for the epoch
 //! manifest: an epoch counts as committed once its snapshot is recorded there.
@@ -10,13 +12,17 @@
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::collections::BTreeMap;
+use std::path::Path as FsPath;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+use krishiv_memory::{
+    MemoryConfig, MemoryPool as _, Reservation, SpillConfig, SpillManager, TreePool,
+};
 use krishiv_state::wide::encode::{sort_bytes, sort_i64};
-use krishiv_state::wide::{Row, RowValue, WideKeyLimits, WideKeyState};
+use krishiv_state::wide::{OverlaySpill, Row, RowValue, WideKeyLimits, WideKeyState};
 use krishiv_state::{
     KeyGroup, SlateDbBackend, SlateDbOptions, StateBackend, StateNamespace, StateOperatorId,
     StateSnapshot,
@@ -329,6 +335,10 @@ struct Observer {
     restart_back: usize,
     /// Instances opened so far, over all crashes and restarts: the next one's id.
     opens: Arc<AtomicU64>,
+    /// Set: the host spills after every barrier.
+    spill: Option<OverlaySpill>,
+    /// The most spill runs an epoch had at once.
+    most_runs: usize,
     done: bool,
 }
 
@@ -366,16 +376,23 @@ async fn open(
         operator: StateOperatorId(9),
         name: Arc::from("wide"),
     };
-    WideKeyState::new(be.open(&ns, 0..1, from).await.unwrap(), limits())
+    let spill = lock(o).spill.clone();
+    WideKeyState::with_spill(be.open(&ns, 0..1, from).await.unwrap(), limits(), spill)
 }
 
 /// Runs epochs `from + 1 ..= to`, each recorded once its commit returns.
 async fn run_epochs(s: &mut WideKeyState, o: &Shared, seed: u64, from: u64, to: u64) {
+    let spills = lock(o).spill.is_some();
     for epoch in from + 1..=to {
         for (i, section) in ops(seed, epoch).iter().enumerate() {
             apply(s, section).await;
             reach(o, epoch, Point::BeforeBarrier(i)).await;
             s.barrier().await.unwrap();
+            if spills {
+                s.flush().await.unwrap();
+                let mut o = lock(o);
+                o.most_runs = o.most_runs.max(s.spill_runs());
+            }
             reach(o, epoch, Point::AfterBarrier(i)).await;
         }
         s.flush().await.unwrap();
@@ -417,15 +434,67 @@ async fn host(store: Arc<dyn ObjectStore>, o: Shared, seed: u64) {
         let mut s = open(&store, &o, Some(snapshot)).await;
         let what = format!("retained {epoch}");
         check(&mut s, &Model::at(seed, *epoch), &what).await;
-        let quiet = Shared::default();
+        let quiet = Arc::new(Mutex::new(Observer {
+            spill: lock(&o).spill.clone(),
+            ..Observer::default()
+        }));
         run_epochs(&mut s, &quiet, seed, *epoch, epoch + 2).await;
     }
     lock(&o).done = true;
 }
 
-/// Runs the host to the end through `kills`. Returns the restores, or `None` when a commit ended
+/// The host's local disk, which outlives a crash.
+struct Disk {
+    spill: OverlaySpill,
+    _manager: SpillManager,
+    dir: tempfile::TempDir,
+}
+
+impl Disk {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SpillManager::open(&SpillConfig {
+            dir: dir.path().to_owned(),
+            ..SpillConfig::default()
+        })
+        .unwrap();
+        let pool = TreePool::new(&MemoryConfig::default()).child("query", None);
+        let id = pool.register("state", None);
+        // Blocking work runs in place, so a run of the simulation repeats exactly.
+        let spill = OverlaySpill::new(
+            manager.scope().unwrap(),
+            1,
+            move || Reservation::new(Arc::clone(&pool), id),
+            |work| work(),
+        );
+        Self {
+            spill,
+            _manager: manager,
+            dir,
+        }
+    }
+
+    fn files(&self) -> usize {
+        fn count(dir: &FsPath) -> usize {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .map(|p| {
+                    if p.is_dir() {
+                        count(&p)
+                    } else {
+                        usize::from(p.extension().is_some_and(|x| x == "spill"))
+                    }
+                })
+                .sum()
+        }
+        count(self.dir.path())
+    }
+}
+
+/// Runs the host to the end through `kills`, spilling to `disk` if there is one. Returns the restores, or `None` when a commit ended
 /// before the `Point::MidCommit` kill that was to interrupt it.
-fn simulate(seed: u64, kills: Vec<Kill>) -> Option<Vec<(u64, u64)>> {
+fn simulate(seed: u64, disk: Option<&Disk>, kills: Vec<Kill>) -> Option<Vec<(u64, u64)>> {
     let expected = kills.len();
     let latency = ThrottleConfig {
         wait_put_per_call: Duration::from_millis(2),
@@ -435,6 +504,7 @@ fn simulate(seed: u64, kills: Vec<Kill>) -> Option<Vec<(u64, u64)>> {
     let store: Arc<dyn ObjectStore> = Arc::new(ThrottledStore::new(InMemory::new(), latency));
     let o: Shared = Arc::new(Mutex::new(Observer {
         kills,
+        spill: disk.map(|d| d.spill.clone()),
         ..Observer::default()
     }));
     let mut sim = turmoil::Builder::new()
@@ -482,6 +552,9 @@ fn simulate(seed: u64, kills: Vec<Kill>) -> Option<Vec<(u64, u64)>> {
             kill
         };
         sim.crash("state");
+        if let Some(disk) = disk {
+            assert_eq!(disk.files(), 0, "a killed host leaves no run: {kill:?}");
+        }
         assert_eq!(
             lock(&o).committed.contains_key(&kill.epoch),
             kill.point == Point::AfterRecord,
@@ -491,6 +564,9 @@ fn simulate(seed: u64, kills: Vec<Kill>) -> Option<Vec<(u64, u64)>> {
     }
     let restores = std::mem::take(&mut lock(&o).restores);
     assert_eq!(restores.len(), expected + 1, "every kill happened");
+    // Three barriers an epoch, a run each.
+    let most_runs = lock(&o).most_runs;
+    assert_eq!(most_runs, if disk.is_some() { 3 } else { 0 });
     Some(restores)
 }
 
@@ -498,6 +574,15 @@ fn simulate(seed: u64, kills: Vec<Kill>) -> Option<Vec<(u64, u64)>> {
 /// one three before it.
 #[test]
 fn killed_around_every_barrier_step() {
+    kill_around_every_barrier_step(None);
+}
+
+#[test]
+fn killed_around_every_barrier_step_with_spill_runs() {
+    kill_around_every_barrier_step(Some(&Disk::new()));
+}
+
+fn kill_around_every_barrier_step(disk: Option<&Disk>) {
     let points = [
         Point::BeforeBarrier(0),
         Point::AfterBarrier(0),
@@ -513,7 +598,7 @@ fn killed_around_every_barrier_step() {
         let kills = [(2, 0), (4, 1), (6, 3)]
             .map(|(epoch, back)| Kill { epoch, point, back })
             .to_vec();
-        let restores = simulate(seed, kills).unwrap();
+        let restores = simulate(seed, disk, kills).unwrap();
         let want = if point == Point::AfterRecord {
             vec![(0, 0), (2, 2), (3, 4), (3, 6)]
         } else {
@@ -526,6 +611,15 @@ fn killed_around_every_barrier_step() {
 /// A commit of epoch 3 interrupted after 1 ms, 2 ms, ... until it is over before the kill.
 #[test]
 fn killed_at_every_step_of_a_commit() {
+    kill_at_every_step_of_a_commit(None);
+}
+
+#[test]
+fn killed_at_every_step_of_a_commit_with_spill_runs() {
+    kill_at_every_step_of_a_commit(Some(&Disk::new()));
+}
+
+fn kill_at_every_step_of_a_commit(disk: Option<&Disk>) {
     let mut interrupted = 0;
     for ms in 1.. {
         let kill = Kill {
@@ -533,7 +627,7 @@ fn killed_at_every_step_of_a_commit() {
             point: Point::MidCommit(ms),
             back: 0,
         };
-        let Some(restores) = simulate(11, vec![kill]) else {
+        let Some(restores) = simulate(11, disk, vec![kill]) else {
             break;
         };
         assert_eq!(restores, [(0, 0), (2, 2)], "{ms} ms");
