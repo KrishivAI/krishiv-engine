@@ -115,7 +115,7 @@ impl crate::Session {
 
     /// Whether `${...}` in a statement of this session is replaced before the statement is parsed:
     /// `spark.sql.variable.substitute` says so, except in a session that runs built-in functions
-    /// only ([`Session::new_built_ins_only_session_as_with_profile`]), which never replaces it.
+    /// only ([`Self::new_built_ins_only_session_as_with_profile`]), which never replaces it.
     #[must_use]
     pub fn substitutes_variables(&self) -> bool {
         self.substitutes_with(&self.state.conf.snapshot())
