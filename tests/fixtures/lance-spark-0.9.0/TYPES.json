@@ -1,0 +1,2968 @@
+{
+ "NOT NULL": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.nn (id INT NOT NULL) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.nn SELECT * FROM VALUES (1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "NOT_NULL_ASSERT_VIOLATION",
+    "message": "[NOT_NULL_ASSERT_VIOLATION] NULL value appeared in non-nullable field: ",
+    "sqlstate": "42000",
+    "type": "SparkRuntimeException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.nn SELECT CAST(NULL AS INT)"
+  }
+ ],
+ "array<float>": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t22 (id INT NOT NULL, v array<float>) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t22 SELECT 1, array(1f,2f)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t22 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": [
+      1.0,
+      2.0
+     ]
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t22 ORDER BY id"
+  }
+ ],
+ "array<int>": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t21 (id INT NOT NULL, v array<int>) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t21 SELECT 1, array(1,null,3)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t21 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": [
+      1,
+      null,
+      3
+     ]
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t21 ORDER BY id"
+  }
+ ],
+ "array<struct<a:int>>": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t25 (id INT NOT NULL, v array<struct<a:int>>) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t25 SELECT 1, array(named_struct('a',1),null)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t25 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": [
+      {
+       "a": 1
+      },
+      null
+     ]
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": {
+       "fields": [
+        {
+         "metadata": {},
+         "name": "a",
+         "nullable": true,
+         "type": "integer"
+        }
+       ],
+       "type": "struct"
+      },
+      "type": "array"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t25 ORDER BY id"
+  }
+ ],
+ "bigint": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t4 (id INT NOT NULL, v bigint) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t4 SELECT 1, 9223372036854775807L"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t4 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": 9223372036854775807
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t4 ORDER BY id"
+  }
+ ],
+ "binary": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t10 (id INT NOT NULL, v binary) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t10 SELECT 1, X'00FF'"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t10 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "base64": "AP8="
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "binary"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t10 ORDER BY id"
+  }
+ ],
+ "blob, format 2.1": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.blob_2_1 (id INT, b BINARY) USING lance TBLPROPERTIES ('file_format_version'='2.1','b.lance.encoding'='blob')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.blob_2_1 VALUES (1, X'010203'), (2, null), (3, X'')"
+  },
+  {
+   "rows": [
+    {
+     "b": {
+      "base64": "TEFOQ0VSRUYCACNmaWxlOi8vL291dC93aC8wMDAwMDAwMF9kYiRibG9iXzJfMQABYgAAAAAAAAAAAAAAAAAAAAM="
+     },
+     "id": 1
+    },
+    {
+     "b": null,
+     "id": 2
+    },
+    {
+     "b": {
+      "base64": ""
+     },
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "lance-encoding:blob": "true"
+     },
+     "name": "b",
+     "nullable": true,
+     "type": "binary"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.blob_2_1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": "java.lang.ArrayIndexOutOfBoundsException: Index 1 out of bounds for length 1",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT id, b__blob_pos, b__blob_size FROM lance.db.blob_2_1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "INVALID_EXTRACT_BASE_FIELD_TYPE",
+    "message": "[INVALID_EXTRACT_BASE_FIELD_TYPE] Can't extract a value from \"b\". Need a complex type [STRUCT, ARRAY, MAP] but got \"BINARY\". SQLSTATE: 42000; line 1 pos 11",
+    "sqlstate": "42000",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id, b.size, b.kind FROM lance.db.blob_2_1 ORDER BY id"
+  }
+ ],
+ "blob, format 2.2": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.blob_2_2 (id INT, b BINARY) USING lance TBLPROPERTIES ('file_format_version'='2.2','b.lance.encoding'='blob')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.blob_2_2 VALUES (1, X'010203'), (2, null), (3, X'')"
+  },
+  {
+   "rows": [
+    {
+     "b": {
+      "blob_id": 0,
+      "blob_uri": "",
+      "kind": 0,
+      "position": 0,
+      "size": 3
+     },
+     "id": 1
+    },
+    {
+     "b": null,
+     "id": 2
+    },
+    {
+     "b": {
+      "blob_id": 0,
+      "blob_uri": "",
+      "kind": 0,
+      "position": 0,
+      "size": 0
+     },
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "ARROW:extension:name": "lance.blob.v2"
+     },
+     "name": "b",
+     "nullable": true,
+     "type": {
+      "fields": [
+       {
+        "metadata": {},
+        "name": "kind",
+        "nullable": true,
+        "type": "short"
+       },
+       {
+        "metadata": {},
+        "name": "position",
+        "nullable": true,
+        "type": "long"
+       },
+       {
+        "metadata": {},
+        "name": "size",
+        "nullable": true,
+        "type": "long"
+       },
+       {
+        "metadata": {},
+        "name": "blob_id",
+        "nullable": true,
+        "type": "long"
+       },
+       {
+        "metadata": {},
+        "name": "blob_uri",
+        "nullable": true,
+        "type": "string"
+       }
+      ],
+      "type": "struct"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.blob_2_2 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+    "message": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `b__blob_pos` cannot be resolved. Did you mean one of the following? [`b`, `id`]. SQLSTATE: 42703; line 1 pos 11;",
+    "sqlstate": "42703",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id, b__blob_pos, b__blob_size FROM lance.db.blob_2_2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "kind": 0,
+     "size": 3
+    },
+    {
+     "id": 2,
+     "kind": null,
+     "size": null
+    },
+    {
+     "id": 3,
+     "kind": 0,
+     "size": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "size",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "kind",
+     "nullable": true,
+     "type": "short"
+    }
+   ],
+   "step": "SELECT id, b.size, b.kind FROM lance.db.blob_2_2 ORDER BY id"
+  }
+ ],
+ "boolean": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t0 (id INT NOT NULL, v boolean) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t0 SELECT 1, true"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t0 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": true
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "boolean"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t0 ORDER BY id"
+  }
+ ],
+ "char(5)": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t14 (id INT NOT NULL, v char(5)) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t14 SELECT 1, 'ab'"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t14 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": "ab"
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t14 ORDER BY id"
+  }
+ ],
+ "column names": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.name0 (id INT, `a b` INT) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.name0 SELECT * FROM VALUES (1,2)"
+  },
+  {
+   "rows": [
+    {
+     "a b": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "a b",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT `a b` FROM lance.db.name0"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: LanceError(Schema): Top level field c.d cannot contain `.`. Maybe you meant to create a struct field?, /workspace/rust/lance-core/src/datatypes/schema.rs:359:28",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "folder without versions": [
+     ".lance-reserved"
+    ]
+   },
+   "step": "CREATE TABLE lance.db.name1 (id INT, `c.d` INT) USING lance"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-table/src/io/commit.rs:653:26, /workspace/rust/lance/src/dataset/builder.rs:921:29",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "folder without versions": [
+     ".lance-reserved"
+    ]
+   },
+   "step": "INSERT INTO lance.db.name1 SELECT * FROM VALUES (1,2)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-table/src/io/commit.rs:653:26, /workspace/rust/lance/src/dataset/builder.rs:921:29",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT `c.d` FROM lance.db.name1"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.name2 (id INT, `É` INT) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.name2 SELECT * FROM VALUES (1,2)"
+  },
+  {
+   "rows": [
+    {
+     "é": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "é",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT `é` FROM lance.db.name2"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.name3 (id INT, `A` INT) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.name3 SELECT * FROM VALUES (1,2)"
+  },
+  {
+   "rows": [
+    {
+     "a": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "a",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT `a` FROM lance.db.name3"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.name4 (id INT, `a``b` INT) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.name4 SELECT * FROM VALUES (1,2)"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Invalid user input: Schema error: No field named \"a`b\"., /workspace/rust/lance-datafusion/src/projection.rs:428:21",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT `a``b` FROM lance.db.name4"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.name5 (id INT, `` INT) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.name5 SELECT * FROM VALUES (1,2)"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Invalid user input: Schema error: No field named ., /workspace/rust/lance-datafusion/src/projection.rs:428:21",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT `` FROM lance.db.name5"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "COLUMN_ALREADY_EXISTS",
+    "message": "[COLUMN_ALREADY_EXISTS] The column `a` already exists. Choose another name or rename the existing column. SQLSTATE: 42711",
+    "sqlstate": "42711",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "CREATE TABLE lance.db.names (a INT, A INT) USING lance"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`names` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "INSERT INTO lance.db.names SELECT * FROM VALUES (1,2)"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.names_cs (a INT, A INT) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.names_cs SELECT * FROM VALUES (1,2)"
+  },
+  {
+   "rows": [
+    {
+     "A": 2,
+     "a": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "a",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "A",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT a, A FROM lance.db.names_cs"
+  }
+ ],
+ "date": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t11 (id INT NOT NULL, v date) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t11 SELECT 1, DATE'1582-10-04'"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t11 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "date": "1582-10-04"
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "date"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t11 ORDER BY id"
+  }
+ ],
+ "decimal(10,2)": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t7 (id INT NOT NULL, v decimal(10,2)) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t7 SELECT 1, 12345678.90BD"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t7 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "decimal": "12345678.90"
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "decimal(10,2)"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t7 ORDER BY id"
+  }
+ ],
+ "decimal(38,18)": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t8 (id INT NOT NULL, v decimal(38,18)) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t8 SELECT 1, 1.000000000000000001BD"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t8 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "decimal": "1.000000000000000001"
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "decimal(38,18)"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t8 ORDER BY id"
+  }
+ ],
+ "defaults, generated and identity columns": [
+  {
+   "error": {
+    "cause": null,
+    "class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+    "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `lance`.`db`.`dflt` does not support column default value. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
+    "sqlstate": "0A000",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "CREATE TABLE lance.db.dflt (id INT, v INT DEFAULT 7) USING lance"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+    "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `lance`.`db`.`gen` does not support generated columns. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
+    "sqlstate": "0A000",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "CREATE TABLE lance.db.gen (id INT, v INT GENERATED ALWAYS AS (id + 1)) USING lance"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+    "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `lance`.`db`.`ident` does not support identity column. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
+    "sqlstate": "0A000",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "CREATE TABLE lance.db.ident (id BIGINT GENERATED ALWAYS AS IDENTITY, v INT) USING lance"
+  }
+ ],
+ "double": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t6 (id INT NOT NULL, v double) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t6 SELECT 1, -0.0D"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t6 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "float": "-0.0"
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "double"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t6 ORDER BY id"
+  }
+ ],
+ "float": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t5 (id INT NOT NULL, v float) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t5 SELECT 1, cast('NaN' as float)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t5 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "float": "nan"
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t5 ORDER BY id"
+  }
+ ],
+ "geography(4326)": [
+  {
+   "error": {
+    "cause": null,
+    "class": "UNSUPPORTED_DATATYPE",
+    "message": "[UNSUPPORTED_DATATYPE] Unsupported data type \"GEOGRAPHY(4326)\". SQLSTATE: 0A000",
+    "sqlstate": "0A000",
+    "type": "UnsupportedOperationException"
+   },
+   "state": null,
+   "step": "CREATE TABLE lance.db.t28 (id INT NOT NULL, v geography(4326)) USING lance"
+  }
+ ],
+ "geometry(4326)": [
+  {
+   "error": {
+    "cause": null,
+    "class": "UNSUPPORTED_DATATYPE",
+    "message": "[UNSUPPORTED_DATATYPE] Unsupported data type \"GEOMETRY(4326)\". SQLSTATE: 0A000",
+    "sqlstate": "0A000",
+    "type": "UnsupportedOperationException"
+   },
+   "state": null,
+   "step": "CREATE TABLE lance.db.t27 (id INT NOT NULL, v geometry(4326)) USING lance"
+  }
+ ],
+ "int": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t3 (id INT NOT NULL, v int) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t3 SELECT 1, -2147483648"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t3 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": -2147483648
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t3 ORDER BY id"
+  }
+ ],
+ "interval day to second": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t16 (id INT NOT NULL, v interval day to second) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t16 SELECT 1, INTERVAL '1 02:03:04.5' DAY TO SECOND"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t16 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "timedelta": "1 day, 2:03:04.500000"
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "interval day to second"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t16 ORDER BY id"
+  }
+ ],
+ "interval year to month": [
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: LanceError(Schema): Unsupported data type: Interval(YearMonth), /workspace/rust/lance-core/src/datatypes.rs:414:28",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "folder without versions": [
+     ".lance-reserved"
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t17 (id INT NOT NULL, v interval year to month) USING lance"
+  }
+ ],
+ "map<string,int>": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t23 (id INT NOT NULL, v map<string,int>) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t23 SELECT 1, map('a',1,'b',null)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t23 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "map": [
+       [
+        "a",
+        1
+       ],
+       [
+        "b",
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "keyType": "string",
+      "type": "map",
+      "valueContainsNull": true,
+      "valueType": "integer"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t23 ORDER BY id"
+  }
+ ],
+ "partitioned and bucketed": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "CREATE TABLE lance.db.part (id INT, p INT) USING lance PARTITIONED BY (p)"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "CREATE TABLE lance.db.buck (id INT, p INT) USING lance CLUSTERED BY (p) INTO 2 BUCKETS"
+  }
+ ],
+ "smallint": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t2 (id INT NOT NULL, v smallint) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t2 SELECT 1, 32767S"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t2 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": 32767
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "short"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t2 ORDER BY id"
+  }
+ ],
+ "string": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t9 (id INT NOT NULL, v string) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t9 SELECT 1, 'héllo'"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t9 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": "héllo"
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t9 ORDER BY id"
+  }
+ ],
+ "string collate utf8_lcase": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t26 (id INT NOT NULL, v string collate utf8_lcase) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t26 SELECT 1, 'Ab'"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t26 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": "Ab"
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t26 ORDER BY id"
+  }
+ ],
+ "struct<a:int,b:struct<c:string>>": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t24 (id INT NOT NULL, v struct<a:int,b:struct<c:string>>) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t24 SELECT 1, named_struct('a',1,'b',named_struct('c','x'))"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t24 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "a": 1,
+      "b": {
+       "c": "x"
+      }
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "fields": [
+       {
+        "metadata": {},
+        "name": "a",
+        "nullable": true,
+        "type": "integer"
+       },
+       {
+        "metadata": {},
+        "name": "b",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "c",
+           "nullable": true,
+           "type": "string"
+          }
+         ],
+         "type": "struct"
+        }
+       }
+      ],
+      "type": "struct"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t24 ORDER BY id"
+  }
+ ],
+ "time(6)": [
+  {
+   "error": {
+    "cause": null,
+    "class": "UNSUPPORTED_TIME_TYPE",
+    "message": "[UNSUPPORTED_TIME_TYPE] The data type TIME is not supported. SQLSTATE: 0A000;",
+    "sqlstate": "0A000",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "CREATE TABLE lance.db.t20 (id INT NOT NULL, v time(6)) USING lance"
+  }
+ ],
+ "time(6), time type enabled": [
+  {
+   "step": "SET spark.sql.timeType.enabled=true"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.time_on (id INT, v TIME(6)) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.time_on SELECT * FROM VALUES (1, TIME'12:34:56.123456')"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "time": "12:34:56.123456"
+     }
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "time(6)"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.time_on"
+  }
+ ],
+ "timestamp": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t12 (id INT NOT NULL, v timestamp) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t12 SELECT 1, TIMESTAMP'1900-01-01 00:00:00.123456'"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t12 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "datetime": "1900-01-01 00:00:00.123456"
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "_lance.timestamp_timezone": "UTC",
+      "_lance.timestamp_unit": "MICROSECOND"
+     },
+     "name": "v",
+     "nullable": true,
+     "type": "timestamp"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t12 ORDER BY id"
+  }
+ ],
+ "timestamp_ntz": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t13 (id INT NOT NULL, v timestamp_ntz) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t13 SELECT 1, TIMESTAMP_NTZ'9999-12-31 23:59:59.999999'"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t13 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": {
+      "datetime": "9999-12-31 23:59:59.999999"
+     }
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "_lance.timestamp_unit": "MICROSECOND"
+     },
+     "name": "v",
+     "nullable": true,
+     "type": "timestamp_ntz"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t13 ORDER BY id"
+  }
+ ],
+ "tinyint": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t1 (id INT NOT NULL, v tinyint) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t1 SELECT 1, -128Y"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t1 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": -128
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "byte"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t1 ORDER BY id"
+  }
+ ],
+ "varchar(5)": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t15 (id INT NOT NULL, v varchar(5)) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t15 SELECT 1, 'ab'"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t15 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": "ab"
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t15 ORDER BY id"
+  }
+ ],
+ "variant": [
+  {
+   "error": {
+    "cause": null,
+    "class": "UNSUPPORTED_DATATYPE",
+    "message": "[UNSUPPORTED_DATATYPE] Unsupported data type \"VARIANT\". SQLSTATE: 0A000",
+    "sqlstate": "0A000",
+    "type": "UnsupportedOperationException"
+   },
+   "state": null,
+   "step": "CREATE TABLE lance.db.t18 (id INT NOT NULL, v variant) USING lance"
+  }
+ ],
+ "vector double ": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.vec_double (id INT, v ARRAY<DOUBLE>) USING lance TBLPROPERTIES ('v.arrow.fixed-size-list.size'='2')"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_double SELECT 1, array(cast(1.5 as double), cast(2 as double))"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_double SELECT 2, null"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Array size 1 does not match FixedSizeList size 2",
+    "class": null,
+    "message": "calling sql: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_double SELECT 3, array(cast(1 as double))"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_double SELECT 4, array(cast(1 as double), null)"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": [
+      1.5,
+      2.0
+     ]
+    },
+    {
+     "id": 2,
+     "v": null
+    },
+    {
+     "id": 4,
+     "v": [
+      1.0,
+      null
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "double",
+      "type": "array"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vec_double ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "col_name": "id",
+     "comment": null,
+     "data_type": "int"
+    },
+    {
+     "col_name": "v",
+     "comment": null,
+     "data_type": "array<double>"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "comment": "name of the column"
+     },
+     "name": "col_name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "data type of the column"
+     },
+     "name": "data_type",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "comment of the column"
+     },
+     "name": "comment",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "DESCRIBE lance.db.vec_double"
+  }
+ ],
+ "vector float ": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.vec_float (id INT, v ARRAY<FLOAT>) USING lance TBLPROPERTIES ('v.arrow.fixed-size-list.size'='2')"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_float SELECT 1, array(cast(1.5 as float), cast(2 as float))"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_float SELECT 2, null"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Array size 1 does not match FixedSizeList size 2",
+    "class": null,
+    "message": "calling sql: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_float SELECT 3, array(cast(1 as float))"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_float SELECT 4, array(cast(1 as float), null)"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": [
+      1.5,
+      2.0
+     ]
+    },
+    {
+     "id": 2,
+     "v": null
+    },
+    {
+     "id": 4,
+     "v": [
+      1.0,
+      null
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vec_float ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "col_name": "id",
+     "comment": null,
+     "data_type": "int"
+    },
+    {
+     "col_name": "v",
+     "comment": null,
+     "data_type": "array<float>"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "comment": "name of the column"
+     },
+     "name": "col_name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "data type of the column"
+     },
+     "name": "data_type",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "comment of the column"
+     },
+     "name": "comment",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "DESCRIBE lance.db.vec_float"
+  }
+ ],
+ "vector float 'v.arrow.float16'='true',": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.vec_float16 (id INT, v ARRAY<FLOAT>) USING lance TBLPROPERTIES ('v.arrow.float16'='true','v.arrow.fixed-size-list.size'='2')"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_float16 SELECT 1, array(cast(1.5 as float), cast(2 as float))"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_float16 SELECT 2, null"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Array size 1 does not match FixedSizeList size 2",
+    "class": null,
+    "message": "calling sql: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_float16 SELECT 3, array(cast(1 as float))"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "INSERT INTO lance.db.vec_float16 SELECT 4, array(cast(1 as float), null)"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": [
+      1.5,
+      2.0
+     ]
+    },
+    {
+     "id": 2,
+     "v": null
+    },
+    {
+     "id": 4,
+     "v": [
+      1.0,
+      null
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2,
+      "arrow.float16": "true"
+     },
+     "name": "v",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vec_float16 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "col_name": "id",
+     "comment": null,
+     "data_type": "int"
+    },
+    {
+     "col_name": "v",
+     "comment": null,
+     "data_type": "array<float>"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "comment": "name of the column"
+     },
+     "name": "col_name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "data type of the column"
+     },
+     "name": "data_type",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "comment of the column"
+     },
+     "name": "comment",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "DESCRIBE lance.db.vec_float16"
+  }
+ ],
+ "vector int ": [
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Vector column 'v' must have element type FLOAT or DOUBLE, found: IntegerType",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": null,
+   "step": "CREATE TABLE lance.db.vec_int (id INT, v ARRAY<INT>) USING lance TBLPROPERTIES ('v.arrow.fixed-size-list.size'='2')"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`vec_int` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "INSERT INTO lance.db.vec_int SELECT 1, array(cast(1.5 as int), cast(2 as int))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`vec_int` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "INSERT INTO lance.db.vec_int SELECT 2, null"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`vec_int` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "INSERT INTO lance.db.vec_int SELECT 3, array(cast(1 as int))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`vec_int` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "INSERT INTO lance.db.vec_int SELECT 4, array(cast(1 as int), null)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`vec_int` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM lance.db.vec_int ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`vec_int` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "DESCRIBE lance.db.vec_int"
+  }
+ ],
+ "void": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.t19 (id INT NOT NULL, v void) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.t19 SELECT 1, null"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.t19 SELECT 2, null"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "v": null
+    },
+    {
+     "id": 2,
+     "v": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "v",
+     "nullable": true,
+     "type": "void"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.t19 ORDER BY id"
+  }
+ ]
+}

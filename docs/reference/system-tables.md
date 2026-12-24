@@ -30,6 +30,9 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 
 Run `DESCRIBE system.<table>` for the columns of your version.
 
+In `system.queries` and `system.sessions`, `delegated_by` names the service that acted for the principal and `actor` the
+agent or token it acted for them with, as the platform named it. Both are null when the principal connected directly.
+
 ## `system.query_history`
 
 Stability: experimental since 0.4. New columns are added at the end.
