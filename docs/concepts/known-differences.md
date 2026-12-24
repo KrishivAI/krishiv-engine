@@ -1544,7 +1544,7 @@ The 3.5 and 4.0 profiles accept some features that Spark 3.5 or 4.0 refuse, most
 (`krishiv server`), `krishiv.connect.sparkProfile`, or `SessionBuilder::profile` in an embedded session; the default
 for Spark Connect clients is `auto`. A query that runs here under those profiles may fail on Spark 3.5.9 or 4.0.0.
 Of the 234 checks in Krishiv's Spark compatibility tests, 26 work under profile 3.5 where Spark 3.5.9 fails, and 11 work under
-profile 4.0 where Spark 4.0.0 fails. Those counts cover all areas of the matrix, not only SQL syntax. The SQL syntax
+profile 4.0 where Spark 4.0.0 fails. Those counts cover all areas of those tests, not only SQL syntax. The SQL syntax
 includes recursive CTEs, pipe syntax (`|>`), `QUALIFY`, `SELECT * EXCEPT`, scripting, session variables and SQL user-defined
 functions (`CREATE FUNCTION`). Other areas include `toArrow`, `lateralJoin`, `asTable`, `arrow_udf`, `applyInArrow`,
 XML round trips and store assignment with STRICT and CHECK on Parquet (3.5), and VARIANT, store assignment, CHECK

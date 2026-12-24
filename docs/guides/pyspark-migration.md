@@ -139,7 +139,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 | [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
-| [Syntax that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 do not](../concepts/known-differences.md#syntax-that-the-35-and-40-profiles-accept-but-spark-35-and-40-do-not) |
+| [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
 | [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
 
 ## Where it runs
