@@ -912,6 +912,7 @@ impl Session {
                 },
                 output,
                 version: None,
+                identity: None,
             }));
         let mut df = DataFrame::new(self.clone(), Arc::new(plan));
         df.keep.push(entry);

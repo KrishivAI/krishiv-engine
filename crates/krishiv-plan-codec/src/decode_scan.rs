@@ -10,6 +10,7 @@ use krishiv_plan::{Scan, TableVersion};
 use crate::arrow::type_from;
 use crate::decode::{Decoder, bound_column, layout, read_source, required};
 use crate::error::Result;
+use crate::identity::{checked, decode_identity};
 use crate::proto as pb;
 
 impl Decoder {
@@ -26,9 +27,8 @@ impl Decoder {
             })
             .transpose()?;
         let row_stage = required(&s.row_stage, "the row stage settings")?;
-        Ok(ScanNode {
-            id: ScanId(s.id),
-            scan: Scan {
+        let scan = checked(
+            Scan {
                 source: read_source(required(&s.source, "a scan source")?)?,
                 output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
                 version: s.version.map(TableVersion),
@@ -37,7 +37,13 @@ impl Decoder {
                     .iter()
                     .map(crate::decode_variant::variant_request)
                     .collect::<Result<_>>()?,
+                identity: decode_identity(s.identity.as_ref())?,
             },
+            None,
+        )?;
+        Ok(ScanNode {
+            id: ScanId(s.id),
+            scan,
             projection: s
                 .projection
                 .iter()

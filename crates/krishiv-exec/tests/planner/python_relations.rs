@@ -1261,6 +1261,7 @@ fn run_big(
         },
         output: vec![k.clone(), v],
         version: None,
+        identity: None,
     }));
     let plan = Plan::try_new(node(Arc::new(scan), &k)).unwrap();
     let cx = krishiv_exec::planner::PlanningContext::new(

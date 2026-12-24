@@ -37,6 +37,7 @@ fn scan() -> LogicalPlan {
         },
         output: Vec::new(),
         version: None,
+        identity: None,
     }))
 }
 

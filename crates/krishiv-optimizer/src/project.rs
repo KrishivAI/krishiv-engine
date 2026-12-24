@@ -193,6 +193,7 @@ mod tests {
             },
             output: vec![s1.clone(), s2.clone()],
             version: None,
+            identity: None,
         }));
         let keys = vec![column(&s1), column(&s2)];
         let aggregate = plan(PlanNode::Aggregate {

@@ -467,6 +467,7 @@ impl CallerCatalog for RestCatalog {
                 kind: TableKind::Table,
                 file_metadata: FileMetadata::None,
                 column_comments,
+                identity: None,
             };
             let relation = self.relation(&id.namespace, &id.name);
             let vended =

@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::secret::OptionValue;
 use krishiv_exec::AsOfMergeDirection;
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{
@@ -34,6 +34,7 @@ use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
+use crate::identity::{encode_identity, option};
 use crate::proto as pb;
 use crate::write_base::{encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
@@ -802,6 +803,7 @@ impl Encoder {
             output,
             version,
             variant_requests,
+            identity: _,
         } = table;
         if !variant_requests.is_empty() {
             return Err(CodecError::Unsupported(
@@ -813,6 +815,7 @@ impl Encoder {
                 .map(|(k, v)| map_entry(k, v))
                 .collect::<Result<Vec<_>>>()
         };
+        let request_base = request.base();
         let request = match request {
             TableWriteRequest::Write(w) => {
                 let (mode, filter) = match &w.mode {
@@ -868,6 +871,7 @@ impl Encoder {
                     .map(|c| bound_column(c, &self.nested))
                     .collect::<Result<_>>()?,
                 version: version.map(|v| v.0),
+                identity: encode_identity(table, Some(request_base))?,
             }),
             request: Some(request),
         })
@@ -884,6 +888,7 @@ impl Encoder {
             output,
             version,
             variant_requests,
+            identity: _,
         } = &node.scan;
         let filter = node
             .filter
@@ -917,6 +922,7 @@ impl Encoder {
                 .iter()
                 .map(|r| crate::encode_variant::variant_request(r, &self.nested))
                 .collect::<Result<_>>()?,
+            identity: encode_identity(&node.scan, None)?,
         })
     }
 
@@ -1727,29 +1733,6 @@ fn map_entry(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
             "the option `{key}` is a URL with credentials (use a secret reference)"
         ))),
     }
-}
-
-/// A plan carries plain text and `secret(scope, key)` references only.
-fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
-    use pb::option_value::Kind;
-    let kind = match value {
-        OptionValue::Plain(s) => Kind::Plain(s.clone()),
-        OptionValue::Secret(SecretValue::Reference { scope, key }) => Kind::Secret(pb::SecretRef {
-            scope: scope.clone(),
-            key: key.clone(),
-        }),
-        OptionValue::Secret(SecretValue::Inline(_)) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is an inline secret (use a secret reference)"
-            )));
-        }
-        OptionValue::Url(_) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is a URL with credentials (use a secret reference)"
-            )));
-        }
-    };
-    Ok(pb::OptionValue { kind: Some(kind) })
 }
 
 /// The IPC bytes of the Arrow type `t`; `nested` is set when it is or holds an

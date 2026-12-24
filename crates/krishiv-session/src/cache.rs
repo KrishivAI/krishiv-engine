@@ -1370,6 +1370,7 @@ impl RelationCache {
                         },
                         output,
                         version: None,
+                        identity: None,
                     }))
                     .with_origin(node.origin),
                 ))

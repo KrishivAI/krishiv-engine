@@ -384,6 +384,7 @@ impl CallerCatalog for SqlCatalog {
                 kind: TableKind::Table,
                 file_metadata: FileMetadata::None,
                 column_comments,
+                identity: None,
             };
             let table = SqlTable {
                 relation: self.inner.relation(&id.namespace, &id.name),

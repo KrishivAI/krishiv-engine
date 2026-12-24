@@ -320,6 +320,7 @@ fn scan(id: u64) -> PhysNode {
                 nullable: false,
             }],
             version: None,
+            identity: None,
         },
         projection: vec![krishiv_io::ColumnPath::new("id")],
         filter: None,

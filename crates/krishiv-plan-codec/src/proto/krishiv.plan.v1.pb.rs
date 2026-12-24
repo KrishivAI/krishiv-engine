@@ -326,6 +326,57 @@ pub struct TableRef {
     pub output: ::prost::alloc::vec::Vec<BoundColumn>,
     #[prost(sint64, optional, tag = "3")]
     pub version: ::core::option::Option<i64>,
+    /// 4 is taken by a feature in review.
+    /// Which table is written, for a process without its catalog.
+    /// feature: table_identity
+    #[prost(message, optional, tag = "5")]
+    pub identity: ::core::option::Option<TableIdentity>,
+}
+/// Which table a scan reads or a write changes, so that a process without its
+/// catalog opens the same one (design 0.4-scan-version).
+/// feature: table_identity
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TableIdentity {
+    #[prost(enumeration = "TableStorage", tag = "3")]
+    pub storage: i32,
+    #[prost(oneof = "table_identity::Format", tags = "1, 2")]
+    pub format: ::core::option::Option<table_identity::Format>,
+}
+/// Nested message and enum types in `TableIdentity`.
+pub mod table_identity {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Format {
+        #[prost(message, tag = "1")]
+        Iceberg(super::IcebergIdentity),
+        #[prost(message, tag = "2")]
+        Delta(super::DeltaIdentity),
+    }
+}
+/// feature: table_identity
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct IcebergIdentity {
+    /// The table's UUID, never nil. Absent for a format v1 table whose metadata
+    /// has none.
+    #[prost(string, optional, tag = "1")]
+    pub table_uuid: ::core::option::Option<::prost::alloc::string::String>,
+    /// The branch read: "main" for the current version. Absent when a snapshot
+    /// was named, or a tag, which is one.
+    #[prost(string, optional, tag = "2")]
+    pub ref_name: ::core::option::Option<::prost::alloc::string::String>,
+    /// The metadata file the plan was made from. A location with credentials, a
+    /// query string or a fragment is not encodable.
+    #[prost(message, optional, tag = "3")]
+    pub metadata_file: ::core::option::Option<OptionValue>,
+}
+/// feature: table_identity
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeltaIdentity {
+    /// `metaData.id` at the version read.
+    #[prost(string, tag = "1")]
+    pub metadata_id: ::prost::alloc::string::String,
+    /// The table's root directory; as `IcebergIdentity.metadata_file`.
+    #[prost(message, optional, tag = "2")]
+    pub root: ::core::option::Option<OptionValue>,
 }
 /// feature: table_write
 /// A write: the table's writer for `mode`.
@@ -1731,6 +1782,12 @@ pub struct ScanNode {
     /// feature: variant_scan_request
     #[prost(message, repeated, tag = "10")]
     pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
+    /// 11 is taken by a feature in review.
+    /// Which table is read, for a process without its catalog; its version is
+    /// `version`.
+    /// feature: table_identity
+    #[prost(message, optional, tag = "12")]
+    pub identity: ::core::option::Option<TableIdentity>,
 }
 /// The extractions of one variant column (`krishiv_io::VariantRequest`).
 /// feature: variant_scan_request
@@ -2421,6 +2478,39 @@ pub struct CalendarLiteral {
     pub days: i32,
     #[prost(sint64, tag = "3")]
     pub micros: i64,
+}
+/// How a table's files are reached.
+/// feature: table_identity
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum TableStorage {
+    Unspecified = 0,
+    /// With the identity of the node.
+    Node = 1,
+    /// Only with credentials the table's catalog hands out.
+    Vended = 2,
+}
+impl TableStorage {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "TABLE_STORAGE_UNSPECIFIED",
+            Self::Node => "TABLE_STORAGE_NODE",
+            Self::Vended => "TABLE_STORAGE_VENDED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "TABLE_STORAGE_UNSPECIFIED" => Some(Self::Unspecified),
+            "TABLE_STORAGE_NODE" => Some(Self::Node),
+            "TABLE_STORAGE_VENDED" => Some(Self::Vended),
+            _ => None,
+        }
+    }
 }
 /// feature: table_write
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]

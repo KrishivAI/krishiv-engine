@@ -83,6 +83,7 @@ mod encode_stream;
 mod encode_variant;
 mod error;
 pub mod features;
+mod identity;
 /// The generated protobuf types of `krishiv.plan.v1`.
 pub mod proto;
 mod write_base;

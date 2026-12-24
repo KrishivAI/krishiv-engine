@@ -36,7 +36,7 @@ use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, ReadSource, ResolvedExpr, ResolvedFunction, Scan, SourceId, Span,
-    TableVersion, YearMonthField,
+    TableFormatIdentity, TableIdentity, TableStorage, TableVersion, YearMonthField,
 };
 use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid, parse_data_type};
@@ -150,6 +150,40 @@ pub(crate) fn write_plan() -> krishiv_exec::physical::WritePlan {
     }
 }
 
+/// The UUID of the Iceberg tables with an identity.
+pub(crate) const ICEBERG_UUID: &str = "6c1f1f0e-3a5b-4f2d-9e1c-0a1b2c3d4e5f";
+
+/// An Iceberg table read at `ref_name`.
+pub(crate) fn iceberg_identity(ref_name: Option<&str>) -> TableIdentity {
+    TableIdentity::new(
+        TableFormatIdentity::Iceberg {
+            table_uuid: Some(ICEBERG_UUID.to_owned()),
+            ref_name: ref_name.map(str::to_owned),
+            metadata_file: OptionValue::Plain("s3://b/t/metadata/00003-a.metadata.json".to_owned()),
+        },
+        TableStorage::Node,
+    )
+}
+
+/// A Delta table reached through `storage`.
+pub(crate) fn delta_identity(storage: TableStorage) -> TableIdentity {
+    TableIdentity::new(
+        TableFormatIdentity::Delta {
+            metadata_id: "a1b2c3".to_owned(),
+            root: OptionValue::Plain("s3://b/t".to_owned()),
+        },
+        storage,
+    )
+}
+
+/// [`table_scan`] of the table `identity` names, at `version`.
+pub(crate) fn identified_scan(identity: TableIdentity, version: Option<i64>) -> ScanNode {
+    let mut node = table_scan();
+    node.scan.identity = Some(Arc::new(identity));
+    node.scan.version = version.map(TableVersion);
+    node
+}
+
 /// A scan of a table, with a pushed filter and both runtime-filter specs.
 pub(crate) fn table_scan() -> ScanNode {
     let options = BTreeMap::from([
@@ -171,6 +205,7 @@ pub(crate) fn table_scan() -> ScanNode {
             },
             output: scan_columns(),
             version: Some(TableVersion(42)),
+            identity: None,
         },
         projection: vec![ColumnPath::new("a"), ColumnPath::nested(["s", "inner"])],
         filter: Some(ScanFilter {
@@ -209,6 +244,7 @@ pub(crate) fn file_scan() -> ScanNode {
             ),
             output: scan_columns(),
             version: None,
+            identity: None,
         },
         projection: vec![ColumnPath::new("a")],
         filter: None,
@@ -1548,6 +1584,75 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                             base
                         })
                         .with_read(Some(ReadContext::new(None, ReadFiles::Unknown))),
+                ),
+            },
+        ),
+        (
+            "identity_iceberg_branch",
+            PhysNode::Scan(identified_scan(iceberg_identity(Some("main")), Some(42))),
+        ),
+        (
+            "identity_iceberg_snapshot",
+            PhysNode::Scan(identified_scan(
+                iceberg_identity(None),
+                Some(-4_242_424_242),
+            )),
+        ),
+        (
+            "identity_iceberg_no_snapshot",
+            PhysNode::Scan(identified_scan(iceberg_identity(Some("main")), None)),
+        ),
+        (
+            "identity_iceberg_no_uuid",
+            PhysNode::Scan(identified_scan(
+                TableIdentity::new(
+                    TableFormatIdentity::Iceberg {
+                        table_uuid: None,
+                        ref_name: Some("audit".to_owned()),
+                        metadata_file: OptionValue::Plain(
+                            "/w/db/t/metadata/v1.metadata.json".to_owned(),
+                        ),
+                    },
+                    TableStorage::Node,
+                ),
+                Some(42),
+            )),
+        ),
+        (
+            "identity_delta",
+            PhysNode::Scan(identified_scan(
+                delta_identity(TableStorage::Node),
+                Some(17),
+            )),
+        ),
+        (
+            "identity_vended",
+            PhysNode::Scan(identified_scan(
+                delta_identity(TableStorage::Vended),
+                Some(17),
+            )),
+        ),
+        (
+            "identity_merge",
+            PhysNode::TableWrite {
+                input: Box::new(PhysNode::Scan(identified_scan(
+                    delta_identity(TableStorage::Node),
+                    Some(17),
+                ))),
+                table: identified_scan(iceberg_identity(Some("main")), Some(42)).scan,
+                request: TableWriteRequest::RowLevel(
+                    RowLevelWrite::new(
+                        RowLevelOperation::Merge,
+                        "`c`.`db`.`t`",
+                        written_schema(),
+                        vec![b"part-0.parquet".to_vec()],
+                        None,
+                    )
+                    .with_base(TableBase::new(BaseVersion::Iceberg {
+                        table_uuid: ICEBERG_UUID.to_owned(),
+                        ref_name: "main".to_owned(),
+                        snapshot_id: Some(42),
+                    })),
                 ),
             },
         ),

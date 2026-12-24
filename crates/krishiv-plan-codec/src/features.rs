@@ -195,6 +195,7 @@ registry! {
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
+    (table_identity, TableIdentity, POST_MIGRATION_READER_VERSION, Semantic, "Which Iceberg or Delta table a scan reads or a `TableWrite` changes (`ScanNode.identity`, `TableRef.identity`, design 0.4-scan-version): the table's UUID or metadata id, the ref, the metadata file or root, and whether its files need credentials the catalog hands out. A reader without it would open the table by its name, which may be another table by then."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
     (table_write_base, TableWriteBase, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` request's pinned table state and read context (`WriteRequest`/`RowLevelWrite` `base` and `read`, design 0.4-commit-protocol §4): the version, ids and isolation level the write was planned against, and what the statement read of its own target, for the commit's conflict check. A reader without it would commit against the table's head with no validation; a sink must read them in the same step that has the session pin a base."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
@@ -303,6 +304,8 @@ pub enum Construct<'a> {
     FileSourceSchema,
     /// A metadata-only `DELETE` (`DELETE_WHERE_OPTION` on a row-level write).
     TableDeleteWhere,
+    /// Which Iceberg or Delta table a scan reads or a write changes (`Scan.identity`).
+    TableIdentity,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
     /// A scan of a local relation (`ReadSource::Local`).
@@ -449,6 +452,9 @@ fn visit_scan<'a>(scan: &'a krishiv_exec::physical::ScanNode, f: &mut impl FnMut
     }
     if !scan.scan.variant_requests.is_empty() {
         f(Construct::VariantScanRequest);
+    }
+    if scan.scan.identity.is_some() {
+        f(Construct::TableIdentity);
     }
 }
 
@@ -698,6 +704,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::NestedLiteralType | Construct::SchemaType => Some(Feature::NestedTypes),
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
+        Construct::TableIdentity => Some(Feature::TableIdentity),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
@@ -980,6 +987,9 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         // scan's is.
         PhysNode::TableWrite { request, table, .. } => {
             visit_read_source(&table.source, f);
+            if table.identity.is_some() {
+                f(Construct::TableIdentity);
+            }
             if request.read().is_some() || *request.base() != TableBase::new(TableVersion::Absent) {
                 f(Construct::TableWriteBase);
             }

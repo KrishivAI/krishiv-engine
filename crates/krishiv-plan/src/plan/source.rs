@@ -10,6 +10,8 @@ use krishiv_common::secret::OptionValue;
 
 use crate::{BoundColumn, Expr};
 
+use super::TableIdentity;
+
 /// What an unresolved read reads.
 ///
 /// Option values are typed ([`OptionValue`], ADR 0038): front ends build
@@ -132,6 +134,10 @@ pub struct Scan {
     /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
     /// Empty unless the variant-pushdown rule rewrote the scan.
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// Which table is read, for a process without its catalog; `None` for a source that is not an Iceberg or Delta
+    /// table. Copied from the catalog's answer ([`TableMeta::identity`](crate::TableMeta::identity)), never computed
+    /// later.
+    pub identity: Option<Arc<TableIdentity>>,
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated

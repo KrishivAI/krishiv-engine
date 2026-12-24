@@ -508,6 +508,7 @@ impl Gen<'_> {
                 source: self.source(),
                 output: self.many(0, 2, Gen::bound),
                 version: self.flag().then(|| TableVersion(i64::from(self.pick(9)))),
+                identity: None,
             }),
             3 => PlanNode::CteRef(CteRef {
                 name: self.name(),
@@ -1442,6 +1443,8 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             output,
             version,
             variant_requests,
+            // Not in the structural key yet (`encode.rs`).
+            identity: _,
         }) => {
             site!(
                 w,

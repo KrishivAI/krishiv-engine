@@ -41,6 +41,7 @@ use crate::arrow::{schema_from, type_from};
 use crate::decode_sketch::ThetaKind;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
+use crate::identity::{checked, decode_identity};
 use crate::proto as pb;
 use crate::write_base::{decode_base, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
@@ -828,16 +829,20 @@ impl Decoder {
         };
         Ok(PhysNode::TableWrite {
             input: self.boxed(t.input)?,
-            table: Scan {
-                source: read_source(required(&table.source, "a written table's source")?)?,
-                output: table
-                    .output
-                    .iter()
-                    .map(bound_column)
-                    .collect::<Result<_>>()?,
-                version: table.version.map(TableVersion),
-                variant_requests: Vec::new(),
-            },
+            table: checked(
+                Scan {
+                    source: read_source(required(&table.source, "a written table's source")?)?,
+                    output: table
+                        .output
+                        .iter()
+                        .map(bound_column)
+                        .collect::<Result<_>>()?,
+                    version: table.version.map(TableVersion),
+                    variant_requests: Vec::new(),
+                    identity: decode_identity(table.identity.as_ref())?,
+                },
+                Some(request.base()),
+            )?,
             request,
         })
     }
@@ -1613,7 +1618,7 @@ pub(crate) fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
     })
 }
 
-fn option(m: &pb::OptionValue) -> Result<OptionValue> {
+pub(crate) fn option(m: &pb::OptionValue) -> Result<OptionValue> {
     Ok(match required(&m.kind, "an option value")? {
         pb::option_value::Kind::Plain(s) => OptionValue::Plain(s.clone()),
         pb::option_value::Kind::Secret(r) => OptionValue::Secret(SecretValue::Reference {

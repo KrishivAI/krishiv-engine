@@ -38,6 +38,7 @@ fn scan(ids: &[u64], names: &[&str]) -> LogicalPlan {
         },
         output,
         version: None,
+        identity: None,
     }))
 }
 

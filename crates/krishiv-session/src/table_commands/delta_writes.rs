@@ -144,6 +144,7 @@ impl Session {
                     source,
                     output: bound(&columns),
                     version: None,
+                    identity: None,
                 };
                 (scan, df.clone(), Some(a))
             }
@@ -265,6 +266,7 @@ impl Session {
             },
             output: bound(&columns),
             version: None,
+            identity: None,
         };
         // The rows, and no rows of the hidden table: its scan in the plan makes the
         // query load it, so the write's target resolves on the worker.

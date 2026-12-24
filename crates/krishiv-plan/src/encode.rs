@@ -902,6 +902,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 output,
                 version,
                 variant_requests,
+                identity: _, // Not in the key yet: that comes with the catalogs that fill it.
             }) => {
                 self.source(source);
                 self.len(output.len());

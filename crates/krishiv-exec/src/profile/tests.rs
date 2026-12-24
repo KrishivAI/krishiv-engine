@@ -970,6 +970,7 @@ fn scan_of(table: &str, cols: &[(u64, &str)], filter: Option<Expr>) -> PhysNode 
             },
             output: cols.iter().map(|(i, n)| col(*i, n)).collect(),
             version: None,
+            identity: None,
         },
         projection: Vec::new(),
         filter: filter.map(|p| ScanFilter {

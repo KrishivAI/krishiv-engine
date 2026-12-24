@@ -199,6 +199,7 @@ impl Resolver<'_> {
             },
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: meta.version,
+            identity: meta.identity.clone(),
         });
         let mut rel = self.make(p.origin, node, out, &[]);
         self.with_metadata_column(&mut rel, meta.file_metadata, &qual);
@@ -263,6 +264,7 @@ impl Resolver<'_> {
             source: bound.read.clone(),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
+            identity: None,
         });
         let metadata = match &bound.read {
             ReadSource::Files { format, .. } => file_metadata(format),
@@ -301,6 +303,7 @@ impl Resolver<'_> {
             source: ReadSource::Local(l.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
+            identity: None,
         });
         Ok(self.make(p.origin, node, out, &[]))
     }

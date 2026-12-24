@@ -136,6 +136,8 @@ pub struct TableMeta {
     pub file_metadata: FileMetadata,
     /// Column comments by column name (Spark's `comment` field metadata); a column without one is absent.
     pub column_comments: BTreeMap<String, String>,
+    /// Which table this is, for a process without the catalog; `None` when it is not an Iceberg or Delta table.
+    pub identity: Option<Arc<crate::TableIdentity>>,
 }
 
 /// The metadata half of a catalog (spec 13 §7); scans and writes are an
@@ -835,6 +837,7 @@ impl MemoryCatalog {
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: BTreeMap::new(),
+            identity: None,
         };
         self.tables.insert((namespace, ident.name), meta);
         self.epoch += 1;
