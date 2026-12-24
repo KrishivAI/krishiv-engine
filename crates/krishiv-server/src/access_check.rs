@@ -29,7 +29,8 @@ use krishiv_common::config::{
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_connect_server::auth::SessionOpenCheck;
 use krishiv_connect_server::auth::session_open::{
-    AccessCheckAnswer, AccessCheckRequest, AnsweredPrincipal, DenyReason, Grant, PlatformAway,
+    AccessCheckAnswer, AccessCheckRequest, AnsweredPrincipal, CheckKind, DenyReason, Grant,
+    PlatformAway,
 };
 use serde_json::{Map, Value, json};
 
@@ -218,14 +219,28 @@ impl HttpAccessCheck {
 
     /// The client to call with. The platform rewrites the CA file in place during the member's
     /// life (computes.md `update_trust`), so a changed file builds a new client; a file that no
-    /// longer reads or holds no certificate keeps the last good client, logged once per change.
+    /// longer reads (a missing one included) or holds no certificate keeps the last good client,
+    /// logged once per change.
     fn client(&self) -> reqwest::Client {
         let mut built = self
             .client
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(path) = &self.ca_file {
-            let now = FileStamp::of(path).ok();
+            let now = match FileStamp::of(path) {
+                Ok(stamp) => Some(stamp),
+                Err(e) => {
+                    if built.ca_stamp.take().is_some() {
+                        tracing::warn!(
+                            target: "krishiv::connect",
+                            ca_file = %path.display(),
+                            error = %e,
+                            "platform access check: the CA file cannot be read; the last good one serves on"
+                        );
+                    }
+                    None
+                }
+            };
             if now.is_some() && now != built.ca_stamp {
                 match build(&self.url, Some(path), self.timeout) {
                     Ok(fresh) => {
@@ -366,10 +381,18 @@ pub fn request_body(request: &AccessCheckRequest) -> Value {
     body.insert("compute_id".into(), json!(request.compute_id));
     body.insert("verb".into(), json!(request.verb));
     body.insert("session_id".into(), json!(request.session_id));
-    body.insert(
-        "subject".into(),
-        json!({"name": request.subject.name, "tenant": request.subject.tenant}),
-    );
+    let mut subject = Map::new();
+    subject.insert("name".into(), json!(request.subject.name));
+    if request.kind == CheckKind::Token {
+        subject.insert("tenant".into(), json!(request.subject.tenant));
+    }
+    if let Some(method) = request.subject.method {
+        subject.insert("method".into(), json!(method));
+    }
+    body.insert("subject".into(), Value::Object(subject));
+    if let Some(delegated_by) = &request.subject.delegated_by {
+        body.insert("delegated_by".into(), json!(delegated_by));
+    }
     if let Some(actor) = &request.actor {
         body.insert("actor".into(), json!(actor));
     }
@@ -398,11 +421,13 @@ pub fn parse_answer(body: &[u8]) -> Result<AccessCheckAnswer, PlatformAway> {
         .ok_or_else(|| malformed("not an object"))?;
     match object.get("allowed") {
         Some(Value::Bool(false)) => {
-            let reason = object
-                .get("reason")
-                .and_then(Value::as_str)
-                .and_then(DenyReason::parse)
-                .unwrap_or(DenyReason::Unrecognized);
+            let reason = match object.get("reason") {
+                None | Some(Value::Null) => DenyReason::unrecognized(None),
+                Some(Value::String(s)) => {
+                    DenyReason::parse(s).unwrap_or_else(|| DenyReason::unrecognized(Some(s)))
+                }
+                Some(other) => DenyReason::unrecognized(Some(&other.to_string())),
+            };
             Ok(AccessCheckAnswer::Denied(reason))
         }
         Some(Value::Bool(true)) => {
