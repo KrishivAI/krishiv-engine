@@ -130,7 +130,7 @@ jobs:
         run: |
           python=true
           if { [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; } && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(crates/krishiv-python/|python/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
+            | grep -qE '^(crates/krishiv-python/|python/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label|docs-examples-test)\.sh$|tests/scripts/docs_examples_|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
@@ -417,6 +417,7 @@ jobs:
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
           uv run --frozen --no-sync pytest -q
+          ./package_check.sh
       # The generator scripts are not a package; they use the python/ tool environment
       # and their own tests/scripts/pyproject.toml configuration.
       - name: tests/scripts/ (ruff, ty)
@@ -442,7 +443,7 @@ jobs:
       # The release gate on the nightly run (.github/scripts/require-green-nightly.sh), with a fake `gh`.
       - name: tests/scripts/ (release gate, candidate version and runner re-run tests)
         working-directory: tests/scripts
-        run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py
+        run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py test_docs_examples_run.py
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
@@ -1558,12 +1559,13 @@ jobs:
         env:
           PY: ${{ matrix.python }}
         run: .github/scripts/quickstart-test.sh dist "$PY"
-      # P3-T074: the docs quickstart and migration guide and the sample notebooks, run the same way.
+      # P3-T074: the examples of every docs page and the sample notebooks, run the same way. A block that
+      # cannot run says why (`<!-- no-run: reason -->`); a broken example fails this job.
       - name: Docs examples and notebooks (clean venv, built wheel)
         if: matrix.coverage
         env:
           PY: ${{ matrix.python }}
-        run: .github/scripts/docs-examples-test.sh dist "$PY"
+        run: .github/scripts/docs-examples-test.sh dist "$PY" --all
       # Python diff coverage is a merge gate (this job is part of the required
       # `wheels-ok`): at least 90% of the executable lines a PR adds under
       # python/krishiv must run in the pytest run above, counted as coverage.py
