@@ -12,6 +12,8 @@
 pub mod gate;
 #[cfg(feature = "http")]
 pub mod http;
+pub(crate) mod pipelines;
+mod progress;
 pub mod protocol;
 pub mod run;
 pub mod server;
