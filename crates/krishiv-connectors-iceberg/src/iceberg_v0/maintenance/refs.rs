@@ -610,6 +610,26 @@ async fn commit_op(
                 .into());
             }
             CommitOutcome::Refused { class, status } => {
+                // A copy of the request may have landed before the refusal: the append's files
+                // may go only once the table was read without its snapshot.
+                if let Some(empty) = &empty {
+                    *unresolved = true;
+                    let read = table.load(true).await.map_err(|e| {
+                        KrishivError::from(KrishivIcebergRefsCommitStateUnknown {
+                            r#ref: op.target().to_owned(),
+                            table: name,
+                            reason: format!(
+                                "the catalog refused the change with {class} (HTTP {status}), and \
+                                 the table could not be read to see whether a copy of the request \
+                                 had landed: {e}"
+                            ),
+                        })
+                    })?;
+                    *unresolved = false;
+                    if read.snapshot_by_id(empty.new.snapshot_id).is_some() {
+                        return Ok((Moved { before, after }, Some(read)));
+                    }
+                }
                 return Err(refused_error(table.name(), class, status));
             }
             CommitOutcome::Failed(e) => return Err(e),

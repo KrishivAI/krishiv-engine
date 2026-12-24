@@ -41,6 +41,8 @@ enum Before {
     Refused,
     /// Refused with a class: final.
     Classed,
+    /// The request applies, but its duplicate is refused with a class.
+    LandedClassed,
     /// The request applies, but its duplicate answers a conflict.
     Duplicated,
     /// Another table takes the name.
@@ -51,6 +53,8 @@ struct Memory {
     meta: Mutex<TableMetadata>,
     script: Mutex<VecDeque<Before>>,
     requests: Mutex<u32>,
+    /// Every load after the first request fails.
+    unreadable: bool,
     /// The manifest lists of the snapshots requests added.
     lists: Mutex<Vec<String>>,
     io: FileIO,
@@ -62,6 +66,7 @@ impl Memory {
             meta: Mutex::new(meta),
             script: Mutex::default(),
             requests: Mutex::default(),
+            unreadable: false,
             lists: Mutex::default(),
             io: FileIO::new_with_memory(),
         }
@@ -134,6 +139,13 @@ impl CommitTable for Memory {
                     status: 403,
                 };
             }
+            Some(Before::LandedClassed) => {
+                *meta = updated(&meta, updates);
+                return CommitOutcome::Refused {
+                    class: "KRISHIV_LEASE_LOST".to_owned(),
+                    status: 403,
+                };
+            }
             Some(Before::Duplicated) => {
                 *meta = updated(&meta, updates);
                 return CommitOutcome::Conflict {
@@ -158,6 +170,12 @@ impl CommitTable for Memory {
     }
 
     async fn load(&self, _all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        if self.unreadable && self.requests() > 0 {
+            return Err(krishiv_common::error::InternalError {
+                message: "the catalog is unreachable".to_owned(),
+            }
+            .into());
+        }
         Ok(self.metadata())
     }
 }
@@ -816,6 +834,36 @@ fn a_retried_empty_branch_writes_a_list_per_attempt() {
     assert_eq!(e.error_class(), ErrorClass::KrishivIcebergRefsCommitFailed);
     assert_eq!(t.kept_lists(), [false; 5]);
     assert_eq!(refs_rows(&t.metadata()), json!([]));
+}
+
+/// A classed refusal may answer a duplicate of a request that applied: the table is read before
+/// the snapshot's files go, and they stay when it cannot be read.
+#[test]
+fn a_classed_refusal_keeps_the_files_of_a_branch_that_may_have_landed() {
+    let change = create(RefKind::Branch, "b");
+    let t = Memory::new(table(&[], json!({}))).then(Before::LandedClassed);
+    let moved = run(&t, &change).unwrap();
+    assert_eq!(t.requests(), 1);
+    assert_eq!(t.kept_lists(), [true]);
+    let id = moved.after.unwrap().to_string();
+    assert_eq!(refs_rows(&t.metadata())[0][2], json!(id));
+
+    for before in [Before::LandedClassed, Before::Classed] {
+        let mut t = Memory::new(table(&[], json!({}))).then(before);
+        t.unreadable = true;
+        let e = run(&t, &change).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivIcebergRefsCommitStateUnknown
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains("KRISHIV_LEASE_LOST") && text.contains("unreachable"),
+            "{e}"
+        );
+        assert_eq!(t.requests(), 1);
+        assert_eq!(t.kept_lists(), [true]);
+    }
 }
 
 /// A refusal with a class sends one request, names the class and removes the snapshot's files.

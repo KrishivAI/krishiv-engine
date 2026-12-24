@@ -7,6 +7,7 @@
 //! a 503 with `Retry-After`, a duplicated request, a request that never left).
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -314,7 +315,7 @@ enum Wire {
     /// Delivered twice: the first copy landed, the client sees the second's answer.
     Duplicated,
     /// Delivered twice: the first copy landed, the second is refused with a class.
-    LandedClassed,
+    LandedClassed(&'static str),
     /// Refused before it left (the egress policy).
     NeverSent,
 }
@@ -327,6 +328,8 @@ struct Server {
     posts: Mutex<usize>,
     /// The `all_snapshots` flag of every load.
     loads: Mutex<Vec<bool>>,
+    /// Every load fails.
+    unreadable: AtomicBool,
 }
 
 impl Server {
@@ -336,6 +339,7 @@ impl Server {
             script: Mutex::new(script.iter().copied().collect()),
             posts: Mutex::new(0),
             loads: Mutex::new(Vec::new()),
+            unreadable: AtomicBool::new(false),
         })
     }
 
@@ -419,11 +423,11 @@ impl RestCommitTransport for Server {
                 let _ = self.land(&request);
                 self.land(&request)
             }
-            Wire::LandedClassed => {
+            Wire::LandedClassed(message) => {
                 let _ = self.land(&request);
                 (
                     403,
-                    classed_body(403, "ForbiddenException", "KRISHIV_LEASE_LOST", "no"),
+                    classed_body(403, "ForbiddenException", "KRISHIV_LEASE_LOST", message),
                 )
             }
             Wire::NeverSent => unreachable!(),
@@ -437,6 +441,12 @@ impl RestCommitTransport for Server {
 
     async fn load(&self, all_snapshots: bool) -> Result<Vec<u8>, KrishivError> {
         self.loads.lock().unwrap().push(all_snapshots);
+        if self.unreadable.load(Ordering::SeqCst) {
+            return Err(krishiv_common::error::InternalError {
+                message: "the catalog is unreachable".to_owned(),
+            }
+            .into());
+        }
         let (m, location) = self.cat.metadata();
         let m = if all_snapshots { m } else { refs_only(&m) };
         Ok(
@@ -698,12 +708,41 @@ fn a_classed_refusal_of_a_rebase_after_an_unknown_answer_stays_unknown() {
 #[test]
 fn a_classed_refusal_of_a_landed_request_is_the_commit() {
     let mut c = case();
-    let server = wire(&mut c, &[Wire::LandedClassed]);
+    let server = wire(&mut c, &[Wire::LandedClassed("no")]);
     let m = run(&mut c, &server).unwrap();
     assert!(m.snapshot_by_id(OURS).is_some());
     assert_eq!(*server.posts.lock().unwrap(), 1);
     assert!(exists(&c.list(1)) && exists(&c.data()));
     check(&c, &server, &[INIT, MINE]);
+}
+
+/// The look after a refusal fails: whether a copy of the request landed is unknown, so nothing
+/// is deleted, whether it had landed or not, and whatever the refusal's text says.
+#[test]
+fn a_classed_refusal_whose_look_fails_is_unknown_and_deletes_nothing() {
+    for (script, landed) in [
+        (Wire::LandedClassed("no"), true),
+        (Wire::LandedClassed("Snapshot already exists for: 5"), true),
+        (LEASE_LOST, false),
+    ] {
+        let mut c = case();
+        let server = wire(&mut c, &[script]);
+        server.unreadable.store(true, Ordering::SeqCst);
+        let e = run(&mut c, &server).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivIcebergCommitStateUnknown
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains("KRISHIV_LEASE_LOST") && text.contains("unreachable"),
+            "{e}"
+        );
+        assert_eq!(*server.posts.lock().unwrap(), 1);
+        assert_eq!(*server.loads.lock().unwrap(), [true]);
+        assert!(exists(&c.list(1)) && exists(&c.manifest()) && exists(&c.data()));
+        check(&c, &server, if landed { &[INIT, MINE] } else { &[INIT] });
+    }
 }
 
 /// A 409 that carries a class is retried; the class is in the error once the budget is spent.

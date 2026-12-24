@@ -107,7 +107,8 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   v2 → v3 is rebased; Java reuses manifests across any upgrade (a divergence toward refusal).
 - A catalog's refusal with a class (`CommitOutcome::Refused`: a 4xx with `krishiv_error_class`, not a
   `CommitFailedException`; ADR 0075 A point 8) is final: one look for the write's key, no resend and no rebase;
-  `KRISHIV_ICEBERG_COMMIT_REFUSED`, or state unknown naming the class once any request had an unknown answer.
+  `KRISHIV_ICEBERG_COMMIT_REFUSED`, or state unknown naming the class (files kept) once any request had an unknown
+  answer or when that look fails. `maintenance/refs.rs` looks the same way for a branch made on an empty table.
 - An overwrite's removals (`filter.rs`) are re-applied to **every** attempt's base, never reused from an earlier one;
   a rewritten manifest carries only live entries (an older `DELETED` entry copied as `EXISTING` would bring a removed
   file back), and a base manifest is never deleted. A file to remove that is not live in the base is a conflict, never

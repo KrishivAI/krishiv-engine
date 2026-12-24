@@ -369,6 +369,9 @@ enum End {
         class: String,
         /// The HTTP status.
         status: u16,
+        /// Why the look for the write's key failed: a copy of the request may
+        /// have landed, so nothing may be deleted.
+        look_failed: Option<String>,
     },
     /// The budget (requests or time) ran out.
     Exhausted,
@@ -608,13 +611,18 @@ impl Loop<'_> {
                     CommitOutcome::Refused { class, status } => {
                         // One look for the key, outside the budget: a lost or
                         // duplicated request may have landed before the
-                        // refusal. A failed look changes nothing.
-                        if let Ok(m) = self.table.load(true).await
-                            && matches!(self.found(&m), Ok(Some(_)))
-                        {
-                            return Ok(m);
-                        }
-                        return Err(End::Refused { class, status });
+                        // refusal. If the look fails, that stays unknown and
+                        // the write's files must stay.
+                        let look_failed = match self.table.load(true).await {
+                            Ok(m) if matches!(self.found(&m), Ok(Some(_))) => return Ok(m),
+                            Ok(_) => None,
+                            Err(e) => Some(e.to_string()),
+                        };
+                        return Err(End::Refused {
+                            class,
+                            status,
+                            look_failed,
+                        });
                     }
                     CommitOutcome::Unknown(reason) => {
                         if !unknown {
@@ -1017,8 +1025,12 @@ impl Loop<'_> {
     async fn finish(&self, end: End, new: &NewManifests) -> KrishivError {
         // A refusal after any unknown answer is reported as unknown even when
         // the branch has left that attempt's base (ADR 0075 A point 4).
-        let refused_after_unknown = self.ever_unknown && matches!(end, End::Refused { .. });
-        if !self.unresolved.is_empty() || self.searching || refused_after_unknown {
+        // So is one whose look for the key failed.
+        let refused_unknown = match &end {
+            End::Refused { look_failed, .. } => self.ever_unknown || look_failed.is_some(),
+            _ => false,
+        };
+        if !self.unresolved.is_empty() || self.searching || refused_unknown {
             let reason = match end {
                 End::Exhausted => format!(
                     "the retry budget ran out after {} requests, the last answered with: {}",
@@ -1030,7 +1042,15 @@ impl Loop<'_> {
                 ),
                 End::Partial { filter, file } => FilterError::partial_text(&filter, &file),
                 End::Error(e) => e.to_string(),
-                End::Refused { class, status } => format!(
+                End::Refused {
+                    class,
+                    status,
+                    look_failed: Some(e),
+                } => format!(
+                    "the catalog refused the write with {class} (HTTP {status}), and the table \
+                     could not be read to see whether a copy of the request had landed: {e}"
+                ),
+                End::Refused { class, status, .. } => format!(
                     "an earlier request had no definite answer, and the catalog then refused \
                      the write with {class} (HTTP {status})"
                 ),
@@ -1072,7 +1092,7 @@ impl Loop<'_> {
             }
             .into(),
             End::Error(e) => e,
-            End::Refused { class, status } => refused_error(self.table.name(), class, status),
+            End::Refused { class, status, .. } => refused_error(self.table.name(), class, status),
         }
     }
 }
