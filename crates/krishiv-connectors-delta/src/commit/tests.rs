@@ -1248,6 +1248,7 @@ fn describe(snapshot: &SnapshotRef, description: &str) -> metadata::MetadataComm
         operation: "SET TBLPROPERTIES".to_owned(),
         parameters,
         metadata: body,
+        protocol: None,
         user_metadata: Some("um".to_owned()),
     }
 }

@@ -647,6 +647,11 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         let mut stall = Stall::new();
+        // The manifest is read after the commit, so a compaction that lands in between shows fewer
+        // instances than the snapshot was taken over (and rightly recorded). `seen` is therefore the
+        // bound for the next commit: its flush writes the manifest by compare-and-swap, so it starts
+        // from this manifest or a later one, and compaction only ever removes a parent's files.
+        let mut seen = usize::MAX;
         loop {
             epoch += 1;
             for i in 0..8_u32 {
@@ -659,15 +664,20 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
                 .commit_epoch(EpochId(epoch))
                 .await
                 .unwrap_or_else(|e| panic!("{e}"));
+            let depth = SlateDbBackend::ancestry_depth(&snap).unwrap_or_else(|| panic!("depth"));
+            assert!(
+                usize::from(depth) <= seen,
+                "restart {restart}: depth {depth}, but the commit before it left {seen} instances"
+            );
+            if seen <= 2 {
+                break;
+            }
             let m = manifest(snap.clone()).await;
-            let still_read = m
+            seen = m
                 .external_dbs()
                 .iter()
                 .filter(|e| !e.sst_ids.is_empty())
                 .count();
-            if still_read <= 2 {
-                break;
-            }
             stall.check(
                 &m,
                 &format!("restart {restart}: the parent's files were never compacted away"),

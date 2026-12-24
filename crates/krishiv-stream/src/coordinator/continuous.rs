@@ -27,11 +27,16 @@
 //!   (or the marker, for a group-closing epoch), as in the epoch-batched loop.
 //! - The record, cut, manifest and marker creates share the one write lane; the sinks' commit
 //!   is not on it, so a slow commit never delays a barrier (T11). A slow create delays the
-//!   record behind it and so, by R10, the next barrier.
+//!   record behind it and so, by R10, the next barrier. A checkpoint barrier that would start a
+//!   new commit group waits while `maxInFlightCheckpoints` groups wait behind the committing one.
 //!
 //! The first failure (a create not ours, a lost task, a sink commit's error) stops the lane: the
 //! write in flight and a sink commit in flight finish first, then the error is returned and every
 //! later call is refused. A `Cancel` does the same and returns [`EpochOutcome::Cancelled`].
+//!
+//! A `Stop` requests no later barrier: the epochs in flight finish, the open commit group is
+//! closed at its newest durable checkpoint and committed, then the loop returns
+//! [`EpochOutcome::Stopped`].
 //!
 //! The continuous profile has no `foreachBatch` (Spark refuses it with a continuous trigger at
 //! analysis): a query that reaches this loop with a hook is a planner bug, `INTERNAL_ERROR`.
@@ -91,6 +96,12 @@ pub struct ContinuousLoop<'a> {
     interval: Duration,
     kinds: BarrierKinds,
     groups: CommitGroups,
+    /// `maxInFlightCheckpoints`: also the commit groups that may wait behind the committing one.
+    max_in_flight_checkpoints: u32,
+    /// Closed groups whose commit marker has not landed.
+    uncommitted: usize,
+    /// The newest durable checkpoint epoch.
+    last_durable: Option<EpochId>,
     watermarks: WatermarkTracker,
     /// The loop's time: ticks times `interval`.
     elapsed: Duration,
@@ -169,6 +180,9 @@ impl<'a> ContinuousLoop<'a> {
             interval: cadence.epoch_interval,
             kinds: cadence.barriers(),
             groups: cadence.commit_groups(),
+            max_in_flight_checkpoints: cadence.max_in_flight_checkpoints,
+            uncommitted: 0,
+            last_durable: None,
             watermarks,
             elapsed: Duration::ZERO,
             start_timestamp_us: 0,
@@ -446,8 +460,9 @@ impl<'a> ContinuousLoop<'a> {
         )
     }
 
-    /// Runs until `Cancel` ([`EpochOutcome::Cancelled`]) or a failure; the driver restarts the
-    /// generation after a failure (R17).
+    /// Runs until a `Stop` ([`EpochOutcome::Stopped`], after the open commit group is committed),
+    /// a `Cancel` ([`EpochOutcome::Cancelled`]) or a failure; the driver restarts the generation
+    /// after a failure (R17).
     ///
     /// # Errors
     /// A task's, a write's or a sink commit's failure (the write and the commit in flight
@@ -477,6 +492,12 @@ impl<'a> ContinuousLoop<'a> {
         loop {
             if self.core.cancelled {
                 return Ok(EpochOutcome::Cancelled);
+            }
+            if self.core.stopping {
+                if self.stopped() {
+                    return Ok(EpochOutcome::Stopped);
+                }
+                self.start_commit();
             }
             match self.turn().await {
                 Turn::Event(event) => {
@@ -728,8 +749,15 @@ impl<'a> ContinuousLoop<'a> {
         let Some(epoch) = self.core.tracker.next_to_inject() else {
             return Ok(false);
         };
+        if self.core.stopping {
+            return Ok(false);
+        }
         let replay = self.replay_through.is_some_and(|c| epoch <= c);
         if !(self.due || replay) || !self.core.tracker.may_inject() {
+            return Ok(false);
+        }
+        // The barrier stays due: the marker that lands asks again.
+        if self.core.tracker.is_checkpoint(epoch) == Some(true) && self.commits_behind() {
             return Ok(false);
         }
         let following = epoch
@@ -872,7 +900,9 @@ impl<'a> ContinuousLoop<'a> {
             WriteKind::Cut => {}
             WriteKind::Manifest => {
                 self.core.tracker.durable(epoch)?;
+                self.last_durable = Some(epoch);
                 if self.groups.durable() {
+                    self.uncommitted += 1;
                     self.to_commit.push_back(epoch);
                 } else {
                     let _cancelled = self.core.release(epoch).await?;
@@ -880,6 +910,7 @@ impl<'a> ContinuousLoop<'a> {
             }
             WriteKind::Commit => {
                 self.core.tracker.committed(epoch)?;
+                self.uncommitted = self.uncommitted.saturating_sub(1);
                 let _cancelled = self.core.release(epoch).await?;
                 self.forget()?;
             }
@@ -894,6 +925,33 @@ impl<'a> ContinuousLoop<'a> {
         {
             self.committing = Some((epoch, self.core.io.writer().commit(epoch)));
         }
+    }
+
+    /// Whether the next checkpoint would start a commit group while the sinks' commits are already
+    /// `maxInFlightCheckpoints` groups behind the one committing.
+    fn commits_behind(&self) -> bool {
+        let count = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
+        let every = count(self.groups.every().max(1));
+        let started =
+            count(self.groups.open()).saturating_add(self.core.tracker.in_flight_checkpoints());
+        started.is_multiple_of(every)
+            && self.uncommitted.saturating_add(started / every)
+                > count(self.max_in_flight_checkpoints.max(1))
+    }
+
+    /// Whether a stop is done: every epoch in flight is aligned and durable, and every durable
+    /// checkpoint committed. Closes the open group once nothing more can join it.
+    fn stopped(&mut self) -> bool {
+        if !self.injected.is_empty() || self.core.tracker.in_flight_checkpoints() > 0 {
+            return false;
+        }
+        if self.groups.close()
+            && let Some(epoch) = self.last_durable
+        {
+            self.to_commit.push_back(epoch);
+            self.uncommitted += 1;
+        }
+        self.uncommitted == 0
     }
 
     /// Forgets the finished epochs at the front (an `EpochOnly` epoch at `Aligned`, a checkpoint

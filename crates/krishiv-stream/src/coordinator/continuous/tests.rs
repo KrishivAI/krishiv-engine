@@ -458,7 +458,7 @@ fn config() -> LoopConfig {
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
-        previous_tasks: Vec::new(),
+        previous: None,
         cancel_grace_period: Duration::from_secs(30),
         released: crate::ReleasedThrough::default(),
     }
@@ -1262,11 +1262,16 @@ async fn a_split_ended_in_a_replayed_cut_gets_no_later_unit() {
         d < 4 && 4 < c,
         "epoch 4 is replayed, and one after it: d {d}, c {c}"
     );
-    let s1: Vec<&Read> = reads.iter().filter(|r| r.0 == split(1)).collect();
-    assert!(
-        s1.iter()
-            .all(|r| r.2.as_ref().is_some_and(|to| to.bytes[0] <= 5)),
-        "s1 is read only up to its end in cut 4: {s1:?}"
+    let s1: Vec<Read> = reads.iter().filter(|r| r.0 == split(1)).cloned().collect();
+    let expected: Vec<Read> = (d + 1..=4)
+        .map(|e| {
+            let from = u8::try_from(e).unwrap();
+            (split(1), off(from), Some(off(from + 1)))
+        })
+        .collect();
+    assert_eq!(
+        s1, expected,
+        "s1 is read up to its end in cut 4, then never"
     );
     assert!(
         reads.iter().any(|r| r.0 == split(0) && r.2.is_none()),
@@ -1344,4 +1349,150 @@ async fn a_split_finished_in_an_unaligned_barrier_is_not_handed_over() {
         assigned.iter().all(|(_, _, s)| s != &split(1)),
         "s1 finished in e0, yet it was handed over: {assigned:?}, reads {reads:?}"
     );
+}
+
+/// Manifests written and commits started, by the log.
+fn manifests_and_commits(log: &Log) -> (usize, usize) {
+    let log = lines(log);
+    let manifests: Vec<_> = (0..200)
+        .map(|e| format!("put {}", Manifest::path(EpochId(e))))
+        .collect();
+    (
+        log.iter().filter(|l| manifests.contains(l)).count(),
+        log.iter().filter(|l| l.starts_with("commit start")).count(),
+    )
+}
+
+/// A sink commit that never returns bounds the checkpoints behind it: one group commits and
+/// `maxInFlightCheckpoints` groups wait; barriers of epoch-only kind are not held by it.
+#[tokio::test(start_paused = true)]
+async fn checkpoints_wait_while_the_sink_commits_are_behind() {
+    for (max, every, manifests) in [(2, 1, 3), (1, 3, 6)] {
+        let log = Log::default();
+        let mut io = FakeIo::new(&log);
+        io.writer.commit_takes = Duration::from_secs(3_600);
+        let store = LogStore::new(Arc::clone(&log));
+        let cadence = cadence(Duration::from_secs(1), max, every);
+        let mut lp = new_loop(&io, &store, &cadence);
+        let _start = started(&mut lp, &io).await;
+        run_for(&mut lp, Duration::from_secs(60)).await;
+        assert_eq!(
+            manifests_and_commits(&log),
+            (manifests, 1),
+            "max {max}, every {every}"
+        );
+    }
+}
+
+/// The marker that lands lets the held checkpoint go.
+#[tokio::test(start_paused = true)]
+async fn a_landed_commit_resumes_the_held_checkpoints() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.commit_takes = Duration::from_secs(20);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_secs(50)).await;
+    assert_eq!(manifests_and_commits(&log), (4, 3));
+}
+
+/// Sends `event` to the loop `after` this long.
+fn send_after(io: &FakeIo, after: Duration, event: CoordinatorEvent) {
+    let tx = io.tx.clone();
+    let _send = tokio::spawn(async move {
+        tokio::time::sleep(after).await;
+        let _sent = tx.send(event);
+    });
+}
+
+/// A stop commits the open group at its newest durable checkpoint, waits for a slow sink and the
+/// marker, then ends; later calls are refused.
+#[tokio::test(start_paused = true)]
+async fn a_stop_commits_the_open_group_then_ends() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.commit_takes = Duration::from_secs(5);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(1), 1, 100);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    send_after(&io, Duration::from_millis(3_500), CoordinatorEvent::Stop);
+    let outcome = lp.run().await.map_err(|e| e.to_string());
+    assert_eq!(outcome, Ok(EpochOutcome::Stopped));
+    let (manifests, commits) = manifests_and_commits(&log);
+    assert!(manifests > 1, "several checkpoints in the open group");
+    assert_eq!(commits, 1);
+    let log = lines(&log);
+    let last = (0..200)
+        .rev()
+        .map(EpochId)
+        .find(|e| log.contains(&format!("put {}", Manifest::path(*e))))
+        .unwrap();
+    let end = index_of(&log, &format!("commit end {}", last.0));
+    assert!(end < index_of(&log, &format!("put {}", marker_path(last))));
+    assert!(lp.run().await.is_err(), "a run after its end is refused");
+}
+
+/// A stop read while the sink commits waits for that commit, then commits the checkpoints that
+/// became durable behind it.
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_a_commit_waits_for_it_and_the_ones_behind_it() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.commit_takes = Duration::from_secs(10);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(1), 2, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    send_after(&io, Duration::from_millis(5_500), CoordinatorEvent::Stop);
+    let outcome = lp.run().await.map_err(|e| e.to_string());
+    assert_eq!(outcome, Ok(EpochOutcome::Stopped));
+    let (manifests, commits) = manifests_and_commits(&log);
+    assert!(manifests > 1, "checkpoints waited behind the commit");
+    assert_eq!(manifests, commits, "one commit per checkpoint");
+}
+
+/// A stop read while a manifest is pending, with the next barrier held back by
+/// `maxInFlightCheckpoints`, waits for the manifest, commits it and requests no barrier.
+#[tokio::test(start_paused = true)]
+async fn a_stop_with_a_held_back_barrier_commits_the_pending_checkpoint() {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    let store = Arc::new(LogStore::new(Arc::clone(&log)));
+    store.hold(Manifest::path(EpochId(1)));
+    let cadence = cadence(Duration::from_secs(1), 1, 3);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    send_after(&io, Duration::from_millis(4_500), CoordinatorEvent::Stop);
+    let (held, held_log) = (Arc::clone(&store), Arc::clone(&log));
+    let _release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(5_500)).await;
+        note(&held_log, "released".to_owned());
+        held.release_all();
+    });
+    let outcome = lp.run().await.map_err(|e| e.to_string());
+    assert_eq!(outcome, Ok(EpochOutcome::Stopped));
+    let log = lines(&log);
+    let released = index_of(&log, "released");
+    let _marker = index_of(&log, &format!("put {}", marker_path(EpochId(1))));
+    let later = log[released..].iter().filter(|l| l.starts_with("request"));
+    assert_eq!(later.count(), 0, "{log:?}");
+}
+
+/// A stop with every checkpoint committed commits nothing again.
+#[tokio::test(start_paused = true)]
+async fn a_stop_without_an_open_group_commits_nothing_more() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    send_after(&io, Duration::from_millis(3_500), CoordinatorEvent::Stop);
+    let outcome = lp.run().await.map_err(|e| e.to_string());
+    assert_eq!(outcome, Ok(EpochOutcome::Stopped));
+    let (manifests, commits) = manifests_and_commits(&log);
+    assert!(manifests > 1);
+    assert_eq!(manifests, commits, "one commit per checkpoint");
 }

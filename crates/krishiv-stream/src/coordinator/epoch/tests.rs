@@ -409,6 +409,31 @@ fn a_restart_keeps_durable_epochs_and_the_ended_tasks_they_hold() {
 }
 
 #[test]
+fn a_restart_over_a_manifest_the_tracker_had_not_seen_durable_keeps_it() {
+    // The manifest of epoch 0 landed, but the attempt failed before the tracker heard of it.
+    let mut t = EpochTracker::new(GEN, 1);
+    start(&mut t, 0, true);
+    t.ack(ack(0, 1), AckKind::Ended).unwrap();
+    t.ack(ack(0, 0), AckKind::Barrier).unwrap();
+    t.align(EpochId(0)).unwrap();
+
+    t.restart(GEN + 1, Some(EpochId(0)));
+    assert_eq!(t.phase(EpochId(0)), Some(EpochPhase::Durable));
+    assert_eq!(
+        t.ended().get(&task(1)).and_then(|e| e.prepared_in),
+        Some(EpochId(0)),
+        "the manifest of epoch 0 holds the end of task 1"
+    );
+    t.open(EpochId(1), true).unwrap();
+    t.inject(EpochId(1), [task(0), task(1)]).unwrap();
+    let mut a = ack(1, 0);
+    a.generation = GEN + 1;
+    assert_eq!(t.ack(a, AckKind::Barrier).unwrap(), taken(true));
+    t.align(EpochId(1)).unwrap();
+    t.durable(EpochId(1)).unwrap();
+}
+
+#[test]
 fn an_end_in_an_open_epoch_is_taken_and_its_injection_does_not_wait_for_it() {
     let mut t = EpochTracker::new(GEN, 1);
     t.open(EpochId(0), false).unwrap_or_else(|e| panic!("{e}"));

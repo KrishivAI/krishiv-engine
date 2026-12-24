@@ -1,0 +1,59 @@
+{
+ "delta_spark": "4.4.1",
+ "format_version": 1,
+ "generator": "tests/scripts/gen_delta_fixtures.py variant-shredding",
+ "spark": "4.2.0",
+ "tables": {
+  "variant-shredded": {
+   "created": true,
+   "protocol": {
+    "minReaderVersion": 3,
+    "minWriterVersion": 7,
+    "readerFeatures": [
+     "variantType",
+     "variantShredding-preview"
+    ],
+    "writerFeatures": [
+     "variantType",
+     "variantShredding-preview",
+     "invariants",
+     "appendOnly"
+    ]
+   }
+  },
+  "variant-shredded-ga": {
+   "created": true,
+   "protocol": {
+    "minReaderVersion": 3,
+    "minWriterVersion": 7,
+    "readerFeatures": [
+     "variantType",
+     "variantShredding"
+    ],
+    "writerFeatures": [
+     "variantType",
+     "variantShredding",
+     "invariants",
+     "appendOnly"
+    ]
+   }
+  },
+  "variant-shredded-off": {
+   "created": true,
+   "protocol": {
+    "minReaderVersion": 3,
+    "minWriterVersion": 7,
+    "readerFeatures": [
+     "variantShredding-preview",
+     "variantType"
+    ],
+    "writerFeatures": [
+     "variantShredding-preview",
+     "variantType",
+     "invariants",
+     "appendOnly"
+    ]
+   }
+  }
+ }
+}

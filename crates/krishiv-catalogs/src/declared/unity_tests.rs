@@ -135,6 +135,11 @@ async fn schemas_and_tables_are_listed() {
         catalog.list_tables(&who, &db).await.unwrap(),
         Some(vec!["t".to_owned()])
     );
+    // Any letter case: the listing folds the schema as a case-insensitive load does.
+    assert_eq!(
+        catalog.list_tables(&who, &["DB".to_owned()]).await.unwrap(),
+        Some(vec!["t".to_owned()])
+    );
     assert_eq!(catalog.list_tables(&who, &gone).await.unwrap(), None);
     assert_eq!(catalog.list_tables(&who, &[]).await.unwrap(), None);
 }
