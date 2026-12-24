@@ -49,6 +49,10 @@ collations-icu = ["krishiv-session/collations-icu"]
 insta = { workspace = true }
 # The built-in function registry, for its function-matrix coverage test.
 krishiv-functions = { path = "../krishiv-functions" }
+# The IVM rewrite, for the random-query oracle.
+krishiv-optimizer = { path = "../krishiv-optimizer" }
+# The empty UDF library the optimizer takes.
+krishiv-udf-sdk = { path = "../krishiv-udf-sdk" }
 # The analyzer's test context, for the type-coercion goldens.
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 krishiv-types = { path = "../krishiv-types" }

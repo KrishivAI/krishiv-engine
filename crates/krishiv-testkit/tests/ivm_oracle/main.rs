@@ -19,5 +19,6 @@ mod agg_keys;
 mod changes;
 mod distinct;
 mod join;
+mod random_queries;
 mod recompute;
 mod reference;
