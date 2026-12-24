@@ -61,7 +61,7 @@ use super::lineage::{self, LineageSource, LineageSplit};
 use super::sink::{IcebergWriteSink, WriteTarget};
 use super::statistics_file::enabled as statistics_enabled;
 use super::table::IcebergTable;
-use super::types::arrow_schema;
+use super::types::scan_schema;
 use super::write::DEFAULT_MAX_OPEN_FILES;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
@@ -169,7 +169,7 @@ impl IcebergTableProvider {
                     snapshot.schema_id
                 ))
             })?;
-        let arrow = arrow_schema(schema)?;
+        let arrow = scan_schema(schema)?;
         let name_mapping = table
             .table
             .metadata()

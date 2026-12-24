@@ -704,7 +704,7 @@ pub(super) fn annotate(
     Ok(SchemaDescriptor::new(Arc::new(root)))
 }
 
-fn write_failed(e: &parquet::errors::ParquetError) -> FormatError {
+pub(super) fn write_failed(e: &parquet::errors::ParquetError) -> FormatError {
     FormatError::WriteFailed(e.to_string())
 }
 
@@ -769,7 +769,7 @@ fn annotate_type(t: &TypePtr, arrow: &DataType) -> FormatResult<TypePtr> {
 
 /// The group `t` with `fields`, its repetition, id and annotation kept
 /// (or `logical` instead).
-fn rebuild_group(
+pub(super) fn rebuild_group(
     t: &TypePtr,
     fields: Vec<TypePtr>,
     logical: Option<LogicalType>,

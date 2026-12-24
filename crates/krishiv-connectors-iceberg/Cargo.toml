@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 arrow-array = { workspace = true }
+arrow-buffer = { workspace = true }
 arrow-cast = { workspace = true }
 # Equality delete keys (row format) and dropping deleted rows.
 arrow-row = { workspace = true }
@@ -52,7 +53,6 @@ parquet = { workspace = true, features = ["arrow"], optional = true }
 object_store = { workspace = true, optional = true }
 
 [dev-dependencies]
-arrow-buffer = { workspace = true }
 criterion.workspace = true
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 krishiv-sql = { path = "../krishiv-sql" }

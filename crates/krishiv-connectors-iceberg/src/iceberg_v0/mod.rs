@@ -13,6 +13,7 @@ pub(crate) mod append;
 pub(crate) mod changelog;
 pub(crate) mod commit;
 pub(crate) mod data_file;
+mod defaults;
 pub(crate) mod delete_write;
 pub(crate) mod deletes;
 pub(crate) mod eq_deletes;
@@ -45,6 +46,7 @@ pub(crate) mod table;
 #[cfg(feature = "testing")]
 pub(crate) mod testing;
 pub(crate) mod types;
+pub(crate) mod uuid;
 pub(crate) mod validate;
 pub(crate) mod write;
 pub(crate) mod write_metrics;
@@ -142,6 +144,8 @@ mod table_tests;
 mod tests;
 #[cfg(test)]
 mod type_golden_tests;
+#[cfg(test)]
+mod type_write_tests;
 #[cfg(test)]
 mod validate_tests;
 #[cfg(test)]
