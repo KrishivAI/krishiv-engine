@@ -45,7 +45,8 @@ With the key on, a registered connector is also reached from SQL.
 | `DROP TABLE t` | removes the catalog entry; the connector is not called |
 
 - A table keeps its options and passes them to `open` on every read and insert. Spark 4.2.0 passes a `CREATE TABLE` of a third-party source no options, only a temporary view; Krishiv differs on purpose.
-- The schema is fixed when the table is created. A column list must be the connector's schema (names, order, types).
+- The schema is fixed when the table is created. A column list must be the connector's schema (names, order, types). Spark 4.2.0 accepts another list and may fail at the first read.
+- `spark.sql.sources.default` does not name a connector: write `USING name`.
 - **Secrets are refused** in `OPTIONS`, because the catalog stores them as plain text: `secret(...)`, a key that looks like a credential and a URL that carries one. A connector's other option values are stored unencrypted. To pass a secret, use `read().format(name).option(..)`. A store setting that only an administrator may change (an endpoint, a region, an account, a key file) is refused too.
 - A connector's option values are all treated as sensitive: `DESCRIBE`, `SHOW CREATE TABLE`, `EXPLAIN` and the query history show `*********(redacted)` or the keys only.
 - Refused: `CREATE TABLE ... AS SELECT`, `REPLACE TABLE`, `saveAsTable`, `PARTITIONED BY`, `CLUSTER BY`, buckets, `LOCATION` (use `OPTIONS (path ..)`), `TRUNCATE TABLE`, `ANALYZE TABLE`, `DELETE`, `UPDATE`, `MERGE` and an `INSERT` into the temporary view.

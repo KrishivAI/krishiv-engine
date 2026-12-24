@@ -1747,7 +1747,23 @@ impl Session {
         if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
             return Ok((name, table));
         }
-        let table = self.table_for_write(&name, operation, env)?;
+        // A connector's table takes a comment and properties, which change its entry alone.
+        let entry_only = matches!(
+            a.action,
+            AlterTableAction::SetComment(_)
+                | AlterTableAction::SetTblProperties(_)
+                | AlterTableAction::UnsetTblProperties { .. }
+        ) && self
+            .state
+            .catalog
+            .store
+            .table(&name.namespace, &name.name)
+            .is_some_and(|t| connector_tables::is_connector_table(&t));
+        let table = if entry_only {
+            self.table_for_read_command(&name, operation, env)?
+        } else {
+            self.table_for_write(&name, operation, env)?
+        };
         Ok((name, table))
     }
 

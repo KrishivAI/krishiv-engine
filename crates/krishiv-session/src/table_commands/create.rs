@@ -803,6 +803,13 @@ impl Session {
             .store
             .table(&source.namespace, &source.name)
         {
+            if crate::table_commands::connector_tables::is_connector_table(&s) {
+                return Err(crate::table_commands::connector_tables::refused(
+                    &s,
+                    &source,
+                    "CREATE TABLE LIKE",
+                ));
+            }
             layout
                 .partition_columns
                 .clone_from(&s.layout.partition_columns);

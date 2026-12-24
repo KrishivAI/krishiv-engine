@@ -19,7 +19,7 @@ use krishiv_types::{StructField, StructType};
 
 use super::options::options_of;
 use super::provider::is_reserved_source;
-use super::{CreateMode, InsertTarget, check_new_name, now_ms};
+use super::{CreateMode, InsertTarget, TableName, check_new_name, now_ms};
 use crate::access::refuse_secret_options;
 use crate::catalog::TempTable;
 use crate::dataframe::DataFrame;
@@ -284,6 +284,33 @@ pub(crate) fn table_read(table: &CatalogTable) -> ReadSource {
 /// one the engine reserves.
 pub(crate) fn is_connector_table(table: &CatalogTable) -> bool {
     table.view.is_none() && !is_reserved_source(&table.provider)
+}
+
+/// The error of a command a connector's table does not take, with Spark's class for it.
+pub(crate) fn refused(table: &CatalogTable, name: &TableName, operation: &str) -> KrishivError {
+    use krishiv_common::error as errors;
+    let legacy = |cmd: &str| {
+        errors::LegacyErrorTemp1121 {
+            cmd: cmd.to_owned(),
+            table: table.provider.clone(),
+        }
+        .into()
+    };
+    match operation {
+        "ANALYZE TABLE" | "MSCK REPAIR TABLE" | "ALTER TABLE RECOVER PARTITIONS" => {
+            errors::NotSupportedCommandForV2Table {
+                cmd: operation.to_owned(),
+            }
+            .into()
+        }
+        "TRUNCATE TABLE" => legacy("truncates"),
+        "DELETE" => legacy("deletes"),
+        _ => errors::UnsupportedFeatureTableOperation {
+            table_name: name.quoted(),
+            operation: operation.to_owned(),
+        }
+        .into(),
+    }
 }
 
 fn struct_of(columns: &[TableColumn]) -> StructType {

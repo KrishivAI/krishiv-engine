@@ -44,11 +44,9 @@ impl Session {
                         || (access == Access::Write
                             && !matches!(operation, "INSERT" | "INSERT OVERWRITE")))
                 {
-                    return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
-                        table_name: name.quoted(),
-                        operation: operation.to_owned(),
-                    }
-                    .into());
+                    return Err(crate::table_commands::connector_tables::refused(
+                        &table, name, operation,
+                    ));
                 }
                 // INSERT writes through the Delta writer (`delta_writes.rs`), DELETE, UPDATE and
                 // MERGE through its row-level table (`row_level.rs`, `merge.rs`); the other writes
@@ -268,6 +266,15 @@ impl Session {
             }
             // A session-catalog table has no replace-by-condition write (Spark: the table lacks the capability).
             return Err(table_operation(&name, "INSERT INTO ... REPLACE ON/USING"));
+        }
+        // Spark: a source's table has no partition column, so the first one named is refused.
+        if let Some(part) = c.partition.as_ref().and_then(|p| p.parts.first())
+            && crate::table_commands::connector_tables::is_connector_table(&table)
+        {
+            return Err(krishiv_common::error::NonPartitionColumn {
+                column_name: crate::partitions::quote_identifier(&part.key.value),
+            }
+            .into());
         }
         let statics = match &c.partition {
             None => Vec::new(),
