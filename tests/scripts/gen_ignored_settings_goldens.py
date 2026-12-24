@@ -273,7 +273,7 @@ def main() -> None:
     base = SparkSession.builder.config("spark.sql.warehouse.dir", tempfile.mkdtemp()).getOrCreate()
     base.sparkContext.setLogLevel("OFF")
     # A plain Java exception reaches PySpark as Py4JJavaError, not as a PySparkException.
-    from py4j.protocol import Py4JJavaError
+    from py4j.protocol import Py4JJavaError  # ty: ignore[unresolved-import]  # comes with pyspark
 
     errors = (PySparkException, Py4JJavaError)
     settings = []
