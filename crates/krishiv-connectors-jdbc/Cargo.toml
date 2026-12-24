@@ -17,6 +17,7 @@ postgres = ["dep:aws-lc-rs", "dep:tokio-postgres", "tokio/time"]
 workspace = true
 
 [dependencies]
+arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-schema.workspace = true
 aws-lc-rs = { workspace = true, optional = true }

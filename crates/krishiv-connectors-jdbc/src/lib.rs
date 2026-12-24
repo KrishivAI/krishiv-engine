@@ -5,6 +5,7 @@
 
 pub mod binary;
 pub mod clock;
+pub mod column;
 
 #[cfg(feature = "postgres")]
 mod certhash;

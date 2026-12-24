@@ -5,6 +5,7 @@ ADR 0068 (krishiv-internal).
 
 ## Layout
 - `binary.rs`: the binary forms of `bool`, `numeric`, `uuid`, `jsonb` and `bit(n)` values (design 4.1).
+- `column.rs`: the Arrow builder of one column, filled from the `COPY` fields (design 3).
 - `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit.
 - `certhash.rs`: the certificate hash SCRAM-SHA-256-PLUS binds to (RFC 5929).
 - `clock.rs`: dates and times as Spark reads them through pgjdbc and Java's old calendar (design 4.1).
