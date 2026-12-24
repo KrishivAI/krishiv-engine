@@ -19,6 +19,8 @@ pub struct SessionInfo {
     pub principal: String,
     /// The service principal acting for it (trusted impersonation), if any.
     pub delegated_by: Option<String>,
+    /// The agent or token that acted for the principal, as the platform named it, if any (MCP-E3).
+    pub actor: Option<String>,
     /// The client type it announced, if any (client-asserted).
     pub client_type: Option<String>,
     /// `connect`, `flight_sql` or `embedded`.
@@ -54,6 +56,7 @@ impl SessionInfo {
             session_id: r.session_id,
             principal: r.principal,
             delegated_by: r.delegated_by,
+            actor: r.actor,
             client_type: r.client_type,
             transport: r.transport.to_owned(),
             state: r.state.to_owned(),
