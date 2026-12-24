@@ -39,7 +39,11 @@ def check() -> None:
     assert in_database.execute("SELECT count(*) AS n FROM orders").to_pylist() == [{"n": 3}]
     failed = materialize([broken], resources={"krishiv": server}, raise_on_error=False)
     assert not failed.success
-    errors = [event.step_failure_data.error.to_string() for event in failed.all_events if event.is_step_failure]
+    errors = [
+        error.to_string()
+        for event in failed.all_events
+        if event.is_step_failure and (error := event.step_failure_data.error) is not None
+    ]
     assert any("no_such_table" in error for error in errors), errors
     print("dagster check: ok")
 
