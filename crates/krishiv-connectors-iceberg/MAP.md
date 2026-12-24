@@ -197,6 +197,7 @@ Type goldens: `tests/fixtures/iceberg-1.12.0/types.json` at the repository root,
 iceberg-spark-runtime 1.12.0 run (Iceberg's `SparkSchemaUtil.convert` per schema, `tests/scripts/gen_iceberg_type_goldens.py`),
 checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented refusal.
 
+- `iceberg_v0/stream_source.rs` (P4-T022, S0 §6.1) the streaming source: one split; offset `{"version":1,"snapshot_id":S,"position":N,"scan_all_files":B}`, position `u64::MAX` waiting after `S` for `stream-from-timestamp`. A snapshot is planned from its own manifests, so an expired parent does not stop it; `replace` is skipped, `delete` and `overwrite` refuse unless the skip options are set; a changed table schema refuses until the query restarts; the continuous profile is refused. Option, offset and skip rules are not yet checked against a Spark run. Tests: `stream_source_tests.rs`
 `iceberg_v0/changelog.rs` (P4-T025): the files each snapshot of a range added, removed or changed the deletes of; `changelog/rows.rs` reads them as a `Source` of weighted batches under the table's current schema, as Spark's changelog scan (a file whose deletes changed is diffed by row position; goldens of `create_changelog_view`: `tests/fixtures/iceberg-1.12.0/changelog/`, `changelog/spark_tests.rs`).
 
 ## Known limits (PR-25d review)

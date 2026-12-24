@@ -3532,6 +3532,7 @@ dependencies = [
  "krishiv-optimizer",
  "krishiv-plan",
  "krishiv-sql",
+ "krishiv-stream",
  "krishiv-types",
  "object_store",
  "parquet 60.2.0",

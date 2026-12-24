@@ -7,7 +7,7 @@ pub(crate) mod append;
     not(test),
     expect(
         dead_code,
-        reason = "P4-T025: the streaming source that calls it is P4-T020's manifest work"
+        reason = "P4-T025: the changelog diff feeds the incremental-view source, a later step"
     )
 )]
 pub(crate) mod changelog;
@@ -41,6 +41,10 @@ pub(crate) mod sink;
 pub(crate) mod statistics_file;
 pub(crate) mod stats;
 pub(crate) mod storage;
+pub(crate) mod stream_source;
+#[cfg(test)]
+#[cfg(unix)]
+mod stream_source_tests;
 pub(crate) mod table;
 #[cfg(feature = "testing")]
 pub(crate) mod testing;
