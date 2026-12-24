@@ -1,6 +1,7 @@
 {
   "index": "Introduction",
   "get-started": "Get started",
+  "cli": "CLI",
   "io": "Reading and writing files",
   "connectors": "Connectors",
   "guides": "Guides",
