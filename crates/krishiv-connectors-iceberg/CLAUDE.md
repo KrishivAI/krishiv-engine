@@ -173,7 +173,7 @@ metadata without refs (v1), delete files assigned to tasks through `DeleteIndex`
 `scan_tests.rs` (manifests written by iceberg-rust's `ManifestWriterBuilder`, transforms against iceberg-rust's,
 an in-memory-catalog table planned and time-travelled), `provider_tests.rs` (SQL through the executor: identity
 partitions from the manifest, files without ids, a missing delete file, time travel, the 22 TPC-H queries over
-Iceberg equal to the same Parquet files), `table_tests.rs` (`catalog_parse_limits`, v1 refs and lists across an
+Iceberg equal to the same Parquet files), `conformance_tests.rs` (apache/iceberg-verification's reference tables, vendored in `tests/fixtures/iceberg-verification/`: every snapshot's rows equal `expected/scan.json`; gap: a `time` column is refused as Spark does, the rest of that table is read with the column removed), `plan/transform_conformance_tests.rs` (its partition-transform cases; gaps: `time`, nanosecond timestamps, `unknown`), `table_tests.rs` (`catalog_parse_limits`, v1 refs and lists across an
 upgrade, the table's metrics modes in a scan, the mixed-spec refusal), `baseline_tests.rs` (ignored: the §2.3 planning baseline, 1,000
 manifests × 100 entries, timed as fetch/parse/map/prune), `delete_tests.rs` (snapshots with chosen sequence
 numbers: deletes through SQL, `delete_application_matches_model`, DV corruption, missing delete file, Java's

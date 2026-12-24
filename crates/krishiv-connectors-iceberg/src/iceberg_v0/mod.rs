@@ -58,6 +58,8 @@ mod azure_tests;
 mod baseline_tests;
 #[cfg(test)]
 mod commit_tests;
+#[cfg(all(test, unix))]
+mod conformance_tests;
 #[cfg(test)]
 mod cow_fault_tests;
 #[cfg(test)]
