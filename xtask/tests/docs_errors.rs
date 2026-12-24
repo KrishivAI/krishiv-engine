@@ -56,6 +56,14 @@ fn classes_are_grouped_by_origin_and_first_letter() {
 }
 
 #[test]
+fn an_index_link_to_a_sub_class_drops_the_dot_as_heading_anchors_do() {
+    let index = page(&render(), "index.md");
+    assert!(index.contains(
+        "[`INVALID_PARAMETER_VALUE.AES_CRYPTO_ERROR`](i.md#invalid_parameter_valueaes_crypto_error)"
+    ));
+}
+
+#[test]
 fn a_class_shows_its_sqlstate_and_template_verbatim() {
     let pages = render();
     let d = page(&pages, "d.md");
@@ -115,20 +123,35 @@ fn no_template_can_end_its_fenced_block_early() {
     }
 }
 
+/// The docs site turns the index into one searchable list, so it names every class (the owner asked
+/// for one page), except the legacy ones, whose names say nothing.
 #[test]
-fn the_index_links_every_page_and_names_no_class() {
+fn the_index_lists_every_class_with_a_real_name() {
     let pages = render();
     let index = page(&pages, "index.md");
-    for path in pages.keys() {
-        let file = path.file_name().unwrap().to_str().unwrap();
-        if file != "index.md" {
-            assert!(index.contains(&format!("]({file})")), "{file}");
-        }
+    for class in ErrorClass::ALL {
+        let name = class.name();
+        let start = format!("| [`{name}`](");
+        let anchor = format!(".md#{}) |", name.to_ascii_lowercase().replace('.', ""));
+        let rows: Vec<_> = index.lines().filter(|l| l.starts_with(&start)).collect();
+        assert_eq!(rows.len(), usize::from(!name.starts_with('_')), "{name}");
+        assert!(rows.iter().all(|row| row.contains(&anchor)), "{name}");
     }
-    // A new class must not change the index: every branch that adds one would edit it.
-    // (`DIVIDE_BY_ZERO` appears once, in the sentence that shows what an error looks like.)
-    for class in ["ARITHMETIC_OVERFLOW", "KRISHIV_UNSUPPORTED_FEATURE"] {
-        assert!(!index.contains(class), "{class}");
+    assert!(index.contains("\n| [`DIVIDE_BY_ZERO`](d.md#divide_by_zero) | `22012` |\n"));
+    assert!(index.contains("](legacy.md)"));
+}
+
+/// The class pages keep their addresses but stay out of the docs menu; the index is in it.
+#[test]
+fn only_the_index_is_in_the_menu() {
+    for (path, text) in render() {
+        let head = text.split("\n---\n").next().unwrap();
+        assert_eq!(
+            head.ends_with("\nhide: true"),
+            !path.ends_with("index.md"),
+            "{}",
+            path.display()
+        );
     }
 }
 
