@@ -5,6 +5,20 @@ use krishiv_common::error::ErrorClass;
 
 use super::*;
 
+fn parameter(e: &KrishivError, name: &str) -> String {
+    e.message_parameters()
+        .iter()
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
+}
+
+fn assert_internal<T: std::fmt::Debug>(result: Result<T>, message: &str) {
+    let e = result.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::InternalError);
+    assert_eq!(parameter(&e, "message"), message);
+}
+
 fn tp(topic: &str, partition: i32) -> Tp {
     (topic.to_owned(), partition)
 }
@@ -75,6 +89,44 @@ fn cut_matches_spark_divided_partition() {
     assert_eq!(pieces.first().map(|p| p.0), Some(100));
     assert_eq!(pieces.last().map(|p| p.1), Some(1100));
     assert_eq!(pieces.len(), 4);
+    // The count does not overflow: `size + max - 1` would.
+    let (max, half) = (1_i64 << 62, i64::MAX / 2);
+    assert_eq!(
+        cut(0, i64::MAX - 1, max),
+        vec![(0, half), (half, i64::MAX - 1)]
+    );
+}
+
+#[test]
+fn a_split_is_cut_into_a_bounded_number_of_units() {
+    let source = |max: &str| {
+        let options = [
+            ("kafka.bootstrap.servers", "h:9092"),
+            ("subscribe", "t"),
+            ("maxRecordsPerPartition", max),
+        ];
+        let options = options.map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+        KafkaSource::try_new(SourceId(7), &options).unwrap()
+    };
+    let units = |max: &str, from: i64, to: i64| {
+        let (from, to) = (encode_offset(from), encode_offset(to));
+        source(max).units(&SplitId::new("t-0"), &from, Some(&to))
+    };
+    assert_eq!(units("1", 5, 5 + MAX_UNITS).unwrap().len(), 1_000_000);
+    let e = units("1", 5, 6 + MAX_UNITS).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
+    assert_eq!(
+        parameter(&e, "reason"),
+        "it cuts the 1000001 records of t-0 into 1000001 parts, and Krishiv plans at most 1000000; \
+         set a higher value, or read less at a time with maxOffsetsPerTrigger"
+    );
+    // A read without an end is one unit.
+    let whole = source("1").units(&SplitId::new("t-0"), &encode_offset(0), None);
+    assert_eq!(whole.unwrap().len(), 1);
+    assert_internal(
+        units("1", i64::MIN, 5),
+        "a Kafka offset to read from is negative",
+    );
 }
 
 #[test]
@@ -92,12 +144,11 @@ fn splits_parse_on_the_last_dash() {
         parse_split(&SplitId::new("a-b-12")).ok(),
         Some(tp("a-b", 12))
     );
-    let err = parse_split(&SplitId::new("nodash")).err();
-    assert_eq!(
-        err.map(|e| e.error_class()),
-        Some(ErrorClass::InternalError)
+    assert_internal(
+        parse_split(&SplitId::new("nodash")),
+        "not a Kafka split: nodash",
     );
-    assert!(parse_split(&SplitId::new("t-x")).is_err());
+    assert_internal(parse_split(&SplitId::new("t-x")), "not a Kafka split: t-x");
 }
 
 #[test]
@@ -105,9 +156,16 @@ fn offsets_round_trip_and_refuse_other_versions() {
     for offset in [0, 42, i64::MAX] {
         assert_eq!(decode_offset(&encode_offset(offset)).ok(), Some(offset));
     }
-    assert!(decode_offset(&SourceOffset::new(2, &0_i64.to_le_bytes())).is_err());
-    assert!(decode_offset(&SourceOffset::new(OFFSET_VERSION, &[1, 2, 3])).is_err());
-    assert!(decode_offset(&SourceOffset::new(OFFSET_VERSION, &[0; 9])).is_err());
+    assert_internal(
+        decode_offset(&SourceOffset::new(2, &0_i64.to_le_bytes())),
+        "Kafka offset version 2 is not 1",
+    );
+    for bytes in [&[1, 2, 3][..], &[0; 9]] {
+        assert_internal(
+            decode_offset(&SourceOffset::new(OFFSET_VERSION, bytes)),
+            "a Kafka offset is not 8 bytes",
+        );
+    }
 }
 
 #[test]
@@ -125,12 +183,12 @@ fn units_decode_only_their_own_version() {
         version: UNIT_VERSION + 1,
         ..unit.clone()
     };
-    assert!(decode_unit(&other).is_err());
+    assert_internal(decode_unit(&other), "not a Kafka read unit");
     let short = ReadUnit {
         descriptor: descriptor[..8].to_vec().into(),
         ..unit
     };
-    assert!(decode_unit(&short).is_err());
+    assert_internal(decode_unit(&short), "not a Kafka read unit");
 }
 
 #[test]

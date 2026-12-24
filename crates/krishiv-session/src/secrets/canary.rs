@@ -39,7 +39,8 @@ impl Canary {
             ("percent", percent(v).into_bytes()),
             ("url", url_encode(v).into_bytes()),
             ("debug", escape_debug(&self.value).into_bytes()),
-            ("json", json_escape(&self.value).into_bytes()),
+            ("json", json_escape(&self.value, false).into_bytes()),
+            ("json slash", json_escape(&self.value, true).into_bytes()),
             ("reversed", v.iter().rev().copied().collect()),
         ];
         // A formatter that cuts the value keeps its head: the first 12 bytes must not show either.
@@ -128,13 +129,14 @@ fn escape_debug(s: &str) -> String {
     d[1..d.len() - 1].to_owned()
 }
 
-fn json_escape(s: &str) -> String {
+/// ASCII JSON; `slash` also escapes `/`, which JSON allows and some writers do.
+fn json_escape(s: &str, slash: bool) -> String {
     let mut out = String::new();
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            '/' => out.push_str("\\/"),
+            '/' if slash => out.push_str("\\/"),
             c if u32::from(c) > 0x7e => {
                 let mut units = [0u16; 2];
                 for u in c.encode_utf16(&mut units) {
@@ -199,6 +201,19 @@ mod tests {
     fn a_leak_names_its_surface() {
         let c = Canary::new("t");
         c.assert_absent("the EXPLAIN text", format!("password = {}", c.value()));
+    }
+
+    #[test]
+    fn json_with_and_without_escaped_slashes_is_caught() {
+        let c = Canary::new("t");
+        assert_eq!(
+            c.found_in(br#"{"pw":"cnry-t-9f3a\"\\/+=\u00e97c1"}"#),
+            ["json"]
+        );
+        assert_eq!(
+            c.found_in(br#"{"pw":"cnry-t-9f3a\"\\\/+=\u00e97c1"}"#),
+            ["json slash"]
+        );
     }
 
     #[test]

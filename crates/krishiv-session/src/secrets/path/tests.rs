@@ -288,16 +288,18 @@ fn data_swap_beside_readers() {
                 let mut reads = 0usize;
                 let mut first = true;
                 while first || !stop.load(Ordering::SeqCst) {
-                    match read_key(&root, "pw", Layout::Kubernetes) {
-                        Ok(v) => assert!(v.starts_with("gen-"), "{v}"),
-                        Err(PathFailure::NotFound) => {}
-                        Err(e) => panic!("healthy mount failed: {e:?}"),
-                    }
-                    reads += 1;
+                    let read = read_key(&root, "pw", Layout::Kubernetes);
+                    // Before anything here can fail: the writer waits for every reader.
                     if first {
                         first = false;
                         started.wait();
                     }
+                    match read {
+                        Ok(v) => assert!((0..200).any(|n| *v == *format!("gen-{n}")), "{v}"),
+                        Err(PathFailure::NotFound) => {}
+                        Err(e) => panic!("healthy mount failed: {e:?}"),
+                    }
+                    reads += 1;
                 }
                 reads
             })

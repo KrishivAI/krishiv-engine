@@ -14,8 +14,8 @@
 //! offsets either way).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use arrow_schema::{Field, Schema, SchemaRef};
 use futures::FutureExt;
@@ -36,9 +36,9 @@ use krishiv_exec::Result;
 use krishiv_stream::{ReadLimit, ReadUnit, SplitReader, StreamSource};
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use krishiv_types::{ArrayType, DataType, StructField, StructType};
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, OnceCell};
 
-use crate::options::{EARLIEST, KafkaOptions, LATEST, StartingOffsets, Strategy, client_error};
+use crate::options::{EARLIEST, KafkaOptions, LATEST, StartingOffsets, Strategy, invalid};
 use crate::reader::KafkaReader;
 
 /// Version of a split offset: the next offset, `i64` little-endian.
@@ -47,6 +47,8 @@ const OFFSET_VERSION: u16 = 1;
 const UNIT_VERSION: u16 = 1;
 /// Spark's `ConsumerConfig.GROUP_ID_CONFIG`, named by `PARTITIONS_DELETED_AND_GROUP_ID_CONFIG_PRESENT`.
 const GROUP_ID_CONFIG: &str = "group.id";
+/// The most read units one split is cut into. Spark has no limit and runs out of driver memory.
+const MAX_UNITS: i64 = 1_000_000;
 
 /// A topic partition.
 pub(crate) type Tp = (String, i32);
@@ -62,7 +64,8 @@ pub struct KafkaSource {
     specific_checked: OnceCell<()>,
     /// Planning or a reader found data loss and went on (`failOnDataLoss=false`).
     lost: Arc<AtomicBool>,
-    /// The offsets last committed to the group, so a commit never moves one back.
+    /// The offsets last committed to the group, so a commit never moves one back. Locked for the whole
+    /// of a commit: of two at once, the lower offset could otherwise reach the broker last.
     committed: Mutex<BTreeMap<Tp, i64>>,
 }
 
@@ -91,12 +94,16 @@ impl KafkaSource {
     async fn client(&self) -> Result<&Kafka> {
         self.kafka
             .get_or_try_init(|| async {
-                let builder = Kafka::builder_from_properties(&self.options.client)
-                    .map_err(|e| client_error("apply the Kafka client options", &e))?;
+                let builder =
+                    Kafka::builder_from_properties(&self.options.client).map_err(|e| {
+                        self.options
+                            .hidden
+                            .client_error("apply the Kafka client options", &e)
+                    })?;
                 builder
                     .connect()
                     .await
-                    .map_err(|e| client_error("connect", &e))
+                    .map_err(|e| self.options.hidden.client_error("connect", &e))
             })
             .await
     }
@@ -143,11 +150,14 @@ impl KafkaSource {
             .admin()
             .describe_topics(&topics, DescribeTopicsOptions::default())
             .await
-            .map_err(|e| client_error("describe the topics", &e))?;
+            .map_err(|e| self.options.hidden.client_error("describe the topics", &e))?;
         let mut out = BTreeSet::new();
         for (topic, description) in described {
-            let description = description
-                .map_err(|e| client_error(&format!("describe the topic {topic}"), &e))?;
+            let description = description.map_err(|e| {
+                self.options
+                    .hidden
+                    .client_error(&format!("describe the topic {topic}"), &e)
+            })?;
             if !description.is_internal {
                 let partitions = description.partitions.iter();
                 out.extend(partitions.map(|p| (topic.clone(), p.partition)));
@@ -176,7 +186,9 @@ impl KafkaSource {
                     for (tp, offset) in self.list(known, || OffsetSpec::Latest).await? {
                         // Deleted since it was described: the next attempt sees it.
                         let offset = offset.ok_or_else(|| {
-                            client_error("list the offsets", &format!("{} is gone", name(&tp)))
+                            self.options
+                                .hidden
+                                .client_error("list the offsets", &format!("{} is gone", name(&tp)))
                         })?;
                         latest.insert(tp, offset);
                     }
@@ -223,13 +235,13 @@ impl KafkaSource {
             .admin()
             .list_offsets(specs, options)
             .await
-            .map_err(|e| client_error("list the offsets", &e))?;
+            .map_err(|e| self.options.hidden.client_error("list the offsets", &e))?;
         let mut out = BTreeMap::new();
         for (tp, offset) in listed {
             let offset = match offset {
                 Ok(o) => Some(o.offset),
                 Err(e) if unknown_partition(&e) => None,
-                Err(e) => return Err(client_error("list the offsets", &e)),
+                Err(e) => return Err(self.options.hidden.client_error("list the offsets", &e)),
             };
             out.insert((tp.topic, tp.partition), offset);
         }
@@ -421,6 +433,26 @@ impl KafkaSource {
         if to <= from {
             return Ok(Vec::new());
         }
+        if from < 0 {
+            return Err(internal("a Kafka offset to read from is negative"));
+        }
+        if let Some(max) = self.options.max_records_per_partition
+            && to != i64::MAX
+            && pieces(to - from, max) > MAX_UNITS
+        {
+            return Err(invalid(
+                "maxRecordsPerPartition",
+                &max.to_string(),
+                &format!(
+                    "it cuts the {} records of {} into {} parts, and Krishiv plans at most \
+                     {MAX_UNITS}; set a higher value, or read less at a time with \
+                     maxOffsetsPerTrigger",
+                    to - from,
+                    split.as_str(),
+                    pieces(to - from, max)
+                ),
+            ));
+        }
         let ranges = match (self.options.max_records_per_partition, to) {
             (_, i64::MAX) | (None, _) => vec![(from, to)],
             (Some(max), _) => cut(from, to, max),
@@ -463,23 +495,23 @@ impl KafkaSource {
         &self,
         group: &str,
         offsets: &BTreeMap<SplitId, SourceOffset>,
+        committed: &mut BTreeMap<Tp, i64>,
     ) -> Result<()> {
         let mut unknown = Vec::new();
-        {
-            let committed = self
-                .committed
-                .lock()
-                .map_err(|_| internal("Kafka commit lock poisoned"))?;
-            for split in offsets.keys() {
-                let tp = parse_split(split)?;
-                if !committed.contains_key(&tp) {
-                    unknown.push(TopicPartition::new(tp.0, tp.1));
-                }
+        for split in offsets.keys() {
+            let tp = parse_split(split)?;
+            if !committed.contains_key(&tp) {
+                unknown.push(TopicPartition::new(tp.0, tp.1));
             }
         }
         if unknown.is_empty() {
             return Ok(());
         }
+        let failed = |e: &KrafkaError| {
+            self.options
+                .hidden
+                .client_error("read the group's offsets", e)
+        };
         let listed = self
             .client()
             .await?
@@ -489,21 +521,11 @@ impl KafkaSource {
                 ListConsumerGroupOffsetsOptions::default().partitions(unknown),
             )
             .await
-            .map_err(|e| client_error("read the group's offsets", &e))?;
-        let mut found = Vec::new();
+            .map_err(|e| failed(&e))?;
         for (tp, answer) in listed {
-            let answer = answer.map_err(|e| client_error("read the group's offsets", &e))?;
-            if let Some(offset) = answer.offset {
-                found.push(((tp.topic.clone(), tp.partition), offset));
+            if let Some(offset) = answer.map_err(|e| failed(&e))?.offset {
+                committed.insert((tp.topic.clone(), tp.partition), offset);
             }
-        }
-        let mut committed = self
-            .committed
-            .lock()
-            .map_err(|_| internal("Kafka commit lock poisoned"))?;
-        for (tp, offset) in found {
-            let last = committed.entry(tp).or_insert(offset);
-            *last = offset.max(*last);
         }
         Ok(())
     }
@@ -512,30 +534,31 @@ impl KafkaSource {
         let Some(group) = &self.options.group_id else {
             return Ok(());
         };
-        if let Err(e) = self.seed_committed(group, offsets).await {
+        let mut committed = self.committed.lock().await;
+        if let Err(e) = self.seed_committed(group, offsets, &mut committed).await {
             tracing::warn!(error = %e, "Kafka source: reading the group's offsets failed; not committing");
             return Ok(());
         }
         let mut advance = Vec::new();
-        {
-            let committed = self
-                .committed
-                .lock()
-                .map_err(|_| internal("Kafka commit lock poisoned"))?;
-            for (split, offset) in offsets {
-                let tp = parse_split(split)?;
-                let offset = decode_offset(offset)?;
-                if committed.get(&tp).is_none_or(|&last| offset > last) {
-                    advance.push((tp, offset));
-                }
+        for (split, offset) in offsets {
+            let tp = parse_split(split)?;
+            let offset = decode_offset(offset)?;
+            if committed.get(&tp).is_none_or(|&last| offset > last) {
+                advance.push((tp, offset));
             }
         }
         if advance.is_empty() {
             return Ok(());
         }
+        // Until the broker answers, what the group has is not known: a commit that fails or is
+        // dropped here may still have been applied, so the next one asks again.
+        for (tp, _) in &advance {
+            committed.remove(tp);
+        }
         let request = advance
             .iter()
             .map(|((t, p), o)| (TopicPartition::new(t.clone(), *p), *o));
+        let failed = |e: &KrafkaError| self.options.hidden.client_error("commit the offsets", e);
         let result = match self.client().await {
             Ok(kafka) => kafka
                 .admin()
@@ -545,7 +568,7 @@ impl KafkaSource {
                     AlterConsumerGroupOffsetsOptions::default(),
                 )
                 .await
-                .map_err(|e| client_error("commit the offsets", &e)),
+                .map_err(|e| failed(&e)),
             Err(e) => Err(e),
         };
         let outcome = match result {
@@ -555,18 +578,13 @@ impl KafkaSource {
                 return Ok(());
             }
         };
-        let mut committed = self
-            .committed
-            .lock()
-            .map_err(|_| internal("Kafka commit lock poisoned"))?;
         for (tp, offset) in advance {
             match outcome.get(&TopicPartition::new(tp.0.clone(), tp.1)) {
                 Some(Ok(())) => {
-                    let last = committed.entry(tp).or_insert(offset);
-                    *last = (*last).max(offset);
+                    committed.insert(tp, offset);
                 }
                 Some(Err(e)) => {
-                    tracing::warn!(partition = %name(&tp), error = %client_error("commit the offsets", e),
+                    tracing::warn!(partition = %name(&tp), error = %failed(e),
                         "Kafka source: committing an offset to the group failed");
                 }
                 None => {}
@@ -759,14 +777,20 @@ pub(crate) fn rate_limit(
     out
 }
 
+/// `ceil(size / max)`, at least 1; `max` below 1 is no limit.
+fn pieces(size: i64, max: i64) -> i64 {
+    if max <= 0 || size <= max {
+        1
+    } else {
+        size / max + i64::from(size % max != 0)
+    }
+}
+
 /// Spark's `KafkaOffsetRangeCalculator.getDividedPartition`: `[from, to)` in `ceil(size / max)`
 /// pieces, each the integer share of what is left (10 in 4 pieces: 2, 2, 3, 3).
 pub(crate) fn cut(from: i64, to: i64, max: i64) -> Vec<(i64, i64)> {
     let size = to - from;
-    if max <= 0 || size <= max {
-        return vec![(from, to)];
-    }
-    let parts = (size + max - 1) / max;
+    let parts = pieces(size, max);
     let (mut out, mut begin, mut remaining) = (Vec::new(), from, size);
     for part in 0..parts {
         let step = remaining / (parts - part);

@@ -25,13 +25,14 @@ use krafka::admin::{ListOffsetsOptions, OffsetSpec, TopicPartition};
 use krafka::consumer::{AutoOffsetReset, Consumer, IsolationLevel};
 use krafka::{ConsumerRecord, Kafka, KrafkaError, TimestampType};
 use krishiv_common::error::{KafkaDataLossCouldNotReadOffsetRange, KafkaMalformedRecordTimestamp};
+use krishiv_common::secret::REDACTED;
 use krishiv_exec::Result;
 use krishiv_stream::{SplitEvent, SplitReader};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::SourceOffset;
 
-use crate::options::{KafkaOptions, client_error};
+use crate::options::{Hidden, KafkaOptions};
 use crate::source::{Tp, encode_offset, headers_type, internal, name, unknown_partition};
 
 /// How long one `next` waits for records before it reports the split idle.
@@ -49,7 +50,9 @@ pub(crate) struct KafkaReader {
     include_headers: bool,
     read_committed: bool,
     fail_on_data_loss: bool,
-    group_id: Option<String>,
+    /// `kafka.group.id` is set.
+    has_group: bool,
+    hidden: Hidden,
     lost: Arc<AtomicBool>,
     /// `kafkaConsumer.pollTimeoutMs`.
     poll_timeout: Duration,
@@ -95,21 +98,25 @@ impl KafkaReader {
         let consumer = kafka
             .consumer_without_group()
             .properties(&options.client)
-            .map_err(|e| client_error("apply the Kafka client options", &e))?
+            .map_err(|e| {
+                options
+                    .hidden
+                    .client_error("apply the Kafka client options", &e)
+            })?
             .auto_offset_reset(AutoOffsetReset::None)
             .enable_auto_commit(false)
             .isolation_level(isolation)
             .build()
             .await
-            .map_err(|e| client_error("create the consumer", &e))?;
+            .map_err(|e| options.hidden.client_error("create the consumer", &e))?;
         consumer
             .assign(&tp.0, vec![tp.1])
             .await
-            .map_err(|e| client_error("assign the partition", &e))?;
+            .map_err(|e| options.hidden.client_error("assign the partition", &e))?;
         consumer
             .seek(&tp.0, tp.1, from)
             .await
-            .map_err(|e| client_error("seek", &e))?;
+            .map_err(|e| options.hidden.client_error("seek", &e))?;
         Ok(Self {
             kafka,
             consumer,
@@ -120,7 +127,8 @@ impl KafkaReader {
             include_headers: options.include_headers,
             read_committed: options.read_committed,
             fail_on_data_loss: options.fail_on_data_loss,
-            group_id: options.group_id.clone(),
+            has_group: options.group_id.is_some(),
+            hidden: options.hidden.clone(),
             lost,
             poll_timeout: options.poll_timeout,
             waited: Duration::ZERO,
@@ -158,7 +166,7 @@ impl KafkaReader {
                 self.count_wait(start, asked).await?;
                 return Ok(self.nothing());
             }
-            Err(e) => return Err(client_error("poll", &e)),
+            Err(e) => return Err(self.hidden.client_error("poll", &e)),
         };
         self.refused = false;
         // The consumer is past these records now. `self.position` moves only once their batch is
@@ -319,7 +327,7 @@ impl KafkaReader {
             self.behind = true;
             return Ok(());
         }
-        Err(client_error(
+        Err(self.hidden.client_error(
             "poll",
             &format!(
                 "cannot fetch the record at offset {} of {} in {} milliseconds",
@@ -396,7 +404,7 @@ impl KafkaReader {
         self.consumer
             .seek(&self.tp.0, self.tp.1, offset)
             .await
-            .map_err(|e| client_error("seek", &e))
+            .map_err(|e| self.hidden.client_error("seek", &e))
     }
 
     fn is_open_ended(&self) -> bool {
@@ -429,7 +437,8 @@ impl KafkaReader {
                 until.to_string()
             },
             topic_partition: name(&self.tp),
-            group_id: self.group_id.clone().unwrap_or_else(|| "null".to_owned()),
+            // Spark names the group; the value of a `kafka.*` option is never shown.
+            group_id: if self.has_group { REDACTED } else { "null" }.to_owned(),
         }
         .into()
     }
@@ -441,7 +450,7 @@ impl KafkaReader {
     }
 
     fn no_partition(&self) -> krishiv_common::error::KrishivError {
-        client_error(
+        self.hidden.client_error(
             "list the offsets",
             &format!("the partition {} does not exist", name(&self.tp)),
         )
@@ -488,15 +497,14 @@ impl KafkaReader {
             .admin()
             .list_offsets([(tp.clone(), spec)], options)
             .await
-            .map_err(|e| client_error("list the offsets", &e))?;
+            .map_err(|e| self.hidden.client_error("list the offsets", &e))?;
         match listed.remove(&tp) {
             Some(Ok(offset)) => Ok(Some(offset.offset)),
             Some(Err(e)) if unknown_partition(&e) => Ok(None),
-            Some(Err(e)) => Err(client_error("list the offsets", &e)),
-            None => Err(client_error(
-                "list the offsets",
-                &"no answer for the partition",
-            )),
+            Some(Err(e)) => Err(self.hidden.client_error("list the offsets", &e)),
+            None => Err(self
+                .hidden
+                .client_error("list the offsets", &"no answer for the partition")),
         }
     }
 

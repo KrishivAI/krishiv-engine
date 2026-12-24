@@ -155,9 +155,17 @@ fn ending_offsets_are_refused() {
 #[test]
 fn strategy_checks() {
     let e = err(&opts(&[("kafka.bootstrap.servers", "h")]));
-    assert!(reason(&e).starts_with("One of the following options must be specified"));
+    assert_eq!(
+        reason(&e),
+        "One of the following options must be specified for Kafka source: \
+         subscribe, subscribepattern, assign. See the docs for more details."
+    );
     let e = err(&base(&[("assign", "{}")]));
-    assert!(reason(&e).starts_with("Only one of the following options can be specified"));
+    assert_eq!(
+        reason(&e),
+        "Only one of the following options can be specified for Kafka source: \
+         subscribe, subscribepattern, assign. See the docs for more details."
+    );
     let e = err(&opts(&[("assign", "x")]));
     assert_eq!(
         reason(&e),
@@ -169,7 +177,10 @@ fn strategy_checks() {
         "No topics to subscribe to as specified value for option 'subscribe' is ' , '"
     );
     let e = err(&opts(&[("subscribePattern", " ")]));
-    assert!(reason(&e).starts_with("Pattern to subscribe is empty"));
+    assert_eq!(
+        reason(&e),
+        "Pattern to subscribe is empty as specified value for option 'subscribePattern' is ' '"
+    );
     let e = err(&opts(&[
         ("kafka.bootstrap.servers", "h"),
         ("subscribePattern", "t.*"),
@@ -187,12 +198,18 @@ fn strategy_checks() {
         ("kafka.bootstrap.servers", "h"),
         ("assign", "{\"t\":[\"x\"]}"),
     ]));
-    assert!(reason(&e).starts_with("Expected e.g."));
+    assert_eq!(
+        reason(&e),
+        r#"Expected e.g. {"topicA":[0,1],"topicB":[0,1]}, got {"t":["x"]}"#
+    );
     let e = err(&opts(&[
         ("kafka.bootstrap.servers", "h"),
         ("assign", "{bad"),
     ]));
-    assert!(reason(&e).starts_with("Expected e.g."));
+    assert_eq!(
+        reason(&e),
+        r#"Expected e.g. {"topicA":[0,1],"topicB":[0,1]}, got {bad"#
+    );
 }
 
 #[test]
@@ -209,11 +226,30 @@ fn general_checks_in_spark_order() {
     let e = err(&base(&[("maxRecordsPerPartition", "-1")]));
     assert_eq!(reason(&e), "maxrecordsperpartition must be positive");
     let e = err(&base(&[("kafka.auto.offset.reset", "earliest")]));
-    assert!(reason(&e).contains("'auto.offset.reset' is not supported"));
+    assert_eq!(
+        reason(&e),
+        "\nKafka option 'auto.offset.reset' is not supported.\n\
+         Instead set the source option 'startingoffsets' to 'earliest' or 'latest'\n\
+         to specify where to start. Structured Streaming manages which offsets are consumed\n\
+         internally, rather than relying on the kafkaConsumer to do it. This will ensure that no\n\
+         data is missed when new topics/partitions are dynamically subscribed. Note that\n\
+         'startingoffsets' only applies when a new Streaming query is started, and\n\
+         that resuming will always pick up from where the query left off. See the docs for more\n\
+         details.\n         "
+    );
     let e = err(&base(&[("kafka.key.deserializer", "x")]));
-    assert!(reason(&e).starts_with("Kafka option 'key.deserializer' is not supported"));
+    assert_eq!(
+        reason(&e),
+        "Kafka option 'key.deserializer' is not supported as keys are deserialized as byte arrays \
+         with ByteArrayDeserializer. Use DataFrame operations to explicitly deserialize the keys."
+    );
     let e = err(&base(&[("kafka.value.deserializer", "x")]));
-    assert!(reason(&e).starts_with("Kafka option 'value.deserializer' is not supported"));
+    assert_eq!(
+        reason(&e),
+        "Kafka option 'value.deserializer' is not supported as values are deserialized as byte \
+         arrays with ByteArrayDeserializer. Use DataFrame operations to explicitly deserialize \
+         the values."
+    );
     let e = err(&base(&[("kafka.enable.auto.commit", "true")]));
     assert_eq!(
         reason(&e),
@@ -264,9 +300,8 @@ fn trigger_bounds_checks() {
 fn starting_offsets_checks() {
     let e = err(&base(&[("startingOffsetsByTimestampStrategy", "nope")]));
     assert_eq!(reason(&e), "No value found for 'NOPE'");
-    assert!(
-        KafkaOptions::parse(&base(&[("startingOffsetsByTimestampStrategy", "Latest")])).is_ok()
-    );
+    let o = KafkaOptions::parse(&base(&[("startingOffsetsByTimestampStrategy", "Latest")]));
+    assert_eq!(o.unwrap().starting, StartingOffsets::Latest);
     let e = err(&base(&[("startingTimestamp", "1")]));
     assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
     let e = err(&base(&[("startingOffsetsByTimestamp", "{}")]));
@@ -295,7 +330,47 @@ fn fail_on_data_loss_must_be_boolean() {
 
 #[test]
 fn client_errors_are_redacted() {
-    let e = client_error("connect", &"password=hunter2");
+    let hidden = KafkaOptions::parse(&base(&[])).unwrap().hidden;
+    let e = hidden.client_error("connect", &"password=hunter2");
     assert_eq!(e.error_class(), ErrorClass::KrishivKafkaClientError);
     assert!(!e.message().contains("hunter2"));
+}
+
+#[test]
+fn client_errors_leave_out_every_kafka_option_value() {
+    let hidden = KafkaOptions::parse(&base(&[
+        (
+            "kafka.bootstrap.servers",
+            "canary-a.invalid:9092, canary-b.invalid:9093",
+        ),
+        ("kafka.group.id", "g"),
+        ("kafka.client.id", "true"),
+        ("kafka.fetch.max.wait.ms", "500"),
+    ]))
+    .unwrap()
+    .hidden;
+    let shown = |text: &str| reason(&hidden.client_error("connect", &text));
+    // krafka's text when no address resolves.
+    assert_eq!(
+        shown(
+            "no bootstrap server resolved within 2s: canary-a.invalid:9092, canary-b.invalid:9093"
+        ),
+        format!("no bootstrap server resolved within 2s: {REDACTED}"),
+        "the whole option value is one text"
+    );
+    assert_eq!(
+        shown("tried canary-b.invalid:9093 and canary-a.invalid:9092"),
+        format!("tried {REDACTED} and {REDACTED}")
+    );
+    assert_eq!(
+        shown("cannot resolve canary-b.invalid."),
+        format!("cannot resolve {REDACTED}.")
+    );
+    // A short value is hidden where it stands alone, and is not looked for inside other names.
+    assert_eq!(
+        shown("group g: g-0 of g.x is gone after 500 ms, true"),
+        format!("group {REDACTED}: g-0 of g.x is gone after 500 ms, true")
+    );
+    assert_eq!(shown("group g."), format!("group {REDACTED}."));
+    assert_eq!(format!("{hidden:?}"), "Hidden(6 values)");
 }

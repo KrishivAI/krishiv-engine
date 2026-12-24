@@ -601,7 +601,7 @@ The function <function> is implemented by a JVM class, which Krishiv cannot load
 SQLSTATE `08000`.
 
 ~~~text
-The Kafka client could not <operation>: <reason>. Spark raises the Kafka client's Java exception here without an error class.
+The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class.
 ~~~
 
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE

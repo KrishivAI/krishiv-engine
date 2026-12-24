@@ -8,6 +8,7 @@
 //! `kafka.*` option is never shown: it may be a credential.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use krishiv_common::error::{
@@ -67,6 +68,8 @@ pub(crate) struct KafkaOptions {
     pub(crate) poll_timeout: Duration,
     /// The `kafka.*` options without their prefix, for the client.
     pub(crate) client: krafka::Properties,
+    /// The values of the `kafka.*` options, for the errors that quote the client.
+    pub(crate) hidden: Hidden,
 }
 
 const AUTO_OFFSET_RESET: &str = "\nKafka option 'auto.offset.reset' is not supported.\n\
@@ -158,6 +161,7 @@ impl KafkaOptions {
         let mut client = krafka::Properties::new();
         let mut group_id = None;
         let mut read_committed = false;
+        let mut hidden = BTreeSet::new();
         for (key, value) in options {
             // Spark reads the options from a case-insensitive map, whose keys are lower case.
             if let Some(name) = client_option(key).map(str::to_ascii_lowercase) {
@@ -167,6 +171,7 @@ impl KafkaOptions {
                 if name == "isolation.level" {
                     read_committed = value.trim().eq_ignore_ascii_case("read_committed");
                 }
+                hide(&name, value, &mut hidden);
                 client.insert(name, value.as_str());
             }
         }
@@ -183,6 +188,7 @@ impl KafkaOptions {
             offset_retry_interval: Duration::from_millis(offset_retry_interval),
             poll_timeout: Duration::from_millis(poll_timeout),
             client,
+            hidden: Hidden::new(hidden),
         })
     }
 }
@@ -497,13 +503,89 @@ pub(crate) fn unsupported(feature: &str) -> KrishivError {
     .into()
 }
 
-/// `KRISHIV_KAFKA_CLIENT_ERROR`.
-pub(crate) fn client_error(operation: &str, reason: &impl std::fmt::Display) -> KrishivError {
-    KrishivKafkaClientError {
-        operation: operation.to_owned(),
-        reason: krishiv_common::redact::redact(&reason.to_string()).into_owned(),
+/// Adds the texts of the client option `name` that an error may not show: its value, and for the
+/// bootstrap servers each address and each host, because the client names them one by one.
+fn hide(name: &str, value: &str, hidden: &mut BTreeSet<String>) {
+    let mut add = |text: &str| {
+        let text = text.trim();
+        // Counts, times and switches say nothing, and hiding a `1` would spoil every message.
+        let plain = text.parse::<bool>().is_ok()
+            || (text.len() < 4 && text.bytes().all(|b| b.is_ascii_digit()));
+        if !plain {
+            hidden.insert(text.to_owned());
+        }
+    };
+    add(value);
+    if name == "bootstrap.servers" {
+        for server in value.split(',') {
+            add(server);
+            if let Some((host, _)) = server.rsplit_once(':') {
+                add(host);
+            }
+        }
     }
-    .into()
+}
+
+/// The texts of the `kafka.*` options that no error may show.
+#[derive(Clone)]
+pub(crate) struct Hidden(Arc<[String]>);
+
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Hidden({} values)", self.0.len())
+    }
+}
+
+impl Hidden {
+    fn new(texts: BTreeSet<String>) -> Self {
+        let mut texts: Vec<String> = texts.into_iter().collect();
+        // Longest first: an address is replaced whole, not only its host.
+        texts.sort_by_key(|t| std::cmp::Reverse(t.len()));
+        Self(texts.into())
+    }
+
+    /// `KRISHIV_KAFKA_CLIENT_ERROR`, with the option values and other secrets left out of `reason`.
+    pub(crate) fn client_error(
+        &self,
+        operation: &str,
+        reason: &impl std::fmt::Display,
+    ) -> KrishivError {
+        let reason = self
+            .0
+            .iter()
+            .fold(reason.to_string(), |text, value| replace_text(&text, value));
+        KrishivKafkaClientError {
+            operation: operation.to_owned(),
+            reason: krishiv_common::redact::redact(&reason).into_owned(),
+        }
+        .into()
+    }
+}
+
+/// `text` with `value` replaced by [`REDACTED`]. A value shorter than 8 bytes is replaced only where it
+/// stands alone, so that the group `t` does not hide a part of the topic partition `t-0`.
+fn replace_text(text: &str, value: &str) -> String {
+    let part = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (at, _) in text.match_indices(value) {
+        let (before, after) = (&text[..at], &text[at + value.len()..]);
+        let mut next = after.chars();
+        let alone = !before.ends_with(|c| part(c) || c == '.')
+            && match next.next() {
+                // A dot goes on with a name, or ends the sentence.
+                Some('.') => !next.next().is_some_and(part),
+                Some(c) => !part(c),
+                None => true,
+            };
+        if value.len() >= 8 || alone {
+            out.push_str(&text[copied..at]);
+            out.push_str(REDACTED);
+            copied = at + value.len();
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 #[cfg(test)]

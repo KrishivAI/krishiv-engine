@@ -381,6 +381,46 @@ async fn commits_to_the_group_never_move_back() {
     assert!(!source.committed_is_destructive());
 }
 
+/// Two commits at once: the second waits for the first, so the lower offset is not sent after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_at_once_never_move_the_group_back() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    let source = source(&broker, &[("subscribe", "t"), ("kafka.group.id", "g")]);
+    let writes = broker.inject(Fault::new(ApiKey::OffsetCommit).then(Control::Pass));
+    let (high, low) = (
+        BTreeMap::from([(split("t-0"), offset(9))]),
+        BTreeMap::from([(split("t-0"), offset(7))]),
+    );
+    let (first, second) = tokio::join!(source.committed(&high), source.committed(&low));
+    first.expect("commit");
+    second.expect("commit");
+    assert_eq!(broker.committed_offset("g", "t", 0), Some(9));
+    assert_eq!(writes.hits(), 1);
+}
+
+/// A commit that is dropped before its answer may have reached the broker.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_commit_is_not_taken_as_failed() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    let source = source(&broker, &[("subscribe", "t"), ("kafka.group.id", "g")]);
+    let at = |n: i64| BTreeMap::from([(split("t-0"), offset(n))]);
+    source.committed(&at(2)).await.expect("commit");
+    let writes = broker.inject(
+        Fault::new(ApiKey::OffsetCommit)
+            .times(1)
+            .then(Control::Delay(Duration::from_millis(200))),
+    );
+    let high = at(9);
+    tokio::select! {
+        done = source.committed(&high) => panic!("answered before it was dropped: {done:?}"),
+        () = hits(&writes, 1) => {}
+    }
+    source.committed(&at(5)).await.expect("commit");
+    assert_eq!(broker.committed_offset("g", "t", 0), Some(9));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn deleted_partitions_are_data_loss() {
     let broker = FakeBroker::start().await.expect("broker");
@@ -958,6 +998,13 @@ async fn stop_fetches(
     fetches
 }
 
+/// Returns once `fault` has matched `n` requests.
+async fn hits(fault: &FaultHandle, n: u64) {
+    while fault.hits() < n {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 async fn wait_for_hit(fetches: &FaultHandle, reader: &mut Box<dyn SplitReader>) {
     tokio::time::timeout(Duration::from_secs(20), async {
         while fetches.hits() == 0 {
@@ -1138,7 +1185,7 @@ async fn a_refusal_that_stays_at_the_end_of_the_log_fails_the_read() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_or_failed_next_loses_no_record() {
     for control in [
-        // Longer than the test waits for `next` below.
+        // `next` is dropped as soon as the request is at the broker, long before the answer.
         Control::Delay(Duration::from_secs(3)),
         Control::Error(ErrorCode::ClusterAuthorizationFailed),
     ] {
@@ -1172,9 +1219,16 @@ async fn a_dropped_or_failed_next_loses_no_record() {
         );
         tokio::time::timeout(Duration::from_secs(20), async {
             while fault.hits() == 0 {
-                let next = tokio::time::timeout(Duration::from_secs(1), reader.next()).await;
+                let next = if matches!(control, Control::Delay(_)) {
+                    tokio::select! {
+                        next = reader.next() => next,
+                        () = hits(&fault, 1) => break,
+                    }
+                } else {
+                    reader.next().await
+                };
                 assert!(
-                    !matches!(next, Ok(Ok(SplitEvent::Data(_)))),
+                    !matches!(next, Ok(SplitEvent::Data(_))),
                     "{control:?}: a batch before the fault"
                 );
             }
@@ -1210,11 +1264,15 @@ async fn a_read_without_an_end_waits_behind_a_transaction_marker() {
     let source = source(&broker, &LENIENT);
     let mut reader = open_ended(&source).await;
     assert_eq!(read_records(&mut reader, 1).await, vec![0]);
-    // Several poll timeouts.
-    let started = std::time::Instant::now();
-    while started.elapsed() < Duration::from_millis(1500) {
-        reader.next().await.expect("waits for records");
-    }
+    // Three poll timeouts: each asks for the earliest and the latest offset.
+    let listings = broker.inject(Fault::new(ApiKey::ListOffsets).then(Control::Pass));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while listings.hits() < 6 {
+            reader.next().await.expect("waits for records");
+        }
+    })
+    .await
+    .expect("the polls time out");
     assert_eq!(decode(&reader.position()), 2);
     fill(&broker, "t", 0, 1).await;
     assert_eq!(read_records(&mut reader, 1).await, vec![2]);
