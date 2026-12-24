@@ -3313,8 +3313,10 @@ dependencies = [
  "futures",
  "krishiv-common",
  "krishiv-functions",
+ "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",
+ "rustix",
  "sarathi",
  "serde_json",
  "tempfile",
@@ -6056,9 +6058,11 @@ name = "sarathi-core"
 version = "0.1.0"
 source = "git+https://github.com/KrishivAI/sarathi?rev=3a4ca91aa1c6dedf829a374a60aaed19cb199a66#3a4ca91aa1c6dedf829a374a60aaed19cb199a66"
 dependencies = [
+ "bytes",
  "sarathi-context",
  "sarathi-log",
  "sarathi-protocol",
+ "sarathi-provider",
  "sarathi-tools",
  "serde",
  "serde_json",
@@ -6076,6 +6080,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "tokio",
  "uuid",
 ]
 

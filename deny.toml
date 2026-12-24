@@ -138,7 +138,7 @@ deny = [
     { crate = "sarathi-tools", wrappers = ["sarathi", "sarathi-core"], reason = "the agent harness: use it through the `sarathi` crate" },
     { crate = "sarathi-context", wrappers = ["sarathi", "sarathi-core"], reason = "the agent harness: use it through the `sarathi` crate" },
     { crate = "sarathi-log", wrappers = ["sarathi", "sarathi-core", "sarathi-context"], reason = "the agent harness: use it through the `sarathi` crate" },
-    { crate = "sarathi-provider", wrappers = ["sarathi"], reason = "the agent harness: use it through the `sarathi` crate" },
+    { crate = "sarathi-provider", wrappers = ["sarathi", "sarathi-core"], reason = "the agent harness: use it through the `sarathi` crate" },
     { crate = "sarathi-protocol", wrappers = ["sarathi", "sarathi-core", "sarathi-tools", "sarathi-context", "sarathi-log", "sarathi-provider"], reason = "the agent harness: use it through the `sarathi` crate" },
     { crate = "chrono-tz", reason = "jiff only (ADR 0028)" },
     { crate = "pyo3-arrow", reason = "own PyCapsule bridge (ADR 0028)" },

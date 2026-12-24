@@ -11,7 +11,7 @@ use krishiv_sql::ast::{DescribeKind, ExplainMode, ShowKind, Statement};
 
 /// A refusal of a statement that is a read but not one for these tools, with its one audit record
 /// (ADR 0071 point 3). The record carries the session's own refusal of the class, not `why`.
-fn refused(session: &Session, why: &str) -> KrishivError {
+pub(crate) fn refused(session: &Session, why: &str) -> KrishivError {
     let _recorded = session.refuse_read_only(StatementClass::Read);
     KrishivMcpStatementNotAllowed {
         statement_class: why.to_owned(),

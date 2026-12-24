@@ -23,7 +23,9 @@ use serde_json::{Map, Value};
 
 use crate::approval::{CostApproval, CostQuestion};
 use crate::args::{Args, schema};
+use crate::question::Question;
 use crate::read_check::{check_analysis, parse_explainable, parse_read};
+use crate::table_scope::TableScope;
 
 /// The sentence every tool description carries (ADR 0025 section 5).
 pub const DATA_FRAMING: &str =
@@ -98,6 +100,10 @@ pub struct ReadTools {
     session: Session,
     limits: ReadLimits,
     approval: Option<Arc<dyn CostApproval>>,
+    /// The tables an assistant may read, when not all the user can.
+    scope: Option<Arc<TableScope>>,
+    /// What the calls of one question add up to.
+    question: Option<Arc<Question>>,
 }
 
 /// How a statement is run.
@@ -111,6 +117,18 @@ struct Run {
     whole_cells: bool,
     /// Leave out the `Table Properties` row of a `DESCRIBE TABLE EXTENDED`: a value can be a secret.
     hide_properties: bool,
+    source: Source,
+}
+
+/// Who wrote the statement of a [`Run`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// The model, as a query.
+    Query,
+    /// The model, for its plan: the statement has `EXPLAIN` before it.
+    Explain,
+    /// These tools, over a table already checked.
+    Tools,
 }
 
 /// What happens to a statement whose scan estimate reaches the gate.
@@ -134,6 +152,8 @@ impl ReadTools {
             session: session.clone_read_only()?,
             limits: ReadLimits::default(),
             approval: None,
+            scope: None,
+            question: None,
         })
     }
 
@@ -160,12 +180,21 @@ impl ReadTools {
         self
     }
 
+    /// The same tools over the tables of `scope` alone, for one question.
+    pub(crate) fn for_question(mut self, scope: Arc<TableScope>, question: Arc<Question>) -> Self {
+        self.scope = Some(scope);
+        self.question = Some(question);
+        self
+    }
+
     /// The same tools for one call, asking `approval` and nobody else.
     pub(crate) fn for_call(&self, approval: Option<Arc<dyn CostApproval>>) -> Self {
         Self {
             session: self.session.clone(),
             limits: self.limits,
             approval,
+            scope: self.scope.clone(),
+            question: self.question.clone(),
         }
     }
 
@@ -273,6 +302,7 @@ impl ReadTools {
                     gate: Gate::Ask,
                     whole_cells: matches!(statement, Statement::Explain(_)),
                     hide_properties: false,
+                    source: Source::Query,
                 };
                 Box::pin(self.run(sql, run)).await
             }
@@ -286,6 +316,7 @@ impl ReadTools {
                     gate: Gate::Off,
                     whole_cells: true,
                     hide_properties: false,
+                    source: Source::Explain,
                 };
                 Box::pin(self.run(&format!("EXPLAIN {sql}"), run)).await
             }
@@ -331,6 +362,9 @@ impl ReadTools {
             .run(Box::pin(catalog.list_tables(namespace, None)))
             .await?
             .map_err(|e| plain_error(&e))?;
+        if let Some(scope) = &self.scope {
+            tables.retain(|t| scope.covers(t));
+        }
         if let Some(pattern) = pattern {
             tables.retain(|t| name_matches(&t.name, pattern));
         }
@@ -377,8 +411,14 @@ impl ReadTools {
     async fn describe_table(&self, table: &str, sample_rows: usize) -> Result<String, String> {
         let parts = name_parts(&self.session, table).map_err(|e| plain_error(&e))?;
         let name = quoted_name(&parts);
-        let sample = format!("SELECT * FROM {name} LIMIT {sample_rows}");
         let deadline = Deadline::new(self.limits.max_seconds);
+        if let Some(scope) = &self.scope {
+            deadline
+                .run(Box::pin(scope.check_table(&self.session, table)))
+                .await?
+                .map_err(|e| plain_error(&e))?;
+        }
+        let sample = format!("SELECT * FROM {name} LIMIT {sample_rows}");
         // The catalog commands do not know the `system` tables; a result's header has the columns.
         if matches!(parts.as_slice(), [first, _] if first.eq_ignore_ascii_case("system")) {
             let run = Run {
@@ -387,6 +427,7 @@ impl ReadTools {
                 gate: Gate::Stop,
                 whole_cells: false,
                 hide_properties: false,
+                source: Source::Tools,
             };
             return Box::pin(self.run(&sample, run)).await;
         }
@@ -408,6 +449,7 @@ impl ReadTools {
             gate: Gate::Off,
             whole_cells: metrics,
             hide_properties: metrics,
+            source: Source::Tools,
         };
         let mut out = Box::pin(self.run(&describe, run)).await?;
         // A metric view answers only `measure(..)`, never `SELECT *`.
@@ -428,6 +470,7 @@ impl ReadTools {
             },
             whole_cells: false,
             hide_properties: false,
+            source: Source::Tools,
         };
         match Box::pin(self.run(&sample, run)).await {
             Ok(rows) => out.push_str(&rows),
@@ -454,6 +497,16 @@ impl ReadTools {
         // Planning and the estimate can be slow on a large table: they count as well.
         let estimate = deadline
             .run(Box::pin(async {
+                if let Some(scope) = &self.scope {
+                    let query = match run.source {
+                        Source::Query => Some(sql),
+                        Source::Explain => sql.strip_prefix("EXPLAIN "),
+                        Source::Tools => None,
+                    };
+                    if let Some(query) = query {
+                        scope.check_query(&self.session, query).await?;
+                    }
+                }
                 check_analysis(&self.session, sql).await?;
                 if run.gate != Gate::Off {
                     self.session.estimate_sql(sql).await
@@ -464,6 +517,7 @@ impl ReadTools {
             .await?
             .map_err(fail)?;
         let mut out = String::new();
+        let known = estimate.as_ref().and_then(|e| e.scan_bytes);
         if let Some(estimate) = estimate {
             let gate = self.gate_bytes();
             match estimate.scan_bytes {
@@ -498,6 +552,13 @@ impl ReadTools {
                 }
                 _ => {}
             }
+        }
+
+        if run.gate != Gate::Off
+            && let Some(question) = &self.question
+        {
+            // An unknown size counts as all the query may read.
+            question.reserve(known.unwrap_or(scan_limit))?;
         }
 
         // `EXPLAIN ANALYZE` runs its query before there is a stream; dropping the future cancels it.
@@ -573,6 +634,13 @@ impl ReadTools {
             render_batches(&schema, &batches, &render)
         };
         out.push_str(&answer.text);
+        // Rows cut off by the clock are no ground for an answer.
+        if run.source == Source::Query
+            && stop != Some(AgentStop::TimeCap)
+            && let Some(question) = &self.question
+        {
+            question.answered_by(sql);
+        }
         Ok(out)
     }
 
@@ -677,7 +745,7 @@ fn quoted(part: &str) -> String {
 }
 
 /// The parts of `name`, after a check that it is a name and nothing more.
-fn name_parts(session: &Session, name: &str) -> Result<Vec<String>, KrishivError> {
+pub(crate) fn name_parts(session: &Session, name: &str) -> Result<Vec<String>, KrishivError> {
     let parsed = krishiv_sql::parse_multipart_identifier(name, &session.parser_options())
         .map_err(|e| e.error)?;
     Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())
@@ -708,7 +776,7 @@ fn push_without_properties(batches: &mut Vec<RecordBatch>, batch: &RecordBatch) 
 }
 
 /// `parts` as one name in SQL, each part quoted.
-fn quoted_name(parts: &[String]) -> String {
+pub(crate) fn quoted_name(parts: &[String]) -> String {
     let parts: Vec<String> = parts.iter().map(|p| quoted(p)).collect();
     parts.join(".")
 }
