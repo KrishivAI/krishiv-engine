@@ -31,7 +31,7 @@ use krishiv_session::auth::{
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
 use krishiv_session::{EngineRuntime, Session};
-use rmcp::model::{CallToolRequestParams, ProtocolVersion};
+use rmcp::model::{CallToolRequestParams, ProtocolVersion, ReadResourceRequestParams};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ClientLifecycleMode, ClientServiceExt};
@@ -916,6 +916,94 @@ async fn a_call_that_names_no_tool_leaves_a_record_in(log: Log) {
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(calls[0].contains("outcome=\"unknown_tool\""), "{calls:?}");
     assert!(!calls[0].contains("drop_everything"), "{calls:?}");
+}
+
+/// rmcp's own client over the engine's tables, as a viewer, who may see a table but not its rows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_lists_and_reads_tables_as_resources() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[]).await;
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", server.addr))
+            .auth_header(server.token_as("vic", Role::Viewer));
+    let mode = ClientLifecycleMode::Discover {
+        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+    };
+    let client =
+        ().serve_with_lifecycle(StreamableHttpClientTransport::from_config(config), mode)
+            .await
+            .expect("connect");
+
+    let resources = client.list_all_resources().await.expect("resources");
+    let uri = "krishiv://tables/default/t";
+    assert!(resources.iter().any(|r| r.uri == uri), "{resources:?}");
+    let templates = client.list_all_resource_templates().await;
+    assert_eq!(templates.expect("templates").len(), 3);
+
+    let read = client
+        .read_resource(ReadResourceRequestParams::new(uri))
+        .await
+        .expect("read");
+    let read = serde_json::to_value(&read).expect("json");
+    let contents = &read["contents"][0];
+    let text = contents["text"].as_str().expect("text");
+    assert!(text.contains("id"), "{text}");
+    assert_eq!(contents["_meta"]["x-untrusted"], true);
+
+    // A missing table and a URI of no table get the same answer.
+    for uri in ["krishiv://tables/default/none", "krishiv://tables/"] {
+        let read = client
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await;
+        let error = read.expect_err(uri).to_string();
+        assert!(error.contains("resource not found"), "{error}");
+    }
+    client.cancel().await.expect("close");
+}
+
+#[tokio::test]
+async fn resources_need_a_token() {
+    let server = Server::start(&[]).await;
+    for method in [
+        "resources/list",
+        "resources/templates/list",
+        "resources/read",
+    ] {
+        let reply = server.rpc("not-a-token", method, "", &json!({}), &[]).await;
+        assert_eq!(reply.status, 401, "{method}: {reply:?}");
+    }
+}
+
+#[test]
+fn resource_requests_leave_records() {
+    Log::run(resource_requests_leave_records_in);
+}
+
+async fn resource_requests_leave_records_in(log: Log) {
+    let server = Server::start(&[]).await;
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", server.addr))
+            .auth_header(server.token("ann"));
+    let mode = ClientLifecycleMode::Discover {
+        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+    };
+    let client =
+        ().serve_with_lifecycle(StreamableHttpClientTransport::from_config(config), mode)
+            .await
+            .expect("connect");
+    let _ = client.list_all_resources().await;
+    for uri in ["krishiv://tables/t", "file:///etc/passwd"] {
+        let _ = client
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await;
+    }
+    client.cancel().await.expect("close");
+    let calls = log.records("MCP tool call");
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(calls[0].contains("list_tables"), "{calls:?}");
+    assert!(calls[1].contains("describe_table"), "{calls:?}");
+    assert!(calls[2].contains("outcome=\"unknown_tool\""), "{calls:?}");
+    assert!(!calls[2].contains("passwd"), "{calls:?}");
 }
 
 /// As documented: a plan without an estimate has no cost to compare, so only the other limits hold.
