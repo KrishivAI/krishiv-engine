@@ -150,6 +150,7 @@ CASES: dict = {}
 for name, *rest in QUERIES:
     CASES[f"query-{name}"] = query(*rest)
 
+
 def create_table_as_leaves(env, s, b) -> None:
     """Reads the table a refused CREATE TABLE AS would have made."""
     with contextlib.suppress(Exception):
