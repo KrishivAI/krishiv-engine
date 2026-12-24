@@ -439,6 +439,23 @@ impl Session {
         self.load_declared_target(parts, &self.query_env()).await
     }
 
+    /// Opens `target` as a write target before the statement reads anything, so a caller the
+    /// catalog refuses a write credential changes and reads no file (design
+    /// `0.4-commit-protocol` §12.4).
+    ///
+    /// # Errors
+    /// As [`Self::load_declared_target`]; the table's open errors.
+    pub(super) async fn ensure_declared_writable(
+        &self,
+        target: &DeclaredTarget,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
+        let loaded = self.load_declared_target(&target.parts, env).await?;
+        env.catalog
+            .open_write_target(&loaded.meta.ident.parts(), loaded.meta.version)
+            .await
+    }
+
     /// Writes the rows of `df` (the table's columns, in its order) into the declared table
     /// `target`: an append, or with `overwrite` a truncate.
     ///
@@ -499,9 +516,7 @@ impl Session {
         let name = loaded.meta.ident.parts();
         let version = loaded.meta.version;
         let catalog = &analysis.env.catalog;
-        catalog
-            .open_declared_table(&name, version, &BTreeMap::new())
-            .await?;
+        catalog.open_write_target(&name, version).await?;
         let provider = catalog.declared_provider(&name, version).ok_or_else(|| {
             unsupported(&format!(
                 "writing the tables of the declared catalog `{}`",
@@ -602,6 +617,7 @@ impl Session {
             sql_options: &[],
             declared: Some(&target),
         };
+        self.ensure_declared_writable(&target, env).await?;
         self.insert_rows(&name, &table, df, &insert).await?;
         Ok(true)
     }
