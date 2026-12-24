@@ -793,11 +793,14 @@ impl Accumulator {
 
     /// The accumulator of an aggregation, not of a window frame: Spark runs
     /// it in two phases, which decides its pick among the tied values of
-    /// `mode`; the other aggregates ignore it.
+    /// `mode` and cuts a Tuple sketch to its nominal size; the other
+    /// aggregates ignore it.
     #[must_use]
     pub(crate) fn in_phases(mut self) -> Self {
-        if let Kind::Mode(m) = &mut self.kind {
-            m.in_phases();
+        match &mut self.kind {
+            Kind::Mode(m) => m.in_phases(),
+            Kind::TupleSketch(t) => t.in_phases(),
+            _ => {}
         }
         self
     }
