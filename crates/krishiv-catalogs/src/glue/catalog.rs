@@ -20,10 +20,11 @@ use krishiv_common::error::{
     KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
     UnsupportedFeatureTableOperation,
 };
-use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::pin_without_time_travel;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead};
 use krishiv_types::{DataType, parse_data_type};
 
 use super::client::{GlueClient, GlueColumn, GlueTableRaw};
@@ -195,16 +196,16 @@ impl Catalog for GlueCatalog {
         true
     }
 
-    /// A Glue table has no version Krishiv can name: `version` must be `None`.
+    /// A Glue table has no version Krishiv can name: a pinned read finds nothing, and `AS OF` is refused.
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let catalog = self.clone();
         let (database, table) = match id.namespace.as_slice() {
-            [database] if version.is_none() && !form.temporary_only => {
+            [database] if read.pin().is_none() && !form.temporary_only => {
                 // Glue stores every name in lower case.
                 (database.to_lowercase(), id.name.to_lowercase())
             }
@@ -223,7 +224,14 @@ impl Catalog for GlueCatalog {
             })
             .await
             {
-                Ok(loaded) => loaded,
+                Ok(loaded) => {
+                    let loaded = loaded?;
+                    // Only a table that exists is refused, so a missing one stays not found.
+                    if loaded.is_some() {
+                        pin_without_time_travel(id, &read)?;
+                    }
+                    Ok(loaded)
+                }
                 // The blocking task panicked or was cancelled: the panic text stays out of the user's error.
                 Err(e) => {
                     tracing::warn!(
@@ -473,7 +481,8 @@ fn convert(
                 name: table.to_owned(),
             },
             columns,
-            version: None,
+            pin: None,
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: comments,

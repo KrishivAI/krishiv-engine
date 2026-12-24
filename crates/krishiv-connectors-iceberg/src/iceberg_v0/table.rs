@@ -9,9 +9,10 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use futures::TryStreamExt;
 use iceberg::TableIdent;
-use iceberg::spec::TableMetadata;
+use iceberg::spec::{SnapshotReference, TableMetadata};
 use iceberg::table::Table;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_plan::{Canonical, Pin, TableVersion};
 use krishiv_types::StructType;
 
 use super::commit::{CommitClock, CommitTable};
@@ -22,7 +23,8 @@ use super::storage::{Registered, StorageRegistration, from_iceberg};
 use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
-    ManifestFilter, PruneOptions, ScanPlan, TableSnapshot, VersionSpec, WriterMetrics,
+    ManifestFilter, PruneOptions, ReadDialect, ReadRequest, ScanPlan, TableSnapshot, VersionSpec,
+    WriterMetrics,
 };
 use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
@@ -56,6 +58,41 @@ impl fmt::Debug for IcebergMetadata {
             .field("table_uuid", &self.0.uuid())
             .field("current_snapshot", &self.current_snapshot_id())
             .finish_non_exhaustive()
+    }
+}
+
+/// What one read of a table resolved to ([`IcebergMetadata::resolve_read`]).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct IcebergRead {
+    /// The snapshot and the schema the read sees.
+    pub snapshot: TableSnapshot,
+    /// The name the pin is kept under: `main` in any spelling is the current version, and a tag, an
+    /// id and a timestamp of one snapshot share its name.
+    pub canonical: Canonical,
+    /// The state the read holds, with a schema id only when the read's schema is not the snapshot's
+    /// own; `None` for a table without a snapshot.
+    pub pin: Option<Pin>,
+}
+
+impl IcebergRead {
+    /// The version that opens exactly this state again.
+    #[must_use]
+    pub fn version(&self) -> VersionSpec {
+        self.pin.map_or(VersionSpec::Current, pinned_version)
+    }
+}
+
+/// The version of the pin `pin`: its snapshot, with the pin's schema when it names one.
+#[must_use]
+pub fn pinned_version(pin: Pin) -> VersionSpec {
+    let TableVersion(snapshot_id) = pin.version;
+    match pin.schema_id {
+        Some(schema_id) => VersionSpec::IdWithSchema {
+            snapshot_id,
+            schema_id,
+        },
+        None => VersionSpec::Id(snapshot_id),
     }
 }
 
@@ -103,6 +140,60 @@ impl IcebergMetadata {
     /// As [`IcebergTable::snapshot`].
     pub fn snapshot(&self, version: &VersionSpec) -> Result<TableSnapshot, KrishivError> {
         scan::table_snapshot(&self.0, version)
+    }
+
+    /// The version a read asks for by its name, clause and options; `None` when the name's
+    /// selector makes it no table (`plan/version.rs`).
+    ///
+    /// # Errors
+    /// Iceberg's message for a request that contradicts itself or names a missing ref;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a combination whose answer is not known.
+    pub fn read_version(
+        &self,
+        dialect: ReadDialect,
+        request: &ReadRequest,
+    ) -> Result<Option<VersionSpec>, KrishivError> {
+        scan::read_version(&self.0, dialect, request)
+    }
+
+    /// The snapshot `version` reads, with the name and the pin a query keeps of it.
+    ///
+    /// # Errors
+    /// As [`IcebergTable::snapshot`].
+    pub fn resolve_read(&self, version: &VersionSpec) -> Result<IcebergRead, KrishivError> {
+        let snapshot = self.snapshot(version)?;
+        let pin = snapshot.snapshot_id.map(|id| {
+            let own = self
+                .0
+                .snapshot_by_id(id)
+                .and_then(|s| s.schema_id())
+                .unwrap_or_else(|| self.0.current_schema_id());
+            Pin {
+                version: TableVersion(id),
+                schema_id: (snapshot.schema_id != own).then_some(snapshot.schema_id),
+            }
+        });
+        let canonical = match (version, snapshot.snapshot_id) {
+            (VersionSpec::Current, _) | (_, None) => Canonical::Current,
+            (VersionSpec::Branch(name) | VersionSpec::Ref(name), _) if name == "main" => {
+                Canonical::Current
+            }
+            (VersionSpec::Branch(name), _) => Canonical::Branch(name.clone()),
+            (VersionSpec::Ref(name), _) if self.is_branch(name)? => Canonical::Branch(name.clone()),
+            (_, Some(id)) => Canonical::Snapshot(id),
+        };
+        Ok(IcebergRead {
+            snapshot,
+            canonical,
+            pin,
+        })
+    }
+
+    /// Whether `name` is a branch of the table (and not a tag or nothing).
+    fn is_branch(&self, name: &str) -> Result<bool, KrishivError> {
+        Ok(scan::snapshot_refs(&self.0)?
+            .get(name)
+            .is_some_and(SnapshotReference::is_branch))
     }
 
     /// The current snapshot's id; `None` for a table without one.

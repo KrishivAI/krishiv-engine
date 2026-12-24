@@ -12,10 +12,10 @@ use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, NameForm, PolicyVersion, TableColumn, TableIdent, TableKind, TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead};
 use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
@@ -47,7 +47,7 @@ impl Catalog for OneTable {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        _version: Option<TableVersion>,
+        _read: TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let ty = if self.1.string.load(Ordering::SeqCst) {
@@ -61,7 +61,8 @@ impl Catalog for OneTable {
                 .then(|| TableMeta {
                     ident: id.clone(),
                     columns: vec![TableColumn::new("x", ty, true)],
-                    version: None,
+                    pin: None,
+                    canonical: Canonical::Current,
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
                     column_comments: Default::default(),
@@ -921,7 +922,7 @@ impl CallerCatalog for Recording {
         &'a self,
         caller: &'a krishiv_session::catalog_registry::CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         self.1.lock().unwrap().push((
@@ -932,7 +933,7 @@ impl CallerCatalog for Recording {
                 .as_ref()
                 .map(|c| c.token().expose_secret().to_owned()),
         ));
-        self.0.load_table(caller, id, version, form)
+        self.0.load_table(caller, id, read, form)
     }
 }
 

@@ -292,7 +292,12 @@ impl Checker<'_> {
         }
         let cuts = self.cuts;
         let n = match &p.node {
-            PlanNode::Read(ReadSource::Table { name, .. }) => self.table(name, ctes),
+            PlanNode::Read(ReadSource::Table {
+                name,
+                time_travel,
+                options,
+                ..
+            }) => self.table(name, time_travel.as_ref(), options, ctes),
             PlanNode::Read(ReadSource::Files { .. })
             | PlanNode::Scan(Scan {
                 source: ReadSource::Files { .. },
@@ -349,7 +354,13 @@ impl Checker<'_> {
 
     /// The sources of a read of `name`: a CTE in scope counts its definition's (definitions shadow tables), a
     /// file table, or a versioned table format (Iceberg, Delta: Spark's run counts its V2 file scans), 1.
-    fn table(&mut self, name: &[String], ctes: &Ctes) -> u32 {
+    fn table(
+        &mut self,
+        name: &[String],
+        travel: Option<&crate::TimeTravel>,
+        options: &std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
+        ctes: &Ctes,
+    ) -> u32 {
         if let [one] = name
             && let Some(i) = ctes.iter().rposition(|(n, _)| {
                 if self.ctx.conf.case_sensitive {
@@ -369,9 +380,9 @@ impl Checker<'_> {
             self.counting.remove(&addr(&*def));
             return n;
         }
-        match self.b.tables.get(name) {
+        match self.b.tables.read(name, travel, options) {
             Some(BoundTable::Found { meta, .. }) => {
-                u32::from(meta.file_metadata != FileMetadata::None || meta.version.is_some())
+                u32::from(meta.file_metadata != FileMetadata::None || meta.pin.is_some())
             }
             Some(BoundTable::Files(_)) => 1,
             Some(BoundTable::Missing) | None => 0,

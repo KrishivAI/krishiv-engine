@@ -69,7 +69,7 @@ fn open(catalog: &Arc<dyn CallerCatalog>, io: &LocalIo) -> Arc<dyn TableProvider
     let loaded = block_on(catalog.load_declared_with(
         &CatalogCaller::server("hms"),
         &ident(),
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
         Some(inputs.clone()),
     ))
@@ -306,7 +306,7 @@ fn a_real_metastore_takes_an_append() {
     let loaded = block_on(cat.load_declared_with(
         &CatalogCaller::server("hms"),
         &ident,
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
         Some(inputs.clone()),
     ))

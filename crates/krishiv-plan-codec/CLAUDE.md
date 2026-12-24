@@ -50,6 +50,8 @@ Feature `theta_sketch_aggregates` (proto `AggregateFunction` values 55 to 57): a
 
 Feature `table_write_base` (Semantic): a `TableWrite` request's pinned `TableBase` and `ReadContext` (proto `TableBase`, `ReadContext`; design 0.4-commit-protocol §4). An unpinned base (`TableVersion::Absent`, no ids) with no read context encodes as before; golden `tests/golden/table_write_base/`; code in `src/write_base.rs`.
 
+Feature `pinned_schema` (Semantic; `ScanNode.schema_id`, `TableRef.schema_id`; ADR 0037 §4): a table version read under another schema than its own (an Iceberg branch). `Pin::schema_id` is written as it is: the catalog leaves an id out when it is the version's own schema. A resolved time-travel clause (`TimeTravel::Resolved`) is not written, since the pin says what to read; every other clause is refused. Goldens: `tests/golden/pinned_schema/`, `tests/golden/table_write/` (the write). Table reads are encoded in `src/encode_source.rs`.
+
 Feature `table_delete_where` (Semantic): a row-level write marked `DELETE_WHERE_OPTION`, Spark's metadata-only `deleteWhere` (no input rows; an older reader would run the rewriter over nothing and delete nothing); golden `tests/golden/table_delete_where/`.
 
 Feature `stream_exchange` (Semantic; proto `Node` 36 `StreamExchangeNode`, 37 `StreamExchangeSourceNode`, 0.4 S1): a stream plan's exchange and its fragment-leaf source; an older reader refuses the plan. Goldens: `tests/golden/stream_exchange/`.

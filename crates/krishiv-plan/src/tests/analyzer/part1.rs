@@ -551,7 +551,7 @@ fn every_scan_and_spelling_is_checked() {
     assert_eq!(class(&run(crossed, &ctx)), "KRISHIV_UNSUPPORTED_FEATURE");
     let mut versioned = scan(&["t"], &[("secret_column", DataType::Integer)]);
     if let PlanNode::Scan(s) = &mut versioned.node {
-        s.version = Some(crate::TableVersion(3));
+        s.version = Some(crate::TableVersion(3).into());
     }
     let crossed = valid.join(versioned, JoinKind::Cross, JoinCondition::None);
     assert_eq!(class(&run(crossed, &ctx)), "KRISHIV_UNSUPPORTED_FEATURE");
@@ -606,7 +606,7 @@ impl crate::analyzer::Catalog for NoUserToken {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivCatalogDelegationUnavailable {
@@ -632,7 +632,7 @@ impl crate::analyzer::Catalog for ExchangeLimit {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivCatalogLimitExceeded {
@@ -660,7 +660,7 @@ impl crate::analyzer::Catalog for Raises {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         Box::pin(std::future::ready(Err((self.0)())))
@@ -769,7 +769,11 @@ fn already_resolved_plans_are_checked_too() {
 #[test]
 fn pins_securables_and_fingerprint() {
     let a = run(QUERIES[20](), &ctx()).unwrap();
-    let pins: Vec<_> = a.pins.iter().map(|(t, v)| (t.to_string(), v.0)).collect();
+    let pins: Vec<_> = a
+        .pins
+        .iter()
+        .map(|(t, v)| (t.table.to_string(), v.version.0))
+        .collect();
     assert_eq!(
         pins,
         [("`spark_catalog`.`default`.`lineitem`".to_owned(), 7)]
@@ -1333,7 +1337,7 @@ impl crate::analyzer::Catalog for TableUnsupported {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivCatalogTableUnsupported {

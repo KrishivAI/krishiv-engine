@@ -126,6 +126,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   again, a path read never signed with the vended key (`vended_prefix_does_not_open_path_reads`), remote signing
   refused, `vended_secrets_never_shown`; time moves by the cache's `VendedClock` (`VendedCache::with_clock`, the test factory `ClockedFactory`), never by sleeping). Feature `testing` exports the stand-in and `write_s3_table` for other crates' tests
   (krishiv-connect-server `tests/delegated_catalog.rs`: `vended_blocks_not_shared_across_delegated_users`, `catalog_mode_matrix`).
+- `src/declared/iceberg_read.rs` (I1, ADR 0037, `0.4-iceberg-branches-tags.md`) what a read names of an Iceberg table, for every declared catalog that serves them:
+  the full name is looked up first, then its prefix with the last part as a metadata table (any letter case, refused by name), then as a selector
+  (`branch_x`, `tag_x`, `snapshot_id_<n>`, `at_timestamp_<millis>`; case-sensitive). `describe` returns the metadata a `TableRead` and a selector ask for,
+  under the base table's name, so policies, masks and pins are the base table's; the choice of version and Iceberg's messages, by Spark version, are the connector's
+  (`plan/version.rs`). A selector or clause that is not the current table never gives a writable table (`is_current`). Tests `declared/time_travel_tests.rs`.
 - `src/declared/sql.rs` (features `session` + `sqlite`; IF-2a PR 1) `IcebergSqlFactory`, the `sql` factory (`CatalogType::Sqlite`, also
   spelled `sqlite`, Spark's `type = jdbc`): `uri` `sqlite:///path` or `jdbc:sqlite:path` (`iceberg_sql::sqlite_path`), in server mode
   absolute and under `allowedRoots`; `option.catalogName` (default the declared name); no `auth`, no vended storage. The file opens

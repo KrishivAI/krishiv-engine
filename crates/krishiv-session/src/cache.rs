@@ -65,11 +65,9 @@ use krishiv_common::config::{CACHE_MAX_BYTES, Config, ConfigValue};
 use krishiv_exec::planner::{MemoryTable, SpilledTable, TableProvider};
 use krishiv_memory::{ConsumerId, MemoryPool, Reservation, Spillable};
 use krishiv_plan::analyzer::AnalyzedPlan;
-use krishiv_plan::analyzer::TableIdent;
+use krishiv_plan::analyzer::PinKey;
 use krishiv_plan::cache::{CacheKey, unversioned_subtree_hash};
-use krishiv_plan::{
-    BoundColumn, Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan, TableVersion,
-};
+use krishiv_plan::{BoundColumn, Expr, ExprNode, LogicalPlan, Pin, PlanNode, ReadSource, Scan};
 use krishiv_types::batch::Batch;
 
 use crate::StorageLevel;
@@ -310,7 +308,7 @@ pub(crate) struct CacheEntry {
     pub(crate) tables: Vec<String>,
     /// The versions of the tables it was filled from: a query matches it only
     /// when its own pins of those tables are the same.
-    pins: BTreeMap<TableIdent, TableVersion>,
+    pins: BTreeMap<PinKey, Pin>,
 }
 
 impl CacheEntry {
@@ -343,7 +341,7 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
         analyzed
             .pins
             .iter()
-            .filter(|(id, _)| tables.binary_search(&id.name.to_lowercase()).is_ok())
+            .filter(|(key, _)| tables.binary_search(&key.table.name.to_lowercase()).is_ok())
             .map(|(id, v)| (id.clone(), *v))
             .collect()
     };
@@ -1115,7 +1113,10 @@ impl RelationCache {
             .iter()
             .filter(|(_, entry)| {
                 entry.tables.iter().any(|t| matches(&t.to_lowercase()))
-                    || entry.pins.keys().any(|id| matches(&id.name.to_lowercase()))
+                    || entry
+                        .pins
+                        .keys()
+                        .any(|key| matches(&key.table.name.to_lowercase()))
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -1695,8 +1696,8 @@ mod tests {
     use arrow_schema::{DataType, Field, Schema};
     use futures::FutureExt as _;
     use futures::executor::block_on;
-    use krishiv_plan::TableVersion;
-    use krishiv_plan::analyzer::{PolicyVersion, ResolutionConf, TableIdent};
+    use krishiv_plan::analyzer::{PinKey, PolicyVersion, ResolutionConf, TableIdent};
+    use krishiv_plan::{Canonical, TableVersion};
 
     use super::{CacheKey, FillLimits, Registration, RelationCache, Snapshot};
     use crate::StorageLevel;
@@ -1719,12 +1720,15 @@ mod tests {
         CacheKey {
             plan: 7,
             pins: std::collections::BTreeMap::from([(
-                TableIdent {
-                    catalog: "spark_catalog".to_owned(),
-                    namespace: vec!["default".to_owned()],
-                    name: "src".to_owned(),
+                PinKey {
+                    table: TableIdent {
+                        catalog: "spark_catalog".to_owned(),
+                        namespace: vec!["default".to_owned()],
+                        name: "src".to_owned(),
+                    },
+                    canonical: Canonical::Current,
                 },
-                TableVersion(version),
+                TableVersion(version).into(),
             )]),
             principal: "p".to_owned(),
             policy: PolicyVersion(0),

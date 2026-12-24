@@ -279,7 +279,10 @@ fn one_snapshot_per_table_per_query() {
         )
         .project(vec![c("x.a"), c("y.a")]);
     let a = run(plan, &ctx).unwrap();
-    assert_eq!(a.pins.values().map(|v| v.0).collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        a.pins.values().map(|v| v.version.0).collect::<Vec<_>>(),
+        [1]
+    );
     assert_eq!(a.plan.root().to_string().matches("@ version 1").count(), 2);
 }
 

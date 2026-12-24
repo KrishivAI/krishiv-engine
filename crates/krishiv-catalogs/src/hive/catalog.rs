@@ -22,10 +22,11 @@ use std::time::Instant;
 use krishiv_common::error::{
     KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
 };
-use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::pin_without_time_travel;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead};
 use krishiv_types::{DataType, parse_data_type};
 
 use super::client::{HmsClient, HmsConfig, HmsError};
@@ -349,16 +350,16 @@ impl Catalog for HiveCatalog {
         true
     }
 
-    /// A Hive table has no format version: `version` must be `None`, and any other asks for what does not exist.
+    /// A Hive table has no format version: a pinned read asks for what does not exist, and `AS OF` is refused.
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let catalog = self.clone();
         let (database, table) = match id.namespace.as_slice() {
-            [database] if version.is_none() && !form.temporary_only => {
+            [database] if read.pin().is_none() && !form.temporary_only => {
                 if form.case_sensitive {
                     (database.clone(), id.name.clone())
                 } else {
@@ -380,7 +381,14 @@ impl Catalog for HiveCatalog {
             })
             .await
             {
-                Ok(loaded) => loaded,
+                Ok(loaded) => {
+                    let loaded = loaded?;
+                    // Only a table that exists is refused, so a missing one stays not found.
+                    if loaded.is_some() {
+                        pin_without_time_travel(id, &read)?;
+                    }
+                    Ok(loaded)
+                }
                 // The blocking task panicked or was cancelled: the panic text stays out of the user's error.
                 Err(e) => Err(fault(
                     &name,
@@ -660,7 +668,8 @@ fn convert(
             name: table.table_name.to_lowercase(),
         },
         columns,
-        version: None,
+        pin: None,
+        canonical: Canonical::Current,
         kind: TableKind::Table,
         file_metadata: FileMetadata::None,
         column_comments: comments,
@@ -827,7 +836,7 @@ mod tests {
         assert!(table.input_format.unwrap().contains("Parquet"));
         assert!(table.serde.unwrap().ends_with("ParquetHiveSerDe"));
         assert!(table.provider.is_none());
-        assert_eq!(table.meta.version, None);
+        assert_eq!(table.meta.pin, None);
     }
 
     #[test]
@@ -1005,15 +1014,21 @@ mod tests {
             qualified: true,
             temporary_only: false,
         };
-        let load =
-            |id: &TableIdent, version, form| rt.block_on(c.load_table(id, version, form)).unwrap();
+        let load = |id: &TableIdent, read, form| rt.block_on(c.load_table(id, read, form)).unwrap();
         // None of these reaches the metastore.
-        assert!(load(&id(&["web"]), Some(TableVersion(3)), form).is_none());
-        assert!(load(&id(&["a", "b"]), None, form).is_none());
         assert!(
             load(
                 &id(&["web"]),
-                None,
+                TableRead::Pinned(krishiv_plan::TableVersion(3).into()),
+                form
+            )
+            .is_none()
+        );
+        assert!(load(&id(&["a", "b"]), krishiv_plan::TableRead::Current, form).is_none());
+        assert!(
+            load(
+                &id(&["web"]),
+                krishiv_plan::TableRead::Current,
                 NameForm {
                     temporary_only: true,
                     ..form
@@ -1022,9 +1037,36 @@ mod tests {
             .is_none()
         );
         // This does, and the name arrives folded.
-        let meta = load(&id(&["WEB"]), None, form).unwrap();
+        let meta = load(&id(&["WEB"]), krishiv_plan::TableRead::Current, form).unwrap();
         assert_eq!(meta.ident.name, "events");
         assert_eq!(meta.columns.len(), 4);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_time_travel_clause_is_refused_for_a_table_that_exists() {
+        let (address, server) = serve(1, |method, seq, o| {
+            reply_with(o, method, seq, |o| {
+                struct_field(o, 0, |o| write(o, &Fake::hive()))
+            })
+        });
+        let id = TableIdent {
+            catalog: "hms".to_owned(),
+            namespace: vec!["web".to_owned()],
+            name: "events".to_owned(),
+        };
+        let form = NameForm {
+            case_sensitive: false,
+            qualified: true,
+            temporary_only: false,
+        };
+        let spec = krishiv_plan::TableVersionSpec::Version("1".to_owned());
+        let e = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(catalog(&address).load_table(&id, TableRead::Spec(spec), form))
+            .unwrap_err();
+        assert_eq!(e.error_class().name(), "UNSUPPORTED_FEATURE.TIME_TRAVEL");
         server.join().unwrap();
     }
 

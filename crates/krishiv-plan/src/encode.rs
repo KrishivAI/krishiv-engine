@@ -906,13 +906,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.source(source);
                 self.len(output.len());
                 output.iter().for_each(|c| self.bound(c));
-                match version {
-                    None => self.u8(0),
-                    Some(v) => {
-                        self.u8(1);
-                        self.i64(v.0);
-                    }
-                }
+                self.pin(version.as_ref());
                 self.variant_requests(variant_requests);
             }
             PlanNode::Project { exprs, .. } => {

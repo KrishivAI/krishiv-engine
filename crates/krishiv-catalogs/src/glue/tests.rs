@@ -555,13 +555,17 @@ fn the_catalog_trait_folds_names_and_has_no_versions_temporary_or_nested_names()
         temporary_only: false,
     };
     let meta = rt
-        .block_on(c.load_table(&ident(&["Sales"], "Orders"), None, form))
+        .block_on(c.load_table(
+            &ident(&["Sales"], "Orders"),
+            krishiv_plan::TableRead::Current,
+            form,
+        ))
         .unwrap();
     assert!(meta.is_some());
     assert!(c.single_part_namespace());
     for id in [ident(&[], "orders"), ident(&["a", "b"], "orders")] {
         assert!(
-            rt.block_on(c.load_table(&id, None, form))
+            rt.block_on(c.load_table(&id, krishiv_plan::TableRead::Current, form))
                 .unwrap()
                 .is_none()
         );
@@ -572,11 +576,26 @@ fn the_catalog_trait_folds_names_and_has_no_versions_temporary_or_nested_names()
         temporary_only: true,
     };
     assert!(
-        rt.block_on(c.load_table(&ident(&["sales"], "orders"), None, temporary))
-            .unwrap()
-            .is_none()
+        rt.block_on(c.load_table(
+            &ident(&["sales"], "orders"),
+            krishiv_plan::TableRead::Current,
+            temporary
+        ))
+        .unwrap()
+        .is_none()
     );
     assert_eq!(server.seen().len(), 1, "only the first lookup reached Glue");
+    // A clause is refused once Glue has answered with the table.
+    let spec = krishiv_plan::TableVersionSpec::Version("1".to_owned());
+    let e = rt
+        .block_on(c.load_table(
+            &ident(&["sales"], "orders"),
+            krishiv_plan::TableRead::Spec(spec),
+            form,
+        ))
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), "UNSUPPORTED_FEATURE.TIME_TRAVEL");
+    assert_eq!(server.seen().len(), 2);
 }
 
 #[test]

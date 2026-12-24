@@ -1380,8 +1380,8 @@ impl Session {
     }
 
     /// [`Self::row_level_target`], then a time travel clause in the statement's subqueries: Spark
-    /// analyzes the subqueries before it finds the target cannot change, so a time travel clause in
-    /// one is the error then; a target that does not exist is reported first.
+    /// analyzes the subqueries before it finds the target cannot change, so a refused time travel clause
+    /// in one is the error then; a target that does not exist is reported first.
     pub(crate) async fn row_level_target_checked(
         &self,
         table: &DdlName,
@@ -1407,8 +1407,8 @@ impl Session {
     }
 
     /// Analyzes each subquery of a `DELETE`, `UPDATE` or `MERGE` on its own and refuses a time travel clause
-    /// in it. Any other failure (a correlated column does not resolve alone) is left to the statement's own
-    /// analysis.
+    /// in it that the table's catalog does not answer (one it resolved to a version is read as that version).
+    /// Any other failure (a correlated column does not resolve alone) is left to the statement's own analysis.
     async fn refuse_time_travel_in_subqueries(
         &self,
         changes: &RowChanges<'_>,

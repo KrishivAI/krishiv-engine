@@ -10,7 +10,7 @@ use std::sync::{Arc, PoisonError};
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::planner::FileTable;
-use krishiv_plan::{LogicalPlan, ReadSource};
+use krishiv_plan::{LogicalPlan, ReadSource, TimeTravel};
 
 use super::scans::collect_scans;
 use super::{FileScans, FilesKey, QueryCatalog, TempTable, run_on};
@@ -172,11 +172,14 @@ impl QueryCatalog {
             };
             // Analysis-only calls (`df.schema`, `DESCRIBE QUERY`, Connect `AnalyzePlan`) never
             // open the table, so a declared table's snapshot options are refused here too.
-            if self.is_declared_scan(name, scan.version) {
+            if self.is_declared_scan(scan) {
                 super::declared::refuse_snapshot_options(name, options)?;
             }
-            let travel = time_travel.is_some()
-                || super::declared::option_travel_refusal(options, String::new).is_some();
+            // A selector its catalog resolved is the pin the scan holds.
+            let resolved = matches!(time_travel, Some(TimeTravel::Resolved(_)));
+            let travel = !resolved
+                && (time_travel.is_some()
+                    || super::declared::option_travel_refusal(options, String::new).is_some());
             if travel {
                 // The relation resolved (a missing one failed in analysis): Spark's
                 // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog

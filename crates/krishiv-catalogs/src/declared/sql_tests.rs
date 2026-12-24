@@ -151,25 +151,40 @@ fn the_catalog_reads_a_snapshot_by_id() {
     let catalog = embedded(dir.path());
     let caller = CatalogCaller::server("lake");
     let first = TableVersion(table.snapshots[0]);
-    let at = block_on(catalog.load_declared(&caller, &ident(&["db"], "t"), Some(first), FORM))
-        .unwrap()
-        .unwrap();
-    assert_eq!(at.meta.version, Some(first));
+    let at = block_on(catalog.load_declared(
+        &caller,
+        &ident(&["db"], "t"),
+        krishiv_plan::TableRead::Pinned(first.into()),
+        FORM,
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(at.meta.pin, Some(first.into()));
     assert_eq!(
         at.meta.column_comments.get("name").map(String::as_str),
         Some("the name")
     );
     assert!(at.table.is_some());
-    let current = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-        .unwrap()
-        .unwrap();
-    assert_eq!(current.version, Some(TableVersion(table.snapshots[1])));
+    let current = block_on(catalog.load_table(
+        &caller,
+        &ident(&["db"], "t"),
+        krishiv_plan::TableRead::Current,
+        FORM,
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(current.pin, Some(TableVersion(table.snapshots[1]).into()));
     let names: Vec<_> = current.columns.iter().map(|c| c.name.clone()).collect();
     assert_eq!(names, ["id", "name"]);
     // A snapshot the table never had is the connector's refusal.
     assert!(
-        block_on(catalog.load_declared(&caller, &ident(&["db"], "t"), Some(TableVersion(7)), FORM))
-            .is_err()
+        block_on(catalog.load_declared(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Pinned(TableVersion(7).into()),
+            FORM
+        ))
+        .is_err()
     );
 }
 
@@ -211,7 +226,7 @@ fn listings_and_lookups_that_find_nothing() {
         ident(&[], "t"),
     ] {
         assert!(
-            block_on(catalog.load_table(&caller, &id, None, FORM))
+            block_on(catalog.load_table(&caller, &id, krishiv_plan::TableRead::Current, FORM))
                 .unwrap()
                 .is_none(),
             "{id:?}"
@@ -222,9 +237,14 @@ fn listings_and_lookups_that_find_nothing() {
         ..FORM
     };
     assert!(
-        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, temporary))
-            .unwrap()
-            .is_none()
+        block_on(catalog.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            temporary
+        ))
+        .unwrap()
+        .is_none()
     );
     // REFRESH TABLE moves the epoch and answers whether the table is there.
     let before = catalog.epoch();
@@ -257,9 +277,14 @@ fn a_row_of_another_catalog_name_is_not_seen_and_catalog_name_picks_it() {
     .unwrap();
     let caller = CatalogCaller::server("lake");
     assert!(
-        block_on(plain.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-            .unwrap()
-            .is_none()
+        block_on(plain.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            FORM
+        ))
+        .unwrap()
+        .is_none()
     );
     let named = build(
         &[
@@ -272,9 +297,14 @@ fn a_row_of_another_catalog_name_is_not_seen_and_catalog_name_picks_it() {
     )
     .unwrap();
     assert!(
-        block_on(named.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-            .unwrap()
-            .is_some()
+        block_on(named.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            FORM
+        ))
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -444,8 +474,14 @@ fn metadata_the_catalog_cannot_read_is_refused() {
     }
     let catalog = embedded(dir.path());
     let caller = CatalogCaller::server("lake");
-    let load =
-        |name: &str| block_on(catalog.load_table(&caller, &ident(&["db"], name), None, FORM));
+    let load = |name: &str| {
+        block_on(catalog.load_table(
+            &caller,
+            &ident(&["db"], name),
+            krishiv_plan::TableRead::Current,
+            FORM,
+        ))
+    };
     assert!(load("bare").unwrap().is_some());
     for (name, want) in [
         ("store", "KRISHIV_UNSUPPORTED_FEATURE"),
@@ -493,7 +529,7 @@ fn metadata_larger_than_the_limit_is_refused() {
     let e = block_on(catalog.load_table(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
     ))
     .unwrap_err();

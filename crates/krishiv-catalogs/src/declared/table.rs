@@ -4,7 +4,8 @@
 //!
 //! - **Metadata.** The `metadata` document of the `loadTable` response is the table's (as Java's
 //!   REST catalog takes it): its schema becomes the columns (Iceberg `doc` as the column comment),
-//!   the snapshot read becomes the version (the current snapshot, or the one a time travel names).
+//!   the snapshot read becomes the version (the current snapshot, or the one an `AS OF` clause or a
+//!   name such as `t.branch_x` picks, `iceberg_read.rs`).
 //!   Read restrictions and server-side planning are refused by the client before anything is
 //!   returned.
 //! - **Table `config`.** No key of it reaches a store: the reads use the server's store
@@ -40,26 +41,24 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 
 use krishiv_common::error::{
-    ErrorClass, KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergProcedureTableNotFound,
-    KrishivUnsupportedFeature,
+    ErrorClass, KrishivError, KrishivIcebergProcedureTableNotFound, KrishivUnsupportedFeature,
 };
-use krishiv_connectors_iceberg::plan::VersionSpec;
+use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
     IcebergMetadata, IcebergTable, IcebergTableProvider, ProcedureTables, RestCommitTransport,
     StorageRegistration, TransportFailure, TransportReply,
 };
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{
-    BoxFuture, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
-};
+use krishiv_plan::TableRead;
+use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
 };
 
+use super::iceberg_read::{LastPart, base_table, describe, is_current, metadata_table_refused};
 use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity,
 };
@@ -181,40 +180,82 @@ impl RestCatalog {
         (identity, namespace.to_vec(), name.to_owned())
     }
 
-    /// Design §4.1: an Iceberg metadata table of a declared table (`cat.ns.t.files`) is refused,
-    /// as its bounds would show values a masked column hides and reading it reads manifests. The
-    /// name is refused when its last part is a metadata table name (Iceberg 1.12.0
-    /// `MetadataTableType`, any letter case) and its prefix is a table this caller can load;
-    /// otherwise it is an ordinary table name in a nested namespace. The prefix is asked first, so
-    /// this is more conservative than Iceberg's own order (the full name, then the metadata
-    /// table): a real table `files` in namespace `db.t` beside a table `db.t` is refused, and a
-    /// caller who may not load the prefix gets the prefix's error.
-    async fn refuse_metadata_table(
+    /// The table `parent.table` read through the last part of a longer name: `t.branch_x` and the other selectors
+    /// read a version of it, a metadata table (`t.files`) is refused (design §4.1). Asked only once the longer
+    /// name itself is known to be no table, which is Iceberg's order; a caller who may not load `parent.table`
+    /// gets that table's error.
+    pub(super) async fn load_part(
         &self,
         caller: &CatalogCaller,
-        id: &TableIdent,
-    ) -> Result<(), KrishivError> {
-        let [parent @ .., table] = id.namespace.as_slice() else {
-            return Ok(());
+        (parent, table): (&[String], &str),
+        last: &str,
+        read: &TableRead,
+    ) -> Result<Option<LoadedDeclared>, KrishivError> {
+        let Some(part) = LastPart::parse(last) else {
+            return Ok(None);
         };
-        if parent.is_empty()
-            || !is_metadata_table(&id.name)
-            || self.loaded(caller, parent, table).await?.is_none()
-        {
-            return Ok(());
+        let Some(loaded) = self.loaded(caller, parent, table).await? else {
+            return Ok(None);
+        };
+        match part {
+            LastPart::MetadataTable => Err(metadata_table_refused(&self.name, parent, table, last)),
+            LastPart::Selector(s) => self.open(caller, (parent, table), loaded, Some(s), read),
         }
-        let relation = id
-            .namespace
-            .iter()
-            .map(|p| quoted(p))
-            .collect::<Vec<_>>()
-            .join(".");
-        Err(KrishivCatalogTableUnsupported {
-            catalog: quoted(&self.name),
-            relation_name: relation,
-            feature: format!("the Iceberg metadata table {}", quoted(&id.name)),
-        }
-        .into())
+    }
+
+    /// The loaded table `namespace.name` as `selector` and `read` ask for it.
+    fn open(
+        &self,
+        caller: &CatalogCaller,
+        (namespace, name): (&[String], &str),
+        loaded: Arc<Loaded>,
+        selector: Option<Selector>,
+        read: &TableRead,
+    ) -> Result<Option<LoadedDeclared>, KrishivError> {
+        let current = is_current(selector.as_ref(), read);
+        let Some((meta, spec)) = describe(
+            &self.name,
+            namespace,
+            name,
+            &loaded.metadata,
+            caller.profile,
+            selector,
+            read,
+        )?
+        else {
+            return Ok(None);
+        };
+        let relation = self.relation(namespace, name);
+        let vended = self.vended_access(caller, namespace, name, &loaded, VendedOp::Read);
+        // Only the current version writes: its commits are based on this answer's metadata.
+        let committer = (self.writes && current).then(|| RestCommitter {
+            client: Arc::clone(&self.client),
+            caller: rest_caller(caller),
+            namespace: namespace.to_vec(),
+            table: name.to_owned(),
+            relation: relation.clone(),
+            cache: Arc::clone(&self.cache),
+            epoch: Arc::clone(&self.epoch),
+        });
+        let vended_write = committer.as_ref().and_then(|_| {
+            self.vended_access(caller, namespace, name, &loaded, VendedOp::ReadWrite)
+        });
+        let table = RestTable {
+            relation,
+            vended,
+            vended_write,
+            namespace: namespace.to_vec(),
+            name: name.to_owned(),
+            loaded,
+            spec: if committer.is_some() {
+                VersionSpec::Current
+            } else {
+                spec
+            },
+            committer: committer.map(Arc::new),
+            registrations: Mutex::new(Vec::new()),
+        };
+        Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
     }
 
     /// Runs the blocking client call `call` off the compute workers (on the blocking pool inside
@@ -410,16 +451,20 @@ impl CallerCatalog for RestCatalog {
         self.epoch.load(Ordering::SeqCst)
     }
 
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        super::iceberg_read::base_ident(id)
+    }
+
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_declared(caller, id, version, form)
+                .load_declared(caller, id, read, form)
                 .await?
                 .map(|l| l.meta))
         })
@@ -429,7 +474,7 @@ impl CallerCatalog for RestCatalog {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
@@ -437,77 +482,13 @@ impl CallerCatalog for RestCatalog {
             if form.temporary_only || id.namespace.is_empty() {
                 return Ok(None);
             }
-            self.refuse_metadata_table(caller, id).await?;
-            let Some(loaded) = self.loaded(caller, &id.namespace, &id.name).await? else {
-                return Ok(None);
-            };
-            let time_travel = version.is_some();
-            let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
-            let snapshot = loaded.metadata.snapshot(&spec)?;
-            let mut columns = Vec::new();
-            let mut column_comments = std::collections::BTreeMap::new();
-            for f in snapshot.schema.fields() {
-                columns.push(TableColumn::new(
-                    f.name(),
-                    f.data_type().clone(),
-                    f.nullable(),
-                ));
-                if let Some(c) = f.metadata().comment() {
-                    column_comments.insert(f.name().to_owned(), c.to_owned());
-                }
+            if let Some(loaded) = self.loaded(caller, &id.namespace, &id.name).await? {
+                return self.open(caller, (&id.namespace, &id.name), loaded, None, &read);
             }
-            let meta = TableMeta {
-                ident: TableIdent {
-                    catalog: self.name.clone(),
-                    namespace: id.namespace.clone(),
-                    name: id.name.clone(),
-                },
-                columns,
-                version: snapshot.snapshot_id.map(TableVersion),
-                kind: TableKind::Table,
-                file_metadata: FileMetadata::None,
-                column_comments,
-            };
-            let relation = self.relation(&id.namespace, &id.name);
-            let vended =
-                self.vended_access(caller, &id.namespace, &id.name, &loaded, VendedOp::Read);
-            // Only the current version writes: its commits are based on this answer's metadata.
-            let committer = (self.writes && !time_travel).then(|| RestCommitter {
-                client: Arc::clone(&self.client),
-                caller: rest_caller(caller),
-                namespace: id.namespace.clone(),
-                table: id.name.clone(),
-                relation: relation.clone(),
-                cache: Arc::clone(&self.cache),
-                epoch: Arc::clone(&self.epoch),
-            });
-            let vended_write = committer.as_ref().and_then(|_| {
-                self.vended_access(
-                    caller,
-                    &id.namespace,
-                    &id.name,
-                    &loaded,
-                    VendedOp::ReadWrite,
-                )
-            });
-            let table = RestTable {
-                relation,
-                vended,
-                vended_write,
-                namespace: id.namespace.clone(),
-                name: id.name.clone(),
-                loaded,
-                spec: if committer.is_some() {
-                    VersionSpec::Current
-                } else {
-                    snapshot
-                        .snapshot_id
-                        .map_or(VersionSpec::Current, VersionSpec::Id)
-                },
-                committer: committer.map(Arc::new),
-                registrations: Mutex::new(Vec::new()),
-            };
-            Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
+            match base_table(&id.namespace) {
+                Some(base) => self.load_part(caller, base, &id.name, &read).await,
+                None => Ok(None),
+            }
         })
     }
 

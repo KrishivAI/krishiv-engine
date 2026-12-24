@@ -5,12 +5,26 @@
 use krishiv_exec::RowStageSettings;
 use krishiv_exec::physical::{ScanFilter, ScanId, ScanNode, ScanRuntimeFilter};
 use krishiv_io::{ColumnPath, FilterId};
-use krishiv_plan::{Scan, TableVersion};
+use krishiv_plan::{Pin, Scan, TableVersion};
 
 use crate::arrow::type_from;
 use crate::decode::{Decoder, bound_column, layout, read_source, required};
-use crate::error::Result;
+use crate::error::{CodecError, Result};
 use crate::proto as pb;
+
+/// The version a table is read at. A schema id (feature `pinned_schema`) says which schema that version is read
+/// under, so one without a version is a damaged plan.
+pub(crate) fn pin(version: Option<i64>, schema_id: Option<i32>) -> Result<Option<Pin>> {
+    match (version, schema_id) {
+        (None, Some(_)) => Err(CodecError::Corrupt(
+            "a pinned schema without a table version".to_owned(),
+        )),
+        (version, schema_id) => Ok(version.map(|v| Pin {
+            version: TableVersion(v),
+            schema_id,
+        })),
+    }
+}
 
 impl Decoder {
     pub(crate) fn scan(&self, s: &pb::ScanNode) -> Result<ScanNode> {
@@ -31,7 +45,7 @@ impl Decoder {
             scan: Scan {
                 source: read_source(required(&s.source, "a scan source")?)?,
                 output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
-                version: s.version.map(TableVersion),
+                version: pin(s.version, s.schema_id)?,
                 variant_requests: s
                     .variant_requests
                     .iter()

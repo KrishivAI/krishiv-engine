@@ -35,6 +35,7 @@ use krishiv_types::{DataType, StructField};
 
 use super::{TableName, unsupported};
 use crate::catalog::CATALOG;
+use crate::catalog_registry::DeclaredKey;
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session};
 
@@ -397,7 +398,7 @@ impl Session {
             temporary_only: false,
         };
         Ok(catalog
-            .load_table(&id, None, form)
+            .load_table(&id, krishiv_plan::TableRead::Current, form)
             .await?
             .map(|meta| DeclaredTarget {
                 parts: meta.ident.parts(),
@@ -452,7 +453,7 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let loaded = self.load_declared_target(&target.parts, env).await?;
         env.catalog
-            .open_write_target(&loaded.meta.ident.parts(), loaded.meta.version)
+            .open_write_target(&DeclaredKey::of(&loaded.meta))
             .await
     }
 
@@ -512,11 +513,10 @@ impl Session {
             &loaded.meta.columns,
             analysis.env.analysis.conf.case_sensitive,
         )?;
-        let name = loaded.meta.ident.parts();
-        let version = loaded.meta.version;
+        let key = DeclaredKey::of(&loaded.meta);
         let catalog = &analysis.env.catalog;
-        catalog.open_write_target(&name, version).await?;
-        let provider = catalog.declared_provider(&name, version).ok_or_else(|| {
+        catalog.open_write_target(&key).await?;
+        let provider = catalog.declared_provider(&key).ok_or_else(|| {
             unsupported(&format!(
                 "writing the tables of the declared catalog `{}`",
                 target.meta.ident.catalog.replace('`', "``")
@@ -536,11 +536,11 @@ impl Session {
         let scan = Scan {
             source: ReadSource::Table {
                 time_travel: None,
-                name,
+                name: loaded.meta.ident.parts(),
                 options: BTreeMap::new(),
             },
             output: bound(&loaded.meta.columns),
-            version,
+            version: loaded.meta.pin,
             variant_requests: Vec::new(),
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;

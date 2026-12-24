@@ -145,6 +145,7 @@ mod subquery_lift;
 mod subquery_shapes;
 mod suggest;
 pub use suggest::proposal as suggest_columns;
+mod selected;
 pub mod table_functions;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -181,10 +182,10 @@ pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
     CallTypes, Catalog, CatalogResolver, Constant, DenyAll, FileMetadata, FileSchemaResolver,
     FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType, Inputs,
-    MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
+    MemoryCatalog, NameForm, Operator, PinKey, PolicyVersion, Principal, PrincipalKind, Privilege,
     ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
     TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
-    TableMeta,
+    TableMeta, pin_without_time_travel,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
@@ -202,7 +203,7 @@ pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
 pub use view_ctes::{inline_view_ctes, unscoped_read};
 
-use crate::{BoundColumn, LogicalPlan, Origin, Plan, PlanNode, StructuralHash, TableVersion};
+use crate::{BoundColumn, LogicalPlan, Origin, Plan, PlanNode, StructuralHash};
 
 pub use krishiv_functions::signature::SparkProfile;
 
@@ -958,8 +959,8 @@ pub struct AnalyzedPlan {
     /// and CTE references; any other expression, a written cast included, has none). Known limit: a read of a
     /// permanent view gives its columns the comments of the columns under them, not the view's stored ones.
     pub output_comments: Vec<Option<String>>,
-    /// The version pinned per table.
-    pub pins: BTreeMap<TableIdent, TableVersion>,
+    /// What was pinned per table and version read.
+    pub pins: BTreeMap<PinKey, crate::Pin>,
     /// The securables read, in first-use order.
     pub securables: Vec<SecurableUse>,
     /// The structural hash of the unresolved input.

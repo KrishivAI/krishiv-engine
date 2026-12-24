@@ -158,7 +158,7 @@ impl Session {
                     temporary_only: false,
                 };
                 catalog
-                    .load_table(t, None, form)
+                    .load_table(t, krishiv_plan::TableRead::Current, form)
                     .await
                     .ok()
                     .map(|m| m.is_some())
@@ -238,7 +238,10 @@ impl Session {
                             qualified: true,
                             temporary_only: false,
                         };
-                        c.load_table(&t, None, form).await.ok().flatten()
+                        c.load_table(&t, krishiv_plan::TableRead::Current, form)
+                            .await
+                            .ok()
+                            .flatten()
                     }
                     None => None,
                 };

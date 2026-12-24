@@ -33,9 +33,9 @@ use super::exprs::{
 use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
 use crate::{
-    AsOfMatch, AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,
-    JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanNode, ReadSource, ResolvedExpr,
-    ResolvedFunction, Scan, SortOrder,
+    AsOfMatch, AttrId, BoundColumn, Canonical, CteRef, Expr, ExprNode, FunctionCall, FunctionKind,
+    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanNode, ReadSource,
+    ResolvedExpr, ResolvedFunction, Scan, SortOrder, TimeTravel,
 };
 use krishiv_types::DataType;
 
@@ -96,6 +96,7 @@ impl Resolver<'_> {
         &mut self,
         p: &LogicalPlan,
         name: &[String],
+        travel: Option<&TimeTravel>,
         options: &BTreeMap<String, krishiv_common::secret::OptionValue>,
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
@@ -134,10 +135,11 @@ impl Resolver<'_> {
             });
             return Ok(self.make(p.origin, node, out, &[]));
         }
-        if let Some(&BoundTable::Files(i)) = self.b.tables.get(name) {
+        if let Some(&BoundTable::Files(i)) = self.b.tables.read(name, travel, options) {
             return Ok(self.files(p, i));
         }
-        let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
+        let Some(BoundTable::Found { meta, securable }) = self.b.tables.read(name, travel, options)
+        else {
             return Err(AnalysisError::new(
                 TableOrViewNotFound {
                     relation_name: quoted(crate::written_parts(name)),
@@ -181,14 +183,10 @@ impl Resolver<'_> {
                 duplicate: false,
             });
         }
-        // The clause stays on the scan (a constant timestamp evaluated): the session refuses a
-        // resolved scan that has one, and a catalog that travels reads the version from it.
-        let time_travel = match &p.node {
-            PlanNode::Read(ReadSource::Table {
-                time_travel: Some(t),
-                ..
-            }) => Some(self.time_travel(t, env)),
-            _ => None,
+        // The scan says what the clause resolved to, so a plan bound again finds the same pin.
+        let time_travel = match &meta.canonical {
+            Canonical::Current => None,
+            c => Some(TimeTravel::Resolved(c.clone())),
         };
         let node = PlanNode::Scan(Scan {
             variant_requests: Vec::new(),
@@ -198,7 +196,7 @@ impl Resolver<'_> {
                 options: options.clone(),
             },
             output: out.iter().map(|a| a.col.clone()).collect(),
-            version: meta.version,
+            version: meta.pin,
         });
         let mut rel = self.make(p.origin, node, out, &[]);
         self.with_metadata_column(&mut rel, meta.file_metadata, &qual);

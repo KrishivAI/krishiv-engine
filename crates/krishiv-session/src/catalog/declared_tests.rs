@@ -12,8 +12,8 @@ use arrow_schema::{DataType as A, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::planner::{MemoryTable, TableProvider};
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableColumn, TableIdent, TableKind, TableMeta};
+use krishiv_plan::{Canonical, TableRead, TableVersion};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 
@@ -81,12 +81,12 @@ impl CallerCatalog for Lake {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_declared(caller, id, version, form)
+                .load_declared(caller, id, read, form)
                 .await?
                 .map(|l| l.meta))
         })
@@ -96,7 +96,7 @@ impl CallerCatalog for Lake {
         &'a self,
         _caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        _version: Option<TableVersion>,
+        _read: TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
@@ -124,7 +124,8 @@ impl CallerCatalog for Lake {
                     .clone()
                     .filter(|_| id.name == "w" && w_loads > 1)
                     .unwrap_or_else(|| vec![TableColumn::new("x", DataType::Integer, true)]),
-                version: Some(TableVersion(7)),
+                pin: Some(TableVersion(7).into()),
+                canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),

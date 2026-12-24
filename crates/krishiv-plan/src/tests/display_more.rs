@@ -64,7 +64,7 @@ fn every_relation_prints_its_fields() {
                     options: BTreeMap::new(),
                 },
                 output: vec![bound("a", 1), bound("b", 2)],
-                version: Some(crate::TableVersion(3)),
+                version: Some(crate::TableVersion(3).into()),
             }),
             "Scan db.t [a#1, b#2] @ version 3",
         ),

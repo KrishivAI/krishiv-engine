@@ -30,8 +30,10 @@ use krishiv_connectors_iceberg::{
     IcebergTable, IcebergTableProvider, PointerStore, StorageRegistration,
 };
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{BoxFuture, NameForm, TableColumn, TableIdent, TableMeta};
+use krishiv_plan::TableRead;
+use krishiv_plan::analyzer::{
+    BoxFuture, NameForm, TableColumn, TableIdent, TableMeta, pin_without_time_travel,
+};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, LoadedDeclared, ScanInputs,
 };
@@ -263,20 +265,27 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
                 qualified: true,
                 temporary_only: false,
             };
-            Ok(self.load_table(caller, id, None, form).await?.is_some())
+            Ok(self
+                .load_table(caller, id, TableRead::Current, form)
+                .await?
+                .is_some())
         })
+    }
+
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        super::iceberg_read::base_ident(id)
     }
 
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_declared(caller, id, version, form)
+                .load_declared(caller, id, read, form)
                 .await?
                 .map(|l| l.meta))
         })
@@ -286,17 +295,17 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
-        self.load_declared_with(caller, id, version, form, None)
+        self.load_declared_with(caller, id, read, form, None)
     }
 
     fn load_declared_with<'a>(
         &'a self,
         _caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
         inputs: Option<ScanInputs>,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
@@ -308,7 +317,7 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
             if form.temporary_only {
                 return Ok(None);
             }
-            if version.is_some() {
+            if read.pin().is_some() {
                 return Err(unsupported(&format!(
                     "time travel on the {} catalog `{}`",
                     M::SOURCE,
@@ -321,6 +330,7 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
             let Some(table) = self.table(database.clone(), name.clone()).await? else {
                 return Ok(None);
             };
+            pin_without_time_travel(id, &read)?;
             let committer = (table.format == MetastoreFormat::Iceberg)
                 .then(|| {
                     let (cache, epoch) = (Arc::clone(&self.cache), Arc::clone(&self.epoch));
@@ -709,7 +719,8 @@ mod tests {
                         name: table.to_owned(),
                     },
                     columns: Vec::new(),
-                    version: None,
+                    pin: None,
+                    canonical: krishiv_plan::Canonical::Current,
                     kind: TableKind::Table,
                     file_metadata: FileMetadata::None,
                     column_comments: BTreeMap::new(),

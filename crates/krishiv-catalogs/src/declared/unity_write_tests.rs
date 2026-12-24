@@ -112,7 +112,7 @@ fn loaded(catalog: &Arc<dyn CallerCatalog>, io: &LocalIo) -> Arc<dyn DeclaredTab
         .block_on(catalog.load_declared(
             &CatalogCaller::server("lake"),
             &ident(&["db"], "t"),
-            None,
+            krishiv_plan::TableRead::Current,
             FORM,
         ))
         .unwrap()

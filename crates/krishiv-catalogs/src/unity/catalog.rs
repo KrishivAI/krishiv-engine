@@ -20,11 +20,12 @@ use krishiv_common::error::{
     SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
     UnsupportedFeatureCatalogOperation, UnsupportedFeatureTableOperation,
 };
-use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::pin_without_time_travel;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, FileMetadata, NameForm, TableColumn, TableIdent, TableInfo, TableKind,
     TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead};
 use krishiv_types::{DataType, parse_data_type};
 
 use super::client::{UcColumn, UcNewTable, UcTable, UcWriteError, UnityClient};
@@ -470,16 +471,16 @@ impl Catalog for UnityCatalog {
         true
     }
 
-    /// A UC table has no version Krishiv can name: `version` must be `None`.
+    /// A UC table has no version Krishiv can name: a pinned read finds nothing, and `AS OF` is refused.
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let catalog = self.clone();
         let (schema, table) = match id.namespace.as_slice() {
-            [schema] if version.is_none() && !form.temporary_only => {
+            [schema] if read.pin().is_none() && !form.temporary_only => {
                 if form.case_sensitive {
                     (schema.clone(), id.name.clone())
                 } else {
@@ -496,7 +497,14 @@ impl Catalog for UnityCatalog {
             })
             .await
             {
-                Ok(loaded) => loaded,
+                Ok(loaded) => {
+                    let loaded = loaded?;
+                    // Only a table that exists is refused, so a missing one stays not found.
+                    if loaded.is_some() {
+                        pin_without_time_travel(id, &read)?;
+                    }
+                    Ok(loaded)
+                }
                 // The blocking task panicked or was cancelled: the panic text stays out of the user's error.
                 Err(e) => {
                     tracing::warn!(
@@ -711,7 +719,8 @@ fn convert(
                 name: table.to_owned(),
             },
             columns,
-            version: None,
+            pin: None,
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: comments,

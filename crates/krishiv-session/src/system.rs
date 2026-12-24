@@ -23,10 +23,11 @@ use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::planner::MemoryTable;
 use krishiv_memory::MemoryPool;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
+    pin_without_time_travel,
 };
+use krishiv_plan::{Canonical, TableRead};
 
 use crate::history::QueryHistory;
 use crate::session::Session;
@@ -1375,9 +1376,10 @@ impl Catalog for SystemCatalog {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        let read = read.without_reference_options();
         Box::pin(async move {
             if id.namespace.is_empty()
                 && !form.qualified
@@ -1387,7 +1389,7 @@ impl Catalog for SystemCatalog {
                     temporary_only: true,
                     ..form
                 };
-                if let Some(found) = temps.load_table(id, version, only_temporary).await? {
+                if let Some(found) = temps.load_table(id, read.clone(), only_temporary).await? {
                     return Ok(Some(found));
                 }
                 // The path names no schema with tables: a bare name is a temporary relation or nothing.
@@ -1416,14 +1418,19 @@ impl Catalog for SystemCatalog {
                     self.advice.load().await;
                 }
             }
-            Ok(columns(&id.name).map(|columns| TableMeta {
+            let Some(columns) = columns(&id.name) else {
+                return Ok(None);
+            };
+            pin_without_time_travel(id, &read)?;
+            Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: SYSTEM.to_owned(),
                     namespace: Vec::new(),
                     name: id.name.to_lowercase(),
                 },
                 columns,
-                version: None,
+                pin: None,
+                canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),

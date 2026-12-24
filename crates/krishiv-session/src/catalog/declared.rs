@@ -16,7 +16,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::analyzer::timestamp_micros;
-use krishiv_plan::{LogicalPlan, ReadSource, TableVersion, TableVersionSpec, TimeTravelOption};
+use krishiv_plan::{LogicalPlan, ReadSource, Scan, TableVersionSpec, TimeTravelOption};
 
 use super::scans::collect_scans;
 use super::{CATALOG, QueryCatalog, run_on, unsupported};
@@ -27,18 +27,10 @@ use crate::catalog_registry::{DeclaredKey, ScanInputs};
 const OUTSIDE: &str = "outside the allowed roots and prefixes";
 
 impl QueryCatalog {
-    /// The key of a scan of `name` at `version`.
-    fn declared_key(name: &[String], version: Option<TableVersion>) -> DeclaredKey {
-        (name.to_vec(), version)
-    }
-
-    /// Whether a scan of `name` at `version` reads a declared catalog's table.
-    pub(super) fn is_declared_scan(&self, name: &[String], version: Option<TableVersion>) -> bool {
-        self.system
-            .catalogs
-            .loads()
-            .loaded(&Self::declared_key(name, version))
-            .is_some()
+    /// Whether `scan` reads a declared catalog's table.
+    pub(super) fn is_declared_scan(&self, scan: &Scan) -> bool {
+        DeclaredKey::of_scan(scan)
+            .is_some_and(|key| self.system.catalogs.loads().loaded(&key).is_some())
     }
 
     /// The declared catalog `name` as this query's principal sees it; `None` for a hidden or
@@ -50,16 +42,9 @@ impl QueryCatalog {
         self.system.catalogs.catalog(name)
     }
 
-    /// The provider opened for a scan of `name` at `version`.
-    pub(crate) fn declared_provider(
-        &self,
-        name: &[String],
-        version: Option<TableVersion>,
-    ) -> Option<Arc<dyn TableProvider>> {
-        self.system
-            .catalogs
-            .loads()
-            .opened(&Self::declared_key(name, version))
+    /// The provider opened for `key`.
+    pub(crate) fn declared_provider(&self, key: &DeclaredKey) -> Option<Arc<dyn TableProvider>> {
+        self.system.catalogs.loads().opened(key)
     }
 
     /// Opens every declared table `plan` scans (subqueries included) that is not open yet.
@@ -71,36 +56,27 @@ impl QueryCatalog {
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         for scan in scans {
-            let ReadSource::Table {
-                time_travel: _,
-                name,
-                options,
-            } = &scan.source
-            else {
-                continue;
-            };
-            self.open_declared_table(name, scan.version, options)
-                .await?;
+            if let ReadSource::Table { options, .. } = &scan.source
+                && let Some(key) = DeclaredKey::of_scan(scan)
+            {
+                self.open_declared_table(&key, options).await?;
+            }
         }
         Ok(())
     }
 
-    /// Opens the declared table this query loaded as `name` at `version` as the target of a
+    /// Opens the declared table this query loaded as `key` as the target of a
     /// write ([`DeclaredTable::open_for_write`]), in place of a provider a scan of it opened
     /// before (`INSERT INTO t SELECT * FROM t`); the other tables of the query keep theirs.
     ///
     /// # Errors
     /// As [`Self::open_declared`], and a refusal to write the table.
-    pub(crate) async fn open_write_target(
-        &self,
-        name: &[String],
-        version: Option<TableVersion>,
-    ) -> Result<(), KrishivError> {
-        self.open_declared_as(name, version, &std::collections::BTreeMap::new(), true)
+    pub(crate) async fn open_write_target(&self, key: &DeclaredKey) -> Result<(), KrishivError> {
+        self.open_declared_as(key, &std::collections::BTreeMap::new(), true)
             .await
     }
 
-    /// Opens the declared table this query loaded as `name` at `version` (a scan of it reads
+    /// Opens the declared table this query loaded as `key` (a scan of it reads
     /// with `options`), unless it is open already; a name this query loaded from no declared
     /// catalog is left alone. A write into the table opens its target so too (W1 step 2).
     ///
@@ -108,29 +84,26 @@ impl QueryCatalog {
     /// As [`Self::open_declared`].
     pub(crate) async fn open_declared_table(
         &self,
-        name: &[String],
-        version: Option<TableVersion>,
+        key: &DeclaredKey,
         options: &std::collections::BTreeMap<String, OptionValue>,
     ) -> Result<(), KrishivError> {
-        self.open_declared_as(name, version, options, false).await
+        self.open_declared_as(key, options, false).await
     }
 
     async fn open_declared_as(
         &self,
-        name: &[String],
-        version: Option<TableVersion>,
+        key: &DeclaredKey,
         options: &std::collections::BTreeMap<String, OptionValue>,
         target: bool,
     ) -> Result<(), KrishivError> {
         let loads = Arc::clone(self.system.catalogs.loads());
-        let key = Self::declared_key(name, version);
-        if loads.loaded(&key).is_some() {
-            refuse_snapshot_options(name, options)?;
+        if loads.loaded(key).is_some() {
+            refuse_snapshot_options(key.name(), options)?;
         }
-        if !target && loads.opened(&key).is_some() {
+        if !target && loads.opened(key).is_some() {
             return Ok(());
         }
-        let (Some(table), Some(query)) = (loads.loaded(&key), loads.inputs()) else {
+        let (Some(table), Some(query)) = (loads.loaded(key), loads.inputs()) else {
             return Ok(());
         };
         let mut inputs: ScanInputs = query.inputs.clone();
@@ -141,7 +114,7 @@ impl QueryCatalog {
                     &inputs.config,
                     Arc::new(krishiv_plan::analyzer::AllowAll),
                 )?,
-                name,
+                key.name(),
             ));
         }
         let opened = if target || query.write {
@@ -150,20 +123,15 @@ impl QueryCatalog {
             table.open(inputs)
         };
         let provider = run_on(&self.scans.runtime, opened).await?;
-        loads.put_opened(key, provider);
+        loads.put_opened(key.clone(), provider);
         Ok(())
     }
 }
 
-/// Iceberg's read options that choose a snapshot other than the current one or an incremental
-/// range, or an internal task set that chooses the files (`SparkReadOptions`; keys are case-insensitive there). A declared table reads only its
-/// current snapshot until time travel lands (design `0.4-iceberg-branches-tags` I1), so each is
-/// refused rather than ignored.
+/// Iceberg's read options that choose an incremental range of snapshots, or an internal task set that chooses the
+/// files (`SparkReadOptions`; keys are case-insensitive there). Neither is read yet, so each is refused rather than
+/// ignored. The options that name one snapshot are the analyzer's (`TableVersionSpec::REFERENCE_OPTIONS`).
 const SNAPSHOT_OPTIONS: &[&str] = &[
-    "snapshot-id",
-    "as-of-timestamp",
-    "branch",
-    "tag",
     "start-snapshot-id",
     "end-snapshot-id",
     "start-timestamp",
@@ -171,36 +139,33 @@ const SNAPSHOT_OPTIONS: &[&str] = &[
     "scan-task-set-id",
 ];
 
-/// Refuses a read of the declared table `name` with an option that would choose another snapshot
-/// (above): reading the current one instead would return the wrong rows.
+/// Refuses a read of the declared table `name` with an option that would choose other rows
+/// (above): reading one snapshot instead would return the wrong ones.
 ///
 /// # Errors
-/// `UNSUPPORTED_FEATURE.TIME_TRAVEL` naming the table for `versionAsOf` / `timestampAsOf`;
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming the option for Iceberg's own.
+/// `KRISHIV_UNSUPPORTED_FEATURE` naming the option.
 pub(super) fn refuse_snapshot_options(
     name: &[String],
     options: &std::collections::BTreeMap<String, OptionValue>,
 ) -> Result<(), KrishivError> {
-    // Spark's time-travel read options (`DataFrameReader.option`, `WITH (...)`), refused as
-    // Spark's `V2SessionCatalog.failTimeTravel` refuses the clause on a table that cannot travel.
-    // The refusal reads no value, so the timestamp is cast in UTC here; the session zone comes
-    // with the reads that use it (I1, D1.3).
-    if TableVersionSpec::from_reader_options(options, |t| timestamp_micros(t, None)).is_some() {
-        return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-            relation_id: relation_id(name),
-        }
-        .into());
-    }
     for key in options.keys() {
         let lower = key.to_ascii_lowercase();
         if SNAPSHOT_OPTIONS.contains(&lower.as_str()) {
             return Err(unsupported(&format!(
-                "the Iceberg read option {key} on {} (only the current snapshot is read)",
+                "the Iceberg read option {key} on {} (changes between snapshots are not read)",
                 relation_id(name)
             )));
         }
     }
     Ok(())
+}
+
+/// Spark's refusal of a `timestampAsOf` text that is no timestamp, printed as a SQL string literal.
+pub(super) fn invalid_timestamp_option(text: &str) -> KrishivError {
+    krishiv_common::error::InvalidTimeTravelTimestampExprOption {
+        expr: format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'")),
+    }
+    .into()
 }
 
 /// Spark's refusal of the time travel read options (`versionAsOf`, `timestampAsOf`) on a relation
@@ -212,12 +177,7 @@ pub(super) fn option_travel_refusal(
     let travel = TableVersionSpec::from_reader_options(options, |t| timestamp_micros(t, None))?;
     Some(match travel {
         TimeTravelOption::Both => krishiv_common::error::InvalidTimeTravelSpec {}.into(),
-        TimeTravelOption::InvalidTimestamp(t) => {
-            krishiv_common::error::InvalidTimeTravelTimestampExprOption {
-                expr: format!("'{}'", t.replace('\\', "\\\\").replace('\'', "\\'")),
-            }
-            .into()
-        }
+        TimeTravelOption::InvalidTimestamp(t) => invalid_timestamp_option(&t),
         // A version or a timestamp; a later variant is refused too.
         _ => krishiv_common::error::UnsupportedFeatureTimeTravel {
             relation_id: relation_id(),

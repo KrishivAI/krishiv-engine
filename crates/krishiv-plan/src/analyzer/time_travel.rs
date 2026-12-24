@@ -8,8 +8,8 @@
 //! off), and only when its type is one Spark's ANSI cast takes to a timestamp
 //! (`Cast.canAnsiCast(_, TimestampType)`, v4.3.0): boolean and binary are not.
 //!
-//! No table reads an older version yet: the session refuses a read with a clause
-//! (`UNSUPPORTED_FEATURE.TIME_TRAVEL`) whatever it evaluates to. A clause that does not fold here
+//! [`evaluate`] runs before the tables load, since the catalog needs the version. A clause that does not
+//! fold here is refused once its table is known (`UNSUPPORTED_FEATURE.TIME_TRAVEL`), and
 //! stays [`TimeTravel::Timestamp`]. That is either a clause Spark refuses
 //! (`INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.*`: not constant, NULL, not a timestamp, a type the ANSI
 //! cast refuses, an expression that does not resolve or that fails, an ANSI overflow say; an order
@@ -28,9 +28,10 @@ use krishiv_kernels::cast::{CastMode, CastOptions, FixedOffset, TimeZoneRules, c
 use krishiv_types::DataType;
 use krishiv_types::arrow::client_arrow_type;
 
-use super::SessionZone;
+use super::bind::Bindings;
 use super::resolve::{Env, Resolver};
-use crate::{Expr, ExprNode, TimeTravel};
+use super::{AnalysisContext, SessionZone};
+use crate::{Expr, ExprNode, TableVersionSpec, TimeTravel};
 
 /// `text` cast to a timestamp as Spark casts a `timestampAsOf` option (ANSI off, in `zone`, UTC
 /// when there is none): microseconds since the epoch, `None` when the text is no timestamp.
@@ -98,6 +99,38 @@ fn without_timestamp_casts(mut e: &Arc<Expr>) -> &Arc<Expr> {
         e = expr;
     }
     e
+}
+
+/// Evaluates the `TIMESTAMP AS OF` clauses of the reads about to be bound and keeps the results in
+/// `b.tables`. Synchronous: a resolver never lives across an await.
+pub(super) fn evaluate<'a>(
+    ctx: &AnalysisContext,
+    b: &mut Bindings,
+    clauses: impl Iterator<Item = &'a TimeTravel>,
+) {
+    let mut other: Option<AnalysisContext> = None;
+    for travel in clauses {
+        let TimeTravel::Timestamp(e) = travel else {
+            continue;
+        };
+        if b.tables.evaluated(e).is_some() {
+            continue;
+        }
+        let other = other.get_or_insert_with(|| {
+            let mut other = ctx.clone();
+            other.conf.ansi = !ctx.conf.ansi;
+            other
+        });
+        let mut r = Resolver::new(ctx, other, b);
+        let env = r.env(Vec::new(), 0, Vec::new());
+        r.root_env = Some(Arc::clone(&env));
+        let micros = match r.time_travel(travel, &env) {
+            TimeTravel::Spec(TableVersionSpec::TimestampMicros(micros)) => Some(micros),
+            _ => None,
+        };
+        drop(r);
+        b.tables.keep_evaluated(Arc::clone(e), micros);
+    }
 }
 
 impl Resolver<'_> {

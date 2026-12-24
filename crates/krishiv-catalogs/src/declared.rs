@@ -347,6 +347,7 @@ mod hive_commit;
 mod hive_commit_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+mod iceberg_read;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 #[cfg(feature = "sqlite")]
@@ -395,6 +396,8 @@ mod rewrite_sort_tests;
 mod sql_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_travel_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]

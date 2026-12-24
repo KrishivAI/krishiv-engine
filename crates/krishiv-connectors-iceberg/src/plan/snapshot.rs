@@ -25,16 +25,26 @@ use krishiv_types::StructType;
 
 use super::types::{PartitionSpecs, SchemaField};
 
-/// The version a read asks for (connector-local until the shared
-/// `TableVersionSpec` of PR-07 is wired).
+/// The version a read asks for, once the catalog has interpreted what the query wrote (`version.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum VersionSpec {
     /// The table's current snapshot.
     Current,
     /// `VERSION AS OF <number>`: a snapshot id.
     Id(i64),
+    /// A snapshot read with the schema of the given id: a pin taken earlier in the query, or a read
+    /// that keeps the table's current schema.
+    IdWithSchema {
+        /// The snapshot.
+        snapshot_id: i64,
+        /// The schema to read it with.
+        schema_id: i32,
+    },
     /// `VERSION AS OF '<name>'`: a branch or tag.
     Ref(String),
+    /// `t.branch_<name>` or the `branch` read option: the ref's snapshot with the table's current
+    /// schema, also when the ref is a tag. `main` of a table without a snapshot is the empty table.
+    Branch(String),
     /// `TIMESTAMP AS OF`: microseconds since the epoch.
     TimestampMicros(i64),
 }
@@ -114,6 +124,23 @@ pub(crate) fn resolve(
                 snapshot: Some(s),
             })
         }
+        VersionSpec::IdWithSchema {
+            snapshot_id,
+            schema_id,
+        } => Ok(Resolved {
+            snapshot: Some(by_id(*snapshot_id)?),
+            schema_id: *schema_id,
+        }),
+        VersionSpec::Branch(name) => match view.refs.get(name) {
+            Some(r) => Ok(Resolved {
+                snapshot: Some(by_id(r.snapshot_id)?),
+                schema_id: view.current_schema_id,
+            }),
+            None if name == "main" => resolve(view, &VersionSpec::Current),
+            None => Err(time_travel_error(format!(
+                "Cannot use branch (does not exist): {name}"
+            ))),
+        },
         VersionSpec::Ref(name) => {
             let Some(r) = view.refs.get(name) else {
                 return Err(time_travel_error(format!(

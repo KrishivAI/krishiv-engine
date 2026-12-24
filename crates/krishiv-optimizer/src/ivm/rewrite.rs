@@ -170,7 +170,7 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                 PlanNode::Scan(scan) => done.push(IvmPlan::try_new(
                     IvmOp::DeltaScan {
                         from: None,
-                        to: scan.version,
+                        to: scan.version.map(|pin| pin.version),
                     },
                     Arc::clone(p),
                     Vec::new(),

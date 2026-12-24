@@ -41,12 +41,12 @@ use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
 use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
-    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, TableChange,
-    TableIdent, TableInfo, TableMeta,
+    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, SparkProfile,
+    TableChange, TableIdent, TableInfo, TableMeta,
 };
+use krishiv_plan::{Canonical, Pin, ReadSource, Scan, TableRead, TableVersion};
 
 use crate::auth::{InboundCredential, Method};
 use crate::catalog_decl::{
@@ -129,16 +129,20 @@ pub struct CatalogCaller {
     pub credential: Option<InboundCredential>,
     /// How the session's latest RPC authenticated; `None` for an embedded session.
     pub method: Option<Method>,
+    /// The Spark version the session answers as: a catalog reads what differs between versions
+    /// (how Iceberg's time travel resolves a name) as that version does.
+    pub profile: SparkProfile,
 }
 
 impl CatalogCaller {
-    /// The server itself at `catalog` (no user token).
+    /// The server itself at `catalog` (no user token), with the default Spark version.
     #[must_use]
     pub fn server(catalog: impl Into<String>) -> Self {
         Self {
             identity: IdentityKey::server(catalog),
             credential: None,
             method: None,
+            profile: SparkProfile::default(),
         }
     }
 
@@ -153,7 +157,15 @@ impl CatalogCaller {
             identity,
             credential,
             method,
+            profile: SparkProfile::default(),
         }
+    }
+
+    /// This caller in a session that answers as Spark `profile`.
+    #[must_use]
+    pub fn with_profile(mut self, profile: SparkProfile) -> Self {
+        self.profile = profile;
+        self
     }
 
     /// How error messages name the session's authentication.
@@ -402,12 +414,18 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         0
     }
 
+    /// As `Catalog::base_table`.
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        let _ = id;
+        None
+    }
+
     /// As `Catalog::load_table`, for `caller`.
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>>;
 
@@ -417,12 +435,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_table(caller, id, version, form)
+                .load_table(caller, id, read, form)
                 .await?
                 .map(|meta| LoadedDeclared::new(meta, None)))
         })
@@ -436,12 +454,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
         inputs: Option<ScanInputs>,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         let _ = inputs;
-        self.load_declared(caller, id, version, form)
+        self.load_declared(caller, id, read, form)
     }
 
     /// The procedure `name` (lower-case) of the catalog's `system` namespace for `caller`
@@ -488,7 +506,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
             qualified: true,
             temporary_only: false,
         };
-        Box::pin(async move { Ok(self.load_table(caller, id, None, form).await?.is_some()) })
+        Box::pin(async move {
+            Ok(self
+                .load_table(caller, id, TableRead::Current, form)
+                .await?
+                .is_some())
+        })
     }
 
     /// The namespaces directly under `parent` (top level when empty), for `caller`; `None` when
@@ -583,6 +606,10 @@ impl CallerCatalog for ServerIdentity {
         self.0.epoch()
     }
 
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        self.0.base_table(id)
+    }
+
     fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
         self.0
             .as_soft_delete()
@@ -593,10 +620,10 @@ impl CallerCatalog for ServerIdentity {
         &'a self,
         _caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
-        self.0.load_table(id, version, form)
+        self.0.load_table(id, read, form)
     }
 }
 
@@ -878,8 +905,46 @@ impl Declared {
 struct DeclaredCatalog(Arc<Declared>, CatalogCaller, Arc<DeclaredLoads>);
 
 /// The key of a declared table in one query: the parts a scan of it names (catalog, namespace,
-/// table, as the catalog spells them) and the version it was loaded at.
-pub(crate) type DeclaredKey = (Vec<String>, Option<TableVersion>);
+/// table, as the catalog spells them), what of the table it reads and the pin it was loaded at.
+/// A branch or snapshot read and a current read may share a pin and still read other providers.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DeclaredKey {
+    name: Vec<String>,
+    canonical: Canonical,
+    pin: Option<Pin>,
+}
+
+impl DeclaredKey {
+    /// The key of the table a catalog answered with `meta`.
+    pub(crate) fn of(meta: &TableMeta) -> Self {
+        Self {
+            name: meta.ident.parts(),
+            canonical: meta.canonical.clone(),
+            pin: meta.pin,
+        }
+    }
+
+    /// The key of the table a resolved scan reads; `None` for a scan of files or local rows, or
+    /// one with a clause no catalog resolved.
+    pub(crate) fn of_scan(scan: &Scan) -> Option<Self> {
+        let ReadSource::Table {
+            name, time_travel, ..
+        } = &scan.source
+        else {
+            return None;
+        };
+        Some(Self {
+            name: name.clone(),
+            canonical: Canonical::of_scan(time_travel.as_ref())?,
+            pin: scan.version,
+        })
+    }
+
+    /// The table's name, as its catalog spells it.
+    pub(crate) fn name(&self) -> &[String] {
+        &self.name
+    }
+}
 
 /// The declared tables one query loaded and opened: the analysis records each table a
 /// declared catalog loaded; before planning each scanned one is opened once, so every scan of it
@@ -993,10 +1058,20 @@ impl Catalog for DeclaredCatalog {
             .map_or(0, |c| c.epoch())
     }
 
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        // Only a name with a table in its namespace has a base table, so any
+        // other name does not build the catalog here: the load must be the
+        // one that sees (and raises) a failed build.
+        if id.namespace.len() < 2 {
+            return None;
+        }
+        self.0.catalog().ok()?.base_table(id)
+    }
+
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
@@ -1011,14 +1086,13 @@ impl Catalog for DeclaredCatalog {
                 None => None,
             };
             let Some(loaded) = catalog
-                .load_declared_with(&self.1, id, version, form, inputs)
+                .load_declared_with(&self.1, id, read, form, inputs)
                 .await?
             else {
                 return Ok(None);
             };
             if let Some(table) = loaded.table {
-                self.2
-                    .record((loaded.meta.ident.parts(), loaded.meta.version), table);
+                self.2.record(DeclaredKey::of(&loaded.meta), table);
             }
             Ok(Some(loaded.meta))
         })
@@ -1348,7 +1422,14 @@ impl CatalogRegistry {
     /// and a catalog with `option.actAsUser` for want of an end user to name.
     #[must_use]
     pub fn catalog(&self, name: &str, tenant: Option<&str>) -> Option<Arc<dyn Catalog>> {
-        self.catalog_for(name, tenant, None, None, &Arc::default())
+        self.catalog_for(
+            name,
+            tenant,
+            None,
+            None,
+            SparkProfile::default(),
+            &Arc::default(),
+        )
     }
 
     /// [`Self::catalog`] for `principal` with its session's latest authentication `inbound`.
@@ -1358,13 +1439,14 @@ impl CatalogRegistry {
         tenant: Option<&str>,
         principal: Option<&Principal>,
         inbound: Option<&Inbound>,
+        profile: SparkProfile,
         loads: &Arc<DeclaredLoads>,
     ) -> Option<Arc<dyn Catalog>> {
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound);
+        let caller = caller_of(&declared.decl, principal, inbound).with_profile(profile);
         Some(Arc::new(DeclaredCatalog(
             Arc::clone(declared),
             caller,
@@ -1382,12 +1464,13 @@ impl CatalogRegistry {
         tenant: Option<&str>,
         principal: Option<&Principal>,
         inbound: Option<&Inbound>,
+        profile: SparkProfile,
     ) -> Option<Result<BuiltCatalog, KrishivError>> {
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound);
+        let caller = caller_of(&declared.decl, principal, inbound).with_profile(profile);
         Some(declared.catalog().map(|c| (c, caller)))
     }
 }
@@ -1457,6 +1540,8 @@ pub(crate) struct DeclaredView {
     principal: Option<Arc<Principal>>,
     /// The session's latest authentication, snapshotted for this view's query.
     inbound: Option<Inbound>,
+    /// The Spark version the session answers as.
+    profile: SparkProfile,
     /// The declared tables this view's query loaded.
     loads: Arc<DeclaredLoads>,
 }
@@ -1468,6 +1553,7 @@ impl Default for DeclaredView {
             tenant: None,
             principal: None,
             inbound: None,
+            profile: SparkProfile::default(),
             loads: Arc::default(),
         }
     }
@@ -1489,12 +1575,14 @@ impl DeclaredView {
         registry: Arc<CatalogRegistry>,
         principal: Arc<Principal>,
         inbound: Option<Inbound>,
+        profile: SparkProfile,
     ) -> Self {
         Self {
             registry,
             tenant: principal.tenant.clone(),
             principal: Some(principal),
             inbound,
+            profile,
             loads: Arc::default(),
         }
     }
@@ -1528,6 +1616,7 @@ impl DeclaredView {
             self.tenant.as_deref(),
             self.principal.as_deref(),
             self.inbound.as_ref(),
+            self.profile,
             &self.loads,
         )
     }
@@ -1539,6 +1628,7 @@ impl DeclaredView {
             self.tenant.as_deref(),
             self.principal.as_deref(),
             self.inbound.as_ref(),
+            self.profile,
         )
     }
 
@@ -1593,6 +1683,7 @@ impl crate::Session {
             Arc::clone(&self.state.runtime.catalogs),
             Arc::clone(&self.state.principal),
             inbound,
+            self.state.conf.profile(),
         )
     }
 

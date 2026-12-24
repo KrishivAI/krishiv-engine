@@ -25,12 +25,13 @@ use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
     AttrId, BoundColumn, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind, Literal,
-    Origin, ReadSource, ResolvedExpr, ResolvedFunction, Scan, YearMonthField,
+    Origin, ResolvedExpr, ResolvedFunction, Scan, YearMonthField,
 };
 use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
+use crate::encode_source::read_source;
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -867,7 +868,8 @@ impl Encoder {
                     .iter()
                     .map(|c| bound_column(c, &self.nested))
                     .collect::<Result<_>>()?,
-                version: version.map(|v| v.0),
+                version: version.map(|p| p.version.0),
+                schema_id: version.and_then(|p| p.schema_id),
             }),
             request: Some(request),
         })
@@ -903,7 +905,8 @@ impl Encoder {
                 .iter()
                 .map(|c| bound_column(c, &self.nested))
                 .collect::<Result<_>>()?,
-            version: version.map(|v| v.0),
+            version: version.map(|p| p.version.0),
+            schema_id: version.and_then(|p| p.schema_id),
             projection: node.projection.iter().map(column_path).collect(),
             filter,
             runtime_filters: node
@@ -1313,7 +1316,7 @@ fn frame_bound(b: FrameBound) -> Result<pb::FrameBound> {
 
 /// `schema` as Arrow IPC bytes. The feature walk classifies a schema field by field, so the
 /// encoder's nested-types flag follows its fields too.
-fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> Vec<u8> {
+pub(crate) fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> Vec<u8> {
     if schema
         .fields()
         .iter()
@@ -1612,73 +1615,6 @@ pub(crate) fn percentile_expr(
     }
 }
 
-fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
-    use pb::read_source::Kind;
-    let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
-        options
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), option(k, v)?)))
-            .collect::<Result<_>>()
-    };
-    // A time travel clause has no codec feature yet (ADR 0040): refused, never read at the current version.
-    if matches!(
-        source,
-        ReadSource::Table {
-            time_travel: Some(_),
-            ..
-        } | ReadSource::Files {
-            time_travel: Some(_),
-            ..
-        }
-    ) {
-        return Err(CodecError::Unsupported(
-            "a read with a time travel clause".to_owned(),
-        ));
-    }
-    let kind = match source {
-        ReadSource::Table {
-            time_travel: _,
-            name,
-            options: o,
-        } => Kind::Table(pb::TableSource {
-            name: name.clone(),
-            options: options(o)?,
-        }),
-        ReadSource::Files {
-            format,
-            paths,
-            options: o,
-            schema,
-            ..
-        } => Kind::Files(pb::FilesSource {
-            format: format.clone(),
-            paths: paths
-                .iter()
-                .map(|p| option("path", p))
-                .collect::<Result<_>>()?,
-            options: options(o)?,
-            // Written only when declared: a plan that infers keeps its bytes.
-            schema: schema
-                .as_ref()
-                .map(|s| spark_type(&DataType::Struct(s.clone()), nested))
-                .transpose()?,
-        }),
-        ReadSource::Local(l) => Kind::Local(pb::LocalSource {
-            hash: l.relation().hash.as_bytes().to_vec(),
-            schema: flagged_schema_bytes(l.schema(), nested),
-            rows: l.rows(),
-            batches: l.batches() as u64,
-            bytes: l.bytes(),
-        }),
-        _ => {
-            return Err(CodecError::Unsupported(
-                "a read source this version does not know".to_owned(),
-            ));
-        }
-    };
-    Ok(pb::ReadSource { kind: Some(kind) })
-}
-
 /// A file write as plan data.
 fn write_plan(write: &WritePlan, nested: &Cell<bool>) -> Result<pb::WritePlan> {
     Ok(pb::WritePlan {
@@ -1730,7 +1666,7 @@ fn map_entry(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
 }
 
 /// A plan carries plain text and `secret(scope, key)` references only.
-fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
+pub(crate) fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
     use pb::option_value::Kind;
     let kind = match value {
         OptionValue::Plain(s) => Kind::Plain(s.clone()),

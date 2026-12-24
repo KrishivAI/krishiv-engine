@@ -76,12 +76,11 @@ impl Session {
         // Loaded in this analysis, so the open below finds the table.
         let loaded = self.load_declared_target(&declared.parts, env).await?;
         let mut table = (*declared.entry().1).clone();
-        let name = loaded.meta.ident.parts();
-        let version = loaded.meta.version;
+        let key = crate::catalog_registry::DeclaredKey::of(&loaded.meta);
         env.catalog
-            .open_declared_table(&name, version, &BTreeMap::new())
+            .open_declared_table(&key, &BTreeMap::new())
             .await?;
-        if let Some(provider) = env.catalog.declared_provider(&name, version) {
+        if let Some(provider) = env.catalog.declared_provider(&key) {
             let schema = provider.scan()?.table_schema();
             for column in &mut table.columns {
                 column.default = schema

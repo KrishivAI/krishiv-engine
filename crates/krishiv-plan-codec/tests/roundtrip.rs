@@ -13,7 +13,7 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan};
-use krishiv_plan::{AttrId, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
+use krishiv_plan::{AttrId, Canonical, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
     CodecError, FORMAT_VERSION, Feature, FeatureKind, Limits, MIN_READER_VERSION,
@@ -574,6 +574,37 @@ fn a_scan_with_a_time_travel_clause_does_not_encode() {
 }
 
 #[test]
+fn a_resolved_time_travel_clause_travels_as_its_pin() {
+    // Analysis replaced the clause by the version it means: the worker gets the version and never the name.
+    let mut scan = inventory::table_scan();
+    scan.scan.version = Some(inventory::pinned_schema());
+    let without = plan_of(PhysNode::Scan(scan.clone()));
+    scan.scan.source = scan
+        .scan
+        .source
+        .with_time_travel(TimeTravel::Resolved(Canonical::Branch("dev".to_owned())));
+    let with = plan_of(PhysNode::Scan(scan));
+    assert_eq!(encode(&with).unwrap(), encode(&without).unwrap());
+    assert_eq!(round_trip(&with), without);
+}
+
+#[test]
+fn a_pinned_schema_without_a_version_is_corrupt() {
+    let mut m = message("pinned_schema");
+    for node in &mut m.nodes {
+        if let Some(pb::node::Kind::Scan(s)) = &mut node.kind {
+            assert_eq!((s.version, s.schema_id), (Some(42), Some(3)));
+            s.version = None;
+        }
+    }
+    let err = decode(&m.encode_to_vec()).unwrap_err();
+    assert!(
+        matches!(&err, CodecError::Corrupt(m) if m.contains("pinned schema")),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn an_inline_secret_is_refused_without_naming_it() {
     let canary = "canary-9f3a-hunter2";
     let plan = scan_with(BTreeMap::from([(
@@ -791,7 +822,9 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "local_relation_source"
             | "timestamp_nanos" => 6,
             // Before the `variant_` prefix: added after the migration.
-            "variant_scan_request" => POST_MIGRATION_READER_VERSION,
+            "variant_scan_request" | "pinned_schema" | "pinned_schema_write" => {
+                POST_MIGRATION_READER_VERSION
+            }
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")

@@ -14,8 +14,8 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{KrishivCatalogFailure, KrishivError, KrishivInvalidConfigValue};
-use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
+use krishiv_plan::TableRead;
+use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta, pin_without_time_travel};
 use krishiv_plan::analyzer::{CreateMode, NamespaceInfo, TableInfo};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
@@ -26,7 +26,8 @@ use krishiv_session::catalog_registry::{
 use krishiv_store::{PolicyConnector, Redirects};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::table::{RestCatalog, is_metadata_table};
+use super::iceberg_read::LastPart;
+use super::table::RestCatalog;
 use super::unity_scan::UnityScan;
 use super::unity_vended::UnityRefetch;
 use super::vended::{Instance, VendedCache, VendedOp, VendedRead, cache_identity};
@@ -199,12 +200,12 @@ impl UnityDeclared {
 impl UnityDeclared {
     /// `schema.table.<metadata name>`: handed to the Iceberg catalog when UC says `schema.table` is an Iceberg table,
     /// else no such table.
-    async fn iceberg_metadata_table(
+    async fn iceberg_part(
         &self,
         caller: &CatalogCaller,
-        schema: &str,
-        table: &str,
-        id: &TableIdent,
+        (schema, table): (&str, &str),
+        last: &str,
+        read: &TableRead,
         form: NameForm,
     ) -> Result<Option<LoadedDeclared>, KrishivError> {
         let schema = folded(schema, form.case_sensitive);
@@ -223,12 +224,9 @@ impl UnityDeclared {
         if !matches!(routed, Some(UnityRouted::Iceberg)) {
             return Ok(None);
         }
-        let id = TableIdent {
-            catalog: id.catalog.clone(),
-            namespace: vec![schema, table],
-            name: id.name.clone(),
-        };
-        self.iceberg.load_declared(caller, &id, None, form).await
+        self.iceberg
+            .load_part(caller, (&[schema], &table), last, read)
+            .await
     }
 
     /// `call` on the blocking pool.
@@ -317,20 +315,27 @@ impl CallerCatalog for UnityDeclared {
                 qualified: true,
                 temporary_only: false,
             };
-            Ok(self.load_table(caller, id, None, form).await?.is_some())
+            Ok(self
+                .load_table(caller, id, TableRead::Current, form)
+                .await?
+                .is_some())
         })
+    }
+
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        super::iceberg_read::base_ident(id)
     }
 
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_declared(caller, id, version, form)
+                .load_declared(caller, id, read, form)
                 .await?
                 .map(|l| l.meta))
         })
@@ -340,7 +345,7 @@ impl CallerCatalog for UnityDeclared {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
@@ -348,13 +353,13 @@ impl CallerCatalog for UnityDeclared {
             if form.temporary_only {
                 return Ok(None);
             }
-            // A UC table has exactly one schema; the one longer name that means anything is an Iceberg table's
-            // metadata table (`cat.s.t.files`), which the Iceberg catalog refuses by name.
+            // A UC table has exactly one schema; the longer names that mean anything are an Iceberg table's
+            // metadata tables (`cat.s.t.files`, refused by the Iceberg catalog) and selectors (`cat.s.t.branch_x`).
             let schema = match id.namespace.as_slice() {
                 [schema] => schema,
-                [schema, table] if is_metadata_table(&id.name) => {
+                [schema, table] if LastPart::parse(&id.name).is_some() => {
                     return self
-                        .iceberg_metadata_table(caller, schema, table, id, form)
+                        .iceberg_part(caller, (schema, table), &id.name, &read, form)
                         .await;
                 }
                 _ => return Ok(None),
@@ -381,11 +386,12 @@ impl CallerCatalog for UnityDeclared {
                         namespace: vec![schema],
                         name: table,
                     };
-                    return self.iceberg.load_declared(caller, &id, version, form).await;
+                    return self.iceberg.load_declared(caller, &id, read, form).await;
                 }
                 Some(UnityRouted::Table(table)) => *table,
             };
-            if version.is_some() {
+            pin_without_time_travel(id, &read)?;
+            if read.pin().is_some() {
                 return Err(unsupported(format!(
                     "time travel on the Unity catalog `{}`",
                     self.name

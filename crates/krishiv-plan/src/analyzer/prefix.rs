@@ -15,6 +15,7 @@ use std::sync::Arc;
 use super::bind::{BoundTable, addr};
 use super::catalog::TableMeta;
 use super::resolve::{Env, Rel, Resolver};
+use super::selected::Selected;
 use super::{ContextFingerprint, Privilege, Securable};
 use crate::{AttrId, LogicalPlan, PlanNode};
 
@@ -48,8 +49,8 @@ pub(super) struct PrefixEntry {
     /// The securables Bind found, in order, and the columns the root read of each.
     securables: Vec<(Securable, Privilege)>,
     columns: Vec<BTreeSet<String>>,
-    /// The tables the root reads: as written, the metadata resolved, and the securable index.
-    tables: Vec<(Vec<String>, Arc<TableMeta>, usize)>,
+    /// The tables the root reads: as written, the version, the metadata resolved, and the securable index.
+    tables: Vec<(Vec<String>, Selected, Arc<TableMeta>, usize)>,
     sql_calls: usize,
     /// The observation names the root registered (`Dataset.observe`), with the identity key of the
     /// relation that holds each: a warm run must still refuse a second relation using the name.
@@ -130,14 +131,15 @@ impl Resolver<'_> {
         let closed = by_key(&self.closed, env.ctes_id);
         let mut tables = Vec::new();
         let mut seen = HashSet::new();
-        for name in &self.read_tables {
-            if !seen.insert(name) {
+        for (name, selected) in &self.read_tables {
+            if !seen.insert((name, selected)) {
                 continue;
             }
-            let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
+            let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name, selected)
+            else {
                 return None;
             };
-            tables.push((name.clone(), Arc::clone(meta), *securable));
+            tables.push((name.clone(), selected.clone(), Arc::clone(meta), *securable));
         }
         Some(PrefixEntry {
             fingerprint: None,
@@ -179,8 +181,8 @@ impl Resolver<'_> {
             return;
         };
         let b = self.b;
-        let same_tables = entry.tables.iter().all(|(name, meta, index)| {
-            matches!(b.tables.get(name),
+        let same_tables = entry.tables.iter().all(|(name, selected, meta, index)| {
+            matches!(b.tables.get(name, selected),
                 Some(BoundTable::Found { meta: m, securable }) if securable == index && **m == **meta)
         });
         let n = entry.securables.len();
