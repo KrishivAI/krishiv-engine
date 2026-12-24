@@ -2,7 +2,7 @@
 """Tests of dbt's suite that dbt-spark fills in per connection type, filled in for this adapter."""
 
 import pytest
-from dbt.adapters.contracts.connection import Connection
+from dbt.adapters.contracts.connection import Connection, Identifier
 from dbt.tests.util import run_dbt
 from tests.functional.adapter import test_constraints as dbt_spark
 
@@ -72,7 +72,9 @@ def test_the_profile_catalog_is_current(dbt_profile_target):
     target = {**dbt_profile_target, "schema": "default", "catalog": "dbt_lake"}
     del target["type"]  # dbt chooses the class by it; `KrishivCredentials.type` is a property
     credentials = KrishivCredentials(**target)
-    connection = KrishivConnectionManager.open(Connection(type="krishiv", name="catalog", credentials=credentials))
+    connection = KrishivConnectionManager.open(
+        Connection(type=Identifier("krishiv"), name="catalog", credentials=credentials)
+    )
     try:
         cursor = connection.handle.cursor()
         cursor.execute("select current_catalog()")
