@@ -53,6 +53,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, SourceSplit, WatermarkView};
 
 use super::run::{FrameStep, SourcePositions, StepInput, cancellable};
+use super::source::{WATERMARK_RUN, yield_once};
 use crate::ack::BarrierAck;
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
@@ -601,7 +602,15 @@ impl BarrierStep {
     }
 
     async fn next(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
+        let mut idle_turns = 0_usize;
         loop {
+            // Stages and drains that are always ready never return to the executor: yield every
+            // few turns without a frame, so the task's cancellation and its neighbours run.
+            if idle_turns == WATERMARK_RUN {
+                idle_turns = 0;
+                yield_once().await;
+            }
+            idle_turns += 1;
             if let Some(s) = (0..self.pending.len())
                 .rev()
                 .find(|&s| self.pending[s].is_some())

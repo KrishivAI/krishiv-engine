@@ -142,6 +142,12 @@ pub struct CommitGroups {
 }
 
 impl CommitGroups {
+    /// Checkpoints per group.
+    #[must_use]
+    pub fn every(&self) -> u32 {
+        self.every
+    }
+
     /// Counts a checkpoint whose manifest became durable; true when it closes a group, which the
     /// coordinator then commits.
     pub fn durable(&mut self) -> bool {

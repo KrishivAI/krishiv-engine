@@ -124,6 +124,8 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) found: BTreeSet<SourceSplit>,
     /// A `Cancel` was read by [`LoopCore::race`]: the caller's loop ends as cancelled.
     pub(crate) cancelled: bool,
+    /// A `Stop` was read: no later epoch starts.
+    pub(crate) stopping: bool,
     pub(crate) close: CloseOutcome,
     /// A cancelled `foreachBatch` call that did not return within its grace (S0 §2.7): the
     /// attempt is not retried, and a new start waits for it.
@@ -161,6 +163,7 @@ impl<'a> LoopCore<'a> {
             ended_splits: BTreeSet::new(),
             found: BTreeSet::new(),
             cancelled: false,
+            stopping: false,
             close: CloseOutcome {
                 tried: false,
                 all_closed: None,
@@ -173,11 +176,14 @@ impl<'a> LoopCore<'a> {
     pub(crate) fn any_unclosed(&self, which: Generation) -> bool {
         let (tasks, closed, dead) = match which {
             Generation::Previous => (
-                &self.config.previous_tasks,
+                self.config
+                    .previous
+                    .as_ref()
+                    .map_or(&[][..], |p| p.tasks.as_slice()),
                 &self.closed_previous,
                 &self.dead_previous,
             ),
-            Generation::Own => (&self.config.tasks, &self.closed, &self.dead),
+            Generation::Own => (self.config.tasks.as_slice(), &self.closed, &self.dead),
         };
         let aligned = match which {
             Generation::Previous => &[][..],
@@ -189,22 +195,32 @@ impl<'a> LoopCore<'a> {
             .any(|t| !closed.contains(t) && !dead.contains(t))
     }
 
-    /// Records a dead worker's task: this generation's, or an older one's (R16 (a)).
-    pub(crate) fn on_dead(&mut self, task: TaskId, generation: u32) {
-        let _new = if generation == self.config.generation {
-            self.dead.insert(task)
-        } else {
-            self.dead_previous.insert(task)
-        };
+    /// Whether `generation` is the one whose close the first manifest waits for.
+    fn is_previous(&self, generation: u32) -> bool {
+        self.config
+            .previous
+            .as_ref()
+            .is_some_and(|p| p.generation == generation)
     }
 
-    /// Records a `Closed`: this generation's, or an older one's (R16 (a)).
+    /// Records a dead worker's task: this generation's, or the previous one's (R16 (a)); any
+    /// other generation's is ignored.
+    pub(crate) fn on_dead(&mut self, task: TaskId, generation: u32) {
+        if generation == self.config.generation {
+            let _new = self.dead.insert(task);
+        } else if self.is_previous(generation) {
+            let _new = self.dead_previous.insert(task);
+        }
+    }
+
+    /// Records a `Closed`: this generation's, or the previous one's (R16 (a)). A late `Closed`
+    /// of a still older generation is ignored: the same task id runs again in the previous one.
     pub(crate) fn on_closed(&mut self, task: TaskId, generation: u32) {
-        let _new = if generation == self.config.generation {
-            self.closed.insert(task)
-        } else {
-            self.closed_previous.insert(task)
-        };
+        if generation == self.config.generation {
+            let _new = self.closed.insert(task);
+        } else if self.is_previous(generation) {
+            let _new = self.closed_previous.insert(task);
+        }
     }
 
     /// R16 (a) after a failure or at the generation's end: waits until every task of this
@@ -572,6 +588,7 @@ impl<'a> LoopCore<'a> {
                 }
                 self.stale_losses += 1;
             }
+            CoordinatorEvent::Stop => self.stopping = true,
             CoordinatorEvent::Cancel => return Ok(false),
         }
         Ok(true)

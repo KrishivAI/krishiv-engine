@@ -456,6 +456,9 @@ async fn epoch_start_reaches_the_last_stage_first_and_state_opens_once() {
         ]
     );
     assert_eq!(log[log.len() - 2..], ["2:start2", "0:start2"]);
+    for open in ["0:open", "2:open"] {
+        assert_eq!(log.iter().filter(|e| *e == open).count(), 1, "{open}");
+    }
 }
 
 #[tokio::test]
@@ -608,14 +611,17 @@ async fn protocol_violations_are_internal_errors() {
 }
 
 /// Stateless with a flush phase: `execute` needs memory once and then finds it as credit;
-/// `flush` asks for more than the pool has (no credit, its fallback), then gives one batch.
-struct Flusher;
+/// `flush` asks for more than the pool has (no credit, its fallback), goes on `continues` times,
+/// then gives one batch.
+struct Flusher {
+    continues: u32,
+}
 
 struct FlusherState {
     reservation: Reservation,
     asked: bool,
     ended: bool,
-    flushed: u8,
+    flushed: u32,
 }
 
 impl Operator for Flusher {
@@ -661,11 +667,12 @@ impl Operator for Flusher {
         let s = local.downcast_mut::<FlusherState>().unwrap();
         assert!(s.ended);
         s.flushed += 1;
+        let batch_at = self.continues + 2;
         Box::pin(async move {
             Ok(match s.flushed {
                 1 => FlushOutput::NeedMemory { bytes: 1 << 40 },
-                2 => FlushOutput::Continue,
-                3 => FlushOutput::Batch(one(-1)),
+                n if n < batch_at => FlushOutput::Continue,
+                n if n == batch_at => FlushOutput::Batch(one(-1)),
                 _ => FlushOutput::Done,
             })
         })
@@ -677,7 +684,7 @@ async fn stateless_memory_is_reserved_as_credit_and_flush_falls_back() {
     let root: Arc<dyn MemoryPool> = pool(1 << 20);
     let q = query(Arc::clone(&root));
     let mut s = BarrierStep::new(
-        vec![Stage::Stateless(Arc::new(Flusher))],
+        vec![Stage::Stateless(Arc::new(Flusher { continues: 1 }))],
         WatermarkFrom::Record,
         task(&q),
         contexts(&q, Arc::default()),
@@ -692,11 +699,40 @@ async fn stateless_memory_is_reserved_as_credit_and_flush_falls_back() {
     assert_eq!(describe(&out), ["data[-1]", "barrier1"]);
 }
 
+/// A long run of turns without a frame gives the runtime a turn, so a cancellation is seen.
+#[tokio::test]
+async fn a_long_flush_yields_between_its_turns() {
+    let q = query(pool(1 << 20));
+    let mut s = BarrierStep::new(
+        vec![Stage::Stateless(Arc::new(Flusher { continues: 200 }))],
+        WatermarkFrom::Record,
+        task(&q),
+        contexts(&q, Arc::default()),
+    )
+    .unwrap();
+    feed(&mut s, start(1, 0, 0)).await.unwrap();
+    let mut pending = 0;
+    let out = {
+        let mut step = std::pin::pin!(feed(&mut s, barrier(1, BarrierKind::EpochOnly)));
+        std::future::poll_fn(|cx| {
+            let polled = step.as_mut().poll(cx);
+            pending += u32::from(polled.is_pending());
+            polled
+        })
+        .await
+        .unwrap()
+    };
+    assert_eq!(describe(&out), ["data[-1]", "barrier1"]);
+    assert!(pending >= 3, "{pending} yields in 200 turns");
+}
+
 /// A stateful barrier emit that needs `NEED` bytes (a window close bigger than its cache):
 /// `NeedMemory { bytes }` gets them in one round, and the retry's unused credit goes back to
 /// the pool once the retry asks for no more.
 struct Closer {
-    emits: Arc<Mutex<u32>>,
+    root: Arc<dyn MemoryPool>,
+    /// The pool's reserved bytes at each barrier emit.
+    seen: Arc<Mutex<Vec<usize>>>,
 }
 
 struct CloserState {
@@ -738,9 +774,9 @@ impl StreamStateOp for Closer {
                 return Ok(EmitStep::Done(None));
             };
             let s = local.downcast_mut::<CloserState>().unwrap();
-            let mut emits = self.emits.lock().unwrap();
-            *emits += 1;
-            if *emits == 1 {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(self.root.reserved());
+            if seen.len() == 1 {
                 return Ok(EmitStep::NeedMemory { bytes: NEED });
             }
             // The retry uses a quarter of what it asked for.
@@ -764,9 +800,10 @@ impl StreamStateOp for Closer {
 async fn a_stateful_emit_gets_the_bytes_it_needs_at_once_and_returns_the_rest() {
     let root: Arc<dyn MemoryPool> = pool(64 << 20);
     let q = query(Arc::clone(&root));
-    let emits = Arc::new(Mutex::new(0));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let op = Arc::new(Closer {
-        emits: Arc::clone(&emits),
+        root: Arc::clone(&root),
+        seen: Arc::clone(&seen),
     });
     let mut s = BarrierStep::new(
         vec![Stage::Stateful(op)],
@@ -780,12 +817,10 @@ async fn a_stateful_emit_gets_the_bytes_it_needs_at_once_and_returns_the_rest() 
         .await
         .unwrap();
     assert_eq!(describe(&out), ["barrier1"]);
-    assert_eq!(*emits.lock().unwrap(), 2, "one NeedMemory, one retry");
-    let held = root.reserved();
-    assert!(
-        held < NEED,
-        "{held} bytes still held of the {NEED} reserved"
-    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "one NeedMemory, one retry");
+    assert_eq!(seen[1] - seen[0], NEED, "all of it in one round");
+    assert_eq!(root.reserved() - seen[0], NEED / 4, "the rest went back");
 }
 
 /// Question 7 of the 1a review: in band after a restore, the epoch's view carries the stored
