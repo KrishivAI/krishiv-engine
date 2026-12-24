@@ -118,7 +118,9 @@ pub fn nodes_name(cluster: &str) -> String {
 }
 
 /// The pod's name. The StatefulSet of this pod has the cluster's name and is coordinator 0. The sets of further
-/// coordinators are to be named `<cluster>-n<number>`; the definition refuses such a name for a cluster.
+/// coordinators are to be named `<cluster>-n<number>`; the definition refuses such a name for a cluster. With a
+/// cluster's name of 48 characters that leaves room for numbers up to 99: Kubernetes adds a hyphen and 10 characters to
+/// the set's name for the pod's revision label, which has at most 63.
 #[must_use]
 pub fn pod_name(cluster: &str) -> String {
     format!("{cluster}-0")

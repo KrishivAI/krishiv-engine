@@ -27,7 +27,10 @@ spec:
   suspend and move to another node. `resources.ephemeralStorage` limits what a pod may use of that disk, with spill
   files and logs. `storage` cannot be added, changed or removed later.
 - `/data` is the folder `data` of the volume. The volume's root is the operator's: to restore files into a volume, put
-  them in that folder.
+  them in that folder, owned by user or group 10001, which the server runs as.
+- Kubernetes makes the folder `data` and gives it to group 10001, but not on a volume that ignores `fsGroup`, such as
+  NFS, many file shares and `hostPath`. There the folder belongs to root and the server cannot write to it, although
+  the pod is ready. On such a volume, make the folder `data` and give it to user 10001 before the cluster's first start.
 - `suspend: true` removes the pod and keeps the volume; `suspendReason` is one word that says why.
 - Deleting the resource also keeps the volume: a new cluster with the same name in the same namespace takes it over, so
   delete the claim yourself when the data must go.
