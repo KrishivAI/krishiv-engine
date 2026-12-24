@@ -84,8 +84,13 @@ for fmt in ("parquet", "delta"):
     spark.conf.unset("spark.sql.sources.partitionOverwriteMode")
 wide = "CREATE TABLE t (id int, x int, p string) USING delta PARTITIONED BY (p)"
 case("delta.missing_data_column", "t", wide, one, seed=None)
-case("delta.option_static", "t", "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)", one,
-     options={"partitionOverwriteMode": "static"})
+case(
+    "delta.option_static",
+    "t",
+    "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+    one,
+    options={"partitionOverwriteMode": "static"},
+)
 spark.sql("DROP TABLE IF EXISTS t")
 case("missing_table", "nope", None, one, check=False)
 spark.sql("CREATE OR REPLACE TEMP VIEW tv AS SELECT 1 AS id, 'a' AS p")
