@@ -127,6 +127,8 @@ mod sql_over;
 mod sql_path;
 mod store;
 mod store_catalog;
+#[cfg(feature = "streaming")]
+mod streaming;
 mod streams;
 mod system;
 mod system_catalogs;
@@ -151,6 +153,8 @@ pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
 pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use config_defaults::{ConfigListing, ConfigSource};
 pub use sessions::Transport;
+#[cfg(feature = "streaming")]
+pub use streaming::{DataStreamReader, DataStreamWriter};
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_surface};
 

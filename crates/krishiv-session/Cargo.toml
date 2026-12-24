@@ -131,6 +131,9 @@ telemetry-logs = [
     "tracing-subscriber/json",
 ]
 
+# Structured Streaming's builders: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070).
+streaming = []
+
 [[test]]
 name = "it"
 path = "tests/it.rs"
@@ -145,6 +148,10 @@ required-features = ["telemetry-logs"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "streaming_refusals"
+required-features = ["streaming"]
 
 [[test]]
 name = "delta_tables"

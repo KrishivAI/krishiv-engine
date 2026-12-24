@@ -44,6 +44,8 @@ iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs
 # Declared `unity` catalogs on the session builder: `krishiv::catalogs` (UnityFactory).
 unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
+# Structured Streaming's builders (`Session::read_stream`, `DataFrame::write_stream`; DS-2, ADR 0070).
+streaming = ["krishiv-session/streaming"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
 # Arrow Flight SQL on the Connect port: `krishiv::flight_sql`.
@@ -67,4 +69,4 @@ tokio-console = ["dep:krishiv-exec", "krishiv-exec/tokio-console"]
 telemetry-logs = ["krishiv-session/telemetry-logs"]
 # OTLP export of the query spans and engine metrics (`krishiv_session::otlp`), off by default.
 telemetry-otlp = ["krishiv-session/telemetry-otlp"]
-full = ["iceberg", "unity", "delta", "connect", "flight-sql", "mcp", "ui", "cloud"]
+full = ["iceberg", "unity", "delta", "streaming", "connect", "flight-sql", "mcp", "ui", "cloud"]

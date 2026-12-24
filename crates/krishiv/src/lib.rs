@@ -56,6 +56,9 @@ pub use krishiv_session::{
     TextOptions, UdfArg, UdfError, UdfInputType, UdfLibrary, UdfProperties, agent, dot_of_profile,
     functions, mermaid_of_profile, register_build_features,
 };
+/// Structured Streaming's builders (feature `streaming`).
+#[cfg(feature = "streaming")]
+pub use krishiv_session::{DataStreamReader, DataStreamWriter};
 /// Spark SQL data types, for [`Column::cast`].
 pub use krishiv_types::DataType;
 
