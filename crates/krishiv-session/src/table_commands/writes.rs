@@ -221,6 +221,10 @@ impl Session {
                 "INSERT ... PARTITION or REPLACE into a declared catalog's table",
             ));
         }
+        // Asked before the defaults or the source are read, so a refused write reads no file.
+        if let Some(d) = &declared {
+            self.ensure_declared_writable(d, &env).await?;
+        }
         let name = match &declared {
             Some(d) => d.entry().0,
             None => self.table_or_session_view(&c.name, &env)?,
