@@ -82,16 +82,24 @@ CASES: list[tuple[str, str]] = [
 ]
 
 
+def describe(e) -> dict | None:
+    """The error's class, SQLSTATE and parameters; `None` for an error without a class."""
+    cls = e.getCondition() if hasattr(e, "getCondition") else e.getErrorClass()
+    if cls is None:
+        return None
+    out = {"class": cls, "sql_state": e.getSqlState()}
+    if not cls.startswith("TABLE_OR_VIEW_NOT_FOUND"):
+        out["parameters"] = dict(sorted((e.getMessageParameters() or {}).items()))
+    return out
+
+
 def outcome(spark, sql: str) -> dict:
     try:
         spark.sql(sql).collect()
     except Exception as e:
-        cls = e.getCondition() if hasattr(e, "getCondition") else e.getErrorClass()
-        if cls is None:
+        out = describe(e)
+        if out is None:
             raise
-        out = {"class": cls, "sql_state": e.getSqlState()}
-        if not cls.startswith("TABLE_OR_VIEW_NOT_FOUND"):
-            out["parameters"] = dict(sorted((e.getMessageParameters() or {}).items()))
         return out
     raise SystemExit(f"{sql}: succeeded, the target must not exist")
 
