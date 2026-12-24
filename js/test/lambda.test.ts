@@ -76,14 +76,13 @@ describe("stack, log and unixTimestamp", () => {
   it("stack takes the row count as a number", () => {
     expect(f.stack(2, "a", "b", "c", "d").sql).toBe("stack(2, `a`, `b`, `c`, `d`)");
   });
-  it("a callback that ignores trailing arguments still gets the arity Spark requires", () => {
-    expect(norm(f.transformKeys("m", (k) => k))).toBe("transform_keys(`m`, (L0x, L0y) -> L0x)");
-    expect(norm(f.mapZipWith("a", "b", (k) => k))).toBe("map_zip_with(`a`, `b`, (L0x, L0y, L0z) -> L0x)");
-    expect(norm(f.aggregate("a", "z", (acc) => acc))).toBe("aggregate(`a`, `z`, (L0x, L0y) -> L0x)");
-  });
-
-  it("a callback that wants more arguments than the function passes is refused", () => {
-    expect(() => f.exists("a", ((x: Column, y: Column) => x) as never)).toThrow(/WRONG_NUM_ARGS/);
+  it("a callback with fewer or more parameters than the function passes is refused", () => {
+    const wrong = /WRONG_NUM_ARGS/;
+    expect(() => f.transformKeys("m", ((k: Column) => k) as never)).toThrow(wrong);
+    expect(() => f.mapZipWith("a", "b", ((k: Column) => k) as never)).toThrow(wrong);
+    expect(() => f.aggregate("a", "z", ((acc: Column) => acc) as never)).toThrow(wrong);
+    expect(() => f.exists("a", ((x: Column, y: Column) => x) as never)).toThrow(wrong);
+    expect(() => f.exists("a", ((...xs: Column[]) => xs[0]) as never)).toThrow(wrong);
   });
 
   it("indexed picks the one- or two-parameter form when f.length cannot say", () => {
@@ -129,7 +128,7 @@ describe.skipIf(!real)("on the engine (real addon)", () => {
         f.zipWith("a", "a", (l, r) => l.plus(r)),
         f.mapFilter("m", (k, v) => v.gt(0)),
         f.mapZipWith("m", "m", (k, x, y) => x.plus(y)),
-        f.transformKeys("m", (k) => k),
+        f.transformKeys("m", (k, _v) => k),
         f.transformValues("m", (k, v) => v),
         f.arraySort("a"),
         f.arraySort("a", (l, r) => l.minus(r)),

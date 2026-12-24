@@ -13,16 +13,20 @@ let nextLambda = 0;
 const BASES = ["x", "y", "z"] as const;
 
 /** An arrow function of one to three parameters, as PySpark's lambdas are, as SQL's `x -> body`. */
-function lambda(f: (...args: Column[]) => Column, what: string, arity?: number, most = 3): Column {
+function lambda(f: (...args: Column[]) => Column, what: string, arity?: number, indexed?: boolean): Column {
   if (typeof f !== "function") throw new TypeError(`${what}: expected a function, got ${typeof f}`);
-  // A function that fixes its arity (map_filter takes two) builds that many parameters whatever `f.length` says, so
-  // `k => k` still gives Spark the two it requires (unlike PySpark, which would fail analysis); transform and filter take one or two, so `f.length` decides
-  // (a default-valued parameter does not count in `length`: write `(x, i) => ...`).
-  const n = arity ?? f.length;
-  if (n < 1 || n > most || (arity !== undefined && f.length > arity)) {
-    const [wanted, got] = arity === undefined ? [`between 1 and ${most} arguments`, n] : [`${arity} argument${arity === 1 ? "" : "s"}`, f.length];
+  // A function of fixed arity (map_filter takes two) wants exactly that many parameters, as Spark does. transform
+  // and filter (no `arity`) take one or two, so `f.length` decides unless `indexed` says: a default-valued or rest
+  // parameter does not count in `length`.
+  const given = indexed === undefined ? undefined : indexed ? 2 : 1;
+  const n = arity ?? given ?? f.length;
+  const most = arity ?? 2;
+  const wrong = arity !== undefined ? f.length !== arity : n < 1 || n > most || f.length > n;
+  if (wrong) {
+    const wanted =
+      arity === undefined ? `between 1 and ${given ?? most} arguments` : `${arity} argument${arity === 1 ? "" : "s"}`;
     throw new TypeError(
-      `[WRONG_NUM_ARGS_FOR_HIGHER_ORDER_FUNCTION] ${what}: the function should take ${wanted}, but takes ${got}.`,
+      `[WRONG_NUM_ARGS_FOR_HIGHER_ORDER_FUNCTION] ${what}: the function should take ${wanted}, but takes ${f.length}.`,
     );
   }
   // Fresh names, so a lambda inside a lambda never captures its parent's variable.
@@ -37,17 +41,12 @@ function lambda(f: (...args: Column[]) => Column, what: string, arity?: number, 
   return new Column(`${n === 1 ? names[0] : `(${names.join(", ")})`} -> ${body.sql}`);
 }
 
-/** The arity an explicit `indexed` flag asks for; `undefined` leaves it to `f.length`. */
-function indexedArity(indexed: boolean | undefined): number | undefined {
-  return indexed === undefined ? undefined : indexed ? 2 : 1;
-}
-
 /**
  * Spark's `transform`: the array with `f(element)` or `f(element, index)` of each element. The form follows
  * `f.length`; pass `indexed` to choose it when `length` cannot say (`(x, i = lit(0)) => ...` has length 1).
  */
 export function transform(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column {
-  return s.call("transform", [s.name(column), lambda(f, "transform", indexedArity(indexed), 2)]);
+  return s.call("transform", [s.name(column), lambda(f, "transform", undefined, indexed)]);
 }
 
 /** Spark's `exists`: whether `f(element)` holds for at least one element. */
@@ -62,7 +61,7 @@ export function forall(column: ColumnOrName, f: (x: Column) => Column): Column {
 
 /** Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds; `indexed` as for `transform`. */
 export function filter(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column {
-  return s.call("filter", [s.name(column), lambda(f, "filter", indexedArity(indexed), 2)]);
+  return s.call("filter", [s.name(column), lambda(f, "filter", undefined, indexed)]);
 }
 
 /** Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given. */
