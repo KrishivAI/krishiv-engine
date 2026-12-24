@@ -724,7 +724,7 @@ impl Accumulator {
                     "an aggregate UDF where the session's UDFs are not available".to_owned(),
                 ));
             }
-            (f @ (F::Mode | F::ModeMin | F::ModeMax), _) => {
+            (f @ (F::Mode | F::ModeBuilt { .. } | F::ModeMin | F::ModeMax), _) => {
                 Kind::Mode(ModeAcc::new(expr.arg_type.clone(), f)?)
             }
             (F::ListAgg { delimiter, orders }, _) => {

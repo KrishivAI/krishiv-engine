@@ -956,6 +956,47 @@ fn mode_tie_break_forms_match_spark() -> R {
     Ok(())
 }
 
+/// Tied arrays and structs, read from a column of a subquery and made in the
+/// call: Spark hashes the two kinds otherwise, so the picks can differ. The
+/// numbers are those of the row Spark 4.2.0 picks among the first `n`.
+#[test]
+fn ties_of_made_and_read_nested_values_match_spark() -> R {
+    let s = Session::builder().build()?;
+    let nest = "named_struct('s', named_struct('x', id), 'l', \
+                array(named_struct('y', cast(id AS int)), null))";
+    for (value, item, n, read, made) in [
+        ("array(id)", "[0]", 60, "20", "20"),
+        ("array(id)", "[0]", 127, "98", "8"),
+        ("array(id)", "[0]", 300, "173", "249"),
+        (nest, ".s.x", 10, "2", "2"),
+        (nest, ".s.x", 30, "15", "28"),
+        (nest, ".s.x", 44, "15", "28"),
+        (nest, ".s.x", 300, "144", "144"),
+        // A struct or an array of a column in one made in the call.
+        ("named_struct('p', s, 'q', id)", ".q", 30, "20", "0"),
+        ("named_struct('p', s, 'q', id)", ".q", 46, "0", "20"),
+        ("named_struct('p', s, 'q', id)", ".q", 300, "177", "206"),
+        ("struct(s, id)", ".id", 300, "177", "206"),
+        ("array(l, array(id + 1))", "[0][0]", 30, "17", "11"),
+        ("array(l, array(id + 1))", "[0][0]", 300, "278", "286"),
+        ("array(s, null)", "[0].a", 30, "8", "18"),
+        ("array(s, null)", "[0].a", 44, "8", "37"),
+    ] {
+        let from = format!(
+            "(SELECT id, named_struct('a', id, 'b', concat('k', id)) s, array(id, null) l \
+             FROM range(0, {n}, 1, 1))"
+        );
+        let of_column =
+            format!("SELECT m{item} FROM (SELECT mode(v) m FROM (SELECT {value} v FROM {from}))");
+        let of_call = format!("SELECT m{item} FROM (SELECT mode({value}) m FROM {from})");
+        for (query, want) in [(of_column, read), (of_call, made)] {
+            let (_, rows) = run(&s, &query)?;
+            assert_eq!(rows, [want], "{query}");
+        }
+    }
+    Ok(())
+}
+
 /// Window use for the non-moment aggregates, and the moment refusal:
 /// `bit_or` runs cumulatively through the accumulator interface and
 /// unordered `listagg` sees the whole partition, while `regr_slope`

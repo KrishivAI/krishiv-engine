@@ -1456,8 +1456,10 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
     shuffle;
   - a Spark task aggregates 128 groups or more (`spark.sql.objectHashAggregate.sortBased.fallbackThreshold`): Spark
     then falls back to sorting, and the picks of some groups change with the order of the input;
-  - the values are structs or arrays that an expression in the call makes, in a `GROUP BY`: `mode(struct(a, b))` can
-    differ, `mode(v)` over a column `v` of a subquery or DataFrame does not;
+  - the values are structs or arrays that an expression in the call makes with something else than `struct`,
+    `named_struct`, `array` or a literal (`if`, `coalesce` or a cast, say), in a `GROUP BY`:
+    `mode(if(a > 0, struct(a, b), NULL))` can differ, `mode(struct(a, b))` and `mode(v)` over a column `v` of a
+    subquery or DataFrame do not;
   - the values are structs or arrays that hold a collated string, a `TIME`, a timestamp with nanoseconds, a `VARIANT`
     or a `CALENDAR INTERVAL` (Krishiv keeps the first one it read);
   - the values are decimals and Spark runs on Java 18 or older, which hashes a few decimals of 16 or 17 digits in

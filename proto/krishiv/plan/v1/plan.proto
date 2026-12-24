@@ -1130,6 +1130,9 @@ enum AggregateFunction {
   // `approx_top_k_combine(state, maxItemsTracked)`: its folded size is `top_k_max_items`, -1 when not given.
   // feature: approx_top_k_aggregates
   AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE = 73;
+  // `mode` of a struct or an array that the call makes: how is in `mode_value`.
+  // feature: mode_built_values
+  AGGREGATE_FUNCTION_MODE_BUILT = 74;
 }
 
 enum AggregateInput {
@@ -1198,6 +1201,28 @@ message AggregateExpr {
   // feature: approx_top_k_aggregates (the approx_top_k family only: `maxItemsTracked`, 1 to 1000000; -1 for a
   // combine without one).
   int32 top_k_max_items = 24;
+  // feature: mode_built_values (`mode_built` only: how its value is made, never READ itself).
+  ModeValue mode_value = 25;
+}
+
+// feature: mode_built_values
+enum ModeValueKind {
+  MODE_VALUE_KIND_UNSPECIFIED = 0;
+  // Not a struct or an array, or one read from a column.
+  MODE_VALUE_KIND_READ = 1;
+  // A literal struct or array.
+  MODE_VALUE_KIND_LITERAL = 2;
+  // A struct or an array made of `parts`.
+  MODE_VALUE_KIND_PARTS = 3;
+}
+
+// How the value of a `mode` is made in its call: Spark hashes a struct or an
+// array it has just made otherwise than one it reads.
+// feature: mode_built_values
+message ModeValue {
+  ModeValueKind kind = 1;
+  // One a field or an element, PARTS only.
+  repeated ModeValue parts = 2;
 }
 
 // The call of a session aggregate UDF: its implementation by name and

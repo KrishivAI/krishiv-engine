@@ -215,7 +215,7 @@ fn extend_fewest(out: &mut Vec<u8>, v: i128) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -236,11 +236,12 @@ mod tests {
     const N: i32 = 300;
 
     /// The sizes of the groups of [`Case::grouped`].
-    const SIZES: [u32; 15] = [1, 2, 3, 10, 30, 44, 45, 46, 60, 89, 90, 91, 127, 200, 300];
+    pub(in super::super) const SIZES: [u32; 15] =
+        [1, 2, 3, 10, 30, 44, 45, 46, 60, 89, 90, 91, 127, 200, 300];
 
     /// What Spark 4.2.0 made of a series of [`N`] distinct values.
-    struct Case {
-        name: &'static str,
+    pub(in super::super) struct Case {
+        pub(in super::super) name: &'static str,
         /// `UnsafeRow.hashCode` or `UnsafeArrayData.hashCode` of the first.
         hashes: [i32; 3],
         /// The rows from which on a running window picks another, and which.
@@ -248,7 +249,7 @@ mod tests {
         /// The pick of a `GROUP BY` over the first rows, as many as in
         /// [`SIZES`].
         grouped: [u32; 15],
-        col: ArrayRef,
+        pub(in super::super) col: ArrayRef,
     }
 
     fn record(cols: Vec<ArrayRef>) -> ArrayRef {
@@ -361,7 +362,7 @@ mod tests {
         )
     }
 
-    fn cases() -> Vec<Case> {
+    pub(in super::super) fn cases() -> Vec<Case> {
         vec![
             Case {
                 name: "long",

@@ -103,7 +103,13 @@ fn halves(
     let collects = |f: &F| {
         matches!(
             f,
-            F::CollectList | F::CollectSet | F::ListAgg { .. } | F::Mode | F::ModeMin | F::ModeMax
+            F::CollectList
+                | F::CollectSet
+                | F::ListAgg { .. }
+                | F::Mode
+                | F::ModeBuilt { .. }
+                | F::ModeMin
+                | F::ModeMax
         )
     };
     let heaviest = aggregates
