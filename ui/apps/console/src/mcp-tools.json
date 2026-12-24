@@ -88,6 +88,22 @@
       "switch": null,
       "server": "both",
       "description": "Find SQL functions by name pattern, or list all functions."
+    },
+    {
+      "name": "stream_status",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "Show the streaming queries of the runtime this server runs in: state, delivery guarantee, lag and errors. With no dataset, the newest 200. Empty with a status when the server has no runtime."
+    },
+    {
+      "name": "mv_status",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "Show the materialized views of the runtime this server runs in. Empty with a status when the server has no runtime."
     }
   ],
   "limits": {
