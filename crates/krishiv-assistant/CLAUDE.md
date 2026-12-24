@@ -14,12 +14,17 @@ Paths are relative to this crate.
 - `src/approval.rs` `CostApproval`, `CostQuestion`: the question about a query at or above the gate
 - `src/read_check.rs` one statement of a kind on the fixed list, a read by its parsed form and by its analysis
 - `src/args.rs` a call's arguments and their JSON schema
-- `tests/read_tools.rs` answers, limits, refusals, the gate
+- `tests/read_tools.rs` answers, limits, refusals, the gate; `tests/audit.rs` one audit record per refused statement
 
 ## Invariants
 - `ReadTools` holds a `Session::clone_read_only` copy, never the user's session. Make one per turn.
 - Statement kinds are a fixed list (`read_check.rs`): a query, `SHOW`, `DESCRIBE`, `EXPLAIN` of these. A new kind is
   refused until it is added there. No kind that lists settings may be added (ADR 0071).
+- Statements that print table or namespace properties are refused, and `describe_table` leaves that row out: a value
+  under a plain key can be a secret, and the redaction goes by the key's name.
+- Every refused statement leaves one audit record (`Session::refuse_read_only`); a text that does not parse leaves none.
+- Statements and names are parsed with the session's options (`Session::parser_options`), never the defaults.
+- One call has one deadline, and there is always one.
 - Every query runs under `ReadLimits::max_scan_bytes` (`krishiv.query.maxScanBytes` on the copy, only ever lowered) and
   `max_seconds`. An estimate above the scan limit is not run and not asked about.
 - No function may call a service outside the process (ADR 0071). None exists today; `tests/read_tools.rs` fails when an

@@ -26,7 +26,8 @@ pub struct CostQuestion {
 /// Without one the tools run no query at or above the gate. An answer covers the one call that
 /// asked; the same query sent again asks again.
 pub trait CostApproval: Debug + Send + Sync {
-    /// Whether the query may run. The wait does not count against the call's time limit. Answer
-    /// `false` when nobody can be asked.
+    /// Whether the query may run. The wait does not count against the call's time limit and has no
+    /// limit of its own: answer `false` when nobody can be asked or nobody answers in time. A caller
+    /// that drops the tool call drops this future too, and the query does not run.
     fn approve<'a>(&'a self, question: &'a CostQuestion) -> BoxFuture<'a, bool>;
 }

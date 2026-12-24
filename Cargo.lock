@@ -3287,6 +3287,7 @@ dependencies = [
 name = "krishiv-assistant"
 version = "0.3.0"
 dependencies = [
+ "arrow-array 60.2.0",
  "futures",
  "krishiv-common",
  "krishiv-functions",
@@ -3295,6 +3296,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

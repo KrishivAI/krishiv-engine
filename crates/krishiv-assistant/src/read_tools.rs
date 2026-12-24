@@ -7,16 +7,17 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use arrow_array::RecordBatch;
+use arrow_array::cast::AsArray as _;
 use futures::StreamExt as _;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_session::Session;
 use krishiv_session::agent::{
     AgentLimits, AgentRender, AgentStop, DEFAULT_MAX_BYTES, DEFAULT_MAX_CELL_CHARS,
     DEFAULT_MAX_ROWS, ErrorSource, escape_text, render_batches, render_error, render_estimate,
-    session_zone,
+    render_stopped_counted, session_zone,
 };
 use krishiv_session::spark_catalog::Table;
-use krishiv_sql::ParserOptions;
 use krishiv_sql::ast::Statement;
 use serde_json::{Map, Value};
 
@@ -31,6 +32,9 @@ pub const DATA_FRAMING: &str =
 /// Default most seconds one call runs.
 pub const DEFAULT_MAX_SECONDS: f64 = 30.0;
 
+/// Most seconds a host can allow one call: a day.
+const MOST_SECONDS: f64 = 86_400.0;
+
 /// Default most bytes one query reads from storage: 10 GiB.
 pub const DEFAULT_MAX_SCAN_BYTES: u64 = 10 << 30;
 
@@ -38,6 +42,9 @@ pub const DEFAULT_MAX_SCAN_BYTES: u64 = 10 << 30;
 const DEFAULT_GATE_BYTES: u64 = 1 << 30;
 /// Sample rows of `describe_table`: the default and the most.
 const SAMPLE_ROWS: (usize, usize) = (5, 20);
+/// Most bytes of result kept in memory for one answer. A few hundred rows can each hold a cell of
+/// megabytes, of which the answer shows a line; past this the read stops.
+const MAX_HELD_BYTES: usize = 64 << 20;
 /// Characters of a table comment shown in a listing.
 const COMMENT_CHARS: usize = 200;
 
@@ -49,7 +56,8 @@ pub struct ReadLimits {
     pub max_rows: usize,
     /// Most bytes of a result's text.
     pub max_bytes: usize,
-    /// Most seconds, planning included.
+    /// Most seconds, planning included. There is always a limit: a value that is not a positive
+    /// number counts as [`DEFAULT_MAX_SECONDS`], one above a day as a day.
     pub max_seconds: f64,
     /// Most bytes one query reads from storage. A query estimated above it does not run, whoever
     /// would approve it; one that reads more than its estimate is cancelled there. The user's own
@@ -96,9 +104,13 @@ pub struct ReadTools {
 #[derive(Debug, Clone, Copy)]
 struct Run {
     limits: ReadLimits,
+    /// The end of the call, which can run more than one statement.
+    deadline: Deadline,
     gate: Gate,
     /// The result is one long text (a plan, a view's definition): cut it by bytes, not per cell.
     whole_cells: bool,
+    /// Leave out the `Table Properties` row of a `DESCRIBE TABLE EXTENDED`: a value can be a secret.
+    hide_properties: bool,
 }
 
 /// What happens to a statement whose scan estimate reaches the gate.
@@ -136,7 +148,15 @@ impl ReadTools {
     /// The same tools with other limits.
     #[must_use]
     pub fn with_limits(mut self, limits: ReadLimits) -> Self {
-        self.limits = limits;
+        let seconds = limits.max_seconds;
+        self.limits = ReadLimits {
+            max_seconds: if seconds.is_finite() && seconds > 0.0 {
+                seconds.min(MOST_SECONDS)
+            } else {
+                DEFAULT_MAX_SECONDS
+            },
+            ..limits
+        };
         self
     }
 
@@ -237,22 +257,26 @@ impl ReadTools {
                 let args = Args::new(args, &["sql", "max_rows", "max_bytes", "max_seconds"])?;
                 let sql = args.required_text("sql")?;
                 let limits = self.lowered(&args)?;
-                let statement = parse_read(sql).map_err(|e| sql_error(&e, sql))?;
+                let statement = parse_read(&self.session, sql).map_err(|e| sql_error(&e, sql))?;
                 let run = Run {
                     limits,
+                    deadline: Deadline::new(limits.max_seconds),
                     gate: Gate::Ask,
                     whole_cells: matches!(statement, Statement::Explain(_)),
+                    hide_properties: false,
                 };
                 Box::pin(self.run(sql, run)).await
             }
             "explain" => {
                 let args = Args::new(args, &["sql"])?;
                 let sql = args.required_text("sql")?;
-                parse_explainable(sql).map_err(|e| sql_error(&e, sql))?;
+                parse_explainable(&self.session, sql).map_err(|e| sql_error(&e, sql))?;
                 let run = Run {
                     limits: self.limits,
+                    deadline: Deadline::new(self.limits.max_seconds),
                     gate: Gate::Off,
                     whole_cells: true,
+                    hide_properties: false,
                 };
                 Box::pin(self.run(&format!("EXPLAIN {sql}"), run)).await
             }
@@ -342,22 +366,25 @@ impl ReadTools {
     }
 
     async fn describe_table(&self, table: &str, sample_rows: usize) -> Result<String, String> {
-        let parts = name_parts(table).map_err(|e| plain_error(&e))?;
+        let parts = name_parts(&self.session, table).map_err(|e| plain_error(&e))?;
         let name = quoted_name(&parts);
         let sample = format!("SELECT * FROM {name} LIMIT {sample_rows}");
+        let deadline = Deadline::new(self.limits.max_seconds);
         // The catalog commands do not know the `system` tables; a result's header has the columns.
         if matches!(parts.as_slice(), [first, _] if first.eq_ignore_ascii_case("system")) {
             let run = Run {
                 limits: self.limits,
+                deadline,
                 gate: Gate::Stop,
                 whole_cells: false,
+                hide_properties: false,
             };
             return Box::pin(self.run(&sample, run)).await;
         }
         // Only the type is needed here: a name the catalog does not know, or hides from this user,
         // gets its error from the DESCRIBE below.
-        let kind = Deadline::new(self.limits.max_seconds)
-            .run(Box::pin(self.session.catalog().get_table(table)))
+        let kind = deadline
+            .run(Box::pin(self.session.catalog().get_table(&name)))
             .await?
             .map_or_else(|_| String::new(), |t| t.table_type);
         let metrics = kind == "METRIC_VIEW";
@@ -368,8 +395,10 @@ impl ReadTools {
         };
         let run = Run {
             limits: self.limits,
+            deadline,
             gate: Gate::Off,
             whole_cells: metrics,
+            hide_properties: metrics,
         };
         let mut out = Box::pin(self.run(&describe, run)).await?;
         // A metric view answers only `measure(..)`, never `SELECT *`.
@@ -381,6 +410,7 @@ impl ReadTools {
                 max_rows: sample_rows.min(self.limits.max_rows),
                 ..self.limits
             },
+            deadline,
             // A stored table stops at the limit; a view may have to read everything first.
             gate: if matches!(kind.as_str(), "MANAGED" | "EXTERNAL") {
                 Gate::Off
@@ -388,6 +418,7 @@ impl ReadTools {
                 Gate::Stop
             },
             whole_cells: false,
+            hide_properties: false,
         };
         match Box::pin(self.run(&sample, run)).await {
             Ok(rows) => out.push_str(&rows),
@@ -402,7 +433,7 @@ impl ReadTools {
     /// Runs one statement already parsed as a read, and renders its answer.
     async fn run(&self, sql: &str, run: Run) -> Result<String, String> {
         let start = Instant::now();
-        let mut deadline = Deadline::new(run.limits.max_seconds);
+        let mut deadline = run.deadline;
         let mut waited = Duration::ZERO;
         let fail = |e: KrishivError| sql_error(&e, sql);
         // Before anything of the statement runs, so that no read is without a limit.
@@ -471,6 +502,7 @@ impl ReadTools {
             .await?
             .map_err(fail)?;
         let (mut batches, mut seen, mut stop) = (Vec::new(), 0usize, None);
+        let (mut held, mut too_wide) = (0usize, false);
         // One row past the cap tells a cut result from a complete one.
         while seen <= run.limits.max_rows {
             let Ok(next) = deadline.run(stream.next()).await else {
@@ -480,7 +512,17 @@ impl ReadTools {
             let Some(batch) = next else { break };
             let batch = batch.map_err(fail)?;
             seen = seen.saturating_add(batch.num_rows());
-            batches.push(batch);
+            // Checked with the next batch in hand, so that a result that just ended is complete.
+            if held > MAX_HELD_BYTES {
+                too_wide = true;
+                break;
+            }
+            held = held.saturating_add(batch.get_array_memory_size());
+            if run.hide_properties {
+                push_without_properties(&mut batches, &batch);
+            } else {
+                batches.push(batch);
+            }
         }
         // Dropping the stream cancels what is left of the query.
         drop(stream);
@@ -512,7 +554,16 @@ impl ReadTools {
             zone: &zone,
             stop,
         };
-        out.push_str(&render_batches(&schema, &batches, &render).text);
+        let answer = if too_wide {
+            let _ = writeln!(
+                out,
+                "-- stopped reading: the rows are too wide to hold ({held} bytes so far); select fewer or shorter columns"
+            );
+            render_stopped_counted(&schema, &batches, seen, &render)
+        } else {
+            render_batches(&schema, &batches, &render)
+        };
+        out.push_str(&answer.text);
         Ok(out)
     }
 
@@ -553,22 +604,24 @@ impl ReadTools {
 #[derive(Debug, Clone, Copy)]
 struct Deadline {
     seconds: f64,
-    /// `None`: later than the clock can tell.
-    at: Option<Instant>,
+    at: Instant,
 }
 
 impl Deadline {
+    /// Seconds no duration can hold end at once: a limit that cannot be kept is never none.
     fn new(seconds: f64) -> Self {
-        let at = Duration::try_from_secs_f64(seconds)
-            .ok()
-            .and_then(|d| Instant::now().checked_add(d));
-        Self { seconds, at }
+        let length = Duration::try_from_secs_f64(seconds).unwrap_or_default();
+        let now = Instant::now();
+        Self {
+            seconds,
+            at: now.checked_add(length).unwrap_or(now),
+        }
     }
 
     /// The same limit with its end moved by `wait`.
     fn later(self, wait: Duration) -> Self {
         Self {
-            at: self.at.and_then(|at| at.checked_add(wait)),
+            at: self.at.checked_add(wait).unwrap_or(self.at),
             ..self
         }
     }
@@ -576,10 +629,7 @@ impl Deadline {
     /// `step`'s result, or the text for the model when the time is up first. The step is then
     /// dropped, which cancels it.
     async fn run<F: Future + Unpin>(&self, step: F) -> Result<F::Output, String> {
-        let Some(at) = self.at else {
-            return Ok(step.await);
-        };
-        tokio::time::timeout(at.saturating_duration_since(Instant::now()), step)
+        tokio::time::timeout(self.at.saturating_duration_since(Instant::now()), step)
             .await
             .map_err(|_| {
                 format!(
@@ -618,12 +668,37 @@ fn quoted(part: &str) -> String {
 }
 
 /// The parts of `name`, after a check that it is a name and nothing more.
-fn name_parts(name: &str) -> Result<Vec<String>, KrishivError> {
-    let parsed = krishiv_sql::parse_multipart_identifier(name, &ParserOptions::default())
+fn name_parts(session: &Session, name: &str) -> Result<Vec<String>, KrishivError> {
+    let parsed = krishiv_sql::parse_multipart_identifier(name, &session.parser_options())
         .map_err(|e| e.error)?;
     Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())
 }
 
+/// Appends the rows of `batch`, a part of a `DESCRIBE TABLE EXTENDED`, but for `Table Properties`.
+fn push_without_properties(batches: &mut Vec<RecordBatch>, batch: &RecordBatch) {
+    let Some(names) = batch.columns().first() else {
+        return;
+    };
+    // The engine's strings are views; a caller's own batches can hold the other two.
+    let (view, short, long) = (
+        names.as_string_view_opt(),
+        names.as_string_opt::<i32>(),
+        names.as_string_opt::<i64>(),
+    );
+    let name = |row| {
+        view.map(|a| a.value(row))
+            .or_else(|| short.map(|a| a.value(row)))
+            .or_else(|| long.map(|a| a.value(row)))
+    };
+    for row in 0..batch.num_rows() {
+        // Without a name to go by, a row is not known to be safe.
+        if name(row).is_some_and(|name| name != "Table Properties") {
+            batches.push(batch.slice(row, 1));
+        }
+    }
+}
+
+/// `parts` as one name in SQL, each part quoted.
 fn quoted_name(parts: &[String]) -> String {
     let parts: Vec<String> = parts.iter().map(|p| quoted(p)).collect();
     parts.join(".")
@@ -695,11 +770,38 @@ mod tests {
 
     #[test]
     fn an_identifier_is_quoted_and_never_more_than_a_name() {
-        let sql = |name| name_parts(name).ok().map(|parts| quoted_name(&parts));
+        let session = Session::builder().build().unwrap();
+        let sql = |name| {
+            name_parts(&session, name)
+                .ok()
+                .map(|parts| quoted_name(&parts))
+        };
         assert_eq!(sql("sales.t").as_deref(), Some("`sales`.`t`"));
         assert_eq!(sql("`a``b`").as_deref(), Some("`a``b`"));
         assert_eq!(sql("t; DROP TABLE t"), None);
         assert_eq!(sql("t WHERE true"), None);
+    }
+
+    #[test]
+    fn every_limit_ends() {
+        let session = Session::builder().build().unwrap();
+        for (given, used) in [
+            (f64::NAN, DEFAULT_MAX_SECONDS),
+            (f64::INFINITY, DEFAULT_MAX_SECONDS),
+            (-1.0, DEFAULT_MAX_SECONDS),
+            (0.0, DEFAULT_MAX_SECONDS),
+            (1e300, MOST_SECONDS),
+            (2.5, 2.5),
+        ] {
+            let limits = ReadLimits {
+                max_seconds: given,
+                ..ReadLimits::default()
+            };
+            let tools = ReadTools::new(&session).unwrap().with_limits(limits);
+            assert!((tools.limits.max_seconds - used).abs() < 1e-9, "{given}");
+        }
+        assert!(Deadline::new(f64::NAN).at <= Instant::now());
+        assert!(Deadline::new(1e300).at <= Instant::now());
     }
 
     #[test]

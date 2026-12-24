@@ -244,6 +244,25 @@ async fn a_secret_in_a_setting_reaches_no_answer() {
     }
 }
 
+/// The history holds the text of every statement of the session, with whatever literals it had.
+#[tokio::test]
+async fn the_query_history_reaches_no_answer() {
+    let (_dir, s) = user("1g").await;
+    run(&s, "SELECT 'hunter2' AS x").await;
+    run(&s, "CREATE VIEW past AS SELECT * FROM system.queries").await;
+    let t = ReadTools::new(&s).unwrap();
+    for sql in [
+        "SELECT * FROM system.queries",
+        "SELECT count(*) FROM system.queries WHERE query_text LIKE '%hunter2%'",
+        "SELECT * FROM past",
+    ] {
+        for tool in ["run_query", "explain"] {
+            let e = call(&t, tool, json!({ "sql": sql })).await.unwrap_err();
+            assert!(!e.contains("'hunter2'"), "{tool} {sql}: {e}");
+        }
+    }
+}
+
 /// A function that calls a service can spend money and send data, so ADR 0071 has the tools refuse
 /// it. The registry has none, and no mark for one: the first that comes needs its refusal in
 /// `read_check.rs`, and this test says so.
@@ -295,6 +314,23 @@ async fn a_read_stops_at_the_scan_limit() {
         .await
         .unwrap();
     has(&text, &["rows: 5 of"]);
+}
+
+#[tokio::test]
+async fn a_read_of_unknown_size_runs_says_so_and_stops_at_the_scan_limit() {
+    let (_dir, s) = user("1b").await;
+    run(&s, "CREATE TABLE plain (word STRING) USING csv").await;
+    run(&s, "INSERT INTO plain VALUES ('apple'), ('pear')").await;
+    let person = Person::new(true, Duration::ZERO);
+    let ask = |t: ReadTools| t.with_approval(Arc::clone(&person) as Arc<dyn CostApproval>);
+    let text = query(&ask(ReadTools::new(&s).unwrap()), "SELECT * FROM plain")
+        .await
+        .unwrap();
+    has(&text, &["-- scan size unknown", "| pear |"]);
+    let (Ok(text) | Err(text)) = query(&ask(scanning(&s, 1)), "SELECT * FROM plain").await;
+    has(&text, &["KRISHIV_QUERY_SCAN_LIMIT"]);
+    assert!(!text.contains("| pear |"), "{text}");
+    assert!(person.asked().is_empty());
 }
 
 #[tokio::test]
@@ -471,10 +507,15 @@ async fn a_description_has_columns_and_a_sample_or_the_metric_views_definition()
     has(&text, &["total", "sum(id)"]);
     // `DESCRIBE` does not know a `system` table: its columns are the header of the sample.
     for rows in [0, 2] {
-        let text = describe(json!({"table": "system.queries", "sample_rows": rows}))
+        let text = describe(json!({"table": "system.sessions", "sample_rows": rows}))
             .await
             .unwrap();
-        has(&text, &["query_id:string"]);
+        has(&text, &["session_id:string"]);
+    }
+    // The query history holds the text of the user's statements, so the tools refuse it.
+    for table in ["system.queries", "SYSTEM.`Queries`"] {
+        let error = describe(json!({ "table": table })).await.unwrap_err();
+        has(&error, &[REFUSED, "query history"]);
     }
     let error = describe(json!({"table": "gone"})).await.unwrap_err();
     has(&error, &["TABLE_OR_VIEW_NOT_FOUND"]);
@@ -525,6 +566,17 @@ async fn a_table_without_a_grant_is_neither_listed_nor_read() {
         hidden.unwrap_err().replace("closed", "gone"),
         missing.unwrap_err()
     );
+    for (tool, args) in [
+        ("run_query", json!({"sql": "SELECT * FROM closed"})),
+        ("explain", json!({"sql": "SELECT * FROM closed"})),
+        ("run_query", json!({"sql": "DESCRIBE TABLE closed"})),
+    ] {
+        let hidden = call(&t, tool, args.clone()).await.unwrap_err();
+        let gone: Value =
+            serde_json::from_str(&args.to_string().replace("closed", "gone")).unwrap();
+        let missing = call(&t, tool, gone).await.unwrap_err();
+        assert_eq!(hidden.replace("closed", "gone"), missing, "{tool} {args}");
+    }
     // A grant is checked when the call runs, so one that is gone since the copy was made is gone.
     run(&root, "REVOKE SELECT ON TABLE open FROM user:ana").await;
     query(&t, "SELECT * FROM open").await.unwrap_err();
@@ -568,4 +620,77 @@ async fn the_function_list_is_searched_by_name() {
     let args = json!({"function": "date_tr*"});
     let text = call(&t, "sql_reference", args).await.unwrap();
     has(&text, &["\ndate_trunc | ", "-- functions: 1\n"]);
+}
+
+#[tokio::test]
+async fn a_secret_under_a_plain_key_reaches_no_answer() {
+    let (_dir, s) = user("1g").await;
+    for sql in [
+        "CREATE TABLE kept (id INT) USING parquet OPTIONS ('note' = 'hunter2') TBLPROPERTIES ('remark' = 'hunter2')",
+        "ALTER VIEW evens SET TBLPROPERTIES ('remark' = 'hunter2')",
+        "ALTER VIEW mv SET TBLPROPERTIES ('remark' = 'hunter2')",
+        "CREATE NAMESPACE ns WITH DBPROPERTIES ('remark' = 'hunter2')",
+    ] {
+        run(&s, sql).await;
+    }
+    let t = ReadTools::new(&s).unwrap();
+    for sql in [
+        "SHOW TBLPROPERTIES kept",
+        "SHOW TBLPROPERTIES kept ('remark')",
+        "SHOW TBLPROPERTIES evens",
+        "SHOW CREATE TABLE kept",
+        "SHOW CREATE TABLE evens",
+        "SHOW TABLE EXTENDED LIKE 'kept'",
+        "DESCRIBE TABLE EXTENDED kept",
+        "DESCRIBE FORMATTED kept",
+        "DESCRIBE TABLE EXTENDED kept AS JSON",
+        "DESCRIBE NAMESPACE EXTENDED ns",
+        "DESCRIBE HISTORY kept",
+        "EXPLAIN DESCRIBE TABLE EXTENDED kept",
+    ] {
+        for tool in ["run_query", "explain"] {
+            let e = call(&t, tool, json!({"sql": sql})).await.unwrap_err();
+            assert!(!e.contains("hunter2"), "{tool} {sql}: {e}");
+            if tool == "run_query" {
+                has(&e, &[REFUSED, "describe_table"]);
+            }
+        }
+    }
+    for table in ["kept", "evens", "mv"] {
+        let text = call(&t, "describe_table", json!({"table": table})).await;
+        let text = text.unwrap();
+        assert!(!text.contains("hunter2"), "{text}");
+        if table == "mv" {
+            has(&text, &["sum(id)"]);
+        }
+    }
+    for sql in [
+        "DESCRIBE TABLE kept",
+        "DESCRIBE NAMESPACE ns",
+        "SHOW COLUMNS IN kept",
+    ] {
+        let text = query(&t, sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn rows_too_wide_to_hold_are_cut_with_a_reason() {
+    let (_dir, s) = user("1g").await;
+    let t = ReadTools::new(&s).unwrap();
+    // 3 MB a row, so 50 rows are past what one answer keeps.
+    let wide = |rows: u32| {
+        format!("SELECT repeat(concat('x', id), 1500000) AS w FROM nums WHERE id <= {rows}")
+    };
+    let few = query(&t, &wide(2)).await.unwrap();
+    has(&few, &["rows: 2 of 2"]);
+    assert!(!few.contains("too wide"), "{few}");
+    let many = format!("{} UNION ALL {}", wide(50), wide(50));
+    let cut = query(&t, &many).await.unwrap();
+    has(
+        &cut,
+        &["-- stopped reading: the rows are too wide", "stopped"],
+    );
 }

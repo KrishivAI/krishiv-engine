@@ -615,6 +615,25 @@ fn error_json_omits_unknown_position_and_query_id() {
     assert!(!out.contains("query_id"), "{out}");
 }
 
+/// Only the denial of a missing table knows its span: a position would tell it from a hidden one.
+#[test]
+fn error_json_gives_a_denial_no_position() {
+    use krishiv_common::error::{ErrorQueryContext, KrishivError, KrishivInsufficientPermissions};
+    let stmt = "SELECT * FROM gone";
+    let denial = KrishivError::from(KrishivInsufficientPermissions {
+        principal: "`ana`".to_owned(),
+        privilege: "SELECT".to_owned(),
+        securable: "table `gone`".to_owned(),
+    });
+    let source = ErrorSource {
+        text: stmt,
+        first_line: 1,
+    };
+    let hidden = render_error(&denial, Some(&source), None);
+    let missing = denial.with_query_context(ErrorQueryContext::sql("gone", 14, 17));
+    assert_eq!(render_error(&missing, Some(&source), None), hidden);
+}
+
 #[test]
 fn error_json_escapes_multiline_and_control_messages() {
     use krishiv_common::error::ColumnAlreadyExists;
