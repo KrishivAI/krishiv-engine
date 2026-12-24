@@ -11,7 +11,7 @@ use bytes::Bytes;
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_io::{FileRef, IoContext, PutIfAbsent, StoreId};
+use krishiv_io::{FileRef, IoContext, PutIfAbsent, StoreId, VersionToken, scan_path};
 use object_store::path::Path;
 use object_store::{
     CopyOptions, Error as StoreError, GetOptions, GetResult, GetResultPayload, ListResult,
@@ -70,7 +70,7 @@ impl IoStore {
 
     async fn head_of(&self, path: &Path) -> StoreResult<ObjectMeta> {
         let meta = self.ctx.head(&self.id, path).await.map_err(failed)?;
-        meta.ok_or_else(|| missing(path))
+        meta.ok_or_else(|| missing(&self.id, path, "no such object".into()))
     }
 
     async fn meta_of(&self, path: &Path) -> StoreResult<ObjectMeta> {
@@ -96,10 +96,7 @@ impl IoStore {
             // The file may have been replaced: ask for its size again next time.
             self.known().remove(&meta.location);
             if e.error_class() == ErrorClass::FailedReadFileFileNotExist {
-                return StoreError::NotFound {
-                    path: meta.location.to_string(),
-                    source: Box::new(e),
-                };
+                return missing(&self.id, &meta.location, Box::new(e));
             }
             failed(e)
         })?;
@@ -318,10 +315,22 @@ pub(crate) fn failed(error: KrishivError) -> StoreError {
     }
 }
 
-fn missing(path: &Path) -> StoreError {
+/// Names the file as the engine's own errors do: Lance keeps the path and drops `source`.
+fn missing(
+    store: &StoreId,
+    path: &Path,
+    source: Box<dyn std::error::Error + Send + Sync>,
+) -> StoreError {
+    let file = FileRef {
+        store: store.clone(),
+        path: path.clone(),
+        size: 0,
+        version: VersionToken::Immutable,
+        modified_micros: None,
+    };
     StoreError::NotFound {
-        path: path.to_string(),
-        source: "no such object".into(),
+        path: scan_path(&file.display_path()).into_owned(),
+        source,
     }
 }
 
@@ -455,7 +464,10 @@ mod tests {
         inner.delete(&path).await.unwrap();
         for _ in 0..2 {
             let gone = store.get_range(&path, 0..5).await.unwrap_err();
-            assert!(matches!(gone, StoreError::NotFound { .. }), "{gone:?}");
+            let StoreError::NotFound { path, .. } = &gone else {
+                panic!("{gone:?}");
+            };
+            assert_eq!(path, "memory://t/t/a");
         }
         inner.put(&path, "back".into()).await.unwrap();
         assert_eq!(store.get_range(&path, 0..4).await.unwrap(), "back");

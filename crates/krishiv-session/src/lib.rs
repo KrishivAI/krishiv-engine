@@ -77,6 +77,7 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+mod lance;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
@@ -132,6 +133,8 @@ mod system;
 mod system_catalogs;
 mod system_groups;
 mod table_commands;
+#[cfg(any(feature = "delta", feature = "lance"))]
+mod table_root;
 mod telemetry;
 mod trace_context;
 mod udfs;

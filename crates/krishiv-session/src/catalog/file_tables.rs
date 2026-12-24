@@ -75,6 +75,11 @@ impl QueryCatalog {
                     .await?;
                 continue;
             }
+            if crate::lance::is_lance(source) {
+                // Boxed: every query's future holds this one, with or without a Lance table.
+                Box::pin(self.scans.lance.open_scanned(source, table)).await?;
+                continue;
+            }
             let ReadSource::Files {
                 format,
                 paths,

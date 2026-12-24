@@ -30,8 +30,10 @@ use crate::places::Places;
 use crate::store::IoStore;
 use crate::{ElsewhereCheck, LanceCaches, LanceSession};
 
+mod scans;
+
 /// A query's context whose local store is `local`.
-fn context(local: SettledLocalFileSystem) -> IoContext {
+fn context(local: impl ObjectStore) -> IoContext {
     let sched = Arc::new(IoScheduler::new(IoConfig::default()));
     sched.register_store(StoreId::new("file"), Arc::new(local));
     sched.context()

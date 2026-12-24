@@ -152,13 +152,6 @@ impl fmt::Debug for LanceCaches {
 /// What Lance needs to open tables for one query. It holds the query's credentials and counters,
 /// so it must not outlive the query.
 pub struct LanceSession {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the scan and the write, which open tables with it, come next"
-        )
-    )]
     pub(crate) inner: Arc<TableSession>,
 }
 

@@ -14,6 +14,11 @@ Lance tables on Lance's storage crates (`lance-table-runtime` and below), withou
 - `src/upload.rs` `OrderedUpload`: Lance's multipart upload over `krishiv_io::Upload`; parts are written in order.
 - `src/provider.rs` `LanceSession` (one per query) over `StoreProvider`: every scheme Lance may open maps to our stores.
   `LanceCaches` is shared by queries of all principals: the cache prefix names the principal.
+- `src/table.rs` `LanceTable`: a table at one pinned version, its options (`version`, `tag`, `branch`) and scan units.
+- `src/scan.rs` `LanceScan`, `LanceSource`: the pushed columns and the drivers' reads. Filters are not pushed yet.
+- `src/blobs.rs` `rows_within`: cuts a batch of blob descriptions so that at most 64 MiB of blobs load at once.
+- `src/types.rs`: Lance's Arrow types as the engine's. `src/error.rs`: Lance's errors as ours.
+- `src/tests/scans.rs`: the engine reads what Lance wrote.
 - `src/tests.rs` (in the crate, because it needs the Lance session inside `LanceSession`) Lance writes and reads a table through the provider; schemes and folders we refuse stay refused.
 
 ## Rules
@@ -21,7 +26,10 @@ Lance tables on Lance's storage crates (`lance-table-runtime` and below), withou
 - Never Lance's own providers: its local one reads files past the I/O scheduler and the allowed folders.
 - Every write sets `WriteParams::session`. `InsertBuilder::with_default_session` is not enough: for a table given by URL
   Lance then writes the files with its own stores and only commits through ours.
-- Memory (settled for the read PR): a stream reserves its decoded batch through the query's `ScanGate`, as
-  `krishiv_io::ScanStream` does: an estimate before the read, then the Arrow 59 batch's `get_array_memory_size`, held
-  until the next batch is asked for. Never measure after the crossing: an imported slice hides the page it keeps alive.
+- Memory: a driver holds one `krishiv_io::ScanShare`: the unit's read-ahead (its bytes, at most 64 MiB) plus the last
+  Arrow 59 batch's `get_array_memory_size`, both until the unit ends. Blobs of file format 2.2 are
+  charged before they load, from their descriptions. Never measure after the crossing: an imported
+  slice hides the page it keeps alive.
+- A unit is read whole by one driver, in order, and its batches carry its index (`Batch::with_split`): `TABLESAMPLE`
+  needs both.
 - Lance retries each read three times on top of our retries (fixed in its code); we set its outer retries to 0.

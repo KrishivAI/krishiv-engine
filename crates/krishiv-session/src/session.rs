@@ -1235,6 +1235,15 @@ impl Session {
             .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
         );
         let declared_paths = Arc::clone(&paths);
+        let lance = Arc::new(crate::lance::LanceReads::new(crate::lance::LanceInputs {
+            io: io.clone(),
+            paths: Arc::clone(&paths),
+            stores,
+            runtime: self.state.runtime.executor.io_handle().clone(),
+            config: Arc::clone(&config),
+            cache: Arc::clone(&self.state.runtime.lance),
+            confine: self.declared_catalogs().confines(),
+        }));
         let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
             io: io.clone(),
             paths,
@@ -1261,6 +1270,7 @@ impl Session {
             runtime: self.state.runtime.executor.io_handle().clone(),
             relations: Arc::clone(&self.state.relations),
             memory: Arc::clone(&self.state.memory),
+            lance: Arc::clone(&lance),
         };
         let declared = self.declared_catalogs().for_query(
             crate::catalog_registry::ScanInputs::new(
@@ -1358,7 +1368,11 @@ impl Session {
             functions,
             table_functions: Arc::clone(&udtfs) as _,
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
-            files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
+            files: Some(Arc::new(crate::delta::SessionFiles {
+                files,
+                delta,
+                lance,
+            })),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.
