@@ -891,7 +891,7 @@ the server restarts.
 
 On 0.3.2, ORC files are not supported: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
 `KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads work (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``).
-ORC writes are not yet covered by a probe, so this page does not say they work.
+ORC writes are refused on main as well (`df.write.orc` and `format("orc").save`).
 
 ## Window pandas UDFs in an embedded session
 
@@ -1487,7 +1487,7 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` on the 0.3.2 release wheel. They
   return the right rows on main.
 - **zstd-compressed or UTF-16 CSV and JSON files** (S4-R-2, S4-R-3) are refused with a clear error; decompress or
-  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) is skipped on 0.3.2 and main, as Spark skips it.
+  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) is skipped by every read. Under profiles before 4.3 (`inference.rs:35-36`), schema inference fails with `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` when the zero-byte file is the first file inferred, or under `mergeSchema`, as Spark 4.2 does. Under the 4.3 profile it is skipped there too.
 - **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the 0.3.0 file readers, so every file was read. 0.3.2 and main honour them. A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
 - **Inference time of a JSON file** (QA2-13): schema inference reads the file; a day of GH Archive
   took 12 minutes. Pass a schema.
