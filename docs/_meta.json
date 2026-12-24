@@ -2,6 +2,8 @@
   "index": "Introduction",
   "get-started": "Get started",
   "io": "Reading and writing files",
+  "datasets": "Datasets",
+  "examples": "Examples",
   "connectors": "Connectors",
   "guides": "Guides",
   "deploy": "Deploy and operate",
