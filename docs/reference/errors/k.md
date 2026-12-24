@@ -1,5 +1,6 @@
 ---
 description: "Spark error classes starting with K: SQLSTATE and message of each."
+hide: true
 ---
 
 # Error classes: K

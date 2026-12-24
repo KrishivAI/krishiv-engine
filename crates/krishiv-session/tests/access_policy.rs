@@ -1061,14 +1061,20 @@ fn merge_sources_are_never_read_unchecked() {
         DENIED
     );
     // A query source is read only through analysis, which asks the policy;
-    // the session does not run MERGE, so nothing is read at all: `t` is a
-    // temporary table, which MERGE refuses as Spark does.
+    // `t` is a temporary view, which MERGE refuses as Spark does, from the
+    // target alone: no data of the source is read, and the error names
+    // neither the source nor its denial.
+    let e = block_on(
+        s.sql("MERGE INTO t USING (SELECT * FROM s) x ON t.a = x.a WHEN MATCHED THEN DELETE"),
+    )
+    .unwrap_err();
     assert_eq!(
-        class(block_on(s.sql(
-            "MERGE INTO t USING (SELECT * FROM s) x ON t.a = x.a WHEN MATCHED THEN DELETE"
-        ))),
-        "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE"
+        e.error_class().name(),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION"
     );
+    let message = e.to_string();
+    assert!(message.contains("`unknown`"), "{message}");
+    assert!(!message.contains("`s`"), "{message}");
     // Its reads, as analysis finds them, are denied.
     let e = block_on(s.statement_info(
         "MERGE INTO t USING (SELECT * FROM s) x ON t.a = x.a WHEN MATCHED THEN DELETE",
