@@ -60,8 +60,10 @@ pub use advisor::{
 };
 pub use connect_client::{
     ARROW_PYSPARK_SELF_DESTRUCT_ENABLED, ARROW_USE_LARGE_VAR_TYPES,
-    LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES, LOCAL_RELATION_CACHE_THRESHOLD,
-    LOCAL_RELATION_CHUNK_SIZE_BYTES, LOCAL_RELATION_CHUNK_SIZE_ROWS, LOCAL_RELATION_SIZE_LIMIT,
+    CONNECT_PLAN_COMPRESSION_ALGORITHM, CONNECT_PLAN_COMPRESSION_THRESHOLD,
+    CONNECT_SERVER_STACKTRACE_ENABLED, LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
+    LOCAL_RELATION_CACHE_THRESHOLD, LOCAL_RELATION_CHUNK_SIZE_BYTES,
+    LOCAL_RELATION_CHUNK_SIZE_ROWS, LOCAL_RELATION_SIZE_LIMIT,
     PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY, PANDAS_INFER_DICT_AS_MAP, PANDAS_STRUCT_HANDLING_MODE,
     PYSPARK_INFER_NESTED_DICT_AS_STRUCT, PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
     PYSPARK_LEGACY_INFER_MAP_FROM_FIRST, PYSPARK_PLOTTING_MAX_ROWS, REPL_EAGER_EVAL_ENABLED,
@@ -140,6 +142,9 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &PYSPARK_PLOTTING_MAX_ROWS,
     &LOCAL_RELATION_CACHE_THRESHOLD,
     &LOCAL_RELATION_SIZE_LIMIT,
+    &CONNECT_PLAN_COMPRESSION_THRESHOLD,
+    &CONNECT_PLAN_COMPRESSION_ALGORITHM,
+    &CONNECT_SERVER_STACKTRACE_ENABLED,
     &LOCAL_RELATION_CHUNK_SIZE_ROWS,
     &LOCAL_RELATION_CHUNK_SIZE_BYTES,
     &LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
@@ -298,6 +303,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_RECOVERY_MAX_ANCESTORS,
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
     &EXPERIMENTAL_IVM,
+    &EXPERIMENTAL_CONNECTOR_SDK,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &EXPERIMENTAL_TEMPORAL_JOIN,
     &EXPERIMENTAL_LOOKUP_JOIN,
@@ -1117,6 +1123,22 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.1.0",
+    spark_alias: None,
+};
+
+/// Experimental: the connector SDK.
+pub static EXPERIMENTAL_CONNECTOR_SDK: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.connectorSdk",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: read tables through connectors written against the connector SDK \
+          (`krishiv-connector-sdk`) and registered with `with_connector`. Off, a name that \
+          resolves to a registered connector fails with `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`. \
+          The SDK has no stability promise in 0.4 and runs in embedded and single-process \
+          server mode only.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

@@ -2236,6 +2236,20 @@ fn ml_command(command: pb::ml_command::Command) -> pb::Plan {
     }
 }
 
+/// `ml_command_result { param { integer: 0 } }`, what Spark answers.
+fn assert_cleaned(response: &pb::ExecutePlanResponse) {
+    assert!(
+        matches!(
+            &response.response_type,
+            Some(ResponseType::MlCommandResult(pb::MlCommandResult {
+                result_type: Some(pb::ml_command_result::ResultType::Param(literal)),
+            })) if literal.literal_type == Some(pb::expression::literal::LiteralType::Integer(0))
+        ),
+        "not the integer 0: {:?}",
+        response.response_type
+    );
+}
+
 fn clean_cache() -> pb::Plan {
     ml_command(pb::ml_command::Command::CleanCache(
         pb::ml_command::CleanCache {},
@@ -2251,19 +2265,20 @@ async fn ml_clean_cache_succeeds_with_nothing_to_clean() {
         .manager
         .get_or_create(&local_caller(), SESSION, None, "u")
         .expect("session");
-    // Not reattachable: no response, the stream ends OK.
+    // Not reattachable: the result (Spark's integer 0), and the stream ends OK.
     let first = "00112233-4455-6677-8899-aabbccddee02";
     let responses = collect(&run.channel, with_id(request(clean_cache()), first))
         .await
         .expect("clean_cache");
-    assert!(responses.is_empty(), "{} responses", responses.len());
+    assert_eq!(responses.len(), 1, "only the result");
+    assert_cleaned(&responses[0]);
     eventually("the operation leaves", || entry.operations().is_empty()).await;
     assert_eq!(
         entry.operations().state_of(first),
         Some(OperationState::Succeeded)
     );
 
-    // Reattachable: only `ResultComplete`, then it reattaches and releases
+    // Reattachable: the result and `ResultComplete`, then it reattaches and releases
     // like any other operation.
     let id = "00112233-4455-6677-8899-aabbccddee01";
     let responses = collect(
@@ -2272,9 +2287,10 @@ async fn ml_clean_cache_succeeds_with_nothing_to_clean() {
     )
     .await
     .expect("clean_cache");
-    assert_eq!(responses.len(), 1, "only ResultComplete");
+    assert_eq!(responses.len(), 2, "the result and ResultComplete");
+    assert_cleaned(&responses[0]);
     assert!(matches!(
-        responses[0].response_type,
+        responses[1].response_type,
         Some(ResponseType::ResultComplete(_))
     ));
     assert_eq!(responses[0].operation_id, id);
@@ -2290,7 +2306,7 @@ async fn ml_clean_cache_succeeds_with_nothing_to_clean() {
         pb::ReattachExecuteRequest {
             session_id: SESSION.to_owned(),
             operation_id: id.to_owned(),
-            last_response_id: Some(responses[0].response_id.clone()),
+            last_response_id: Some(responses[1].response_id.clone()),
             ..Default::default()
         },
     )

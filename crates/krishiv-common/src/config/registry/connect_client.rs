@@ -222,6 +222,42 @@ pub static PYSPARK_PLOTTING_MAX_ROWS: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.pyspark.plotting.max_rows"),
 };
 
+/// `spark.connect.session.planCompression.threshold`.
+pub static CONNECT_PLAN_COMPRESSION_THRESHOLD: ConfigEntry = ConfigEntry {
+    key: "krishiv.connect.session.planCompression.threshold",
+    value_type: ValueType::Int32 { min: i32::MIN },
+    default: Some(ConfigValue::Int(10 * 1024 * 1024)),
+    doc: "The plan size in bytes above which a Spark Connect client compresses a plan before sending it; a negative value never compresses. Read by Spark Connect clients.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.connect.session.planCompression.threshold"),
+};
+
+/// `spark.connect.session.planCompression.defaultAlgorithm`.
+pub static CONNECT_PLAN_COMPRESSION_ALGORITHM: ConfigEntry = ConfigEntry {
+    key: "krishiv.connect.session.planCompression.defaultAlgorithm",
+    value_type: ValueType::Enum(&["NONE", "ZSTD"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("ZSTD"))),
+    doc: "The algorithm a Spark Connect client compresses a plan with. Read by Spark Connect clients.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.connect.session.planCompression.defaultAlgorithm"),
+};
+
+/// `spark.sql.connect.serverStacktrace.enabled`.
+pub static CONNECT_SERVER_STACKTRACE_ENABLED: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.connect.serverStacktrace.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a Spark Connect client asks for the server's stack trace of an error. Read by Spark Connect clients; the server sends no stack trace.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.connect.serverStacktrace.enabled"),
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
