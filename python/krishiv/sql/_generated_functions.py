@@ -34,6 +34,9 @@ __all__ = [
     "add_months",
     "aes_decrypt",
     "aes_encrypt",
+    "ai_complete",
+    "ai_count_tokens",
+    "ai_embed",
     "any_value",
     "approxCountDistinct",
     "approx_count_distinct",
@@ -94,6 +97,7 @@ __all__ = [
     "char_length",
     "character_length",
     "chr",
+    "chunk_text",
     "coalesce",
     "collate",
     "collation",
@@ -418,6 +422,7 @@ __all__ = [
     "trunc",
     "try_add",
     "try_aes_decrypt",
+    "try_ai_complete",
     "try_avg",
     "try_divide",
     "try_element_at",
@@ -590,6 +595,36 @@ def aes_encrypt(
     return _call(
         "aes_encrypt", _named(input, "input"), _named(key, "key"), *_mode, *_padding, *_iv, *_opt(_named, aad, "aad")
     )
+
+
+def ai_complete(
+    input: ColumnOrName,
+    model: str | Column | None = None,
+    response_format: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``ai_complete``."""
+    _model = (
+        (_lit("", "model"),)
+        if model is None and (response_format is not None or options is not None)
+        else _opt(_lit, model, "model")
+    )
+    _response_format = (
+        (_lit("", "response_format"),)
+        if response_format is None and (options is not None)
+        else _opt(_lit, response_format, "response_format")
+    )
+    return _call("ai_complete", _named(input, "input"), *_model, *_response_format, *_opt(_named, options, "options"))
+
+
+def ai_count_tokens(input: ColumnOrName, model: str | Column | None = None) -> Column:
+    """Calls the registry function ``ai_count_tokens``."""
+    return _call("ai_count_tokens", _named(input, "input"), *_opt(_lit, model, "model"))
+
+
+def ai_embed(input: ColumnOrName, model: str | Column | None = None) -> Column:
+    """Calls the registry function ``ai_embed``."""
+    return _call("ai_embed", _named(input, "input"), *_opt(_lit, model, "model"))
 
 
 def any_value(col: ColumnOrName, ignoreNulls: bool | Column | None = None) -> Column:
@@ -897,6 +932,19 @@ def character_length(str: ColumnOrName) -> Column:
 def chr(n: ColumnOrName) -> Column:
     """Calls the registry function ``chr``."""
     return _call("chr", _named(n, "n"))
+
+
+def chunk_text(
+    text: ColumnOrName, max_chars: int | Column, overlap: int | Column = 0, separators: Column | None = None
+) -> Column:
+    """Calls the registry function ``chunk_text``."""
+    return _call(
+        "chunk_text",
+        _named(text, "text"),
+        _lit(max_chars, "max_chars"),
+        _lit(overlap, "overlap"),
+        *_opt(_named, separators, "separators"),
+    )
 
 
 def coalesce(*cols: ColumnOrName) -> Column:
@@ -2641,6 +2689,28 @@ def try_aes_decrypt(
     )
     return _call(
         "try_aes_decrypt", _named(input, "input"), _named(key, "key"), *_mode, *_padding, *_opt(_named, aad, "aad")
+    )
+
+
+def try_ai_complete(
+    input: ColumnOrName,
+    model: str | Column | None = None,
+    response_format: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``try_ai_complete``."""
+    _model = (
+        (_lit("", "model"),)
+        if model is None and (response_format is not None or options is not None)
+        else _opt(_lit, model, "model")
+    )
+    _response_format = (
+        (_lit("", "response_format"),)
+        if response_format is None and (options is not None)
+        else _opt(_lit, response_format, "response_format")
+    )
+    return _call(
+        "try_ai_complete", _named(input, "input"), *_model, *_response_format, *_opt(_named, options, "options")
     )
 
 

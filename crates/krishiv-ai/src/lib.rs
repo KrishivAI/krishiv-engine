@@ -14,6 +14,6 @@ pub mod testing;
 
 pub use config::{
     AiDeclarations, DEFAULT_MODEL_KEY, LOCAL, MODELS_PREFIX, ModelDecl, OPENAI_COMPATIBLE,
-    PROVIDER_PREFIX, ProviderDecl, is_declaration_key, is_server_only_key,
+    PROVIDER_PREFIX, ProviderDecl, check_setting, is_declaration_key, is_server_only_key,
 };
 pub use registry::{Providers, Resolved};

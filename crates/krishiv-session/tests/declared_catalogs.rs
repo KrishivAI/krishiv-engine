@@ -825,6 +825,81 @@ fn session_set_catalog_refused_in_server_mode() {
     }
 }
 
+/// The address and credential of an AI provider: set by a session, they would send the server's credential, or
+/// other users' text, to an address the session chose.
+const AI_PROVIDER: [(&str, &str); 2] = [
+    ("krishiv.ai.provider.local.url", "http://localhost:11434/v1"),
+    ("krishiv.ai.provider.local.credential", "env:NAME"),
+];
+
+#[test]
+fn session_set_ai_provider_refused_in_server_mode() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let refused = |e: KrishivError, what: &str| {
+        assert_eq!(
+            e.error_class().name(),
+            "CANNOT_MODIFY_STATIC_CONFIG",
+            "{what}"
+        );
+    };
+    for role in [Role::Viewer, Role::Operator, Role::Admin] {
+        let s = session_as(&rt, None, role);
+        for (key, value) in AI_PROVIDER {
+            for sql in [format!("SET {key} = {value}"), format!("RESET {key}")] {
+                refused(run(&s, &sql).unwrap_err(), &sql);
+            }
+            refused(s.conf().set(key, value).unwrap_err(), key);
+            refused(
+                s.conf().set(&key.to_uppercase(), value).unwrap_err(),
+                "upper case",
+            );
+            assert!(!s.conf().is_modifiable(key));
+        }
+        // A session may still choose a model of a provider the server has.
+        s.conf()
+            .set("krishiv.ai.models.small.provider", "local")
+            .unwrap();
+        s.conf().set("krishiv.ai.model.default", "small").unwrap();
+    }
+    for (key, value) in AI_PROVIDER {
+        let built = Session::builder()
+            .runtime(Arc::clone(&rt))
+            .config(key, value)
+            .build();
+        refused(built.unwrap_err(), key);
+    }
+}
+
+#[test]
+fn an_embedded_session_declares_ai_providers_one_setting_at_a_time() {
+    let s = Session::new().unwrap();
+    for (key, value) in AI_PROVIDER {
+        s.conf().set(key, value).unwrap();
+    }
+    let e = s
+        .conf()
+        .set("krishiv.ai.provider.local.credential", "hunter2")
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+    assert!(!e.to_string().contains("hunter2"));
+}
+
+#[test]
+fn a_server_with_an_incomplete_ai_declaration_does_not_start() {
+    let start = |pairs: &[(&str, &str)]| {
+        let mut b =
+            EngineRuntime::builder().catalogs(setup(DeclMode::Server, &LAKE, Arc::default()));
+        for (key, value) in pairs {
+            b = b.config(*key, *value);
+        }
+        b.build().map(drop)
+    };
+    start(&AI_PROVIDER).unwrap();
+    // The credential has no address to go to.
+    let e = start(&AI_PROVIDER[1..]).unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+}
+
 #[test]
 fn embedded_set_catalog_unchanged() {
     let s = Session::new().unwrap();

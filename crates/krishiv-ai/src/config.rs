@@ -57,6 +57,38 @@ pub fn is_server_only_key(key: &str) -> bool {
     strip_prefix_ci(key, PROVIDER_PREFIX).is_some()
 }
 
+/// Checks one declaration by itself, as `SET` gets them one at a time: the key's form and the value. That a
+/// model's provider has an address, or that the default model is declared, is for [`AiDeclarations::parse`].
+/// Any other key passes.
+///
+/// # Errors
+/// `KRISHIV_INVALID_CONFIG_VALUE` for an unknown field or provider, or a value that cannot be used. An address
+/// with a password in it is refused here, before a session stores it.
+pub fn check_setting(key: &str, value: &str) -> Result<(), KrishivError> {
+    let value = value.trim();
+    let field = if key.eq_ignore_ascii_case(DEFAULT_MODEL_KEY) {
+        ""
+    } else if let Some(rest) = strip_prefix_ci(key, MODELS_PREFIX) {
+        split(key, rest, MODEL_FIELDS)?.1
+    } else if let Some(rest) = strip_prefix_ci(key, PROVIDER_PREFIX) {
+        let (id, field) = split(key, rest, PROVIDER_FIELDS)?;
+        if !PROVIDERS.contains(&id) {
+            return Err(unknown_provider(key, id));
+        }
+        field
+    } else {
+        return Ok(());
+    };
+    set(&mut None, key, value)?;
+    match field {
+        "provider" if !PROVIDERS.contains(&value) => Err(unknown_provider(key, value)),
+        "dimension" => dimension(key, value).map(drop),
+        "url" => address(key, value).map(drop),
+        "credential" => SecretRef::parse(key, value, false).map(drop),
+        _ => Ok(()),
+    }
+}
+
 /// A declared model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -325,6 +357,40 @@ mod tests {
         AiDeclarations::parse(settings.iter().copied())
             .unwrap_err()
             .to_string()
+    }
+
+    #[test]
+    fn one_setting_is_checked_by_itself() {
+        for (key, value) in [
+            ("krishiv.ai.model.default", "not-declared-yet"),
+            ("krishiv.ai.models.gpt-4.1.provider", "openai-compatible"),
+            ("krishiv.ai.models.e.dimension", "768"),
+            LOCAL_URL,
+            ("krishiv.ai.provider.local.credential", "env:NAME"),
+            ("spark.sql.ansi.enabled", "anything"),
+        ] {
+            check_setting(key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
+        }
+        for (key, value) in [
+            ("krishiv.ai.model.default", " "),
+            ("krishiv.ai.models.e.provider", "elsewhere"),
+            ("krishiv.ai.models.e.colour", "red"),
+            ("krishiv.ai.models.e.dimension", "0"),
+            ("krishiv.ai.provider.elsewhere.url", "http://localhost"),
+            (
+                "krishiv.ai.provider.local.url",
+                "http://u:hunter2@localhost",
+            ),
+            ("krishiv.ai.provider.local.credential", "hunter2"),
+        ] {
+            let e = check_setting(key, value).unwrap_err();
+            assert_eq!(
+                e.error_class().name(),
+                "KRISHIV_INVALID_CONFIG_VALUE",
+                "{key}"
+            );
+            assert!(!e.to_string().contains("hunter2"), "{key}");
+        }
     }
 
     #[test]

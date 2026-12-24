@@ -25,6 +25,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
 use super::runtime::{AiLimits, Answer, CallKey, CallLog, ResolvedModel};
+use super::typed::TypedAnswer;
 use crate::error::{Result, internal};
 
 /// The first retry waits up to this long, each further one up to twice as
@@ -43,6 +44,8 @@ pub(super) struct CallSpec {
     pub(super) identity: Arc<str>,
     pub(super) resolved: ResolvedModel,
     pub(super) params: CompleteParams,
+    /// The type the answers must have.
+    pub(super) typed: Option<TypedAnswer>,
 }
 
 /// What all calls of one task share.
@@ -265,7 +268,11 @@ async fn send(
 ) -> Result<std::result::Result<Vec<Outcome<Answer>>, ProviderError>> {
     let sent = async {
         let _session = permit(&env.session).await?;
-        Ok(call.send(env, rows).await)
+        let sent = call.send(env, rows).await;
+        Ok(sent.map(|answers| {
+            let checked = answers.into_iter().map(|a| a.and_then(|a| call.checked(a)));
+            checked.collect::<Vec<_>>()
+        }))
     };
     before(env.deadline, sent).await.unwrap_or_else(|| {
         Ok(Err(ProviderError::new(
@@ -329,6 +336,21 @@ impl CallSpec {
             function: self.function,
             identity: Arc::clone(&self.identity),
             input: Arc::clone(input),
+        }
+    }
+
+    /// The answer, if it has the type the call asks for. The error does not
+    /// quote the answer: it may hold data of the row.
+    fn checked(&self, answer: Answer) -> Outcome<Answer> {
+        match (&self.typed, &answer) {
+            (Some(typed), Answer::Text(completion)) if !typed.fits(&completion.text) => {
+                Err(ProviderError::new(
+                    ProviderErrorKind::InvalidResponse,
+                    "the answer does not match the response_format",
+                    &[],
+                ))
+            }
+            _ => Ok(answer),
         }
     }
 

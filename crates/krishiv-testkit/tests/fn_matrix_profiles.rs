@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use krishiv_functions::registry::{Lookup, builtins, is_grammar_only};
+use krishiv_functions::registry::{Lookup, builtins, is_grammar_only, is_krishiv_only};
 use krishiv_functions::signature::SparkProfile;
 use krishiv_testkit::fn_matrix::FnMatrix;
 
@@ -55,6 +55,7 @@ fn every_profile_resolves_the_functions_of_its_spark_release() {
                     && !spark.contains(n)
                     && !n.starts_with("__")
                     && !is_grammar_only(n)
+                    && !is_krishiv_only(n)
             })
             .collect();
         assert!(

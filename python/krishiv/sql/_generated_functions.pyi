@@ -12,6 +12,9 @@ __all__ = [
     "add_months",
     "aes_decrypt",
     "aes_encrypt",
+    "ai_complete",
+    "ai_count_tokens",
+    "ai_embed",
     "any_value",
     "approxCountDistinct",
     "approx_count_distinct",
@@ -72,6 +75,7 @@ __all__ = [
     "char_length",
     "character_length",
     "chr",
+    "chunk_text",
     "coalesce",
     "collate",
     "collation",
@@ -396,6 +400,7 @@ __all__ = [
     "trunc",
     "try_add",
     "try_aes_decrypt",
+    "try_ai_complete",
     "try_avg",
     "try_divide",
     "try_element_at",
@@ -514,6 +519,14 @@ def aes_encrypt(
     iv: ColumnOrName | None = None,
     aad: ColumnOrName | None = None,
 ) -> Column: ...
+def ai_complete(
+    input: ColumnOrName,
+    model: str | Column | None = None,
+    response_format: str | Column | None = None,
+    options: Column | None = None,
+) -> Column: ...
+def ai_count_tokens(input: ColumnOrName, model: str | Column | None = None) -> Column: ...
+def ai_embed(input: ColumnOrName, model: str | Column | None = None) -> Column: ...
 def any_value(col: ColumnOrName, ignoreNulls: bool | Column | None = None) -> Column: ...
 def approxCountDistinct(col: ColumnOrName, rsd: Column | float | None = None) -> Column: ...
 def approx_count_distinct(col: ColumnOrName, rsd: Column | float | None = None) -> Column: ...
@@ -574,6 +587,9 @@ def char(col: ColumnOrName) -> Column: ...
 def char_length(str: ColumnOrName) -> Column: ...
 def character_length(str: ColumnOrName) -> Column: ...
 def chr(n: ColumnOrName) -> Column: ...
+def chunk_text(
+    text: ColumnOrName, max_chars: int | Column, overlap: int | Column = 0, separators: Column | None = None
+) -> Column: ...
 def coalesce(*cols: ColumnOrName) -> Column: ...
 def collate(col: ColumnOrName, collation: str) -> Column: ...
 def collation(col: ColumnOrName) -> Column: ...
@@ -942,6 +958,12 @@ def try_aes_decrypt(
     mode: ColumnOrName | None = None,
     padding: ColumnOrName | None = None,
     aad: ColumnOrName | None = None,
+) -> Column: ...
+def try_ai_complete(
+    input: ColumnOrName,
+    model: str | Column | None = None,
+    response_format: str | Column | None = None,
+    options: Column | None = None,
 ) -> Column: ...
 def try_avg(col: ColumnOrName) -> Column: ...
 def try_divide(left: ColumnOrName, right: ColumnOrName) -> Column: ...

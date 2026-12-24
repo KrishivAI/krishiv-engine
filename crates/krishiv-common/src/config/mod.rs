@@ -510,6 +510,15 @@ impl ConfigEntry {
     }
 }
 
+/// Whether `key` declares an AI model or a provider, or names the default model: `krishiv.ai.models.<name>.<field>`,
+/// `krishiv.ai.provider.<id>.<field>` and `krishiv.ai.model.default`. They hold names the user chooses, so the
+/// registry cannot list them.
+fn is_ai_declaration_key(key: &str) -> bool {
+    key == "krishiv.ai.model.default"
+        || key.starts_with("krishiv.ai.models.")
+        || key.starts_with("krishiv.ai.provider.")
+}
+
 /// Finds the entry for a `krishiv.*` key or a Spark alias: a binary search
 /// of [`registry::INDEX`] ordered by (length, name): no initialisation or
 /// allocation, and most probes compare lengths only.
@@ -590,13 +599,17 @@ impl Config {
         Ok((config, warnings))
     }
 
-    /// Sets `key` (a `krishiv.*` key, a Spark alias or another key) to
+    /// Sets `key` (a `krishiv.*` key, an AI model or provider declaration, a Spark alias or another key) to
     /// `value`. On error the config is unchanged.
     pub fn set(&mut self, key: &str, value: &str) -> Result<Option<ConfigWarning>, KrishivError> {
         if let Some(entry) = lookup(legacy::primary_key(key)) {
             let v = entry.parse(key, value)?;
             self.values.insert(entry.key, v);
             self.texts.insert(entry.key, value.to_owned());
+            Ok(None)
+        } else if is_ai_declaration_key(key) {
+            // The names in these keys are the user's; `krishiv-ai` checks the fields and values.
+            self.unregistered.insert(key.to_owned(), value.to_owned());
             Ok(None)
         } else if key.starts_with("krishiv.") {
             Err(KrishivUnknownConfig {

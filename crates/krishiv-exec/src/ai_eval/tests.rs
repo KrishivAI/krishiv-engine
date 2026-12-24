@@ -269,6 +269,7 @@ struct Setup {
     per_session: usize,
     memory: usize,
     dimension: Option<usize>,
+    typed: Option<TypedAnswer>,
     /// How long the query may take.
     time: Option<Duration>,
 }
@@ -285,6 +286,7 @@ impl Default for Setup {
             per_session: 64,
             memory: 64 << 20,
             dimension: None,
+            typed: None,
             time: None,
         }
     }
@@ -311,6 +313,7 @@ fn rig(setup: Setup) -> Rig {
         identity: "".into(),
         resolved: runtime.resolve("m").unwrap(),
         params: CompleteParams::default(),
+        typed: setup.typed,
         guard: setup
             .guarded
             .then(|| Arc::new(Col(2, ArrowType::Boolean)) as Arc<dyn ScalarExpr>),
@@ -736,4 +739,83 @@ async fn an_echoed_credential_is_in_no_error() {
     let errors = out[0].column(3).as_struct().column(1).as_struct();
     let message = strings(errors.column(1))[0].clone().unwrap();
     assert!(!message.contains(credential), "{message}");
+}
+
+/// Answers of the type `struct<N int>`. The fake provider answers in upper case.
+fn typed_setup() -> Setup {
+    let fields = vec![Field::new("N", ArrowType::Int32, true)];
+    let target = ArrowType::Struct(fields.into());
+    let zone = krishiv_kernels::datetime::resolve_zone("UTC").unwrap();
+    Setup {
+        output: target.clone(),
+        typed: Some(TypedAnswer::new(target, false, zone, 0)),
+        ..Setup::default()
+    }
+}
+
+fn numbers(answers: &ArrayRef) -> Vec<Option<i32>> {
+    let answers = answers.as_struct();
+    let n = answers
+        .column(0)
+        .as_primitive::<arrow_array::types::Int32Type>();
+    (0..answers.len())
+        .map(|i| (answers.is_valid(i) && n.is_valid(i)).then(|| n.value(i)))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_answer_with_a_response_format_has_its_type() {
+    let r = rig(typed_setup());
+    let input = rows(
+        0,
+        &[
+            (Some(r#"{"N": 1}"#), None),
+            (None, None),
+            (Some(r#"{"N": 7}"#), None),
+        ],
+    );
+    let out = r.run(vec![input]).await.unwrap();
+    let column = out[0].column(3);
+    assert_eq!(numbers(column), [Some(1), None, Some(7)]);
+    assert!(column.is_null(1));
+    r.assert_released();
+}
+
+#[tokio::test]
+async fn an_answer_of_another_type_ends_the_query_without_a_retry() {
+    for answer in ["SECRET", r#"{"N": "SECRET"}"#, "NULL", "null", " "] {
+        let r = rig(typed_setup());
+        let e = r.run(vec![texts(0, &[answer])]).await.unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_AI_FUNCTION_CALL_FAILED");
+        let message = e.to_string();
+        assert!(message.contains("response_format"), "{message}");
+        assert!(!message.contains("SECRET"), "{message}");
+        assert_eq!(r.provider.seen().len(), 1, "{answer}");
+        r.assert_released();
+    }
+}
+
+#[tokio::test]
+async fn try_returns_an_answer_of_another_type_as_an_error() {
+    let setup = typed_setup();
+    let ArrowType::Struct(fields) = try_type() else {
+        panic!("a try_ call returns a struct");
+    };
+    let result = Field::new(fields[0].name(), setup.output.clone(), true);
+    let output = ArrowType::Struct(vec![Arc::new(result), Arc::clone(&fields[1])].into());
+    let r = rig(Setup {
+        is_try: true,
+        output,
+        ..setup
+    });
+    let input = texts(0, &[r#"{"N": 1}"#, "x"]);
+    let out = r.run(vec![input]).await.unwrap();
+    let column = out[0].column(3).as_struct();
+    assert_eq!(numbers(column.column(0)), [Some(1), None]);
+    let errors = column.column(1).as_struct();
+    assert!(errors.is_null(0));
+    assert_eq!(
+        strings(errors.column(0))[1].as_deref(),
+        Some("KRISHIV_AI_FUNCTION_CALL_FAILED")
+    );
 }

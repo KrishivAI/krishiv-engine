@@ -8,8 +8,10 @@
 //! flight together; slices are stored in input order. Dropping the sink's state
 //! ends the tasks, and with them the requests.
 
+mod log;
 mod requests;
 mod runtime;
+mod typed;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -20,7 +22,9 @@ use std::task::{Context, Poll};
 
 use arrow_array::builder::{Float32Builder, Int32Builder, ListBuilder, StringViewBuilder};
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, RecordBatchOptions, StructArray};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, RecordBatch, RecordBatchOptions, StringArray, StructArray,
+};
 use arrow_schema::{DataType as ArrowType, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use futures::task::noop_waker_ref;
@@ -34,8 +38,10 @@ use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
+pub use self::log::MemoryCallLog;
 use self::requests::{Answers, CallSpec, Queue, RequestEnv, answer_all};
 pub use self::runtime::{AiLimits, AiRuntime, Answer, CallKey, CallLog, ResolvedModel};
+pub(crate) use self::typed::TypedAnswer;
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus};
@@ -61,6 +67,8 @@ pub(crate) struct AiEvalCall {
     pub(crate) identity: Arc<str>,
     pub(crate) resolved: ResolvedModel,
     pub(crate) params: CompleteParams,
+    /// The type a completion's answers must have, when it has a `response_format`.
+    pub(crate) typed: Option<TypedAnswer>,
     /// Rows for which this is not true are not sent.
     pub(crate) guard: Option<Arc<dyn ScalarExpr>>,
     pub(crate) input: Arc<dyn ScalarExpr>,
@@ -115,6 +123,7 @@ impl AiEvalSink {
                     identity: c.identity,
                     resolved: c.resolved,
                     params: c.params,
+                    typed: c.typed,
                 }),
                 guard: c.guard,
                 input: c.input,
@@ -293,7 +302,11 @@ impl Call {
                         Some(_) => return Err(mismatch()),
                     }
                 }
-                Arc::new(out.finish())
+                let texts = out.finish();
+                match &self.spec.typed {
+                    Some(typed) => typed.column(&texts.iter().collect::<StringArray>())?,
+                    None => Arc::new(texts),
+                }
             }
             AiFunction::Embed => {
                 let mut out = ListBuilder::new(Float32Builder::new());

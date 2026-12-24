@@ -327,6 +327,13 @@ impl Resolver<'_> {
                 } else {
                     named_signature(lookup_name)
                 };
+                let ai = if session_qualified {
+                    None
+                } else {
+                    super::ai::ai_function(lookup_name)
+                };
+                // An AI call is named after its arguments as written, not as rearranged.
+                let written = if ai.is_some() { &kids[..n] } else { &[] };
                 let mut kids = kids.to_vec();
                 if signature.is_some() {
                     let filter = kids.get(n).cloned();
@@ -364,6 +371,9 @@ impl Resolver<'_> {
                 let n = kids.len() - usize::from(f.filter.is_some()) - f.within_group.len();
                 if !session_qualified && let Some(which) = GroupingFn::from_name(lookup_name) {
                     return self.grouping_call(which, e, &kids[..n], cx);
+                }
+                if let Some(ai) = ai {
+                    return self.ai_call(ai, e, f, &kids[..n], written, window_fn);
                 }
                 // `to_char(datetime, fmt)` and `to_varchar` (nanosecond timestamps too, 4.3) are `date_format` to
                 // Spark (`ToCharacterBuilder`), which names them so; a number or

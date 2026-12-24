@@ -77,6 +77,30 @@ def aggregate(col: ColumnOrName, initialValue: ColumnOrName, merge: Callable[[Co
 
 Folds the array `col` from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given.
 
+### `ai_complete`
+
+```python
+def ai_complete(input: ColumnOrName, model: str | Column | None=None, response_format: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `ai_complete`.
+
+### `ai_count_tokens`
+
+```python
+def ai_count_tokens(input: ColumnOrName, model: str | Column | None=None) -> Column
+```
+
+Calls the registry function `ai_count_tokens`.
+
+### `ai_embed`
+
+```python
+def ai_embed(input: ColumnOrName, model: str | Column | None=None) -> Column
+```
+
+Calls the registry function `ai_embed`.
+
 ### `any_value`
 
 ```python
@@ -629,6 +653,14 @@ def chr(n: ColumnOrName) -> Column
 ```
 
 Calls the registry function `chr`.
+
+### `chunk_text`
+
+```python
+def chunk_text(text: ColumnOrName, max_chars: int | Column, overlap: int | Column=0, separators: Column | None=None) -> Column
+```
+
+Calls the registry function `chunk_text`.
 
 ### `coalesce`
 
@@ -3659,6 +3691,14 @@ def try_aes_decrypt(input: ColumnOrName, key: ColumnOrName, mode: ColumnOrName |
 ```
 
 Calls the registry function `try_aes_decrypt`.
+
+### `try_ai_complete`
+
+```python
+def try_ai_complete(input: ColumnOrName, model: str | Column | None=None, response_format: str | Column | None=None, options: Column | None=None) -> Column
+```
+
+Calls the registry function `try_ai_complete`.
 
 ### `try_avg`
 

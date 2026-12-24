@@ -33,6 +33,34 @@ export function aesEncrypt(input: ColumnOrName, key: ColumnOrName, mode?: Column
   return s.call("aes_encrypt", callArgs);
 }
 
+/** Spark's `ai_complete`. */
+export function aiComplete(input: ColumnOrName, model?: Column | string, response_format?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (response_format !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (response_format !== undefined) callArgs.push(s.lit(response_format));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("ai_complete", callArgs);
+}
+
+/** Spark's `ai_count_tokens`. */
+export function aiCountTokens(input: ColumnOrName, model?: Column | string): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  return s.call("ai_count_tokens", callArgs);
+}
+
+/** Spark's `ai_embed`. */
+export function aiEmbed(input: ColumnOrName, model?: Column | string): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  return s.call("ai_embed", callArgs);
+}
+
 /** Spark's `assert_true`. */
 export function assertTrue(col: ColumnOrName, errMsg?: Column | string): Column {
   const callArgs: Column[] = [];
@@ -424,6 +452,18 @@ export function tryAesDecrypt(input: ColumnOrName, key: ColumnOrName, mode?: Col
   else if (aad !== undefined) callArgs.push(s.lit("DEFAULT"));
   if (aad !== undefined) callArgs.push(s.name(aad));
   return s.call("try_aes_decrypt", callArgs);
+}
+
+/** Spark's `try_ai_complete`. */
+export function tryAiComplete(input: ColumnOrName, model?: Column | string, response_format?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (response_format !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (response_format !== undefined) callArgs.push(s.lit(response_format));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("try_ai_complete", callArgs);
 }
 
 /** Spark's `try_variant_array_append`. */

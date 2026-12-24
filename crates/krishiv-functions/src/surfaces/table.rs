@@ -869,6 +869,26 @@ pub(super) fn rows() -> Vec<Row> {
             "split",
             "str: ColumnOrName, pattern: str | Column, limit: int | Column = -1",
         ),
+        // Krishiv's own, not in PySpark. An empty model is the session's default, an empty format is plain text.
+        Row::new(
+            "chunk_text",
+            "text: ColumnOrName, max_chars: int | Column, overlap: int | Column = 0, separators: Column = None",
+        ),
+        Row::new(
+            "ai_complete",
+            "input: ColumnOrName, model: str | Column = None, response_format: str | Column = None, options: Column = None",
+        )
+        .filled(&[("model", ""), ("response_format", "")]),
+        Row::new(
+            "try_ai_complete",
+            "input: ColumnOrName, model: str | Column = None, response_format: str | Column = None, options: Column = None",
+        )
+        .filled(&[("model", ""), ("response_format", "")]),
+        Row::new("ai_embed", "input: ColumnOrName, model: str | Column = None"),
+        Row::new(
+            "ai_count_tokens",
+            "input: ColumnOrName, model: str | Column = None",
+        ),
         Row::new(
             "regexp_instr",
             "str: ColumnOrName, regexp: ColumnOrName, idx: int | Column = None",

@@ -64,6 +64,51 @@ pub fn aes_encrypt(
     support::call("aes_encrypt", call_args)
 }
 
+/// Spark's `ai_complete` (`docs/reference/sql/functions/ai_complete.md`).
+#[must_use]
+pub fn ai_complete(
+    input: Column,
+    model: Option<Column>,
+    response_format: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if response_format.is_some() || options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = response_format {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("ai_complete", call_args)
+}
+
+/// Spark's `ai_count_tokens` (`docs/reference/sql/functions/ai_count_tokens.md`).
+#[must_use]
+pub fn ai_count_tokens(input: Column, model: Option<Column>) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = model {
+        call_args.push(value);
+    }
+    support::call("ai_count_tokens", call_args)
+}
+
+/// Spark's `ai_embed` (`docs/reference/sql/functions/ai_embed.md`).
+#[must_use]
+pub fn ai_embed(input: Column, model: Option<Column>) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = model {
+        call_args.push(value);
+    }
+    support::call("ai_embed", call_args)
+}
+
 /// Spark's `assert_true` (`docs/reference/sql/functions/assert_true.md`).
 #[must_use]
 pub fn assert_true(col: Column, err_msg: Option<Column>) -> Column {
@@ -422,6 +467,31 @@ pub fn try_aes_decrypt(
         call_args.push(value);
     }
     support::call("try_aes_decrypt", call_args)
+}
+
+/// Spark's `try_ai_complete` (`docs/reference/sql/functions/try_ai_complete.md`).
+#[must_use]
+pub fn try_ai_complete(
+    input: Column,
+    model: Option<Column>,
+    response_format: Option<Column>,
+    options: Option<Column>,
+) -> Column {
+    let mut call_args = vec![input];
+    if let Some(value) = model {
+        call_args.push(value);
+    } else if response_format.is_some() || options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = response_format {
+        call_args.push(value);
+    } else if options.is_some() {
+        call_args.push(support::lit(""));
+    }
+    if let Some(value) = options {
+        call_args.push(value);
+    }
+    support::call("try_ai_complete", call_args)
 }
 
 /// Spark's `try_variant_array_append` (`docs/reference/sql/functions/try_variant_array_append.md`).

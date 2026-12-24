@@ -444,6 +444,14 @@ SQLSTATE `22018`.
 The input is not valid base64: <reason>. Spark raises a Java `IllegalArgumentException` here without an error class.
 ~~~
 
+## KRISHIV_INVALID_CHUNK_SIZE
+
+SQLSTATE `22023`.
+
+~~~text
+The chunk sizes of <functionName> are not valid: max_chars is <maxChars> and overlap is <overlap>. max_chars must be at least 1, and overlap at least 0 and less than max_chars.
+~~~
+
 ## KRISHIV_INVALID_CONFIG_VALUE
 
 SQLSTATE `22023`.

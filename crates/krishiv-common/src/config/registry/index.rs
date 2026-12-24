@@ -9,6 +9,7 @@ use super::*;
 /// A test checks the order and that it holds exactly the keys and aliases
 /// of [`REGISTRY`]; add new entries here in order.
 pub static INDEX: &[(&str, &ConfigEntry)] = &[
+    ("krishiv.ai.cache", &AI_CACHE),
     ("krishiv.exec.seed", &EXEC_SEED),
     ("krishiv.spill.dir", &SPILL_DIR),
     ("krishiv.compute.id", &COMPUTE_ID),
@@ -19,6 +20,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.history.path", &HISTORY_PATH),
     ("krishiv.memory.limit", &MEMORY_LIMIT),
     ("spark.checkpoint.dir", &CHECKPOINT_DIR),
+    ("krishiv.ai.maxRetries", &AI_MAX_RETRIES),
     ("krishiv.io.cache.path", &IO_CACHE_PATH),
     ("krishiv.io.maxRetries", &IO_MAX_RETRIES),
     ("spark.network.timeout", &NETWORK_TIMEOUT),
@@ -63,6 +65,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.timestampType", &SQL_TIMESTAMP_TYPE),
     ("krishiv.statement.enabled", &STATEMENT_ENABLED),
     ("krishiv.ui.allowedOrigins", &UI_ALLOWED_ORIGINS),
+    ("krishiv.ai.batch.maxInputs", &AI_BATCH_MAX_INPUTS),
     ("krishiv.catalog.maxColumns", &CATALOG_MAX_COLUMNS),
     ("krishiv.deterministicOrder", &DETERMINISTIC_ORDER),
     ("krishiv.exec.agg.rowLayout", &EXEC_AGG_ROW_LAYOUT),
@@ -121,6 +124,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.write.idempotencyKey", &WRITE_IDEMPOTENCY_KEY),
     ("spark.sql.shuffle.partitions", &SHUFFLE_PARTITIONS_HINT),
     ("krishiv.access.external.token", &ACCESS_EXTERNAL_TOKEN),
+    ("krishiv.ai.maxInFlightPerTask", &AI_MAX_IN_FLIGHT_PER_TASK),
     ("krishiv.exec.agg.outputFilter", &EXEC_AGG_OUTPUT_FILTER),
     ("krishiv.exec.join.directIndex", &EXEC_JOIN_DIRECT_INDEX),
     ("krishiv.exec.sort.hashBuckets", &EXEC_SORT_HASH_BUCKETS),
@@ -190,6 +194,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.advisor.spill.minPercent",
         &ADVISOR_SPILL_MIN_PERCENT,
+    ),
+    (
+        "krishiv.ai.maxInFlightPerSession",
+        &AI_MAX_IN_FLIGHT_PER_SESSION,
     ),
     (
         "krishiv.catalog.maxMetadataBytes",

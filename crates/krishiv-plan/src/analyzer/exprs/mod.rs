@@ -61,6 +61,7 @@ use crate::{
 
 mod agg_constants;
 mod aggregates;
+mod ai;
 mod by_k;
 mod calls;
 mod collation;

@@ -347,7 +347,10 @@ impl Session {
         .with_io(env.io.clone())
         .with_formats(Arc::clone(&self.state.runtime.formats))
         .with_config(Arc::clone(&env.config))
-        .with_execution_reads(Arc::default());
+        .with_execution_reads(Arc::default())
+        .with_ai(Arc::new(
+            self.state.ai.query(Arc::clone(&env.config), self.deadline),
+        ));
         self.with_python_runtime(worker)
     }
 }

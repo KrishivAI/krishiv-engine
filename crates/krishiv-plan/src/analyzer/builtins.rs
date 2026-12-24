@@ -266,12 +266,31 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
         name: "input",
         default: Required,
     }];
+    const fn optional(name: &'static str) -> NamedParam {
+        NamedParam {
+            name,
+            default: Null,
+        }
+    }
+    const AI_INPUT: NamedParam = NamedParam {
+        name: "input",
+        default: Required,
+    };
+    const AI_COMPLETE: &[NamedParam] = &[
+        AI_INPUT,
+        optional("model"),
+        optional("response_format"),
+        optional("options"),
+    ];
+    const AI_WITH_MODEL: &[NamedParam] = &[AI_INPUT, optional("model")];
     match name.to_ascii_lowercase().as_str() {
         "explode" | "explode_outer" | "posexplode" | "posexplode_outer" => Some(COLLECTION),
         "inline" | "inline_outer" => Some(INPUT),
         "variant_set" | "try_variant_set" => Some(VARIANT_SET),
         "variant_strip_nulls" => Some(VARIANT_STRIP_NULLS),
         "mask" => Some(MASK),
+        "ai_complete" | "try_ai_complete" => Some(AI_COMPLETE),
+        "ai_embed" | "ai_count_tokens" => Some(AI_WITH_MODEL),
         "counter_diff" => Some(COUNTER_DIFF),
         "count_min_sketch" => Some(COUNT_MIN_SKETCH),
         "tuple_sketch_agg_double" | "tuple_sketch_agg_integer" => Some(TUPLE_SKETCH_AGG),

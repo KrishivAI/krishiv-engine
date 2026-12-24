@@ -11,7 +11,7 @@ use krishiv_common::error::{KrishivAiFunctionCallFailed, KrishivError, KrishivUn
 use krishiv_plan::{AiCall, AiFunction, ai_call};
 use krishiv_types::DataType;
 
-use crate::ai_eval::{AiEvalCall, AiEvalSink, AiRuntime, ResolvedModel};
+use crate::ai_eval::{AiEvalCall, AiEvalSink, AiRuntime, ResolvedModel, TypedAnswer};
 use crate::operators::ScalarExpr;
 use crate::physical::AiCallPlan;
 
@@ -93,9 +93,6 @@ impl Instantiation<'_> {
     ) -> Result<AiEvalCall> {
         let (call, f) = ai_call(&plan.call)
             .ok_or_else(|| internal("an AiEval call is not an AI function".to_owned()))?;
-        if call.response_format.is_some() {
-            return Err(unsupported("the response_format of ai_complete"));
-        }
         let args = plan.arguments()?;
         let [arg] = args.as_slice() else {
             return Err(internal("an AI function takes one input".to_owned()));
@@ -122,12 +119,39 @@ impl Instantiation<'_> {
             name: call.name(),
             is_try: call.is_try,
             identity: call.identity().into(),
-            params: complete_params(call)?,
+            params: complete_params(call, &resolved)?,
+            typed: self.typed_answer(call, &f.data_type)?,
             resolved,
             guard: compiled.next(),
             input,
             output: f.data_type.to_arrow(),
         })
+    }
+}
+
+impl Instantiation<'_> {
+    /// How the answers of a call with a `response_format` are read; `output` is
+    /// the type of the call.
+    fn typed_answer(&self, call: &AiCall, output: &DataType) -> Result<Option<TypedAnswer>> {
+        if call.response_format.is_none() {
+            return Ok(None);
+        }
+        let answer = match output {
+            DataType::Struct(fields) if call.is_try => fields
+                .fields()
+                .first()
+                .map(krishiv_types::StructField::data_type)
+                .ok_or_else(|| internal("a try_ AI call without a result field".to_owned()))?,
+            other => other,
+        };
+        let target = krishiv_types::arrow::client_arrow_type(&answer.as_nullable().to_arrow());
+        let before_4_3 = self.env.kernels.spark_version() < krishiv_kernels::SparkVersion::V4_3;
+        Ok(Some(TypedAnswer::new(
+            target,
+            before_4_3,
+            self.env.zone_rules()?,
+            self.env.query_start_micros,
+        )))
     }
 }
 
@@ -157,8 +181,15 @@ fn check_capability(call: &AiCall, resolved: &ResolvedModel) -> Result<()> {
 
 /// The options of a completion. An option Krishiv does not know is refused, so
 /// that a misspelt one is not paid for.
-fn complete_params(call: &AiCall) -> Result<CompleteParams> {
+fn complete_params(call: &AiCall, resolved: &ResolvedModel) -> Result<CompleteParams> {
     let mut params = CompleteParams::default();
+    // A DDL type is only checked here; a JSON schema is also sent to a provider that takes one.
+    if let Some(format) = &call.response_format
+        && format.trim_start().starts_with('{')
+        && resolved.provider.capabilities(&resolved.model).json_schema
+    {
+        params.json_schema = Some(format.clone());
+    }
     for (key, value) in &call.options {
         let bad = || refused(call, &format!("the option {key} cannot be {value:?}"));
         match (call.function, key.as_str()) {

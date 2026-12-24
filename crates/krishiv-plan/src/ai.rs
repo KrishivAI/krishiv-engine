@@ -38,7 +38,7 @@ pub struct AiCall {
     pub template_version: u32,
     /// The answer's schema as the query wrote it (`response_format`).
     pub response_format: Option<String>,
-    /// The named options, passed to the provider unchanged.
+    /// The options of the call by name: `max_tokens`, `system` and `temperature`. The analyzer refuses any other.
     pub options: BTreeMap<String, String>,
 }
 

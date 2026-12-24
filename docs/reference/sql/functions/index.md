@@ -726,3 +726,15 @@ The functions are grouped by category; each name links to its page.
 ## Coverage
 
 566 of 574 functions are implemented. The 8 that are not are listed in [functions not implemented yet](not-implemented.md).
+
+## Krishiv functions
+
+Functions of Krishiv's own, which Spark does not have.
+
+| Function | Description |
+|---|---|
+| [`ai_complete`](ai_complete.md) | Sends `input` to a language model and returns its answer. `model` is the name of a model that `krishiv.ai.models.*` declares; without it the model of `krishiv.ai.model.default` answers. `response_format` is a type such as `label STRING, score DOUBLE` or a JSON schema: the answer is then a value of that type. `options` is a map of strings with `max_tokens`, `system` and `temperature`. Everything but `input` is a constant. A NULL `input` gives NULL without a call; a call that fails fails the query. |
+| [`ai_count_tokens`](ai_count_tokens.md) | Returns how many tokens `model` counts in `input`. `model` is the name of a declared model; without it the default model counts. |
+| [`ai_embed`](ai_embed.md) | Returns the embedding of the string `input` as an array of floats. `model` is the name of a declared model; without it the default model embeds. A binary `input` is not supported yet. |
+| [`chunk_text`](chunk_text.md) | Splits `text` into an array of chunks of at most `max_chars` characters, trimmed of white space. The text is cut at the first of `separators` it contains; a piece that is still too long is cut at the later ones, then between characters. The default separators are a blank line, a line feed and a space. A chunk starts with the last whole pieces of the chunk before it, up to `overlap` characters (default 0, less than `max_chars`). Separators are compared byte by byte. |
+| [`try_ai_complete`](try_ai_complete.md) | As `ai_complete`, but returns a struct with `result` and `error`: a call that fails gives a NULL `result` and the class and message of its error instead of failing the query. |

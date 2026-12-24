@@ -1179,6 +1179,42 @@ fn time_parser_policy_parses_and_defaults() {
 }
 
 #[test]
+fn ai_entries_parse_and_default() {
+    use super::registry::{
+        AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION, AI_MAX_IN_FLIGHT_PER_TASK,
+        AI_MAX_RETRIES,
+    };
+    let mut c = Config::new();
+    let limits = |c: &Config| {
+        [
+            &AI_BATCH_MAX_INPUTS,
+            &AI_MAX_IN_FLIGHT_PER_TASK,
+            &AI_MAX_IN_FLIGHT_PER_SESSION,
+            &AI_MAX_RETRIES,
+        ]
+        .map(|e| c.get(e).and_then(ConfigValue::as_int))
+    };
+    assert_eq!(limits(&c), [Some(64), Some(8), Some(64), Some(4)]);
+    assert_eq!(
+        c.get(&AI_CACHE).and_then(ConfigValue::as_str),
+        Some("session")
+    );
+    // No retries is a choice; no request at all is not.
+    c.set("krishiv.ai.maxRetries", "0").unwrap();
+    assert_eq!(limits(&c), [Some(64), Some(8), Some(64), Some(0)]);
+    for key in [
+        "krishiv.ai.batch.maxInputs",
+        "krishiv.ai.maxInFlightPerTask",
+        "krishiv.ai.maxInFlightPerSession",
+    ] {
+        assert!(c.set(key, "0").is_err(), "{key}");
+    }
+    assert!(c.set("krishiv.ai.maxRetries", "-1").is_err());
+    c.set("krishiv.ai.cache", "query").unwrap();
+    assert!(c.set("krishiv.ai.cache", "persistent").is_err());
+}
+
+#[test]
 fn result_cache_entries_parse_and_default() {
     use super::registry::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
     let mut c = Config::new();
@@ -1864,4 +1900,20 @@ fn stream_join_flags_default_off() {
             .and_then(ConfigValue::as_bool),
         Some(true)
     );
+}
+
+#[test]
+fn ai_declarations_keep_the_names_their_user_chose() {
+    let mut c = Config::new();
+    for key in [
+        "krishiv.ai.model.default",
+        "krishiv.ai.models.gpt-4.1.provider",
+        "krishiv.ai.provider.local.url",
+    ] {
+        assert!(c.set(key, "x").unwrap().is_none(), "{key}");
+        assert!(c.explicit_unregistered().contains(&(key, "x")), "{key}");
+    }
+    // Any other unknown `krishiv.ai.*` key is still a mistake.
+    assert!(c.set("krishiv.ai.model", "x").is_err());
+    assert!(c.set("krishiv.ai.batch.maxInput", "1").is_err());
 }

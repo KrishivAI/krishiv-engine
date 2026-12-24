@@ -338,6 +338,12 @@
     ],
     "sqlState" : "22018"
   },
+  "KRISHIV_INVALID_CHUNK_SIZE" : {
+    "message" : [
+      "The chunk sizes of <functionName> are not valid: max_chars is <maxChars> and overlap is <overlap>. max_chars must be at least 1, and overlap at least 0 and less than max_chars."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_INVALID_CONFIG_VALUE" : {
     "message" : [
       "The value <value> for config <key> is invalid: <reason>."

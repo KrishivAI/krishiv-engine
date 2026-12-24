@@ -3,9 +3,13 @@ source: crates/krishiv-session/src/functions/conformance.rs
 expression: "uncovered.join(\"\\n\")"
 ---
 aes_encrypt: Shape 522
+ai_complete: no seed
+ai_count_tokens: no seed
+ai_embed: no seed
 bitmap_and_agg: Shape 4
 bitmap_construct_agg: Shape 5
 bitmap_or_agg: Shape 4
+chunk_text: no seed
 count_min_sketch: Shape 77
 counter_diff: Clause 2
 cume_dist: Shape 1
@@ -58,6 +62,7 @@ theta_union_agg: Shape 4
 timestamp_add: no seed
 timestamp_diff: no seed
 timestamp_nanos: no seed
+try_ai_complete: no seed
 tuple_difference_double: Shape 1
 tuple_difference_integer: Shape 1
 tuple_difference_theta_double: Shape 1

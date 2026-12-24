@@ -373,6 +373,13 @@ impl EngineRuntime {
             .into());
         }
         crate::conf::check_pairs(&pairs)?;
+        // A server's AI declarations are complete when it starts, so a mistake stops it here.
+        if catalogs
+            .as_ref()
+            .is_some_and(|c| c.mode() == crate::catalog_decl::DeclMode::Server)
+        {
+            krishiv_ai::AiDeclarations::parse(pairs.iter().map(|(k, v)| (&**k, &**v)))?;
+        }
         let (config, _) = Config::from_pairs(pairs.iter().cloned())?;
         let executor: Arc<dyn Executor> = match executor {
             Some(e) => e,
@@ -570,11 +577,12 @@ impl EngineRuntime {
         &self,
         session_pairs: Vec<(String, String)>,
     ) -> Result<Config, KrishivError> {
-        // In server mode a session never declares a catalog (decision 7).
+        // In server mode a session never declares a catalog (decision 7) or an AI provider.
         let server = self.catalogs.mode() == crate::catalog_decl::DeclMode::Server;
-        if let Some((key, _)) = session_pairs.iter().find(|(k, _)| {
-            runtime_owned(k) || (server && crate::catalog_decl::is_declaration_key(k))
-        }) {
+        if let Some((key, _)) = session_pairs
+            .iter()
+            .find(|(k, _)| runtime_owned(k) || (server && crate::conf::server_declares(k)))
+        {
             return Err(CannotModifyStaticConfig {
                 key: format!("\"{key}\""),
             }
