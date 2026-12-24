@@ -369,7 +369,7 @@ fn a_refusal_inside_explain_on_a_read_only_copy_leaves_one_audit_record() {
     let path = "SELECT * FROM parquet.`/no/such/file.parquet`";
     for (name, policy, query) in [
         (
-            "ines",
+            "asha",
             Arc::new(krishiv_session::AllowAll) as Arc<dyn krishiv_session::AccessPolicy>,
             path,
         ),
