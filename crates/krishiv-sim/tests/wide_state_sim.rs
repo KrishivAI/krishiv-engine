@@ -366,7 +366,12 @@ async fn open(
         operator: StateOperatorId(9),
         name: Arc::from("wide"),
     };
-    WideKeyState::new(be.open(&ns, 0..1, from).await.unwrap(), limits())
+    WideKeyState::new(
+        be.open(&ns, 0..1, from.map_or(&[], std::slice::from_ref))
+            .await
+            .unwrap(),
+        limits(),
+    )
 }
 
 /// Runs epochs `from + 1 ..= to`, each recorded once its commit returns.

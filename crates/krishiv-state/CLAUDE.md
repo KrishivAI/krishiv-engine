@@ -15,7 +15,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 ## Layout
 - `snapshot.rs`: `KeyGroup`, `StateOperatorId`, `StateNamespace`, `StateSnapshot` (S0 §4, §5.2; plain data, no
   serde: the manifest's JSON form is krishiv-stream's).
-- `backend.rs`: `StateBackend` (`open(ns, groups, from)`, the only restore path) and `StateHandle` (sorted
+- `backend.rs`: `StateBackend` (`open(ns, groups, from: &[StateSnapshot])`, the only restore path;
+  several snapshots = a rescale: one epoch, disjoint, together covering `groups`, checked by `snapshot::check_sources`) and `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
   `StateSnapshot`) (S0 §4).
 - `key.rs`: `KeyRef` and the key layout `(key_group u16 BE, key)`, window-first `(key_group, window_end_us, key)`;
@@ -37,8 +38,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   holds its key hashes and index in memory), read ahead at most 32 MiB and, through
   `compaction_store.rs` (the compactor's own store), read no further while more than 16 MiB of output is being uploaded. `commit_epoch` = write, memtable flush,
   checkpoint `e<epoch>` with `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call
-  per key group. Restore = clone of the snapshot's checkpoint into a new instance, projected to the handle's key
-  groups. A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: snapshot handle format 1
+  per key group. Restore = one clone over the checkpoints of every snapshot that owns some of the handle's key
+  groups into a new instance, each projected to its part (the ancestry depth is the deepest source's plus one). A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: snapshot handle format 1
   (epoch, groups, checkpoint id, ancestry depth for S7's restart limit, instance path relative to the root, so a
   copied root restores; `SlateDbBackend::ancestry_depth`). `with_instance_ids` replaces the random uuid
   (deterministic simulation); an id must never repeat under one root. Errors:
@@ -62,7 +63,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `tests/wide.rs` (model proptest over both backends, hysteresis, the v1 fixture `tests/fixtures/wide-header-v1.hex`
   with `KRISHIV_BLESS=1` to rewrite it, pinned key bytes, bounded memory).
 - `tests/conformance.rs`: the suite every backend passes (Memory and SlateDb): committed-only reads, restore and
-  narrower restore, relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
+  narrower restore, rescale (up, down, repeated, from an older epoch, empty; misfit snapshots refused), relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
   proptest against a `BTreeMap` model.
 
 ## ADRs (in `../krishiv-internal/adr/`)

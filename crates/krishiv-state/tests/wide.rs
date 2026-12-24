@@ -72,7 +72,7 @@ async fn open(
     name: &str,
     from: Option<&StateSnapshot>,
 ) -> Box<dyn StateHandle> {
-    be.open(&ns(name), 0..1, from)
+    be.open(&ns(name), 0..1, from.map_or(&[], std::slice::from_ref))
         .await
         .unwrap_or_else(|e| panic!("open: {e}"))
 }
@@ -1384,7 +1384,7 @@ async fn a_failed_take_removes_nothing() -> Result<()> {
     for (name, be) in backends() {
         let calls = Arc::new(Calls::default());
         let handle = Counting {
-            inner: be.open(&ns("xf"), 0..2, None).await?,
+            inner: be.open(&ns("xf"), 0..2, &[]).await?,
             calls: Arc::clone(&calls),
         };
         let mut x = ExpiryIndex::new(Box::new(handle), 0..2);
