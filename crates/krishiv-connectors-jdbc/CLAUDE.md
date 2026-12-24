@@ -4,6 +4,8 @@ Database readers behind Spark's `format("jdbc")`, Postgres first (L5). Design: `
 ADR 0068 (krishiv-internal).
 
 ## Layout
+- `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit.
+- `certhash.rs`: the certificate hash SCRAM-SHA-256-PLUS binds to (RFC 5929).
 - `signin.rs`: the stream between the socket and the driver that judges the server's sign-in request (design 1.2).
 - `dial.rs`: connects, asking the caller's rule about each address right before it is dialled (design 6.5).
 - `limits.rs`: bounds the size of each server message and reserves memory for it before the driver buffers it (design 1.2).

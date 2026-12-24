@@ -145,6 +145,8 @@ iana-time-zone = { version = "0.1.65", default-features = false }
 thrift = { version = "0.25", default-features = false }
 # The embedded SQLite catalog (P3 PB-07, `krishiv-catalogs` feature `sqlite`): the bundled C amalgamation, so no system libsqlite3.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+# connectors-jdbc only. No `runtime` feature: the connector dials and shakes hands itself (ADR 0068).
+tokio-postgres = { version = "0.7.19", default-features = false }
 tokio = { version = "1.53", default-features = false }
 tonic = { version = "0.14.6", default-features = false }
 # Test clients of the Connect server only (dev-dependency).

@@ -3,6 +3,10 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "postgres")]
+mod certhash;
+#[cfg(feature = "postgres")]
+pub mod connect;
 mod decimal;
 pub mod dial;
 mod java;

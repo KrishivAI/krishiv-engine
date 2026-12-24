@@ -8,15 +8,22 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = ["postgres"]
+# The Postgres driver and the connection made with it.
+postgres = ["dep:aws-lc-rs", "dep:tokio-postgres", "tokio/time"]
+
 [lints]
 workspace = true
 
 [dependencies]
 arrow-buffer.workspace = true
+aws-lc-rs = { workspace = true, optional = true }
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net"] }
+tokio-postgres = { workspace = true, optional = true }
 tokio-rustls.workspace = true
 
 [dev-dependencies]
