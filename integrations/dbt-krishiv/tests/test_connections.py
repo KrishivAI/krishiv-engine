@@ -231,6 +231,19 @@ def test_the_catalog_is_quoted_and_checked_when_the_session_is_set_up():
     assert fake.sql == ["SET spark.sql.ansi.enabled=false", "USE `my-``lake`", "SELECT current_catalog()"]
 
 
+def test_a_catalog_name_in_another_letter_case_is_the_same_catalog():
+    class Canonical(SessionCursor):
+        def execute(self, sql):
+            super().execute(sql.replace("`Main`", "`main`"))
+
+    fake = Canonical()
+    cursor = Cursor(fake, catalog="Main")
+    cursor.set_up_session()
+    fake.sql.clear()
+    cursor.execute("select 1")
+    assert fake.sql == ["SELECT current_catalog()", "select 1"]
+
+
 def test_a_catalog_the_server_has_not_is_refused():
     with pytest.raises(DbtRuntimeError, match="there is no catalog 'nope'"):
         Cursor(SessionCursor(), catalog="nope").set_up_session()

@@ -169,7 +169,7 @@ class Cursor:
             timer.daemon = True
             timer.start()
         try:
-            if self._catalog is not None and self._current_catalog() != self._catalog:
+            if self._catalog is not None and not self._is_current(self._current_catalog()):
                 # The server gave this connection a new session: nothing set on the old one is left.
                 self.set_up_session()
             table = self._run(sql)
@@ -192,8 +192,12 @@ class Cursor:
         self._run(f"USE {quoted(self._catalog)}")
         # `USE` with a name that is no catalog looks for a schema of that name: check where it went.
         current = self._current_catalog()
-        if current != self._catalog:
+        if not self._is_current(current):
             raise DbtRuntimeError(f"krishiv: there is no catalog {self._catalog!r}; the current one is {current!r}")
+
+    def _is_current(self, current: str) -> bool:
+        # The engine takes a catalog name in any letter case and answers with the name as it was declared.
+        return self._catalog is not None and current.lower() == self._catalog.lower()
 
     def _current_catalog(self) -> str:
         return self._run("SELECT current_catalog()").column(0)[0].as_py()
