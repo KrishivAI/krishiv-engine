@@ -100,15 +100,20 @@ impl DataFrameReader {
         if self.session.state.connectors.get(&self.format).is_ok() {
             let mut options = self.options;
             let paths: Vec<String> = paths.into_iter().map(|p| p.as_ref().to_owned()).collect();
-            match paths.as_slice() {
-                [] => {}
-                [one] => {
-                    options.insert("path".to_owned(), OptionValue::from_user("path", one));
-                }
-                many => {
-                    let json = serde_json::to_string(many).unwrap_or_default();
-                    options.insert("paths".to_owned(), OptionValue::from_user("paths", &json));
-                }
+            if !paths.is_empty() {
+                let has = |key: &str| options.keys().any(|k| k.eq_ignore_ascii_case(key));
+                // A `path` or `paths` option is never overwritten: the argument goes under the
+                // other key, and the two together are refused when the connector is opened.
+                let key = if has("path") || (!has("paths") && paths.len() > 1) {
+                    "paths"
+                } else {
+                    "path"
+                };
+                let value = match paths.as_slice() {
+                    [one, ..] if key == "path" => one.clone(),
+                    many => serde_json::to_string(many).unwrap_or_default(),
+                };
+                options.insert(key.to_owned(), OptionValue::from_user(key, &value));
             }
             let mut source = ReadSource::connector(self.format.to_lowercase(), options);
             if let Some(schema) = self.schema {

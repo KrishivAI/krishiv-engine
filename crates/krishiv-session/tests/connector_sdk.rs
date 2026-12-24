@@ -1113,6 +1113,28 @@ fn a_loaded_path_is_read_and_a_write_to_another_path_never_reads_it() {
     assert!(opened.contains(request), "{opened}");
 }
 
+/// A `path` or `paths` option beside the argument of `load` is refused, not silently replaced.
+#[test]
+fn paths_named_by_an_option_and_by_load_are_refused() {
+    let s = session(true);
+    for key in ["path", "PATH", "paths"] {
+        for load in [vec!["y"], vec!["y", "z"]] {
+            let df = s
+                .read()
+                .format("range")
+                .option("n", "4")
+                .option(key, r#"["x"]"#)
+                .load(load.clone());
+            let err = block_on(df.collect()).unwrap_err();
+            assert_eq!(
+                err.error_class(),
+                ErrorClass::KrishivConnectorInvalidOption,
+                "{key} {load:?}: {err}"
+            );
+        }
+    }
+}
+
 /// A view stored while the key was on is refused once it is off: its plan carries the connector
 /// scan as resolved, so the analyzer's check of a fresh read never sees it.
 #[test]
