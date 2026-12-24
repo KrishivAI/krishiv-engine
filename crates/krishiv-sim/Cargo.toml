@@ -26,6 +26,7 @@ tokio = { workspace = true, features = ["io-util", "rt"] }
 turmoil.workspace = true
 
 [dev-dependencies]
+arrow-buffer.workspace = true
 bytes.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-optimizer = { path = "../krishiv-optimizer" }
