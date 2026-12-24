@@ -37,8 +37,8 @@ const CUT: i64 = 1_000_000;
 type ValidTx = mpsc::Sender<Result<RecordBatch, KrishivError>>;
 
 /// A query on a pool limited to `limit` bytes and a spill scope under `tmp`.
-struct Env {
-    sorter: Sorter,
+pub(super) struct Env {
+    pub(super) sorter: Sorter,
     /// Spill files written.
     spills: Arc<std::sync::atomic::AtomicUsize>,
     pool: Arc<dyn MemoryPool>,
@@ -46,7 +46,7 @@ struct Env {
 }
 
 impl Env {
-    fn new(limit: Option<usize>, tmp: &std::path::Path) -> Self {
+    pub(super) fn new(limit: Option<usize>, tmp: &std::path::Path) -> Self {
         Self::with_spill(limit, tmp, None)
     }
 

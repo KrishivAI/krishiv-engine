@@ -28,7 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
-- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`
+- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`; `inventory.rs` `Inventory`, `USING INVENTORY`: the caller's rows in place of the listing
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
 - `src/mv.rs` `DeltaMvTable`, krishiv-exec's `MvTable` on a Delta table
 - Metadata-only DDL: `src/alter/` and `src/commit/metadata.rs`

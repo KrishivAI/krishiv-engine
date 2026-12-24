@@ -24,7 +24,9 @@ use object_store::path::Path;
 use super::compare::{Sorter, delete_set_sorted};
 use super::retention::{self, RETENTION_PROPERTY, RetentionConf};
 use super::valid::{valid_rows_to, valid_set_within};
-use super::{DeleteSet, Doomed, HiddenNames, ListedEntry, StartInfo, delete_set, valid_set};
+use super::{
+    DeleteSet, Doomed, HiddenNames, Inventory, ListedEntry, StartInfo, delete_set, valid_set,
+};
 use crate::commit::{RetryLimits, commit, latest_snapshot};
 use crate::engine::DeltaEngine;
 use crate::features::{WriteProtocol, check_write};
@@ -49,6 +51,8 @@ pub struct VacuumRequest {
     /// A LITE run (`LITE`, or `spark.databricks.delta.vacuum.lite.enabled` without `FULL`):
     /// candidates from the log's `remove`/`cdc` actions instead of a listing.
     pub lite: bool,
+    /// `USING INVENTORY`: the candidates, instead of a listing or a LITE run's log actions.
+    pub inventory: Option<Inventory>,
     /// The two retention settings.
     pub retention: RetentionConf,
     /// `spark.databricks.delta.vacuum.logging.enabled` (unset: by the store, [`super::logs_vacuum`]).
@@ -108,8 +112,9 @@ pub enum VacuumOutcome {
 /// # Errors
 /// The writer allow-list's refusals; `KRISHIV_UNSUPPORTED_FEATURE` on a read-only store;
 /// `DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE` / `_TOO_SHORT`; a retention property that does not parse
-/// ([`retention::table_ms`]); the valid set's and the listing's failures, the query's memory error
-/// when its pool cannot hold the listing; a commit's failure; what stopped the deletes (after
+/// ([`retention::table_ms`]); the inventory's (`DELTA_INVALID_INVENTORY_SCHEMA`, a NULL field, its
+/// query's own failure); the valid set's and the listing's failures, the query's memory error when
+/// its pool cannot hold the listing; a commit's failure; what stopped the deletes (after
 /// `VACUUM END` `FAILED` when the run logs), `OPERATION_CANCELED` included. A single path that
 /// cannot be removed is logged and not counted, and so is a `_last_vacuum_info` that cannot be
 /// written.
@@ -148,9 +153,27 @@ pub async fn vacuum(
         .is_some_and(|f| f.split(',').any(|x| x.trim() == "iceberg"));
     let hidden = HiddenNames::new(&table.partition_columns(), iceberg);
 
-    let mut listing = Listing::of(engine, !request.lite).await?;
+    let mut listing = Listing::of(engine, !request.lite && request.inventory.is_none()).await?;
     let sorter = request.sorter.as_ref();
-    let (set, recorded) = if request.lite {
+    let (set, recorded) = if let Some(inventory) = &request.inventory {
+        inventory.check()?;
+        let recorded = if request.lite {
+            let snapshot = Arc::clone(&snapshot);
+            let name = name.clone();
+            engine
+                .delta_blocking(move |e| super::newest_before(e, &snapshot, cut, &name))
+                .await??
+        } else {
+            None
+        };
+        let entries = inventory
+            .entries(&hadoop_path(&root_url), &hidden, sorter)
+            .await?;
+        // The hidden names are dropped already, by the inventory's own rule.
+        let none = HiddenNames::none();
+        let set = compare(engine, &snapshot, cut, &name, sorter, entries, &none).await?;
+        (set, recorded)
+    } else if request.lite {
         let last = super::read_last_info(engine).await?;
         let scan = {
             let snapshot = Arc::clone(&snapshot);
@@ -387,7 +410,7 @@ async fn compare(
 }
 
 /// What a listed entry is charged as.
-fn entry_bytes(entry: &ListedEntry) -> usize {
+pub(super) fn entry_bytes(entry: &ListedEntry) -> usize {
     entry.path.as_ref().len() + size_of::<ListedEntry>()
 }
 
