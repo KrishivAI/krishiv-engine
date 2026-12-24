@@ -122,12 +122,16 @@ impl Table {
         t
     }
 
+    /// The snapshots in commit order: the metadata lists them in no particular order (the
+    /// `iceberg` crate keeps them in a hash map), and each commit takes the next sequence number.
     fn snapshots(&self) -> Vec<Value> {
         let lake = self.lake.lock().unwrap();
-        lake.metadata["snapshots"]
+        let mut snapshots = lake.metadata["snapshots"]
             .as_array()
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        snapshots.sort_by_key(|s| s["sequence-number"].as_i64().unwrap());
+        snapshots
     }
 
     /// The operation and size-free counts of every commit under test.
