@@ -122,6 +122,8 @@ mod refs_tests;
 #[cfg(test)]
 mod rest_commit_tests;
 #[cfg(test)]
+mod rewrite_deletes_tests;
+#[cfg(test)]
 mod rewrite_group_tests;
 #[cfg(test)]
 mod rewrite_manifests_tests;

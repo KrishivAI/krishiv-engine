@@ -2,7 +2,8 @@
 //! The Iceberg maintenance procedures behind `CALL cat.system.<name>(..)` (design P3-T027
 //! PR-36e): [`procedure`] gives the `system` procedures of this build, with Iceberg's
 //! parameter lists in Java's order; `expire_snapshots` (`expire.rs`), `remove_orphan_files` and
-//! `rewrite_manifests` (`rewrite_manifests.rs`) run here, `rewrite_data_files` in the session;
+//! `rewrite_manifests` (`rewrite_manifests.rs`) and `rewrite_position_delete_files`
+//! (`rewrite_deletes.rs`) run here, `rewrite_data_files` in the session;
 //! the procedures that move `main` or a branch, and `ancestors_of`, change refs only (`refs.rs`);
 //! a name outside this build is refused.
 
@@ -19,13 +20,17 @@ use krishiv_plan::procedure::{
     Procedure, ProcedureContext, ProcedureParameter, ProcedureType, ProcedureValue,
 };
 
-use super::sink::io_clock;
+use super::sink::{WriteTarget, io_clock};
 use super::table::IcebergTable;
+use super::validate::DEFAULT_MAX_INTERVENING;
+use super::write::DEFAULT_MAX_OPEN_FILES;
 
 pub(crate) mod expire;
 pub(crate) mod orphans;
 pub(crate) mod paths;
 pub(crate) mod refs;
+pub(crate) mod rewrite_deletes;
+pub(crate) mod rewrite_deletes_plan;
 pub(crate) mod rewrite_manifests;
 pub(crate) mod rewrite_options;
 pub(crate) mod rewrite_plan;
@@ -90,6 +95,11 @@ const REWRITE_MANIFESTS: &[ProcedureParameter] = &[
     opt("use_caching", T::Boolean),
     opt("spec_id", T::Int),
     opt("sort_by", T::StringArray),
+];
+const REWRITE_POSITION_DELETE_FILES: &[ProcedureParameter] = &[
+    req("table", T::String),
+    opt("options", T::StringMap),
+    opt("where", T::String),
 ];
 const REWRITE_DATA_FILES: &[ProcedureParameter] = &[
     req("table", T::String),
@@ -178,10 +188,11 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 11] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
+    "rewrite_position_delete_files",
     "remove_orphan_files",
     "fast_forward",
     "set_current_snapshot",
@@ -254,6 +265,7 @@ impl Procedure for Maintenance {
             "expire_snapshots" => EXPIRE_SNAPSHOTS,
             "rewrite_manifests" => REWRITE_MANIFESTS,
             "rewrite_data_files" => REWRITE_DATA_FILES,
+            "rewrite_position_delete_files" => REWRITE_POSITION_DELETE_FILES,
             "fast_forward" => FAST_FORWARD,
             "set_current_snapshot" => SET_CURRENT_SNAPSHOT,
             "rollback_to_snapshot" => ROLLBACK_TO_SNAPSHOT,
@@ -313,6 +325,7 @@ impl Procedure for Maintenance {
                     self.rewrite_manifests(table, &args, ctx.memory.as_ref())
                         .await
                 }
+                "rewrite_position_delete_files" => self.rewrite_deletes(table, &args, ctx).await,
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
                 ALTER_REFS => self.alter_refs(table, &args).await,
@@ -544,6 +557,48 @@ impl Maintenance {
         rewrite_manifests_row(done)
     }
 
+    /// `rewrite_position_delete_files`: one row, the files and bytes rewritten and added.
+    async fn rewrite_deletes(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+        ctx: &ProcedureContext,
+    ) -> Result<RecordBatch, KrishivError> {
+        // The parameters, in the order of `REWRITE_POSITION_DELETE_FILES`.
+        let options = match args.get(1) {
+            Some(ProcedureValue::StringMap(m)) => m.iter().cloned().collect(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        // Never run without the filter that was asked for: it would rewrite the whole table.
+        if matches!(args.get(2), Some(ProcedureValue::String(_))) && ctx.filter.is_none() {
+            return Err(krishiv_common::error::InternalError {
+                message: format!("{}: the caller did not resolve where", self.name),
+            }
+            .into());
+        }
+        let t = self.tables.open(table).await?;
+        let (committer, file_io, clock) = t.maintenance_parts(io_clock)?;
+        let target = WriteTarget {
+            committer,
+            base: t.table.metadata().clone(),
+            registered: t.registered.clone(),
+            file_io,
+            max_metadata_bytes: t.max_metadata_bytes(),
+            max_open_files: DEFAULT_MAX_OPEN_FILES,
+            statistics: false,
+            max_intervening: DEFAULT_MAX_INTERVENING,
+        };
+        let done = rewrite_deletes::rewrite_position_delete_files(
+            &target,
+            clock.as_ref(),
+            &options,
+            ctx.filter.as_ref(),
+            ctx.memory.as_ref(),
+        )
+        .await?;
+        rewrite_deletes_row(&done)
+    }
+
     /// `remove_orphan_files`: one row per orphan file (`orphan_file_location`).
     async fn orphans(
         &self,
@@ -710,16 +765,40 @@ fn batch(
     })
 }
 
+/// A file count as the `int` column of a result row.
+fn int(n: usize) -> Result<ArrayRef, KrishivError> {
+    let n = i32::try_from(n).map_err(|_| krishiv_common::error::InternalError {
+        message: format!("a file count of {n} exceeds the int range"),
+    })?;
+    Ok(Arc::new(arrow_array::Int32Array::from(vec![n])))
+}
+
+/// The result row of `rewrite_position_delete_files` (Java's two `int` and two `bigint` columns, not null).
+fn rewrite_deletes_row(
+    done: &rewrite_deletes::DeletesRewritten,
+) -> Result<RecordBatch, KrishivError> {
+    let long = |n: i64| -> ArrayRef { Arc::new(Int64Array::from(vec![n])) };
+    batch(
+        "rewrite_position_delete_files",
+        vec![
+            Field::new("rewritten_delete_files_count", DataType::Int32, false),
+            Field::new("added_delete_files_count", DataType::Int32, false),
+            Field::new("rewritten_bytes_count", DataType::Int64, false),
+            Field::new("added_bytes_count", DataType::Int64, false),
+        ],
+        vec![
+            int(done.rewritten_files)?,
+            int(done.added_files)?,
+            long(done.rewritten_bytes),
+            long(done.added_bytes),
+        ],
+    )
+}
+
 /// The result row of `rewrite_manifests` (Java's two `int` columns, not null).
 fn rewrite_manifests_row(
     done: rewrite_manifests::ManifestsRewritten,
 ) -> Result<RecordBatch, KrishivError> {
-    let int = |n: usize| -> Result<ArrayRef, KrishivError> {
-        let n = i32::try_from(n).map_err(|_| krishiv_common::error::InternalError {
-            message: format!("a manifest count of {n} exceeds the int range"),
-        })?;
-        Ok(Arc::new(arrow_array::Int32Array::from(vec![n])))
-    };
     let schema = Arc::new(Schema::new(vec![
         Field::new("rewritten_manifests_count", DataType::Int32, false),
         Field::new("added_manifests_count", DataType::Int32, false),
@@ -754,6 +833,7 @@ mod order_tests {
         // Four names or fewer: Scala's `Set1`..`Set4` keep insertion order, the default.
         for signature in [
             REWRITE_MANIFESTS,
+            REWRITE_POSITION_DELETE_FILES,
             FAST_FORWARD,
             SET_CURRENT_SNAPSHOT,
             ROLLBACK_TO_SNAPSHOT,

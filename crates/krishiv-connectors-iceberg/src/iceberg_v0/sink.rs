@@ -520,9 +520,7 @@ impl IcebergWriteSink {
             &t.file_io,
             &t.base,
             entries,
-            overwrite
-                .as_ref()
-                .and_then(|o| o.removals.data_sequence_number()),
+            overwrite.as_ref().map(|o| &o.removals),
             snapshot_id,
             &commit_uuid,
             // Each manifest's path is in the list before its file exists, so
@@ -1178,7 +1176,7 @@ pub(crate) async fn commit_overwrite(
         &t.file_io,
         &t.base,
         entries,
-        o.removals.data_sequence_number(),
+        Some(&o.removals),
         snapshot_id,
         &commit_uuid,
         &mut written.manifests,

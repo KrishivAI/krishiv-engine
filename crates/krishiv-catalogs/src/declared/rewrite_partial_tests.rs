@@ -16,7 +16,7 @@ use super::write_tests::{Lake, catalog};
 use crate::iceberg_rest::test_server::Server;
 
 /// The summary counts of a commit that do not depend on file sizes.
-const COUNTS: [&str; 14] = [
+pub(super) const COUNTS: [&str; 14] = [
     "added-data-files",
     "deleted-data-files",
     "added-records",
@@ -37,7 +37,7 @@ fn golden(case: &str) -> Value {
     golden_of("partial_progress", case)
 }
 
-fn golden_of(section: &str, case: &str) -> Value {
+pub(super) fn golden_of(section: &str, case: &str) -> Value {
     let all: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/iceberg-1.12.0/w2a_goldens.json"
     ))
@@ -72,13 +72,13 @@ fn metadata(location: &str) -> Value {
     })
 }
 
-struct Table {
+pub(super) struct Table {
     _dir: tempfile::TempDir,
     _server: Server,
-    lake: Arc<Mutex<Lake>>,
-    s: Session,
+    pub(super) lake: Arc<Mutex<Lake>>,
+    pub(super) s: Session,
     /// Snapshots made before the calls under test.
-    before: usize,
+    pub(super) before: usize,
 }
 
 impl Table {
@@ -92,7 +92,7 @@ impl Table {
     }
 
     /// The table after `statements`.
-    fn after(statements: &[impl AsRef<str>]) -> Self {
+    pub(super) fn after(statements: &[impl AsRef<str>]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut table = write_table(dir.path()).unwrap();
         table.metadata = metadata(&table.location);
@@ -122,7 +122,7 @@ impl Table {
         t
     }
 
-    fn snapshots(&self) -> Vec<Value> {
+    pub(super) fn snapshots(&self) -> Vec<Value> {
         let lake = self.lake.lock().unwrap();
         lake.metadata["snapshots"]
             .as_array()
@@ -140,7 +140,7 @@ impl Table {
         )
     }
 
-    fn live(&self) -> usize {
+    pub(super) fn live(&self) -> usize {
         live_files(&self.lake.lock().unwrap().metadata)
             .unwrap()
             .len()
@@ -160,7 +160,7 @@ impl Table {
         self.rewrite_where(options, None)
     }
 
-    fn rewrite_where(
+    pub(super) fn rewrite_where(
         &self,
         options: &[(&str, &str)],
         filter: Option<&str>,
@@ -194,7 +194,7 @@ impl Table {
     }
 }
 
-fn sql(s: &Session, text: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+pub(super) fn sql(s: &Session, text: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(text).await?.collect().await })
 }
 
@@ -214,7 +214,7 @@ fn counts<'a>(
         .collect()
 }
 
-fn text(v: &Value) -> String {
+pub(super) fn text(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
 
@@ -246,7 +246,7 @@ fn assert_row(row: &BTreeMap<String, i64>, golden: &Value) {
     }
 }
 
-fn assert_error(result: Result<BTreeMap<String, i64>, KrishivError>, golden: &Value) {
+pub(super) fn assert_error(result: Result<BTreeMap<String, i64>, KrishivError>, golden: &Value) {
     let error = result.unwrap_err().to_string();
     let message = golden["error"]["message"].as_str().unwrap();
     assert!(error.contains(message), "{error}\nexpected: {message}");

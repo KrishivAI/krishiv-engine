@@ -53,6 +53,7 @@
 //! Java may roll up to one Avro block later; Krishiv's manifests do reach the
 //! target size on disk.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -126,6 +127,9 @@ pub(crate) struct SpecManifests<'a> {
     /// The data sequence number every entry carries (Java's `dataSequenceNumber`, a
     /// compaction's); `UNASSIGNED_SEQUENCE_NUMBER`: inherited from the snapshot.
     pub(crate) data_sequence_number: i64,
+    /// The data sequence number of a file named here by its location, before
+    /// [`Self::data_sequence_number`] (a rewritten delete file's).
+    pub(crate) by_location: Option<&'a BTreeMap<String, i64>>,
 }
 
 /// The names of a write's manifests and the paths written so far.
@@ -264,6 +268,13 @@ impl SpecManifests<'_> {
         Ok((at(hi.0), hi.1))
     }
 
+    /// The data sequence number `f`'s entry carries.
+    fn sequence_number(&self, f: &DataFile) -> i64 {
+        self.by_location
+            .and_then(|m| m.get(f.file_path()).copied())
+            .unwrap_or(self.data_sequence_number)
+    }
+
     /// A manifest of `files` encoded in memory: its length, the manifest
     /// iceberg-rust described and the bytes.
     async fn probe(&self, scratch: &FileIO, files: &[DataFile]) -> Result<Probe, KrishivError> {
@@ -271,7 +282,7 @@ impl SpecManifests<'_> {
         let mut writer = self.writer(scratch.new_output(PROBE).map_err(from_iceberg)?);
         for f in files {
             writer
-                .add_file(f.clone(), self.data_sequence_number)
+                .add_file(f.clone(), self.sequence_number(f))
                 .map_err(from_iceberg)?;
         }
         let written = writer.write_manifest_file().await.map_err(from_iceberg);
@@ -312,9 +323,8 @@ impl SpecManifests<'_> {
     ) -> Result<ManifestFile, KrishivError> {
         let mut writer = self.writer(self.io.new_output(path).map_err(from_iceberg)?);
         for f in files {
-            writer
-                .add_file(f, self.data_sequence_number)
-                .map_err(from_iceberg)?;
+            let number = self.sequence_number(&f);
+            writer.add_file(f, number).map_err(from_iceberg)?;
         }
         writer.write_manifest_file().await.map_err(from_iceberg)
     }

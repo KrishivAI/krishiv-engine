@@ -899,7 +899,7 @@ fn a_replaced_table_keeps_its_dangling_deletes() {
 }
 
 /// Before the next commit request reaches the catalog, another writer's commit does: the table is `state`.
-fn overtaken_by(catalog: &Arc<Catalog>, state: (TableMetadata, String)) {
+pub(super) fn overtaken_by(catalog: &Arc<Catalog>, state: (TableMetadata, String)) {
     let inner = Arc::downgrade(catalog);
     let state = std::sync::Mutex::new(Some(state));
     *catalog.observe.lock().unwrap() = Some(Box::new(move || {

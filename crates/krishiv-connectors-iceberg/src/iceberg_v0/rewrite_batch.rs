@@ -182,7 +182,15 @@ impl IcebergRewriteBatch {
         // and check everything since the snapshot the groups were read at.
         let fresh = if self.attempted.swap(true, Ordering::AcqRel) {
             let now = self.target.committer.load(true).await;
-            match now.and_then(|m| self.same_table(&m, REMOVED).map(|()| m)) {
+            match now.and_then(|m| {
+                same_table(
+                    &self.target.base,
+                    &self.target.committer.name(),
+                    &m,
+                    REMOVED,
+                )
+                .map(|()| m)
+            }) {
                 Ok(m) => Some(m),
                 Err(e) => {
                     written.delete().await;
@@ -245,44 +253,6 @@ impl IcebergRewriteBatch {
         }
     }
 
-    /// Refuses `now` when it is not the table the call planned: replaced, or upgraded meanwhile. `files` says what
-    /// became of the files of the refused commit.
-    fn same_table(&self, now: &TableMetadata, files: &str) -> Result<()> {
-        let base = &self.target.base;
-        let (check, message) = if now.uuid() != base.uuid() {
-            (
-                "table UUID",
-                format!(
-                    "the table was replaced: its UUID is {}, not {}.",
-                    now.uuid(),
-                    base.uuid()
-                ),
-            )
-        } else if now.format_version() != base.format_version() {
-            (
-                "format version",
-                format!(
-                    "the table's format version changed from {} to {} after the write started.",
-                    base.format_version() as u8,
-                    now.format_version() as u8
-                ),
-            )
-        } else {
-            return Ok(());
-        };
-        Err(KrishivIcebergCommitConflict {
-            table: self.target.committer.name(),
-            snapshot_id: "none".to_owned(),
-            conflicting_snapshot_id: now
-                .current_snapshot_id()
-                .map_or_else(|| "none".to_owned(), |id| id.to_string()),
-            check: check.to_owned(),
-            message,
-            files: files.to_owned(),
-        }
-        .into())
-    }
-
     /// Removes the delete files of the current snapshot that apply to none of its data files.
     ///
     /// A delete that applies to nothing now may apply again after another writer's commit (a rollback, or files added
@@ -291,7 +261,12 @@ impl IcebergRewriteBatch {
         let mut attempt = 1;
         loop {
             let metadata = self.target.committer.load(true).await?;
-            self.same_table(&metadata, "no file was written")?;
+            same_table(
+                &self.target.base,
+                &self.target.committer.name(),
+                &metadata,
+                "no file was written",
+            )?;
             match self.remove_dangling_from(&metadata).await {
                 Err(e)
                     if attempt < REMOVAL_ATTEMPTS
@@ -370,18 +345,61 @@ impl IcebergRewriteBatch {
                     .chain(&t.deletes.position_deletes)
                     .chain(&t.deletes.equality_deletes)
             })
-            .map(|d| key(&d.entry))
+            .map(|d| delete_key(&d.entry))
             .collect();
         Ok(plan
             .delete_files
             .iter()
-            .map(|d| key(&d.entry))
+            .map(|d| delete_key(&d.entry))
             .filter(|k| !used.contains(k))
             .collect())
     }
 }
 
-fn key(entry: &DataFileEntry) -> DeleteKey {
+/// Refuses `now` when it is not the table `base` that the call planned: replaced, or upgraded meanwhile. `table` is its
+/// name, and `files` says what became of the files of the refused commit.
+pub(super) fn same_table(
+    base: &TableMetadata,
+    table: &str,
+    now: &TableMetadata,
+    files: &str,
+) -> Result<()> {
+    let (check, message) = if now.uuid() != base.uuid() {
+        (
+            "table UUID",
+            format!(
+                "the table was replaced: its UUID is {}, not {}.",
+                now.uuid(),
+                base.uuid()
+            ),
+        )
+    } else if now.format_version() != base.format_version() {
+        (
+            "format version",
+            format!(
+                "the table's format version changed from {} to {} after the write started.",
+                base.format_version() as u8,
+                now.format_version() as u8
+            ),
+        )
+    } else {
+        return Ok(());
+    };
+    Err(KrishivIcebergCommitConflict {
+        table: table.to_owned(),
+        snapshot_id: "none".to_owned(),
+        conflicting_snapshot_id: now
+            .current_snapshot_id()
+            .map_or_else(|| "none".to_owned(), |id| id.to_string()),
+        check: check.to_owned(),
+        message,
+        files: files.to_owned(),
+    }
+    .into())
+}
+
+/// What names a live delete file: deletion vectors share a path.
+pub(super) fn delete_key(entry: &DataFileEntry) -> DeleteKey {
     DeleteKey {
         path: entry.file.path.clone(),
         referenced_data_file: entry.file.referenced_data_file.clone(),

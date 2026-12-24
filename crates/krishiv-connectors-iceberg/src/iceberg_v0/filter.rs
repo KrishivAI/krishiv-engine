@@ -69,7 +69,7 @@
 //! one Puffin file holds many DVs); Java prints its `Expression`, Krishiv
 //! `plan::strict::Pred`'s recalled rendering of it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
 use iceberg::spec::{
@@ -124,6 +124,10 @@ pub(crate) struct Removals {
     /// A `RewriteFiles` (`rewrite_data_files`): the added files hold the removed files' rows
     /// unchanged; operation `replace`.
     pub(crate) compaction: Option<Compaction>,
+    /// The data sequence number of each added delete file, by its location (Java's
+    /// `RewriteFiles.addFile(DeleteFile, long)`): a rewritten delete file keeps applying to the
+    /// data files it applied to, and to no newer one. A file not named inherits the snapshot's.
+    pub(crate) delete_sequence_numbers: BTreeMap<String, i64>,
 }
 
 /// What a compaction's commit carries besides its files ([`Removals::compaction`]).

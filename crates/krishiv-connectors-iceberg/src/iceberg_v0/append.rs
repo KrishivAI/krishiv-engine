@@ -273,11 +273,11 @@ pub(crate) async fn write_new_manifests(
     write_manifests_at(io, metadata, files, None, snapshot_id, commit_uuid, written).await
 }
 
-/// [`write_new_manifests`], the data files' entries carrying the data sequence number
-/// `data_sequence_number` when given (Java's `RewriteFiles.dataSequenceNumber`: a compaction's
-/// files keep the starting snapshot's, so an equality delete committed since still applies to
-/// them); their file sequence number is the new snapshot's all the same. Delete files never
-/// carry it.
+/// [`write_new_manifests`], the entries carrying the data sequence numbers `removals` gives them:
+/// the data files [`Removals::data_sequence_number`] (Java's `RewriteFiles.dataSequenceNumber`: a
+/// compaction's files keep the starting snapshot's, so an equality delete committed since still
+/// applies to them), each delete file its own of [`Removals::delete_sequence_numbers`]. Their file
+/// sequence number is the new snapshot's all the same.
 ///
 /// # Errors
 /// As [`write_new_manifests`].
@@ -285,7 +285,7 @@ pub(crate) async fn write_manifests_at(
     io: &FileIO,
     metadata: &TableMetadata,
     files: Vec<(i32, DataFile)>,
-    data_sequence_number: Option<i64>,
+    removals: Option<&Removals>,
     snapshot_id: i64,
     commit_uuid: &str,
     written: &mut Vec<String>,
@@ -375,9 +375,13 @@ pub(crate) async fn write_manifests_at(
                 snapshot_id,
                 target_size_bytes,
                 content,
-                data_sequence_number: data_sequence_number
+                data_sequence_number: removals
+                    .and_then(Removals::data_sequence_number)
                     .filter(|_| content == ManifestContentType::Data)
                     .unwrap_or(UNASSIGNED_SEQUENCE_NUMBER),
+                by_location: removals
+                    .filter(|_| content == ManifestContentType::Deletes)
+                    .map(|r| &r.delete_sequence_numbers),
             };
             manifests.extend(writer.write(&mut names, files).await?);
         }

@@ -131,7 +131,12 @@ impl Session {
     /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for text that does not parse or resolve and for a
     /// filter with a part no file metadata answers (a function, a UDF, arithmetic);
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a subquery.
-    async fn rewrite_filter(&self, quoted: &str, text: &str) -> Result<PushdownExpr, KrishivError> {
+    async fn rewrite_filter(
+        &self,
+        quoted: &str,
+        procedure: &str,
+        text: &str,
+    ) -> Result<PushdownExpr, KrishivError> {
         let bad = |message: String| -> KrishivError {
             KrishivIcebergProcedureArgument { message }.into()
         };
@@ -145,7 +150,7 @@ impl Session {
             .map_err(|_| unparsed())?;
         let subquery = || -> KrishivError {
             KrishivUnsupportedFeature {
-                feature: "rewrite_data_files with a subquery in where".to_owned(),
+                feature: format!("{procedure} with a subquery in where"),
             }
             .into()
         };
@@ -234,6 +239,20 @@ impl Session {
         Ok((table, columns))
     }
 
+    /// The `where` of the Iceberg procedure `procedure` on the table `quoted`, for a procedure that
+    /// runs in the connector. A table that cannot be read is its own error, not one of the text.
+    pub(crate) async fn procedure_filter(
+        &self,
+        quoted: &str,
+        procedure: &str,
+        text: &str,
+    ) -> Result<PushdownExpr, KrishivError> {
+        self.for_rewrite()
+            .analyze_variable_query(&format!("SELECT * FROM {quoted}"))
+            .await?;
+        self.rewrite_filter(quoted, procedure, text).await
+    }
+
     /// Runs the call on the table `quoted` (`name` in messages): plans the groups once, then
     /// commits them as the table's batch says ([`run_rewrite`]). The arguments are checked in
     /// Java's order: strategy, `sort_order`, `where`, options.
@@ -248,7 +267,10 @@ impl Session {
         let order =
             table.rewrite_order(name, args.strategy.as_deref(), args.sort_order.as_deref())?;
         let filter = match &args.filter {
-            Some(text) => Some(self.rewrite_filter(quoted, text).await?),
+            Some(text) => Some(
+                self.rewrite_filter(quoted, "rewrite_data_files", text)
+                    .await?,
+            ),
             None => None,
         };
         let groups = table.plan_rewrite(&args.options, &order, filter.as_ref())?;

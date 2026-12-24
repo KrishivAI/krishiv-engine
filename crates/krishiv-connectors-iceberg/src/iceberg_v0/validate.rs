@@ -175,6 +175,10 @@ pub(crate) struct Checks {
     /// A data file matching the filter (or of [`Validation::partitions`])
     /// removed (Java's `validateDeletedDataFiles`; INSERT OVERWRITE).
     pub(crate) deleted_data_files: bool,
+    /// Only the walk itself: the planned snapshot must still be in the
+    /// branch's history (a rollback below it is a conflict). Reads no
+    /// manifest.
+    pub(crate) history: bool,
 }
 
 /// Java's `PartitionSet`: the conflict scope of a `ReplacePartitions`
@@ -346,7 +350,8 @@ impl Validation {
 
     /// Whether any check runs (else the walk is skipped, as for an append).
     pub(crate) fn runs(&self) -> bool {
-        self.checks.deleted_data_files
+        self.checks.history
+            || self.checks.deleted_data_files
             || self.added_data()
             || self.checks.added_delete_files
             || self.added_dvs()
