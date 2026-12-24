@@ -179,11 +179,12 @@ mod tests {
         ignore = "builds the table of every zone in the database, hours under miri"
     )]
     fn table_matches_jiff_in_every_zone() {
-        let names = jiff::tz::db().available();
+        let database = jiff::tz::TimeZoneDatabase::bundled();
+        let names = database.available();
         let mut zones = 0;
         for name in names {
             let name = name.as_str().to_owned();
-            let Ok(zone) = TimeZone::get(name.as_str()) else {
+            let Ok(zone) = database.get(name.as_str()) else {
                 continue;
             };
             let Some(table) = Periods::build(&zone) else {
