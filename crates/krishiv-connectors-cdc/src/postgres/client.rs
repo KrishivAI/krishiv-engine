@@ -229,6 +229,48 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         }
     }
 
+    /// Runs one `SELECT` whose rows [`Client::next_row`] gives, for an answer of any size. After a
+    /// [`ClientError::Server`] the connection still works, unless the server closed it. Until the last row is
+    /// taken every other request gives [`ClientError::Broken`].
+    pub(super) async fn start_select(&mut self, sql: &str) -> Result<Vec<Field>, ClientError> {
+        self.wire.request(sql).await?;
+        let mut refused = None;
+        loop {
+            match self.wire.receive().await {
+                Ok((b'T', body)) if refused.is_none() => {
+                    let fields = fields(body)?;
+                    // A row is table data: only Postgres's own limit holds for it.
+                    self.wire.limit = MAX_MESSAGE;
+                    return Ok(fields);
+                }
+                Ok((b'Z', _)) if refused.is_some() => {
+                    self.wire.broken = false;
+                    return Err(refused.unwrap_or(ClientError::Broken));
+                }
+                Ok((tag, _)) => return Err(unexpected(tag, "a query")),
+                Err(e @ ClientError::Server { .. }) => refused = Some(e),
+                Err(e) => return Err(refused.unwrap_or(e)),
+            }
+        }
+    }
+
+    /// The next row of [`Client::start_select`], `None` after the server's own end of the answer. After an
+    /// error the connection is of no more use: a part of the rows is never taken for all of them.
+    pub(super) async fn next_row(&mut self) -> Result<Option<Row>, ClientError> {
+        match self.wire.receive().await? {
+            (b'D', body) => Ok(Some(row(body)?)),
+            (b'C', _) => match self.wire.receive().await? {
+                (b'Z', _) => {
+                    self.wire.limit = MAX_ANSWER;
+                    self.wire.broken = false;
+                    Ok(None)
+                }
+                (tag, _) => Err(unexpected(tag, "the end of a query")),
+            },
+            (tag, _) => Err(unexpected(tag, "the rows of a query")),
+        }
+    }
+
     /// Starts `slot`'s stream of `publications` with `pgoutput` protocol 1. The server starts at `start` or
     /// at the slot's confirmed position, whichever is later. A refusal or a dropped future ends the
     /// connection.
@@ -422,6 +464,39 @@ fn server_error(body: Bytes) -> Result<ClientError, ProtocolError> {
     Ok(ClientError::Server { code, message })
 }
 
+/// One column of an answer, as the server describes it before the rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Field {
+    pub(super) name: String,
+    /// The table the column comes from, 0 for an expression.
+    pub(super) table: u32,
+    /// The column's number in that table, 0 for an expression.
+    pub(super) number: u16,
+    pub(super) type_id: u32,
+    pub(super) type_modifier: i32,
+}
+
+fn fields(body: Bytes) -> Result<Vec<Field>, ProtocolError> {
+    let mut r = Reader::new(body);
+    let count = usize::from(r.u16()?);
+    let fields = r.list(count, 19, |r| {
+        let (name, table, number, type_id) = (r.text()?, r.u32()?, r.u16()?, r.u32()?);
+        // The type's length; the modifier; the format, always text in this kind of query.
+        r.u16()?;
+        let type_modifier = r.i32()?;
+        r.u16()?;
+        Ok(Field {
+            name,
+            table,
+            number,
+            type_id,
+            type_modifier,
+        })
+    })?;
+    r.end()?;
+    Ok(fields)
+}
+
 fn row(body: Bytes) -> Result<Row, ProtocolError> {
     let mut r = Reader::new(body);
     let count = usize::from(r.u16()?);
@@ -459,8 +534,12 @@ fn sign_in_name(kind: i32) -> String {
     }
 }
 
+/// `name` as a quoted SQL identifier.
+pub(super) fn identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
 fn start_replication_sql(slot: &str, start: Lsn, publications: &[&str]) -> String {
-    let identifier = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
     let names: Vec<_> = publications.iter().map(|p| identifier(p)).collect();
     format!(
         "START_REPLICATION SLOT {} LOGICAL {start} (proto_version '1', publication_names '{}')",
@@ -480,4 +559,4 @@ fn postgres_clock() -> i64 {
 
 #[cfg(test)]
 #[path = "client_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -356,45 +356,140 @@ fn completing_adds_the_end_of_each_transaction() {
     assert!(other.complete(&spooled, [(3, Lsn(25))]).is_err());
 }
 
+fn columns_of(columns: &[(&str, u32)]) -> SchemaRef {
+    Arc::clone(TableSchema::new(&table(columns)).unwrap().rows())
+}
+
+fn pairs(columns: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
+    let columns = columns.iter();
+    let columns = columns.map(|(c, to)| ((*c).to_owned(), to.map(str::to_owned)));
+    columns.collect()
+}
+
+fn mapping(query: &SchemaRef, columns: &[(&str, Option<&str>)]) -> ColumnMapping {
+    ColumnMapping::new(pairs(columns), query).unwrap()
+}
+
 #[test]
-fn a_query_reads_files_from_before_and_after_a_column_came_and_went() {
-    let schema = |columns: &[(&str, u32)]| TableSchema::new(&table(columns)).unwrap();
-    let old = schema(&[("id*", BIGINT), ("v", TEXT)]);
-    let both = schema(&[("id*", BIGINT), ("v", TEXT), ("w", INT)]);
-    let without = schema(&[("id*", BIGINT), ("w", INT)]);
+fn an_added_column_joins_the_query_and_a_changed_type_is_told() {
+    let none = ColumnMapping::default();
+    let old = columns_of(&[("id*", BIGINT), ("v", TEXT)]);
+    let both = columns_of(&[("id*", BIGINT), ("v", TEXT), ("w", INT)]);
+    assert_eq!(fit(&both, &both, &none), Fit::Fits);
+    assert_eq!(fit(&both, &old, &none), Fit::NewColumns(Arc::clone(&both)));
+    // The order of the columns does not matter.
+    let turned = columns_of(&[("v", TEXT), ("id*", BIGINT)]);
+    assert_eq!(fit(&turned, &old, &none), Fit::Fits);
 
-    let Fit::NewColumns(merged) = fit(both.rows(), old.rows()) else {
-        panic!("`w` is new");
+    // Widening is a change of type too.
+    let narrow = columns_of(&[("id*", INT), ("v", TEXT)]);
+    let changed = Fit::OtherType {
+        column: "id".to_owned(),
+        file: "Int32".to_owned(),
+        query: "Int64".to_owned(),
     };
-    assert_eq!(&merged, both.rows());
-    let Fit::NewColumns(merged) = fit(without.rows(), old.rows()) else {
-        panic!("`w` is new");
+    assert_eq!(fit(&narrow, &old, &none), changed);
+}
+
+#[test]
+fn a_column_that_is_gone_needs_a_word_from_the_user() {
+    let query = columns_of(&[("id*", BIGINT), ("v", TEXT)]);
+    let none = ColumnMapping::default();
+    let fit_of =
+        |file: &[(&str, u32)], mapping: &ColumnMapping| fit(&columns_of(file), &query, mapping);
+    let Fit::Gone { columns, new } = fit_of(&[("id*", BIGINT)], &none) else {
+        panic!("`v` is gone");
     };
+    assert_eq!((columns, new.len()), (vec!["v".to_owned()], 0));
+    let renamed = [("id*", BIGINT), ("w", TEXT)];
+    let Fit::Gone { columns, new } = fit_of(&renamed, &none) else {
+        panic!("`v` is gone");
+    };
+    assert_eq!(columns, ["v"]);
+    assert_eq!(new.iter().map(|f| f.name()).collect::<Vec<_>>(), ["w"]);
+
+    let to_w = mapping(&query, &[("v", Some("w"))]);
+    assert_eq!(fit_of(&renamed, &to_w), Fit::Fits);
+    // Files from before the rename have the query's own name.
+    assert_eq!(fit_of(&[("id*", BIGINT), ("v", TEXT)], &to_w), Fit::Fits);
+    let again = [("id*", BIGINT), ("v", TEXT), ("w", TEXT)];
+    let both = Fit::Both {
+        column: "v".to_owned(),
+        target: "w".to_owned(),
+    };
+    assert_eq!(fit_of(&again, &to_w), both, "either can be meant");
+    let other = fit_of(&[("id*", BIGINT), ("w", INT)], &to_w);
+    assert!(matches!(other, Fit::OtherType { column, .. } if column == "v"));
+    let neither = fit_of(&[("id*", BIGINT), ("x", TEXT)], &to_w);
+    assert!(matches!(neither, Fit::Gone { .. }));
+
+    let dropped = mapping(&query, &[("v", None)]);
+    assert_eq!(fit_of(&[("id*", BIGINT)], &dropped), Fit::Fits);
+    assert!(matches!(fit_of(&renamed, &dropped), Fit::NewColumns(_)));
+    assert_eq!(fit_of(&[("id*", BIGINT), ("v", TEXT)], &dropped), Fit::Fits);
+}
+
+#[test]
+fn a_mapping_that_does_not_fit_the_query_is_refused() {
+    let query = columns_of(&[("id*", BIGINT), ("v", TEXT), ("w", TEXT)]);
+    let refused =
+        |columns: &[(&str, Option<&str>)]| ColumnMapping::new(pairs(columns), &query).unwrap_err();
+    let name = str::to_owned;
     assert_eq!(
-        &merged,
-        both.rows(),
-        "a column that went stays in the query"
+        refused(&[("x", None)]),
+        MappingError::Unknown { column: name("x") }
     );
-    for file in [&old, &both, &without] {
-        assert!(matches!(fit(file.rows(), both.rows()), Fit::Fits));
-    }
-    let other = schema(&[("id*", BIGINT), ("v", INT)]);
-    let Fit::OtherType { column, .. } = fit(other.rows(), old.rows()) else {
-        panic!("`v` has another type");
-    };
-    assert_eq!(column, "v");
+    assert_eq!(
+        refused(&[("v", Some("w"))]),
+        MappingError::Read {
+            column: name("v"),
+            target: name("w")
+        }
+    );
+    assert_eq!(
+        refused(&[("v", Some("x")), ("w", Some("x"))]),
+        MappingError::Twice { target: name("x") }
+    );
+    // The connector's own columns are not the table's.
+    let unknown = refused(&[(UNCHANGED, None)]);
+    assert!(matches!(unknown, MappingError::Unknown { .. }));
 
-    let mut rows = rows(&[("id*", BIGINT), ("w", INT)]);
-    rows.push(Change::Insert(&values(&["1", "7"])), Lsn(10), 0)
+    let kept = mapping(&query, &[("v", Some("x")), ("w", None)]);
+    let json = serde_json::to_string(&kept).unwrap();
+    assert_eq!(json, r#"{"v":"x","w":null}"#);
+    assert_eq!(serde_json::from_str::<ColumnMapping>(&json).unwrap(), kept);
+}
+
+#[test]
+fn mapped_columns_are_read_under_the_names_of_the_query() {
+    let mut rows = rows(&[("w", TEXT), ("id*", BIGINT)]);
+    rows.push(Change::Insert(&values(&["a", "1"])), Lsn(10), 0)
+        .unwrap();
+    let unsent = [Value::Unchanged, Value::Text(Bytes::from_static(b"1"))];
+    rows.push(Change::Update(None, &unsent), Lsn(11), 0)
         .unwrap();
     let spooled = rows.finish().unwrap();
-    let batch = complete(both.rows(), &spooled, [(1, Lsn(11))]).unwrap();
-    assert_eq!(batch.schema_ref(), both.rows());
-    assert_eq!(batch.column(0).as_primitive::<Int64Type>().values(), &[1]);
-    assert!(batch.column(1).is_null(0));
-    assert!(batch.column(2).is_valid(0));
-    // It must not lose `w` without a word.
-    assert!(complete(old.rows(), &spooled, [(1, Lsn(11))]).is_err());
+    let query = columns_of(&[("id*", BIGINT), ("v", TEXT), ("gone", INT)]);
+    let ends = [(spooled.num_rows(), Lsn(12))];
+
+    let all = mapping(&query, &[("v", Some("w")), ("gone", None)]);
+    let batch = complete(&query, &all, &spooled, ends).unwrap();
+    assert_eq!(batch.schema_ref(), &query);
+    assert_eq!(batch.column(0).as_primitive::<Int64Type>().value(0), 1);
+    assert_eq!(batch.column(1).as_string_view().value(0), "a");
+    assert_eq!(batch.column(2).null_count(), batch.num_rows());
+    let unchanged = batch.column_by_name(UNCHANGED).unwrap().as_list::<i32>();
+    let names = unchanged.values().as_string_view();
+    assert!(!names.is_empty());
+    assert!(names.iter().all(|n| n == Some("v")), "{names:?}");
+
+    // Without the user's word no value may be lost or made up.
+    let part = mapping(&query, &[("v", Some("w"))]);
+    for mapping in [ColumnMapping::default(), part] {
+        assert!(complete(&query, &mapping, &spooled, ends).is_err());
+    }
+    let fewer = columns_of(&[("id*", BIGINT)]);
+    assert!(complete(&fewer, &ColumnMapping::default(), &spooled, ends).is_err());
 }
 
 /// The rows of one table of `tests/data/pgoutput-16.txt`, or why it has none.
@@ -472,29 +567,4 @@ fn a_recorded_table_with_a_numeric_column_is_refused() {
         recorded("t"),
         Err(RowError::UnsupportedType { type_id: 1700, .. })
     ));
-}
-
-/// A new column can be a renamed one only in the place of one that is gone.
-#[test]
-fn a_possible_rename_is_told_from_a_drop_and_an_add() {
-    let renamed = |old: &str, new: &str| {
-        let schema = |names: &str| {
-            let columns: Vec<_> = names.split(' ').map(|n| (n, TEXT)).collect();
-            TableSchema::new(&table(&columns)).unwrap()
-        };
-        let (new, old) = (schema(new), schema(old));
-        let found = new.renamed(&old);
-        found.map(|(new, old)| format!("{old} {new}"))
-    };
-    assert_eq!(renamed("id* a b", "id* a b"), None);
-    assert_eq!(renamed("id* a b", "id* a b c"), None);
-    assert_eq!(renamed("id* a b", "id* b"), None);
-    // `a` is gone from before `b`, and `c` comes after it.
-    assert_eq!(renamed("id* a b", "id* b c"), None);
-    assert_eq!(renamed("id* a b", "id* c b").as_deref(), Some("a c"));
-    assert_eq!(renamed("id* a b", "id* a c").as_deref(), Some("b c"));
-    assert_eq!(renamed("id* a b", "key* a b").as_deref(), Some("id key"));
-    // `a` is dropped and `b` renamed.
-    assert_eq!(renamed("id* a b", "id* c").as_deref(), Some("a c"));
-    assert_eq!(renamed("id* a b", "id* a c d").as_deref(), Some("b c"));
 }

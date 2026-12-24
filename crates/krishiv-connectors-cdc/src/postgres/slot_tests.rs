@@ -299,3 +299,24 @@ fn positions_are_text_in_the_file() {
     let (_, back): (_, TableState) = checkpoint_file::decode(KIND, 1..=1, &bytes).unwrap();
     assert_eq!(back, state);
 }
+
+#[tokio::test]
+async fn a_copy_that_starts_again_keeps_its_hold() {
+    let place = Place::new();
+    let mut slot = place.create(100).await;
+    add(&mut slot, "a", 100).await;
+    slot.join("b").await.unwrap();
+    slot.copy_from("b", Lsn(300)).await.unwrap();
+    slot.report("a", Lsn(500)).unwrap();
+    slot.advance();
+    // The copy of `b` broke off, and so did the process.
+    let mut slot = place.open(100).await.unwrap();
+    slot.join("b").await.unwrap();
+    assert!(
+        slot.attach("b").await.is_err(),
+        "the new copy has no position"
+    );
+    // Anywhere from the first hold on: the log is still there.
+    slot.copy_from("b", Lsn(100)).await.unwrap();
+    slot.attach("b").await.unwrap();
+}

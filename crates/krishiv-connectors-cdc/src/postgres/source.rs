@@ -18,12 +18,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{FieldRef, SchemaRef};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivPostgresCdcFailed, KrishivPostgresCdcGap,
-    KrishivPostgresCdcSchemaChanged, KrishivPostgresCdcTableStopped,
+    InternalError, KrishivError, KrishivInvalidFormatOptionValue, KrishivPostgresCdcFailed,
+    KrishivPostgresCdcGap, KrishivPostgresCdcSchemaChanged, KrishivPostgresCdcTableStopped,
 };
 use krishiv_memory::Reservation;
 use krishiv_stream::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
@@ -40,6 +40,7 @@ use super::client::ReplicationStream;
 use super::feed::{Feed, FeedLimits, Progress, StopReason};
 pub use super::log::Ended;
 use super::log::{Halt, Log};
+use super::rows::{ColumnMapping, MappingError};
 use super::segment::{PartFile, PartReader, SegmentError, Spool};
 use super::slot::{Slot, SlotError, TableState};
 
@@ -76,6 +77,45 @@ pub enum SourceError {
         position: Lsn,
         /// The new columns.
         columns: String,
+    },
+    /// From `position` on the table lacks columns that the query reads. They were dropped or renamed.
+    #[error(
+        "table `{table}` has no column {columns} after {position}: dropped or renamed (new columns: {new})"
+    )]
+    Gone {
+        /// The table.
+        table: String,
+        /// The position up to which the query can read.
+        position: Lsn,
+        /// The columns.
+        columns: String,
+        /// The columns that the query does not read, or `none`.
+        new: String,
+    },
+    /// From `position` on the table has a column again that the user mapped to another one.
+    #[error(
+        "table `{table}` has column `{column}` and also `{target}`, which it is mapped to, after {position}"
+    )]
+    Both {
+        /// The table.
+        table: String,
+        /// The position up to which the query can read.
+        position: Lsn,
+        /// The column.
+        column: String,
+        /// The column it is mapped to.
+        target: String,
+    },
+    /// The user's mapping does not fit the query.
+    #[error("the column mapping of table `{table}`: {reason}")]
+    Mapping {
+        /// The table.
+        table: String,
+        /// The mapping, as JSON.
+        value: String,
+        /// What is wrong with it.
+        #[source]
+        reason: MappingError,
     },
     /// From `position` on a column has another type than the query reads.
     #[error("column `{column}` of table `{table}` is {found} after {position}, not {expected}")]
@@ -161,6 +201,24 @@ impl From<SourceError> for KrishivError {
                 position,
                 columns,
             } => changed(table, position, columns),
+            SourceError::Gone {
+                table,
+                position,
+                columns,
+                new,
+            } => {
+                let columns = format!("{columns} dropped or renamed (new columns: {new})");
+                changed(table, position, columns)
+            }
+            SourceError::Both {
+                table,
+                position,
+                column,
+                target,
+            } => {
+                let columns = format!("{column} is there again and is mapped to {target}");
+                changed(table, position, columns)
+            }
             SourceError::OtherType {
                 table,
                 position,
@@ -179,6 +237,17 @@ impl From<SourceError> for KrishivError {
                 table,
                 position: position.to_string(),
                 reason: why.map_or_else(|| "unknown".to_owned(), |why| reason(&*why)),
+            }
+            .into(),
+            SourceError::Mapping {
+                table,
+                value,
+                reason,
+            } => KrishivInvalidFormatOptionValue {
+                value: format!("'{value}'"),
+                option: "\"columnMapping\"".to_owned(),
+                format: "\"postgres-cdc\"".to_owned(),
+                reason: format!("table `{table}`: {reason}"),
             }
             .into(),
             SourceError::Invalid(_) => InternalError {
@@ -328,13 +397,28 @@ impl Shared {
             Halt::NewColumns(schema) => {
                 let new = schema.fields().iter();
                 let new = new.filter(|f| query.field_with_name(f.name()).is_err());
-                let new = new.map(|f| format!("{} {}", f.name(), f.data_type()));
                 SourceError::NewColumns {
                     table,
                     position,
-                    columns: new.collect::<Vec<_>>().join(", "),
+                    columns: list(new),
                 }
             }
+            Halt::Gone { columns, new } => SourceError::Gone {
+                table,
+                position,
+                columns: columns.join(", "),
+                new: if new.is_empty() {
+                    "none".to_owned()
+                } else {
+                    list(&new)
+                },
+            },
+            Halt::Both { column, target } => SourceError::Both {
+                table,
+                position,
+                column,
+                target,
+            },
             Halt::OtherType {
                 column,
                 file,
@@ -354,6 +438,13 @@ impl Shared {
             Halt::Ended(why) => SourceError::Ended(why),
         }
     }
+}
+
+/// Columns with their types.
+fn list<'a>(columns: impl IntoIterator<Item = &'a FieldRef>) -> String {
+    let columns = columns.into_iter();
+    let columns = columns.map(|f| format!("{} {}", f.name(), f.data_type()));
+    columns.collect::<Vec<_>>().join(", ")
 }
 
 /// Why the log does not get to the end of an epoch.
@@ -464,6 +555,7 @@ impl PostgresReader {
             table,
             start,
             schema,
+            mapping: ColumnMapping::default(),
         })
     }
 
@@ -479,6 +571,33 @@ impl PostgresReader {
         self.0.log.leave(table);
         self.0.let_go(&mut owned).await;
         Ok(())
+    }
+
+    /// Holds the log for the first copy of `table`, or for a new copy of it: the first step of [`super::copy`], before
+    /// the table is added to the publication. The running stream does not have the table; a reader started after
+    /// [`Self::attach`] does.
+    ///
+    /// # Errors
+    /// The table is attached (stop it first), or the record could not be written.
+    pub async fn join(&self, table: &str) -> Result<(), SourceError> {
+        Ok(self.0.owned.lock().await.slot.join(table).await?)
+    }
+
+    /// Records the position of the copy's snapshot.
+    ///
+    /// # Errors
+    /// The table is not joining, the log after `point` may be gone, or the record could not be written.
+    pub async fn copy_from(&self, table: &str, point: Lsn) -> Result<(), SourceError> {
+        let mut owned = self.0.owned.lock().await;
+        Ok(owned.slot.copy_from(table, point).await?)
+    }
+
+    /// Ends the first copy of `table`, once the target's commit of it is durable.
+    ///
+    /// # Errors
+    /// The table has no copy, or the record could not be written.
+    pub async fn attach(&self, table: &str) -> Result<(), SourceError> {
+        Ok(self.0.owned.lock().await.slot.attach(table).await?)
     }
 
     /// What the reader has done and holds.
@@ -507,9 +626,34 @@ pub struct PostgresSource {
     /// Where the table's copy ends.
     start: Lsn,
     schema: SchemaRef,
+    mapping: ColumnMapping,
 }
 
 impl PostgresSource {
+    /// Says what became of columns that the table does not have any more: the column that now holds the values, or
+    /// `None` for a dropped one, which is NULL. As with a new schema, a query takes a new mapping only after its last
+    /// epoch is committed.
+    ///
+    /// # Errors
+    /// The mapping does not fit the source's schema ([`ColumnMapping::new`]).
+    pub fn with_columns(
+        mut self,
+        columns: BTreeMap<String, Option<String>>,
+    ) -> Result<Self, SourceError> {
+        let value = serde_json::to_string(&columns).unwrap_or_default();
+        match ColumnMapping::new(columns, &self.schema) {
+            Ok(mapping) => self.mapping = mapping,
+            Err(reason) => {
+                return Err(SourceError::Mapping {
+                    table: self.shared.name(self.table)?.to_owned(),
+                    value,
+                    reason,
+                });
+            }
+        }
+        Ok(self)
+    }
+
     /// The schema to read with from `offset` on: with the new columns if that is why the query stopped there, and
     /// the present one otherwise.
     ///
@@ -517,10 +661,13 @@ impl PostgresSource {
     /// The offset is not one of this source.
     pub fn next_schema(&self, offset: &SourceOffset) -> Result<SchemaRef> {
         let position = decode(offset)?;
-        let latest = self
-            .shared
-            .log
-            .latest(self.table, &self.schema, position, &ReadLimit::All);
+        let latest = self.shared.log.latest(
+            self.table,
+            &self.schema,
+            &self.mapping,
+            position,
+            &ReadLimit::All,
+        );
         Ok(match latest {
             Err(Halt::NewColumns(schema)) => schema,
             _ => self.schema(),
@@ -544,7 +691,7 @@ impl PostgresSource {
             let end = self
                 .shared
                 .log
-                .latest(self.table, &self.schema, from, limit)
+                .latest(self.table, &self.schema, &self.mapping, from, limit)
                 .map_err(|halt| self.error(from, halt))?;
             ends.insert(split.clone(), encode(end));
         }
@@ -567,7 +714,10 @@ impl PostgresSource {
             Reach::Refused(error) => error,
             Reach::Halted(halt) => self.error(from, halt),
         })?;
-        let files = self.shared.log.files(self.table, &self.schema, from, to);
+        let files = self
+            .shared
+            .log
+            .files(self.table, &self.schema, &self.mapping, from, to);
         let files = files.map_err(|halt| self.error(from, halt))?;
         files
             .into_iter()
@@ -577,6 +727,7 @@ impl PostgresSource {
                     from: from.max(file.from),
                     to: to.min(file.to),
                     file,
+                    mapping: self.mapping.clone(),
                 };
                 let descriptor = serde_json::to_vec(&unit)
                     .map_err(|_| SourceError::Invalid("a unit could not be written"))?;
@@ -597,6 +748,8 @@ struct Unit {
     from: Lsn,
     to: Lsn,
     file: PartFile,
+    #[serde(default, skip_serializing_if = "ColumnMapping::is_empty")]
+    mapping: ColumnMapping,
 }
 
 fn check_split(split: &SplitId) -> Result<(), SourceError> {
@@ -629,7 +782,12 @@ pub fn open_unit(
     schema: SchemaRef,
     unit: &ReadUnit,
 ) -> Result<Box<dyn SplitReader>> {
-    let Some(Unit { from, to, file }) = (unit.version == UNIT_VERSION)
+    let Some(Unit {
+        from,
+        to,
+        file,
+        mapping,
+    }) = (unit.version == UNIT_VERSION)
         .then(|| serde_json::from_slice(&unit.descriptor).ok())
         .flatten()
     else {
@@ -637,7 +795,7 @@ pub fn open_unit(
     };
     let rows = PartReader::new(store, file, schema).map_err(SourceError::from)?;
     Ok(Box::new(UnitReader {
-        rows: rows.between(from, to),
+        rows: rows.mapped(mapping).between(from, to),
         position: from,
         to,
     }))

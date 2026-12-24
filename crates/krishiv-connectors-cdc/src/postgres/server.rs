@@ -259,6 +259,21 @@ pub async fn slot_status<S: AsyncRead + AsyncWrite + Unpin>(
     read_slot(slot, &client.query(&sql).await?)
 }
 
+/// Whether updates and deletes of the table `c` (a row of `pg_class`) can be written to the log.
+///
+/// A change is written to a partition, so the partitions need the identity. The stream describes their root, so
+/// without one there it does not say which columns are the key. Postgres does not use a deferrable key.
+pub(super) const HAS_IDENTITY: &str = "NOT EXISTS (\
+    SELECT FROM (SELECT c.oid UNION SELECT p.relid::pg_catalog.oid \
+      FROM pg_catalog.pg_partition_tree(c.oid) p) part \
+    JOIN pg_catalog.pg_class l ON l.oid = part.oid \
+    WHERE (l.relkind <> 'p' OR l.oid = c.oid) \
+    AND l.relreplident <> 'f' \
+    AND NOT EXISTS (\
+      SELECT FROM pg_catalog.pg_index i \
+      WHERE i.indrelid = l.oid AND i.indisvalid AND i.indimmediate \
+      AND (l.relreplident = 'd' AND i.indisprimary OR l.relreplident = 'i' AND i.indisreplident)))";
+
 /// The publication `name` of the client's database.
 ///
 /// # Errors
@@ -274,20 +289,9 @@ pub async fn publication<S: AsyncRead + AsyncWrite + Unpin>(
              FROM pg_catalog.pg_publication WHERE pubname = {name_sql}"
         ))
         .await?;
-    // A change is written to a partition, so the partitions need the identity. The stream describes their root,
-    // so without one there it does not say which columns are the key. Postgres does not use a deferrable key.
     let tables = client
         .query(&format!(
-            "SELECT c.oid, n.nspname, c.relname, NOT EXISTS (\
-               SELECT FROM (SELECT c.oid UNION SELECT p.relid::pg_catalog.oid \
-                 FROM pg_catalog.pg_partition_tree(c.oid) p) part \
-               JOIN pg_catalog.pg_class l ON l.oid = part.oid \
-               WHERE (l.relkind <> 'p' OR l.oid = c.oid) \
-               AND l.relreplident <> 'f' \
-               AND NOT EXISTS (\
-                 SELECT FROM pg_catalog.pg_index i \
-                 WHERE i.indrelid = l.oid AND i.indisvalid AND i.indimmediate \
-                 AND (l.relreplident = 'd' AND i.indisprimary OR l.relreplident = 'i' AND i.indisreplident))) \
+            "SELECT c.oid, n.nspname, c.relname, {HAS_IDENTITY} \
              FROM pg_catalog.pg_publication_tables t \
              JOIN pg_catalog.pg_namespace n ON n.nspname = t.schemaname \
              JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = t.tablename \
@@ -298,12 +302,12 @@ pub async fn publication<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// A string constant that means the same whatever `standard_conforming_strings` is.
-fn literal(text: &str) -> String {
+pub(super) fn literal(text: &str) -> String {
     format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 /// The text of a column, `None` for null.
-fn text<'a>(
+pub(super) fn text<'a>(
     row: &'a Row,
     column: usize,
     what: &'static str,
@@ -317,7 +321,7 @@ fn text<'a>(
 }
 
 /// The value of a column, `None` for null.
-fn parsed<T: std::str::FromStr>(
+pub(super) fn parsed<T: std::str::FromStr>(
     row: &Row,
     column: usize,
     what: &'static str,
@@ -329,7 +333,7 @@ fn parsed<T: std::str::FromStr>(
 }
 
 /// The value of a column that is never null.
-fn required<T: std::str::FromStr>(
+pub(super) fn required<T: std::str::FromStr>(
     row: &Row,
     column: usize,
     what: &'static str,
@@ -337,7 +341,7 @@ fn required<T: std::str::FromStr>(
     parsed(row, column, what)?.ok_or(ServerError::Answer(what))
 }
 
-fn truth(row: &Row, column: usize, what: &'static str) -> Result<bool, ServerError> {
+pub(super) fn truth(row: &Row, column: usize, what: &'static str) -> Result<bool, ServerError> {
     match text(row, column, what)? {
         Some("t") => Ok(true),
         Some("f") => Ok(false),

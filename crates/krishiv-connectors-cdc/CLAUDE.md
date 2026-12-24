@@ -10,6 +10,8 @@ Change data capture source connectors. Today: the PostgreSQL replication client 
 ## Layout
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
   byte stream the caller opened.
+- `src/postgres/copy.rs` (tests in `copy_tests.rs`): the first copy of a table: adding it to the publication, the
+  exported snapshot and its position, and the rows as inserts at that position.
 - `src/postgres/lsn.rs`: log positions.
 - `src/postgres/reader.rs`: bounds-checked reads and `ProtocolError`.
 - `src/postgres/frame.rs`: `CopyData` bodies of the replication stream (data, keepalive, standby status).
@@ -40,10 +42,20 @@ Change data capture source connectors. Today: the PostgreSQL replication client 
 - A change of the slot's tables counts only after its file is written; a damaged newest file is an error, never a
   reason to read the one before.
 - `Value::Unchanged` is not NULL, and the non-key values of `OldRow::Key` are not NULL either: both mean "not sent".
+- A copy is one commit at the snapshot's position, made after `TableCopy::next` gave `None`. A copy that broke off is
+  thrown away and starts again from `Slot::join`; the hold stays, so the log after the new snapshot is there.
+- A table changed between the snapshot and the lock is refused (`CopyError::Changed`): the snapshot would show it
+  empty, or with columns it no longer has.
+- `pg_publication_tables` answers from today's catalog, also inside the snapshot, while `pg_attribute` answers from the
+  snapshot. Without its own check, a column dropped in between looks like one that the publication leaves out.
 - A row's `commit_lsn` is the transaction's **end**. It is known only at the commit, so spooled rows do not have it and
   `TableSchema::complete` adds it.
-- The server never says that a column was renamed. The feed compares two descriptions of one connection and stops the
-  table when a new column stands in the place of a missing one; a rename between two connections can go unseen.
+- The server never says that a column was renamed. The query compares its columns with those of each file (`rows::fit`):
+  a new one ends it and joins the next start; one that is gone, or has another type, stops its table alone. The user's
+  `ColumnMapping` says where the values of a gone column are, or that it is NULL. Never fill in NULL without that. A
+  column dropped and added again with the same name and type goes unseen.
+- A file reaches to the end of its last transaction, not to where the log is by then: else a query that starts again
+  with new columns would be given a file with the old ones.
 - An error names the table and column, never the value: it is the customer's data.
 - Sign-in is SCRAM-SHA-256 only, and `AuthenticationOk` before the server's own proof is refused.
 - After a half-read answer, a half-sent message or a stream message that cannot be read, the connection gives

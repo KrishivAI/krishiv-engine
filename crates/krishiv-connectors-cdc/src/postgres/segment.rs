@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
 use super::Lsn;
-use super::rows::{Change, ChangeRows, RowError, TableSchema, complete};
+use super::rows::{Change, ChangeRows, ColumnMapping, RowError, TableSchema, complete};
 
 /// The version of the files, in their footer.
 const VERSION_KEY: &str = "krishiv.segment";
@@ -573,7 +573,10 @@ impl OpenPart {
         self.file.write(&batch).await
     }
 
-    async fn close(mut self, table: u32, to: Lsn) -> Result<Part, SegmentError> {
+    /// The file reaches to its last transaction and not to `boundary`, where the log is by now. A query that stopped
+    /// after that transaction goes on with other columns, so it must not be given this file again.
+    async fn close(mut self, table: u32, boundary: Lsn) -> Result<Part, SegmentError> {
+        let to = self.ends.last().map_or(boundary, |(_, end)| *end);
         self.write_rows().await?;
         let path = self.file.path.to_string();
         let size = self.file.finish(&self.ends).await?;
@@ -688,6 +691,7 @@ pub struct PartReader {
     file: PartFile,
     path: Path,
     rows: SchemaRef,
+    mapping: ColumnMapping,
     opened: Option<Opened>,
     /// Only the transactions that end in `(from, to]` are read.
     from: Lsn,
@@ -722,8 +726,16 @@ impl PartReader {
             file,
             path,
             rows,
+            mapping: ColumnMapping::default(),
             opened: None,
         })
+    }
+
+    /// Reads columns that the file has under another name, or not at all.
+    #[must_use]
+    pub fn mapped(mut self, mapping: ColumnMapping) -> Self {
+        self.mapping = mapping;
+        self
     }
 
     /// Reads only the transactions that end after `from` and not after `to`.
@@ -804,7 +816,7 @@ impl PartReader {
         };
         let skip = count(&|end| end <= self.from);
         let take = count(&|end| end > self.from && end <= self.to);
-        let batch = complete(&self.rows, &spooled, runs)
+        let batch = complete(&self.rows, &self.mapping, &spooled, runs)
             .map_err(|e| SegmentError::rows(&self.path, e))?
             .slice(skip, take);
         opened.ends.truncate(ends);

@@ -3,6 +3,7 @@
 
 pub mod boundary;
 pub mod client;
+pub mod copy;
 pub mod feed;
 pub mod frame;
 mod log;

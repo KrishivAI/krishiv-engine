@@ -11,17 +11,25 @@
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int32Type;
 use krishiv_connectors_cdc::postgres::Lsn;
 use krishiv_connectors_cdc::postgres::client::{
     Client, ClientError, ReplicationStream, Row, SignIn,
 };
+use krishiv_connectors_cdc::postgres::copy::{CopyError, TableCopy, export, publish, release};
 use krishiv_connectors_cdc::postgres::frame::ServerFrame;
 use krishiv_connectors_cdc::postgres::pgoutput::{Message, Value};
 use krishiv_connectors_cdc::postgres::server::{
     ServerError, WalStatus, identify, publication, slot_status,
 };
+use krishiv_connectors_cdc::postgres::slot::{ServerId, Slot, SlotKey};
+use krishiv_stream::checkpoint_root::CheckpointRoot;
+use object_store::memory::InMemory;
+use object_store::path::Path;
 use tokio::net::TcpStream;
 
 /// A server that is stopped, and with `--rm` removed, when the test ends.
@@ -282,4 +290,265 @@ async fn start_checks_read_a_real_server() {
     let busy = slot_status(&mut other, "s").await.unwrap();
     assert!(matches!(busy.check(), Err(ServerError::InUse { .. })));
     drop(stream);
+}
+
+/// Starts the stream, and waits while the server still counts an earlier reader.
+async fn stream(server: &Server, slot: &str, from: Lsn) -> ReplicationStream<TcpStream> {
+    for _ in 0..100 {
+        let client = server.sign_in(&server.password).await.unwrap();
+        match client.start_replication(slot, from, &["p"]).await {
+            Ok(stream) => return stream,
+            Err(ClientError::Server { code, .. }) if code == "55006" => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    panic!("the slot stayed in use");
+}
+
+/// The first column of all rows that are left.
+async fn copied(copy: &mut TableCopy<TcpStream>) -> Vec<i32> {
+    let mut ids = Vec::new();
+    while let Some(batch) = copy.next(4096).await.unwrap() {
+        ids.extend(batch.column(0).as_primitive::<Int32Type>().values());
+    }
+    ids
+}
+
+/// Copies table `b`, and is killed after step `last` of the six; the target's rows and their position when it ends.
+async fn copy_b(
+    server: &Server,
+    slot: &mut Slot,
+    name: &str,
+    last: u32,
+) -> Option<(Vec<i32>, Lsn)> {
+    slot.join("b").await.unwrap();
+    if last == 1 {
+        return None;
+    }
+    let mut client = server.sign_in(&server.password).await.unwrap();
+    let table = publish(&mut client, "p", "public", "b").await.unwrap();
+    if last == 2 {
+        return None;
+    }
+    let exported = export(&mut client, name).await.unwrap();
+    if last == 3 {
+        return None;
+    }
+    slot.copy_from("b", exported.point).await.unwrap();
+    if last == 4 {
+        return None;
+    }
+    let other = server.sign_in(&server.password).await.unwrap();
+    let mut copy = TableCopy::begin(other, &exported, "p", &table)
+        .await
+        .unwrap();
+    release(&mut client, &exported).await.unwrap();
+    if last == 5 {
+        copy.next(1).await.unwrap();
+        return None;
+    }
+    let ids = copied(&mut copy).await;
+    if last == 6 {
+        return None;
+    }
+    slot.attach("b").await.unwrap();
+    Some((ids, exported.point))
+}
+
+/// The ids of `b` that the stream has after `point`, up to the row 0.
+async fn streamed(server: &Server, oid: u32, from: Lsn, point: Lsn) -> Vec<i32> {
+    let mut stream = stream(server, "s", from).await;
+    let (mut ids, mut open) = (Vec::new(), Vec::<i32>::new());
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(60), stream.next());
+        let ServerFrame::Data { payload, .. } = next.await.unwrap().unwrap().unwrap() else {
+            continue;
+        };
+        match Message::decode(payload).unwrap() {
+            Message::Insert { relation, new } if relation == oid => match &new[0] {
+                Value::Text(id) => open.push(std::str::from_utf8(id).unwrap().parse().unwrap()),
+                other => panic!("{other:?}"),
+            },
+            Message::Commit { end, .. } => {
+                let new = std::mem::take(&mut open);
+                if end > point {
+                    ids.extend(new);
+                }
+                if ids.last() == Some(&0) {
+                    ids.pop();
+                    return ids;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Docker and, on a cold cache, the network (the postgres image): --run-ignored only"]
+async fn a_copy_and_the_stream_have_every_row_once() {
+    let server = Server::start().await;
+    server.sql(
+        "create table a (id int primary key); create table b (id int primary key, v text); create table stop (x int); \
+         insert into b select -i, repeat('x', 100) from generate_series(1, 2000) i; create publication p for table a \
+         with (publish_via_partition_root)",
+    );
+    let mut client = server.sign_in(&server.password).await.unwrap();
+    let made = "SELECT lsn FROM pg_create_logical_replication_slot('s', 'pgoutput')";
+    let from: Lsn = text(&client.query(made).await.unwrap()[0], 0)
+        .parse()
+        .unwrap();
+    let mut writer = server.sign_in(&server.password).await.unwrap();
+    let writes = tokio::spawn(async move {
+        let sql = "DO $$ DECLARE i int := 0; BEGIN WHILE NOT EXISTS (SELECT FROM stop) LOOP i := i + 1; \
+                   INSERT INTO a VALUES (i); COMMIT; INSERT INTO b VALUES (i, NULL); COMMIT; \
+                   PERFORM pg_sleep(0.001); COMMIT; END LOOP; END $$";
+        writer.query(sql).await.map(|_| ())
+    });
+
+    let root = CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("slot"));
+    let key = SlotKey {
+        name: "s".to_owned(),
+        id: "one".to_owned(),
+    };
+    let id = ServerId {
+        system: "1".to_owned(),
+        timeline: 1,
+    };
+    let mut slot = Slot::create(root.clone(), key.clone(), id.clone(), from)
+        .await
+        .unwrap();
+    let mut copies = Vec::new();
+    // The first copy, then a new one of the attached table.
+    for round in 0..2 {
+        if round == 1 {
+            slot.stop("b").await.unwrap();
+        }
+        for last in 1..=7 {
+            slot = Slot::open(root.clone(), &key, &id, from).await.unwrap();
+            let name = format!("copy_{round}_{last}");
+            let result = copy_b(&server, &mut slot, &name, last).await;
+            assert_eq!(result.is_some(), last == 7);
+            copies.extend(result);
+        }
+    }
+    server.sql("insert into stop values (1)");
+    writes.await.unwrap().unwrap();
+    server.sql("insert into b values (0)");
+
+    let oid = publish(&mut client, "p", "public", "b").await.unwrap().oid;
+    let rows = client
+        .query("SELECT id FROM b WHERE id <> 0 ORDER BY id")
+        .await
+        .unwrap();
+    let all: Vec<i32> = rows
+        .iter()
+        .map(|row| text(row, 0).parse().unwrap())
+        .collect();
+    assert!(all.len() > 2000);
+    assert!(copies[0].1 < copies[1].1);
+    for (mut ids, point) in copies {
+        assert!(ids.len() >= 2000);
+        let later = streamed(&server, oid, from, point).await;
+        assert!(
+            !later.is_empty(),
+            "nothing was written after the copy at {point}"
+        );
+        ids.extend(later);
+        ids.sort_unstable();
+        assert!(
+            ids == all,
+            "at {point}: {} rows, not {}",
+            ids.len(),
+            all.len()
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Docker and, on a cold cache, the network (the postgres image): --run-ignored only"]
+async fn a_table_that_cannot_be_copied_is_refused() {
+    let server = Server::start().await;
+    server.sql(
+        "create publication p with (publish_via_partition_root); create table nokey (id int); create table nothing (id int primary key); \
+         alter table nothing replica identity nothing; insert into nokey values (1); insert into nothing values (1)",
+    );
+    let mut client = server.sign_in(&server.password).await.unwrap();
+    for table in ["nokey", "nothing"] {
+        let refused = publish(&mut client, "p", "public", table).await;
+        let shown = format!("public.{table}");
+        assert!(
+            matches!(&refused, Err(CopyError::Server(ServerError::NoIdentity(t))) if *t == shown),
+            "{refused:?}"
+        );
+        // Published, this would fail.
+        server.sql(&format!("update {table} set id = 2"));
+    }
+    let missing = publish(&mut client, "p", "public", "missing").await;
+    assert!(matches!(missing, Err(CopyError::NoTable(_))), "{missing:?}");
+
+    let changes = [
+        "truncate t",
+        "alter table t drop column v",
+        "alter table t rename column v to w",
+        "alter table t alter column v type varchar(9)",
+        "drop table t",
+        "drop table t; create table t (id int primary key, v text)",
+    ];
+    for (number, change) in changes.iter().enumerate() {
+        server.sql(
+            "drop table if exists t; create table t (id int primary key, v text); \
+             insert into t values (1, 'a')",
+        );
+        let table = publish(&mut client, "p", "public", "t").await.unwrap();
+        let exported = export(&mut client, &format!("c{number}")).await.unwrap();
+        server.sql(change);
+        let other = server.sign_in(&server.password).await.unwrap();
+        let result = TableCopy::begin(other, &exported, "p", &table)
+            .await
+            .map(|_| ());
+        assert!(
+            matches!(&result, Err(CopyError::Changed { table }) if table == "public.t"),
+            "{change}: {result:?}"
+        );
+        release(&mut client, &exported).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Docker and, on a cold cache, the network (the postgres image): --run-ignored only"]
+async fn a_copy_has_what_the_publication_has() {
+    let server = Server::start().await;
+    server.sql(
+        "create table \"F f\" (id int primary key, hidden text, v text); \
+         insert into \"F f\" values (1, 'h', 'a'), (2, 'h', null), (3, 'h', ''); \
+         create table parted (id int primary key, v text) partition by range (id); \
+         create table low partition of parted for values from (0) to (10); \
+         create table high partition of parted for values from (10) to (20); \
+         insert into parted values (1, 'a'), (11, 'b'); \
+         create publication p for table \"F f\" (id, v) where (id > 1), parted with (publish_via_partition_root)",
+    );
+    let mut client = server.sign_in(&server.password).await.unwrap();
+    for (number, (name, expected)) in [("F f", [2, 3]), ("parted", [1, 11])]
+        .into_iter()
+        .enumerate()
+    {
+        let table = publish(&mut client, "p", "public", name).await.unwrap();
+        let exported = export(&mut client, &format!("c{number}")).await.unwrap();
+        // After the snapshot: not in the copy.
+        server.sql(&format!(
+            "insert into \"{name}\" (id, v) values (4, 'late')"
+        ));
+        let other = server.sign_in(&server.password).await.unwrap();
+        let mut copy = TableCopy::begin(other, &exported, "p", &table)
+            .await
+            .unwrap();
+        release(&mut client, &exported).await.unwrap();
+        assert_eq!(copy.schema().rows().field(1).name(), "v", "the column list");
+        let mut ids = copied(&mut copy).await;
+        ids.sort_unstable();
+        assert_eq!(ids, expected, "{name}");
+    }
 }

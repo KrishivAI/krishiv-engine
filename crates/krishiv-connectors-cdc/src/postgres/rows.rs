@@ -18,17 +18,21 @@
 //! `commit_lsn` is the end of the transaction, which is known only when its commit arrives. Rows are therefore
 //! spooled without it, and [`complete`] adds it when they are read.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use arrow_array::builder::{
     BooleanBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder, Int64Builder,
     ListBuilder, StringViewBuilder,
 };
+use arrow_array::cast::AsArray;
 use arrow_array::{
-    ArrayRef, Int64Array, RecordBatch, StructArray, TimestampMicrosecondArray, new_null_array,
+    Array, ArrayRef, Int64Array, ListArray, RecordBatch, StringViewArray, StructArray,
+    TimestampMicrosecondArray, new_null_array,
 };
 use arrow_schema::{ArrowError, DataType as ArrowType, FieldRef, Fields, Schema, SchemaRef};
 use krishiv_types::{ArrayType, DataType};
+use serde::{Deserialize, Serialize};
 
 use super::Lsn;
 use super::pgoutput::{OldRow, Relation, Value};
@@ -271,7 +275,7 @@ impl TableSchema {
         &self.spooled
     }
 
-    /// [`complete`] for this table.
+    /// [`complete`] for rows with this table's columns.
     ///
     /// # Errors
     /// As [`complete`].
@@ -280,36 +284,12 @@ impl TableSchema {
         spooled: &RecordBatch,
         ends: impl IntoIterator<Item = (usize, Lsn)>,
     ) -> Result<RecordBatch, RowError> {
-        complete(&self.rows, spooled, ends)
+        complete(&self.rows, &ColumnMapping::default(), spooled, ends)
     }
 
     /// Whether the server sends a key with an update or delete. With the whole row as identity each column is one.
     pub(crate) fn has_key(&self) -> bool {
         self.columns.iter().any(|c| c.key)
-    }
-
-    /// A column of `old` that can have become a new one here. The server does not say whether a column was renamed
-    /// or dropped and another added. A rename keeps the place between the other columns and an added column comes
-    /// last, so only a new column in the place of one that is gone can be a rename.
-    pub(crate) fn renamed(&self, old: &Self) -> Option<(&str, String)> {
-        // The columns that `other` does not have, with the number of shared columns before each.
-        fn only<'a>(own: &'a TableSchema, other: &TableSchema) -> Vec<(usize, &'a str)> {
-            let mut shared = 0;
-            let mut only = Vec::new();
-            for column in &own.columns {
-                if other.columns.iter().any(|c| c.name == column.name) {
-                    shared += 1;
-                } else {
-                    only.push((shared, column.name.as_str()));
-                }
-            }
-            only
-        }
-        let gone = only(old, self);
-        only(self, old).into_iter().find_map(|(place, new)| {
-            let (_, was) = gone.iter().find(|(p, _)| *p == place)?;
-            Some((new, (*was).to_owned()))
-        })
     }
 
     fn position(&self, lsn: Lsn) -> Result<i64, RowError> {
@@ -319,16 +299,137 @@ impl TableSchema {
     }
 }
 
+/// Why a [`ColumnMapping`] is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MappingError {
+    /// It says what became of a column that the query does not read.
+    #[error("the query does not read a column `{column}`")]
+    Unknown {
+        /// The column.
+        column: String,
+    },
+    /// The query reads the new column already.
+    #[error("column `{column}` cannot be read from `{target}`, which the query reads itself")]
+    Read {
+        /// The column.
+        column: String,
+        /// Where its values would come from.
+        target: String,
+    },
+    /// Two columns would have the values of one.
+    #[error("two columns cannot both be read from `{target}`")]
+    Twice {
+        /// The column with the values.
+        target: String,
+    },
+}
+
+/// What the user says became of the columns that a table does not have any more. The server does not say whether a
+/// column was dropped or renamed. A key is a column the query reads; its value is the column of the table that now
+/// holds it, or `None` when it was dropped and is to be NULL.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ColumnMapping(BTreeMap<String, Option<String>>);
+
+/// Where a file has a column of the query.
+enum Place {
+    At(usize),
+    /// Dropped, and the user knows.
+    Null,
+    Gone,
+    /// Under its own name, and the file has the column it is mapped to as well.
+    Both(String),
+}
+
+impl ColumnMapping {
+    /// Checks `columns` against the rows a query reads, a schema like [`TableSchema::rows`].
+    ///
+    /// # Errors
+    /// A key is not a column of the query, a target is one, or two keys have one target.
+    pub fn new(
+        columns: BTreeMap<String, Option<String>>,
+        query: &SchemaRef,
+    ) -> Result<Self, MappingError> {
+        let read = |name: &str| own(query).iter().any(|f| f.name() == name);
+        let mut targets = BTreeSet::new();
+        for (column, target) in &columns {
+            if !read(column) {
+                return Err(MappingError::Unknown {
+                    column: column.clone(),
+                });
+            }
+            let Some(target) = target else { continue };
+            if read(target) {
+                return Err(MappingError::Read {
+                    column: column.clone(),
+                    target: target.clone(),
+                });
+            }
+            if !targets.insert(target) {
+                return Err(MappingError::Twice {
+                    target: target.clone(),
+                });
+            }
+        }
+        Ok(Self(columns))
+    }
+
+    /// Whether it says nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn place(&self, column: &str, file: &[FieldRef]) -> Place {
+        let at = |name: &str| file.iter().position(|f| f.name() == name);
+        let mapped = self.0.get(column);
+        let target = mapped.and_then(Option::as_deref);
+        match (at(column), target.and_then(at)) {
+            (Some(_), Some(_)) => Place::Both(target.unwrap_or_default().to_owned()),
+            (Some(at), None) | (None, Some(at)) => Place::At(at),
+            (None, None) if mapped.is_some_and(Option::is_none) => Place::Null,
+            (None, None) => Place::Gone,
+        }
+    }
+}
+
+/// The table's own columns of a schema like [`TableSchema::rows`].
+fn own(rows: &SchemaRef) -> &[FieldRef] {
+    let own = rows.fields().len().saturating_sub(ADDED);
+    rows.fields().get(..own).unwrap_or_default()
+}
+
+/// Whether two columns are the same but for their names.
+fn same_type(a: &FieldRef, b: &FieldRef) -> bool {
+    a.data_type() == b.data_type()
+        && a.is_nullable() == b.is_nullable()
+        && a.metadata() == b.metadata()
+}
+
 /// How the columns of a table fit those a query reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fit {
-    /// The query reads each of them. It may read more: those are NULL.
+    /// The query reads each of them, and the table has each that the query reads or the user said it was dropped.
     Fits,
     /// The table has columns the query does not read. This is the query's schema with them added.
     NewColumns(SchemaRef),
+    /// The table lacks columns the query reads, and the user did not say what became of them.
+    Gone {
+        /// The columns.
+        columns: Vec<String>,
+        /// The columns the query does not read. One of them can be a column that was renamed.
+        new: Vec<FieldRef>,
+    },
+    /// The table has a column again that the user mapped to another one, which it has too.
+    Both {
+        /// The column.
+        column: String,
+        /// The one it is mapped to.
+        target: String,
+    },
     /// A column has another type than the query reads.
     OtherType {
-        /// The column.
+        /// The column, as the query names it.
         column: String,
         /// Its type in the table.
         file: String,
@@ -339,42 +440,58 @@ pub enum Fit {
 
 /// Compares the rows of one version of a table with those of a query; both are schemas like [`TableSchema::rows`].
 #[must_use]
-pub fn fit(rows: &SchemaRef, query: &SchemaRef) -> Fit {
+pub fn fit(rows: &SchemaRef, query: &SchemaRef, mapping: &ColumnMapping) -> Fit {
     if rows == query {
         return Fit::Fits;
     }
-    let own = |schema: &SchemaRef| schema.fields().len().saturating_sub(ADDED);
-    let (of_query, added) = query.fields().split_at(own(query));
-    let mut new = Vec::new();
-    for field in &rows.fields()[..own(rows)] {
-        match of_query.iter().find(|f| f.name() == field.name()) {
-            Some(read) if read == field => {}
-            Some(read) => {
-                return Fit::OtherType {
+    let (in_file, of_query) = (own(rows), own(query));
+    let mut read = BTreeSet::new();
+    let mut columns = Vec::new();
+    for field in of_query {
+        match mapping.place(field.name(), in_file) {
+            Place::At(at) => {
+                read.insert(at);
+                if let Some(found) = in_file.get(at).filter(|f| !same_type(f, field)) {
+                    return Fit::OtherType {
+                        column: field.name().clone(),
+                        file: found.data_type().to_string(),
+                        query: field.data_type().to_string(),
+                    };
+                }
+            }
+            Place::Null => {}
+            Place::Gone => columns.push(field.name().clone()),
+            Place::Both(target) => {
+                return Fit::Both {
                     column: field.name().clone(),
-                    file: field.data_type().to_string(),
-                    query: read.data_type().to_string(),
+                    target,
                 };
             }
-            None => new.push(Arc::clone(field)),
         }
+    }
+    let new = in_file.iter().enumerate();
+    let new = new.filter(|(at, _)| !read.contains(at));
+    let new: Vec<FieldRef> = new.map(|(_, field)| Arc::clone(field)).collect();
+    if !columns.is_empty() {
+        return Fit::Gone { columns, new };
     }
     if new.is_empty() {
         return Fit::Fits;
     }
-    let fields = of_query.iter().cloned().chain(new);
-    let fields: Fields = fields.chain(added.iter().cloned()).collect();
+    let added = query.fields().iter().skip(of_query.len());
+    let fields: Fields = of_query.iter().chain(&new).chain(added).cloned().collect();
     Fit::NewColumns(Arc::new(Schema::new(fields)))
 }
 
 /// Turns spooled rows into the rows of a query, whose schema is `rows` (like [`TableSchema::rows`]). A column that
-/// the file does not have is NULL. `ends` says for each run of rows, in order, how many there are and where their
+/// `mapping` says was dropped is NULL, and a renamed one has the query's name, in `_unchanged` too. `ends` says for each run of rows, in order, how many there are and where their
 /// transaction ends.
 ///
 /// # Errors
 /// The runs do not cover the rows, a position is out of range, or the schemas do not [`fit`].
 pub fn complete(
     rows: &SchemaRef,
+    mapping: &ColumnMapping,
     spooled: &RecordBatch,
     ends: impl IntoIterator<Item = (usize, Lsn)>,
 ) -> Result<RecordBatch, RowError> {
@@ -388,8 +505,7 @@ pub fn complete(
             .map_err(|_| mismatch("the end of a transaction is out of range"))?;
         commit_lsn.resize(commit_lsn.len() + run, end);
     }
-    let own = rows.fields().len().saturating_sub(ADDED);
-    let query = &rows.fields()[..own];
+    let query = own(rows);
     let fields = spooled.schema_ref().fields();
     let Some(in_file) = fields.len().checked_sub(SPOOLED.len()) else {
         return Err(mismatch("a segment file lacks a column"));
@@ -398,7 +514,8 @@ pub fn complete(
     let [change_type, change_lsn, commit_ts, unchanged] = added else {
         return Err(mismatch("a segment file lacks a column"));
     };
-    let Some(ArrowType::Struct(sequence)) = rows.fields().get(own + 1).map(|f| f.data_type())
+    let Some(ArrowType::Struct(sequence)) =
+        rows.fields().get(query.len() + 1).map(|f| f.data_type())
     else {
         return Err(mismatch("the sequence is not a struct"));
     };
@@ -412,36 +529,73 @@ pub fn complete(
         None,
     )?;
     let in_file = &fields[..in_file];
+    let mut renamed = Vec::new();
     let mut columns = if in_file == query {
         table.to_vec()
     } else {
         let mut found = 0;
-        let columns = query
-            .iter()
-            .map(|field| {
-                let at = in_file.iter().position(|f| f == field);
-                at.and_then(|at| table.get(at)).map_or_else(
-                    || new_null_array(field.data_type(), spooled.num_rows()),
-                    |column| {
-                        found += 1;
-                        Arc::clone(column)
-                    },
-                )
-            })
-            .collect();
+        let mut columns = Vec::with_capacity(rows.fields().len());
+        for field in query {
+            let at = match mapping.place(field.name(), in_file) {
+                Place::Null => {
+                    columns.push(new_null_array(field.data_type(), spooled.num_rows()));
+                    continue;
+                }
+                Place::At(at) => at,
+                Place::Gone | Place::Both(_) => return Err(misfit()),
+            };
+            let (Some(own), Some(column)) = (in_file.get(at), table.get(at)) else {
+                return Err(misfit());
+            };
+            if !same_type(own, field) {
+                return Err(misfit());
+            }
+            if own.name() != field.name() {
+                renamed.push((own.name().as_str(), field.name().as_str()));
+            }
+            found += 1;
+            columns.push(Arc::clone(column));
+        }
         if found != in_file.len() {
-            return Err(mismatch(
-                "a segment file has a column that the query does not read",
-            ));
+            return Err(misfit());
         }
         columns
+    };
+    let unchanged = if renamed.is_empty() {
+        Arc::clone(unchanged)
+    } else {
+        rename(unchanged, &renamed)?
     };
     columns.extend([
         Arc::clone(change_type),
         Arc::new(sequence) as ArrayRef,
-        Arc::clone(unchanged),
+        unchanged,
     ]);
     Ok(RecordBatch::try_new(Arc::clone(rows), columns)?)
+}
+
+/// Replaces the first name of each pair in `renamed` with the second, in lists of names.
+fn rename(lists: &ArrayRef, renamed: &[(&str, &str)]) -> Result<ArrayRef, RowError> {
+    let names = lists.as_list_opt::<i32>();
+    let names = names.and_then(|l| Some((l, l.values().as_string_view_opt()?)));
+    let (Some((list, names)), ArrowType::List(item)) = (names, lists.data_type()) else {
+        return Err(mismatch("`_unchanged` is not a list of names"));
+    };
+    let now = |name| {
+        let pair = renamed.iter().find(|(old, _)| *old == name);
+        pair.map_or(name, |(_, new)| *new)
+    };
+    let names: StringViewArray = names.iter().map(|name| name.map(now)).collect();
+    Ok(Arc::new(ListArray::try_new(
+        Arc::clone(item),
+        list.offsets().clone(),
+        Arc::new(names),
+        list.nulls().cloned(),
+    )?))
+}
+
+fn misfit() -> RowError {
+    mismatch("a segment file has other columns than the query reads")
 }
 
 fn mismatch(what: &str) -> RowError {
