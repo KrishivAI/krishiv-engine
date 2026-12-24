@@ -54,6 +54,7 @@
 //! (refused), nested assignment keys and column defaults for an omitted `INSERT` column (its
 //! default, else `NULL`, is written).
 
+use krishiv_common::error::ErrorClass;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -251,15 +252,19 @@ impl Session {
         &self,
         m: &MergeStatement,
     ) -> Result<Option<DataFrame>, KrishivError> {
-        let plain = self.with_locals(Vec::new());
+        // The target is opened as a write target, so its files are written with a write key.
+        let plain = self.for_rewrite();
         let Ok(probe) = plain
             .analyze_variable_query(&format!("SELECT * FROM {}", m.target))
             .await
         else {
             return Ok(None);
         };
-        let Ok((_, physical)) = plain.physical(&probe.analyzed, &probe.env).await else {
-            return Ok(None);
+        let physical = match plain.physical(&probe.analyzed, &probe.env).await {
+            Ok((_, physical)) => physical,
+            // A catalog that refuses the write is the statement's error, not a missing ability.
+            Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
+            Err(_) => return Ok(None),
         };
         let Some(scan) = first_scan(physical.root()) else {
             return Ok(None);
