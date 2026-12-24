@@ -20,6 +20,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/engine/columnar.rs` `KrishivParquetHandler` over krishiv-io's `ScanStream`/`ParquetFormat`
 - `src/engine/eval/` `KrishivEvaluationHandler`, the kernel's evaluator over Arrow compute
 - `src/features.rs` Krishiv's reader allow-list on a `ReadProtocol`
+- `src/properties.rs` the `delta.` table properties a create takes (delta-spark's known keys), and the ones Krishiv stores itself
 - `src/table/mod.rs` `DeltaTable`, the `TableProvider` of one table at one version
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
 - `src/commit/` `commit`: the commit loop over `StagedCommit`
@@ -29,6 +30,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
 - `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`
+- `src/optimize/` `OPTIMIZE` and `REORG .. APPLY (PURGE)`: `plan.rs` the bins (no IO), `files.rs` the files considered, `run.rs` `Optimize` (hands each bin out as a scan and a sink, then commits; the session runs the copies), `metrics.rs` the result row and `operationMetrics`, `curve.rs` the Z-order and Hilbert keys
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
 - `src/mv.rs` `DeltaMvTable`, krishiv-exec's `MvTable` on a Delta table
 - Metadata-only DDL: `src/alter/` and `src/commit/metadata.rs`

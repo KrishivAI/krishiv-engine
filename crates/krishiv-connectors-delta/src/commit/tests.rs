@@ -1385,3 +1385,5 @@ fn a_metadata_commit_the_reader_would_refuse_is_never_written() {
 }
 
 mod sink;
+
+mod rearrange;

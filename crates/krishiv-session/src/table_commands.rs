@@ -1941,12 +1941,16 @@ pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
 mod metric_view;
+#[cfg(not(feature = "delta"))]
+mod optimize_off;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
 #[cfg(feature = "delta")]
 mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
+#[cfg(feature = "delta")]
+mod delta_optimize;
 #[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]

@@ -96,6 +96,19 @@ pub fn statement_reads(statement: &Statement) -> Option<Vec<Cow<'_, Query>>> {
             Vec::new(),
             d.where_clause.as_ref(),
         ))]),
+        // They copy rows of the table, so they ask `Select` on it as well.
+        Statement::Optimize(o) => Some(vec![Cow::Owned(select_from(
+            &o.table,
+            None,
+            Vec::new(),
+            o.where_clause.as_ref(),
+        ))]),
+        Statement::Reorg(r) => Some(vec![Cow::Owned(select_from(
+            &r.table,
+            None,
+            Vec::new(),
+            r.where_clause.as_ref(),
+        ))]),
         Statement::Merge(m) => {
             if merge_reads_a_relation(m) {
                 return None;

@@ -129,6 +129,7 @@ pub(crate) async fn commit_metadata(
         changes_protocol: change.protocol.is_some(),
         domains: Vec::new(),
         blind_append: true,
+        snapshot_isolation: false,
         limits: *engine.limits(),
         sink_app_id: None,
     }));

@@ -1128,6 +1128,17 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
   a qualified name (`t.p`) and a struct field (`s.p`, a data column for delta-spark) are refused, and
   so is a string compared with a `TIMESTAMP` partition column, which delta-spark casts in
   `spark.sql.session.timeZone` (Krishiv's filter translation does not know the zone yet).
+- **Table properties of a create or replace.** Keys under `delta.` are checked and spelled as
+  delta-spark does (`DELTA_UNKNOWN_CONFIGURATION`), but the setting that error names,
+  `spark.databricks.delta.allowArbitraryProperties.enabled`, is not supported. The
+  `delta.autoOptimize*` properties are stored and not acted on: Krishiv runs no automatic
+  compaction. A value of theirs that is not a boolean fails with
+  `KRISHIV_INVALID_FORMAT_OPTION_VALUE`, where delta-spark raises Java's `IllegalArgumentException`.
+- **`OPTIMIZE` and `REORG`** (`tests/fixtures/delta-4.4.1/OPTIMIZE.json`). A bad value of
+  `spark.databricks.delta.optimize.{minFileSize,maxFileSize,maxDeletedRowsRatio,batchSize}` fails when
+  the statement runs, with delta-spark's error, where delta-spark fails at `SET`. `maxThreads` and
+  `repartition.enabled` are not read: files are compacted on up to 15 tasks at once. `ZORDER BY`,
+  `OPTIMIZE ... FULL` and tables with row tracking are refused by name.
 - **Write options** (`tests/fixtures/delta-4.4.1/OPTIONS.json`). Values are checked as
   delta-spark checks them (`DELTA_ILLEGAL_OPTION`, `DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS`) and
   unknown names are accepted, as delta-spark only logs them; `userMetadata` and `mergeSchema`

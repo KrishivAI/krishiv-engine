@@ -1,0 +1,700 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Runs `OPTIMIZE` and `REORG TABLE … APPLY (PURGE)`: plans the bins, hands each out as a scan
+//! and a sink, and commits what the sinks wrote.
+//!
+//! The crate runs no queries: the caller copies each [`BinWrite`]'s scan into its sink, with one
+//! writer (so a bin becomes one file), then gives the batch back to [`Optimize::commit`].
+//!
+//! Every batch commits on the version the statement read, so an earlier batch of the same
+//! statement is a winner that removed other files. A concurrent change of the table's metadata or
+//! protocol restarts the commit on the new version when every rewritten file is still live and
+//! unchanged there, as delta-spark's `OptimizeExecutor.commitAndRetry` does.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use arrow_array::RecordBatch;
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
+use arrow_schema::{DataType as ArrowType, Field, Schema};
+use delta_kernel::schema::{DataType, StructType};
+use delta_kernel::table_features::ColumnMappingMode;
+use delta_kernel::table_properties::DataSkippingNumIndexedCols;
+use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
+use krishiv_common::config::{Config, parse_byte_size};
+use krishiv_common::error::{
+    DeltaNonPartitionColumnReference, DeltaOptimizeFullNotSupported, ErrorClass, InternalError,
+    InvalidConfValueRequirement, InvalidConfValueTypeMismatch, KrishivError,
+    KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
+};
+use krishiv_exec::{ScanPushdown, Sink};
+use krishiv_plan::Expr;
+
+use super::files::candidates;
+use super::metrics::{self, DvCounts, Totals};
+use super::plan::{Bin, Mode, batches, plan};
+use crate::commit::actions::TableActions;
+use crate::commit::winner::FileAction;
+use crate::commit::{CommitOperation, ReadSet, StagedCommit, StagedRemoves, commit};
+use crate::engine::DeltaEngine;
+use crate::error::from_kernel;
+use crate::features::{WriteProtocol, check_write};
+use crate::table::{DeltaTable, OpenOptions, ScanUnit, hadoop_path};
+use crate::write::dml::{partition_values_of, paths_of};
+use crate::write::files::{FileLimits, Written, delete_files, file_uuid};
+use crate::write::filter::{FilterRefusal, partition_predicate};
+use crate::write::sink::{ExactCheck, Staged, checkpoint_if_due, for_each_scan_batch, stage_sink};
+
+/// `delta.dataSkippingNumIndexedCols` of a table that does not set it.
+const DEFAULT_INDEXED_COLUMNS: u64 = 32;
+/// The Parquet footers a `PURGE` reads at once.
+const FOOTER_READS: usize = 16;
+/// The prefix of the confs.
+const CONF: &str = "spark.databricks.delta.optimize.";
+
+fn internal(message: &str) -> KrishivError {
+    InternalError {
+        message: message.to_owned(),
+    }
+    .into()
+}
+
+/// The statement.
+#[derive(Debug, Clone, Default)]
+pub struct OptimizeSpec {
+    /// `REORG TABLE … APPLY (PURGE)` instead of `OPTIMIZE`.
+    pub purge: bool,
+    /// `OPTIMIZE .. FULL`.
+    pub full: bool,
+    /// `ZORDER BY`, which is not supported yet.
+    pub z_order: bool,
+    /// The `WHERE` condition, over the table's columns.
+    pub predicate: Option<Expr>,
+    /// The condition as the commit's `operationParameters.predicate` shows it.
+    pub predicate_text: Option<String>,
+    /// The commit's `userMetadata`.
+    pub user_metadata: Option<String>,
+}
+
+/// One bin to copy: every row `scan` gives goes into `sink`, by one writer.
+pub struct BinWrite {
+    /// The live rows of the bin's files.
+    pub scan: Arc<dyn ScanPushdown>,
+    /// Writes the bin's file and leaves it uncommitted.
+    pub sink: Arc<dyn Sink>,
+    staged: Staged,
+    files: Vec<usize>,
+}
+
+impl std::fmt::Debug for BinWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BinWrite")
+            .field("files", &self.files)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The bins of one commit.
+#[derive(Debug)]
+pub struct OptimizeBatch {
+    /// The bins, to run in any order.
+    pub bins: Vec<BinWrite>,
+}
+
+impl OptimizeBatch {
+    /// What the sinks have written so far.
+    fn written(&self) -> (Written, usize) {
+        let mut all = Written::default();
+        let mut finished = 0;
+        for bin in &self.bins {
+            let staged = bin
+                .staged
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(written) = staged {
+                finished += 1;
+                all.merge(written);
+            }
+        }
+        (all, finished)
+    }
+}
+
+/// A planned statement (see the module docs).
+#[derive(Debug)]
+pub struct Optimize {
+    table: DeltaTable,
+    spec: OptimizeSpec,
+    config: Config,
+    batches: VecDeque<Vec<Bin>>,
+    totals: Totals,
+}
+
+impl Optimize {
+    /// Plans `spec` on `table`, whose settings came from `config`.
+    ///
+    /// # Errors
+    /// `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` for a table Krishiv does not write,
+    /// `DELTA_OPTIMIZE_FULL_NOT_SUPPORTED` for `FULL` on an unclustered table,
+    /// `DELTA_NON_PARTITION_COLUMN_REFERENCE` when the condition names another column,
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a condition of a form that is not translated,
+    /// `INVALID_CONF_VALUE` for a conf, or a failed read.
+    pub async fn plan(
+        table: DeltaTable,
+        spec: OptimizeSpec,
+        config: &Config,
+    ) -> Result<Self, KrishivError> {
+        // Before any file is written; a liquid clustered table is refused here (its `clustering`
+        // feature is not writable), so every table past this point is unclustered.
+        check_write(table.name(), &WriteProtocol::of(table.snapshot()))?;
+        if spec.full {
+            return Err(DeltaOptimizeFullNotSupported {}.into());
+        }
+        if spec.z_order {
+            return Err(KrishivUnsupportedFeature {
+                feature: "OPTIMIZE .. ZORDER BY".to_owned(),
+            }
+            .into());
+        }
+        let start_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        let confs = Confs::read(config)?;
+        let selected = match &spec.predicate {
+            Some(filter) => Some(selected_paths(&table, filter).await?),
+            None => None,
+        };
+        let keep = move |unit: &ScanUnit| selected.as_ref().is_none_or(|s| s.contains(&unit.path));
+        let mode = if spec.purge {
+            Mode::Purge {
+                extra_columns: units_with_extra_columns(&table, &keep).await?,
+            }
+        } else {
+            Mode::Compaction {
+                min_file_size: confs.min_file_size,
+                max_deleted_ratio: confs.max_deleted_ratio,
+            }
+        };
+        let inner = Arc::clone(table.inner());
+        let files = table
+            .engine()
+            .delta_blocking(move |e| {
+                candidates(
+                    e,
+                    &inner.snapshot,
+                    &inner.partitions,
+                    &inner.units,
+                    false,
+                    keep,
+                )
+            })
+            .await?
+            .map_err(|e| from_kernel(&e, table.name()))?;
+        let considered = files.len() as u64;
+        let planned = plan(&mode, files, confs.max_file_size);
+        let partitions: HashSet<usize> = planned.bins.iter().map(|b| b.partition).collect();
+        let bins = planned.bins.len() as u64;
+        let batches = batches(planned.bins, confs.batch_size);
+        let table_columns = table.snapshot().schema().fields().len() as u64;
+        let indexed = match table
+            .snapshot()
+            .table_properties()
+            .data_skipping_num_indexed_cols
+        {
+            None => DEFAULT_INDEXED_COLUMNS,
+            Some(DataSkippingNumIndexedCols::AllColumns) => u64::MAX,
+            Some(DataSkippingNumIndexedCols::NumColumns(n)) => n,
+        };
+        let totals = Totals {
+            partitions: partitions.len() as u64,
+            bins,
+            batches: batches.len() as u64,
+            considered,
+            start_ms,
+            table_columns,
+            columns_with_stats: indexed.min(table_columns),
+            ..Totals::default()
+        };
+        Ok(Self {
+            table,
+            spec,
+            config: config.clone(),
+            batches: batches.into(),
+            totals,
+        })
+    }
+
+    /// The next bins to copy and commit together; `None` when nothing is left.
+    pub fn next_batch(&mut self) -> Option<OptimizeBatch> {
+        loop {
+            let bins: Vec<BinWrite> = self
+                .batches
+                .pop_front()?
+                .into_iter()
+                .filter(|bin| !bin.files.is_empty())
+                .map(|bin| self.bin_write(&bin))
+                .collect();
+            if !bins.is_empty() {
+                return Some(OptimizeBatch { bins });
+            }
+        }
+    }
+
+    fn bin_write(&self, bin: &Bin) -> BinWrite {
+        let files: Vec<usize> = bin.files.iter().map(|f| f.unit).collect();
+        let paths = files
+            .iter()
+            .filter_map(|i| self.table.units().get(*i))
+            .map(|u| u.path.clone())
+            .collect();
+        let staged: Staged = Arc::new(Mutex::new(None));
+        // delta-spark writes a bin as one file, whatever its size.
+        let limits = FileLimits {
+            target_bytes: 0,
+            ..FileLimits::default()
+        };
+        BinWrite {
+            scan: Arc::new(self.table.files_scan(&paths)),
+            sink: stage_sink(&self.table, Arc::clone(&staged), limits),
+            staged,
+            files,
+        }
+    }
+
+    /// Commits a batch whose bins have all been copied.
+    ///
+    /// # Errors
+    /// The conflict with a concurrent commit, or a failed read or write. The files written stay
+    /// where they are (`VACUUM` removes them): the commit may have landed.
+    pub async fn commit(&mut self, batch: OptimizeBatch) -> Result<(), KrishivError> {
+        let (written, finished) = batch.written();
+        if finished != batch.bins.len() {
+            delete_files(self.table.engine(), &written.paths).await;
+            return Err(internal(
+                "a bin of OPTIMIZE was committed before its copy ended",
+            ));
+        }
+        let mut inputs = Vec::new();
+        for i in batch.bins.iter().flat_map(|b| &b.files) {
+            let unit = self.table.units().get(*i);
+            inputs.push(
+                unit.ok_or_else(|| internal("a bin names an unknown file"))?
+                    .clone(),
+            );
+        }
+        let mut dvs = DvCounts::default();
+        for unit in inputs.iter().filter(|u| u.dv.has_vector()) {
+            dvs.vectors += 1;
+            let rows = unit
+                .dv
+                .cardinality()
+                .map_err(|e| from_kernel(&e, self.table.name()))?;
+            dvs.rows += rows.unwrap_or(0);
+        }
+        let added = sizes_of(&written.adds)?;
+        let removed: Vec<u64> = inputs.iter().map(|u| u.size).collect();
+
+        let write_id = file_uuid();
+        let mut table = self.table.clone();
+        loop {
+            let (removes, files) = removes_of(&table, &inputs).await?;
+            let staged = StagedCommit {
+                table: table.name().to_owned(),
+                write_id: write_id.clone(),
+                idempotency_key: None,
+                operation: if self.spec.purge {
+                    CommitOperation::Reorg
+                } else {
+                    CommitOperation::Optimize
+                },
+                operation_parameters: self.parameters(),
+                operation_metrics: metrics::operation_metrics(&added, &removed, dvs),
+                adds: written.adds.clone(),
+                removes,
+                dv_updates: Vec::new(),
+                dv_descriptors: HashMap::new(),
+                read_set: ReadSet {
+                    files,
+                    ..ReadSet::default()
+                },
+                user_metadata: self.spec.user_metadata.clone(),
+                sink: None,
+                actions: TableActions::default(),
+            };
+            let snapshot = Arc::clone(table.snapshot());
+            match commit(table.engine(), snapshot, staged, table.retry_limits()).await {
+                Ok(committed) => {
+                    if committed.deduplicated {
+                        // The batch already landed: its files here are referenced by nothing.
+                        delete_files(table.engine(), &written.paths).await;
+                    } else {
+                        let name = table.name().to_owned();
+                        checkpoint_if_due(table.engine(), table.snapshot(), &committed, name);
+                    }
+                    break;
+                }
+                Err(e) if restarts(&e) => {
+                    let latest = self.reopen().await?;
+                    if latest.version() <= table.version() || !still_live(&latest, &inputs) {
+                        return Err(e);
+                    }
+                    table = latest;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        self.totals.added.extend(added);
+        self.totals.removed.extend(removed);
+        self.totals.dvs.vectors += dvs.vectors;
+        self.totals.dvs.rows += dvs.rows;
+        Ok(())
+    }
+
+    /// Deletes what the sinks of a batch that will not be committed wrote.
+    pub async fn abort(&self, batch: OptimizeBatch) {
+        let (written, _) = batch.written();
+        delete_files(self.table.engine(), &written.paths).await;
+    }
+
+    /// The statement's result row. `parallelism`: the bins copied at once.
+    ///
+    /// # Errors
+    /// Only a bug in the metrics' columns.
+    pub fn finish(mut self, parallelism: u64) -> Result<RecordBatch, KrishivError> {
+        let totals = &mut self.totals;
+        totals.parallelism = parallelism;
+        totals.skipped = totals
+            .considered
+            .saturating_sub(totals.removed.len() as u64);
+        metrics::result(&hadoop_path(self.table.engine().table_root()), totals)
+            .map_err(|e| internal(&format!("the OPTIMIZE metrics: {e}")))
+    }
+
+    fn parameters(&self) -> Vec<(String, Option<String>)> {
+        let predicate: Vec<&str> = self.spec.predicate_text.as_deref().into_iter().collect();
+        let predicate = serde_json::Value::from(predicate).to_string();
+        let entries = if self.spec.purge {
+            vec![("predicate", predicate), ("applyPurge", "true".to_owned())]
+        } else {
+            vec![
+                ("predicate", predicate),
+                ("zOrderBy", "[]".to_owned()),
+                ("clusterBy", "[]".to_owned()),
+                ("auto", "false".to_owned()),
+            ]
+        };
+        entries
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), Some(v)))
+            .collect()
+    }
+
+    async fn reopen(&self) -> Result<DeltaTable, KrishivError> {
+        let options = OpenOptions {
+            name: Some(self.table.name().to_owned()),
+            ..OpenOptions::default()
+        };
+        DeltaTable::open_with(self.table.engine().clone(), options, &self.config).await
+    }
+}
+
+/// Whether a commit that failed with `error` may be tried again on the new version.
+fn restarts(error: &KrishivError) -> bool {
+    matches!(
+        error.error_class(),
+        ErrorClass::DeltaMetadataChanged | ErrorClass::DeltaProtocolChanged
+    )
+}
+
+/// Whether `table` still has every one of `inputs`, with the same deleted rows.
+fn still_live(table: &DeltaTable, inputs: &[ScanUnit]) -> bool {
+    let live: HashMap<&str, &ScanUnit> =
+        table.units().iter().map(|u| (u.path.as_str(), u)).collect();
+    inputs
+        .iter()
+        .all(|i| live.get(i.path.as_str()).is_some_and(|u| u.dv == i.dv))
+}
+
+/// The paths of the files in the partitions `filter` selects.
+async fn selected_paths(
+    table: &DeltaTable,
+    filter: &Expr,
+) -> Result<HashSet<String>, KrishivError> {
+    let partitions = table.partition_columns();
+    let schema = table.snapshot().schema();
+    let predicate =
+        partition_predicate(filter, &schema, &partitions, &[]).map_err(
+            |refusal| match refusal {
+                FilterRefusal::DataColumn(column_name) => {
+                    KrishivError::from(DeltaNonPartitionColumnReference {
+                        column_name,
+                        column_list: partitions.join(", "),
+                    })
+                }
+                FilterRefusal::Unsupported(what) => UnsupportedFeatureTableOperation {
+                    table_name: table.name().to_owned(),
+                    operation: format!("OPTIMIZE or REORG by a condition with {what}"),
+                }
+                .into(),
+            },
+        )?;
+    let predicate = Arc::new(predicate);
+    let (snapshot, name) = (Arc::clone(table.snapshot()), table.name().to_owned());
+    table
+        .engine()
+        .delta_blocking(move |e| {
+            let check = ExactCheck::new(e, &snapshot, &partitions, &predicate, &name)?;
+            let mut selected = HashSet::new();
+            for_each_scan_batch(e, &snapshot, &name, |rows, mut selection| {
+                check.narrow(&rows, &mut selection)?;
+                let paths = paths_of(&rows)?;
+                selected.extend(
+                    paths
+                        .into_iter()
+                        .zip(selection)
+                        .filter_map(|(path, keep)| path.filter(|_| keep)),
+                );
+                Ok(())
+            })?;
+            Ok(selected)
+        })
+        .await
+        .and_then(|r| r)
+}
+
+/// The scan rows of `inputs` in `table`, to remove, and their read records.
+async fn removes_of(
+    table: &DeltaTable,
+    inputs: &[ScanUnit],
+) -> Result<(Vec<StagedRemoves>, Vec<FileAction>), KrishivError> {
+    let touched: HashSet<String> = inputs.iter().map(|u| u.path.clone()).collect();
+    let (snapshot, name) = (Arc::clone(table.snapshot()), table.name().to_owned());
+    table
+        .engine()
+        .delta_blocking(move |e| {
+            let (mut removes, mut files) = (Vec::new(), Vec::new());
+            for_each_scan_batch(e, &snapshot, &name, |scan_rows, mut selection| {
+                let paths = paths_of(&scan_rows)?;
+                for (i, (keep, path)) in selection.iter_mut().zip(paths).enumerate() {
+                    let path = path.filter(|p| *keep && touched.contains(p));
+                    *keep = path.is_some();
+                    if let Some(path) = path {
+                        files.push(FileAction {
+                            path,
+                            partition_values: partition_values_of(&scan_rows, i)?,
+                        });
+                    }
+                }
+                if selection.contains(&true) {
+                    removes.push(StagedRemoves {
+                        scan_rows,
+                        selection,
+                    });
+                }
+                Ok(())
+            })?;
+            if files.len() != touched.len() {
+                return Err(internal("a rewritten file is not in the table's listing"));
+            }
+            Ok((removes, files))
+        })
+        .await
+        .and_then(|r| r)
+}
+
+/// The sizes of the files `adds` adds.
+fn sizes_of(adds: &[RecordBatch]) -> Result<Vec<u64>, KrishivError> {
+    let mut sizes = Vec::new();
+    for batch in adds {
+        let column = batch
+            .column_by_name("size")
+            .and_then(|c| c.as_primitive_opt::<Int64Type>())
+            .ok_or_else(|| internal("added files without a size"))?;
+        sizes.extend(
+            column
+                .iter()
+                .map(|s| s.and_then(|s| u64::try_from(s).ok()).unwrap_or(0)),
+        );
+    }
+    Ok(sizes)
+}
+
+/// The units `keep` keeps, without deleted rows (those are rewritten anyway), whose Parquet
+/// schema has a column that `table` no longer has.
+async fn units_with_extra_columns(
+    table: &DeltaTable,
+    keep: &impl Fn(&ScanUnit) -> bool,
+) -> Result<Vec<usize>, KrishivError> {
+    let schema = table.snapshot().schema();
+    let mapping = table.snapshot().table_configuration().column_mapping_mode();
+    let mut reads: Vec<BoxFuture<'_, Result<Option<usize>, KrishivError>>> = Vec::new();
+    for (i, unit) in table.units().iter().enumerate() {
+        if unit.dv.has_vector() || !keep(unit) {
+            continue;
+        }
+        let schema = &schema;
+        // Boxed: the compiler cannot prove a stream that maps borrowed units to futures `Send`.
+        reads.push(
+            async move {
+                let file = file_schema(table.engine(), unit).await?;
+                let extra = file.fields().iter().any(|f| is_extra(f, schema, mapping));
+                Ok(extra.then_some(i))
+            }
+            .boxed(),
+        );
+    }
+    let mut extra: Vec<usize> = stream::iter(reads)
+        .buffer_unordered(FOOTER_READS)
+        .try_filter_map(|i| async move { Ok(i) })
+        .try_collect()
+        .await?;
+    extra.sort_unstable();
+    Ok(extra)
+}
+
+/// Whether the file's `field`, or a field nested in it, is not one of `table`'s, by physical name.
+fn is_extra(field: &Field, table: &StructType, mapping: ColumnMappingMode) -> bool {
+    table
+        .fields()
+        .find(|f| f.physical_name(mapping).eq_ignore_ascii_case(field.name()))
+        .is_none_or(|f| nested_extra(field.data_type(), f.data_type(), mapping))
+}
+
+fn nested_extra(file: &ArrowType, table: &DataType, mapping: ColumnMappingMode) -> bool {
+    match (file, table) {
+        (ArrowType::Struct(fields), DataType::Struct(t)) => {
+            fields.iter().any(|f| is_extra(f, t, mapping))
+        }
+        (
+            ArrowType::List(f) | ArrowType::LargeList(f) | ArrowType::ListView(f),
+            DataType::Array(t),
+        ) => nested_extra(f.data_type(), t.element_type(), mapping),
+        (ArrowType::Map(entries, _), DataType::Map(t)) => match entries.data_type() {
+            ArrowType::Struct(kv) => kv
+                .iter()
+                .zip([t.key_type(), t.value_type()])
+                .any(|(f, t)| nested_extra(f.data_type(), t, mapping)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The Arrow form of the schema in `unit`'s Parquet footer.
+async fn file_schema(engine: &DeltaEngine, unit: &ScanUnit) -> Result<Arc<Schema>, KrishivError> {
+    use krishiv_io::{FileRef, MetadataNeeds, VersionToken};
+    let url = engine
+        .table_root()
+        .join(&unit.path)
+        .map_err(|e| internal(&format!("the Delta log names an unresolvable path: {e}")))?;
+    let file = FileRef {
+        store: engine.store().clone(),
+        path: engine.root().confine(&url)?,
+        size: unit.size,
+        // Delta data files are never rewritten in place.
+        version: VersionToken::Immutable,
+        modified_micros: unit.modification_time.checked_mul(1000),
+    };
+    let format = crate::engine::columnar::format()?;
+    let options = crate::engine::columnar::format_options()?;
+    let meta = engine
+        .io()
+        .read_metadata(format.as_ref(), &file, MetadataNeeds::default(), &options)
+        .await?;
+    Ok(meta.schema())
+}
+
+/// The `spark.databricks.delta.optimize.*` confs (`DeltaSQLConf`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Confs {
+    min_file_size: u64,
+    max_file_size: u64,
+    max_deleted_ratio: f64,
+    batch_size: Option<u64>,
+}
+
+impl Confs {
+    fn read(config: &Config) -> Result<Self, KrishivError> {
+        const GIB: u64 = 1 << 30;
+        let size = |name: &str| -> Result<u64, KrishivError> {
+            let Some((key, raw)) = conf(config, name) else {
+                return Ok(GIB);
+            };
+            let value = raw
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| wrong_type(&key, raw, "long"))?;
+            u64::try_from(value)
+                .map_err(|_| refused(key, raw.trim(), &format!("{name} has to be positive")))
+        };
+        let max_deleted_ratio = match conf(config, "maxDeletedRowsRatio") {
+            None => 0.05,
+            Some((key, raw)) => {
+                let ratio = raw
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| wrong_type(&key, raw, "double"))?;
+                if !(0.0..=1.0).contains(&ratio) {
+                    let requirement = "maxDeletedRowsRatio must be in range [0.0, 1.0]";
+                    return Err(refused(key, &format!("{ratio:?}"), requirement));
+                }
+                ratio
+            }
+        };
+        let batch_size = match conf(config, "batchSize") {
+            None => None,
+            Some((key, raw)) => {
+                let (sign, digits) = match raw.trim().strip_prefix('-') {
+                    Some(rest) => ("-", rest),
+                    None => ("", raw),
+                };
+                let bytes = parse_byte_size(digits)
+                    .ok_or_else(|| wrong_type(&key, raw, "bytes in BYTE"))?;
+                if bytes == 0 || !sign.is_empty() {
+                    let shown = if bytes == 0 {
+                        "0b".to_owned()
+                    } else {
+                        format!("{sign}{bytes}b")
+                    };
+                    return Err(refused(key, &shown, "batchSize has to be positive"));
+                }
+                Some(bytes)
+            }
+        };
+        Ok(Self {
+            min_file_size: size("minFileSize")?,
+            max_file_size: size("maxFileSize")?,
+            max_deleted_ratio,
+            batch_size,
+        })
+    }
+}
+
+fn conf<'a>(config: &'a Config, name: &str) -> Option<(String, &'a str)> {
+    let key = format!("{CONF}{name}");
+    let value = config.get_unregistered(&key)?;
+    Some((key, value))
+}
+
+fn wrong_type(key: &str, value: &str, conf_type: &str) -> KrishivError {
+    InvalidConfValueTypeMismatch {
+        conf_value: value.to_owned(),
+        conf_name: key.to_owned(),
+        conf_type: conf_type.to_owned(),
+    }
+    .into()
+}
+
+fn refused(conf_name: String, value: &str, requirement: &str) -> KrishivError {
+    InvalidConfValueRequirement {
+        conf_value: value.to_owned(),
+        conf_requirement: requirement.to_owned(),
+        conf_name,
+    }
+    .into()
+}

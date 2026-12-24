@@ -42,7 +42,9 @@ use super::filter::{FilterRefusal, partition_predicate};
 use super::replace::{Replace, ReplaceWritten, commit_replace, plan_replace};
 use super::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
 use crate::commit::replace::ReplaceState;
-use crate::commit::{CommitOperation, ReadSet, RetryLimits, StagedCommit, StagedRemoves, commit};
+use crate::commit::{
+    CommitOperation, Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, commit,
+};
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_create, check_write};
@@ -62,7 +64,12 @@ enum Mode {
     Dynamic,
     /// A copy-on-write `DELETE` or `UPDATE` ([`super::dml`]).
     RowLevel(Arc<RowLevelPlan>),
+    /// Not committed: what was written is left here ([`crate::optimize`]).
+    Stage(Staged),
 }
+
+/// Where a [`Mode::Stage`] sink leaves what it wrote; the taker commits it or deletes it.
+pub(crate) type Staged = Arc<Mutex<Option<Written>>>;
 
 impl Mode {
     fn removes(&self) -> bool {
@@ -149,7 +156,7 @@ impl NewDeltaTable {
     /// it in errors.
     ///
     /// # Errors
-    /// A column type Delta has no type for.
+    /// A column type Delta has no type for; a `delta.` property delta-spark does not know.
     pub fn new(
         engine: DeltaEngine,
         schema: &SchemaRef,
@@ -160,7 +167,7 @@ impl NewDeltaTable {
         let name = name.unwrap_or_else(|| hadoop_path(engine.table_root()));
         let kernel =
             crate::engine::schema::to_kernel_schema(schema).map_err(|e| from_kernel(&e, &name))?;
-        let mut properties = properties;
+        let mut properties = crate::properties::canonical(properties)?;
         let feature = properties
             .keys()
             .find(|k| k.eq_ignore_ascii_case(ALLOW_COLUMN_DEFAULTS))
@@ -466,6 +473,20 @@ pub(super) fn row_level_sink(
         reads_target: true,
         limits,
         files: FileLimits::default(),
+        options: UserOptions::default(),
+    })
+}
+
+/// A sink that writes files for `table` and leaves them in `staged`, uncommitted.
+pub(crate) fn stage_sink(table: &DeltaTable, staged: Staged, files: FileLimits) -> Arc<dyn Sink> {
+    Arc::new(DeltaWriteSink {
+        target: Target::Existing(table.clone()),
+        mode: Mode::Stage(staged),
+        write_id: super::files::file_uuid(),
+        idempotency_key: None,
+        reads_target: true,
+        limits: table.retry_limits(),
+        files,
         options: UserOptions::default(),
     })
 }
@@ -1203,7 +1224,7 @@ fn plan_existing(
             text.clone(),
             Arc::clone(&table.snapshot().schema()),
         )),
-        Mode::Append | Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) => None,
+        _ => None,
     };
     Ok(Planned::Ready {
         plan: Arc::new(snapshot_plan(
@@ -1284,6 +1305,7 @@ pub(super) fn plan_create(
         e,
         Box::new(crate::commit::replace::DescribedCommitter::new(
             new.description.clone(),
+            crate::properties::stored(&new.properties),
             new.column_defaults,
         )),
     );
@@ -1319,7 +1341,7 @@ pub(super) fn create_builder(
         format!("krishiv {}", env!("CARGO_PKG_VERSION")),
         true,
     )
-    .with_table_properties(new.properties.clone());
+    .with_table_properties(crate::properties::for_kernel(&new.properties));
     if !new.partition_columns.is_empty() {
         builder = builder.with_data_layout(DataLayout::partitioned(new.partition_columns.clone()));
     }
@@ -1423,6 +1445,11 @@ impl DeltaWriteSink {
         table: &DeltaTable,
         written: Written,
     ) -> Result<(), Failure> {
+        if let Mode::Stage(staged) = &self.mode {
+            g.release_writers();
+            *staged.lock().unwrap_or_else(PoisonError::into_inner) = Some(written);
+            return Ok(());
+        }
         if let Mode::RowLevel(plan) = &self.mode {
             let orphans = written.paths.clone();
             let dvs = if plan.merge_on_read {
@@ -1468,7 +1495,9 @@ impl DeltaWriteSink {
         let snapshot = Arc::clone(table.snapshot());
         let partitions = table.partition_columns();
         let predicate: Option<Option<PredicateRef>> = match &self.mode {
-            Mode::RowLevel(_) => return Err(Failure::NotCommitted(internal("a row-level mode"))),
+            Mode::RowLevel(_) | Mode::Stage(_) => {
+                return Err(Failure::NotCommitted(internal("a row-level mode")));
+            }
             Mode::Append => None,
             Mode::Truncate => Some(None),
             Mode::Filter(pred, _) => Some(Some(Arc::clone(pred))),
@@ -1490,7 +1519,9 @@ impl DeltaWriteSink {
         match &self.mode {
             Mode::Append => read_set.whole_table = self.reads_target,
             // Truncate and dynamic overwrite remove what they find anywhere in the table.
-            Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) => read_set.whole_table = true,
+            Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) | Mode::Stage(_) => {
+                read_set.whole_table = true;
+            }
             Mode::Filter(pred, _) => {
                 read_set.predicates.push(Arc::clone(pred));
                 read_set.whole_table = self.reads_target;
@@ -1599,20 +1630,30 @@ impl DeltaWriteSink {
             delete_files(engine, &orphans).await;
             return Ok(true);
         }
-        let interval = table
-            .snapshot()
-            .table_properties()
-            .checkpoint_interval
-            .map_or(DEFAULT_CHECKPOINT_INTERVAL, std::num::NonZero::get);
-        if committed
-            .commits_since_checkpoint
-            .is_some_and(|n| n >= interval)
-        {
-            // The commit has landed: the checkpoint runs detached from the statement (its
-            // cancellation and its end), so it can never turn a landed write into a failure.
-            spawn_checkpoint(engine, committed.version, name);
-        }
+        checkpoint_if_due(engine, table.snapshot(), &committed, name);
         Ok(false)
+    }
+}
+
+/// Starts a checkpoint of the version `committed` made when `snapshot`'s table has
+/// `delta.checkpointInterval` commits since its last one.
+pub(crate) fn checkpoint_if_due(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    committed: &Committed,
+    name: String,
+) {
+    let interval = snapshot
+        .table_properties()
+        .checkpoint_interval
+        .map_or(DEFAULT_CHECKPOINT_INTERVAL, std::num::NonZero::get);
+    if committed
+        .commits_since_checkpoint
+        .is_some_and(|n| n >= interval)
+    {
+        // The commit has landed: the checkpoint runs detached from the statement (its
+        // cancellation and its end), so it can never turn a landed write into a failure.
+        spawn_checkpoint(engine, committed.version, name);
     }
 }
 
@@ -1709,7 +1750,7 @@ pub(crate) fn select_removes(
 
 /// Every scan metadata batch of `snapshot`'s live files, with its selection, given to `f` as
 /// the listing goes (nothing is kept here).
-pub(super) fn for_each_scan_batch(
+pub(crate) fn for_each_scan_batch(
     e: &DeltaEngine,
     snapshot: &SnapshotRef,
     name: &str,
@@ -1738,7 +1779,7 @@ pub(super) fn for_each_scan_batch(
 }
 
 /// An overwrite predicate evaluated exactly over scan rows' partition values.
-pub(super) struct ExactCheck {
+pub(crate) struct ExactCheck {
     /// Per partition column: its physical name (the `partitionValues` key) and type.
     columns: Vec<(String, DataType)>,
     schema: Arc<StructType>,
@@ -1748,7 +1789,7 @@ pub(super) struct ExactCheck {
 }
 
 impl ExactCheck {
-    pub(super) fn new(
+    pub(crate) fn new(
         e: &DeltaEngine,
         snapshot: &SnapshotRef,
         partitions: &[String],
@@ -1779,7 +1820,7 @@ impl ExactCheck {
         UnsupportedFeatureTableOperation {
             table_name: self.name.clone(),
             operation: format!(
-                "an overwrite whose partition values cannot be checked exactly ({why})"
+                "a statement whose partition values cannot be checked exactly ({why})"
             ),
         }
         .into()
@@ -1792,7 +1833,7 @@ impl ExactCheck {
     /// predicate does not evaluate, or a partitioned table's scan row carries no partition
     /// values (never read as all-NULL: that would remove the NULL partition's files for every
     /// file, review 2, N4).
-    pub(super) fn narrow(
+    pub(crate) fn narrow(
         &self,
         batch: &RecordBatch,
         selection: &mut [bool],

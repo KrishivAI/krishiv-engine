@@ -17,7 +17,7 @@
 //! downgrade), the create's metaData and adds, and the update's removes, put-if-absent at
 //! `readVersion + 1`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -175,15 +175,24 @@ impl std::fmt::Debug for ReplaceParts {
 }
 
 /// The `metaData` action `data` with its `description` set to `description` (kept when
-/// `None`): the kernel's create writes no description, where delta-spark writes the table's
-/// comment.
+/// `None`) and the properties `stored` added to its `configuration`: the kernel's create writes
+/// no description, where delta-spark writes the table's comment, and refuses those properties
+/// ([`crate::properties`]).
 ///
 /// # Errors
-/// A `metaData` batch without a `description` string column.
-pub(crate) fn with_description(
+/// A `metaData` batch without a `description` string or a `configuration` map column.
+fn with_table_metadata(
     data: FilteredEngineData,
     description: Option<&str>,
+    stored: &BTreeMap<String, String>,
 ) -> KernelResult<FilteredEngineData> {
+    let data = if stored.is_empty() {
+        data
+    } else {
+        let batch = KrishivEngineData::batch_of(data.data())?;
+        let batch = crate::properties::with_stored(batch, stored)?;
+        FilteredEngineData::with_all_rows_selected(Box::new(KrishivEngineData::new(batch)))
+    };
     let Some(text) = description else {
         return Ok(data);
     };
@@ -228,23 +237,31 @@ fn with_column_defaults(
 }
 
 /// The kernel's file-system committer of a new table's version 0, with what the kernel's create
-/// cannot write: the table's comment as the `description` of the `metaData`, and the
+/// cannot write: the table's comment as the `description` of the `metaData`, the properties it
+/// refuses in its `configuration`, and the
 /// `allowColumnDefaults` writer feature in the `protocol` (the kernel's create accepts no
 /// `delta.feature.allowColumnDefaults`).
 #[derive(Debug)]
 pub(crate) struct DescribedCommitter {
     inner: delta_kernel::committer::FileSystemCommitter,
     description: Option<String>,
+    stored: BTreeMap<String, String>,
     column_defaults: bool,
 }
 
 impl DescribedCommitter {
-    /// The committer of a create whose table has the comment `description` and, with
-    /// `column_defaults`, the `allowColumnDefaults` feature.
-    pub(crate) fn new(description: Option<String>, column_defaults: bool) -> Self {
+    /// The committer of a create whose table has the comment `description`, the properties
+    /// `stored` beside the kernel's and, with `column_defaults`, the `allowColumnDefaults`
+    /// feature.
+    pub(crate) fn new(
+        description: Option<String>,
+        stored: BTreeMap<String, String>,
+        column_defaults: bool,
+    ) -> Self {
         Self {
             inner: delta_kernel::committer::FileSystemCommitter::new(),
             description,
+            stored,
             column_defaults,
         }
     }
@@ -258,11 +275,12 @@ impl Committer for DescribedCommitter {
         commit_metadata: CommitMetadata,
     ) -> KernelResult<CommitResponse> {
         let description = self.description.clone();
+        let stored = self.stored.clone();
         let column_defaults = self.column_defaults;
         let actions = actions.map(move |data| {
             let data = data?;
             match action_name(&data)?.as_str() {
-                "metaData" => with_description(data, description.as_deref()),
+                "metaData" => with_table_metadata(data, description.as_deref(), &stored),
                 "protocol" => with_column_defaults(data, column_defaults),
                 _ => Ok(data),
             }
@@ -287,6 +305,8 @@ pub(crate) struct ReplaceState {
     read_version: u64,
     read_protocol: ProtocolSummary,
     description: Option<String>,
+    /// The new table's properties the kernel's create refuses ([`crate::properties`]).
+    stored: BTreeMap<String, String>,
     /// The new table supports `allowColumnDefaults` (the kernel's create cannot say so).
     column_defaults: bool,
     parts: Mutex<Option<ReplaceParts>>,
@@ -301,6 +321,7 @@ impl ReplaceState {
         read_version: u64,
         read_protocol: ProtocolSummary,
         description: Option<String>,
+        stored: BTreeMap<String, String>,
         column_defaults: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -308,6 +329,7 @@ impl ReplaceState {
             read_version,
             read_protocol,
             description,
+            stored,
             column_defaults,
             parts: Mutex::new(None),
             landed: AtomicBool::new(false),
@@ -426,7 +448,11 @@ impl Committer for ReplaceCommitter {
                         )));
                     }
                 }
-                "metaData" => out.push(with_description(data, state.description.as_deref())?),
+                "metaData" => out.push(with_table_metadata(
+                    data,
+                    state.description.as_deref(),
+                    &state.stored,
+                )?),
                 _ => out.push(data),
             }
         }

@@ -1,5 +1,5 @@
 ---
-description: "UPDATE, DELETE and MERGE INTO on Delta tables: how to run them, what they cost, and what is refused."
+description: "UPDATE, DELETE, MERGE INTO and OPTIMIZE on Delta tables: how to run them, what they cost, and what is refused."
 ---
 
 # Changing rows in a Delta table
@@ -71,6 +71,36 @@ correctly, but a change rewrites the whole file.
 
 Writers commit with optimistic concurrency and retry after losing a race; `krishiv.write.commitRetryTimeout` bounds
 all the attempts of one commit.
+
+## Compact small files
+
+`OPTIMIZE` rewrites the small files of a table into larger ones, partition by partition. The rows stay the same.
+
+<!-- no-run: needs the table above -->
+```sql
+OPTIMIZE trips;                              -- the whole table
+OPTIMIZE trips WHERE region = 'east';        -- some partitions
+OPTIMIZE delta.`/data/trips`;                -- a table addressed by path
+REORG TABLE trips APPLY (PURGE);             -- drop deleted rows and dropped columns from the files
+```
+
+Each statement returns the table's `path` and a `metrics` struct (`numFilesAdded`, `numFilesRemoved`, the sizes, and more).
+A table with nothing to compact gets no commit, so a second `OPTIMIZE` changes nothing. The old files stay on storage
+for time travel and for queries that are reading them.
+
+The `WHERE` condition may name partition columns only; any other column is `DELTA_NON_PARTITION_COLUMN_REFERENCE`.
+
+An append that commits while `OPTIMIZE` runs does not disturb it. If another statement removes or changes a file being
+compacted, `OPTIMIZE` fails with `DELTA_CONCURRENT_DELETE_READ` and that batch changes nothing: run it again.
+
+| Session setting | Default | Meaning |
+|---|---|---|
+| `spark.databricks.delta.optimize.minFileSize` | 1 GiB, in bytes | files smaller than this are compacted |
+| `spark.databricks.delta.optimize.maxFileSize` | 1 GiB, in bytes | the input size gathered into one new file |
+| `spark.databricks.delta.optimize.maxDeletedRowsRatio` | `0.05` | a larger file is rewritten too when more than this share of its rows is deleted |
+| `spark.databricks.delta.optimize.batchSize` | not set | commit after about this much input (such as `10g`), so that a failure keeps the batches already committed |
+
+`OPTIMIZE ... ZORDER BY`, `OPTIMIZE ... FULL` and tables with liquid clustering or row tracking are refused.
 
 ## What is refused
 

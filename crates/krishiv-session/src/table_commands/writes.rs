@@ -51,6 +51,8 @@ impl Session {
                             | "DELETE"
                             | "UPDATE TABLE"
                             | "MERGE INTO TABLE"
+                            | "OPTIMIZE"
+                            | "REORG"
                     )
                 {
                     return Err(delta_write_refused(name.quoted(), operation));
@@ -98,8 +100,11 @@ impl Session {
             }
             .into());
         }
-        // ALTER TABLE resolves a table only, so its path has no `system.builtin` (Spark's goldens).
-        let path = if matches!(operation, "ALTER TABLE" | "COMMENT ON TABLE") {
+        // ALTER TABLE and OPTIMIZE resolve a table only, so their path has no `system.builtin` (Spark's goldens).
+        let path = if matches!(
+            operation,
+            "ALTER TABLE" | "COMMENT ON TABLE" | "OPTIMIZE" | "REORG"
+        ) {
             self.table_search_path()
         } else {
             self.search_path()

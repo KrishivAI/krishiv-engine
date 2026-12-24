@@ -20,6 +20,7 @@ df.write.format("delta").mode("append").save("s3://bucket/trips")
 | Read, including partitioned tables | yes |
 | `INSERT`, CTAS, `df.write.format("delta").save`, `saveAsTable`, `insertInto`, `writeTo` | yes |
 | `DELETE`, `UPDATE`, `MERGE INTO` | yes, copy-on-write; see [Delta DML](../guides/delta-dml.md) |
+| `OPTIMIZE [WHERE ...]`, `REORG TABLE ... APPLY (PURGE)` | yes; `ZORDER BY`, `FULL` and liquid clustered tables are refused; see [Compact small files](../guides/delta-dml.md#compact-small-files) |
 | `COMMENT ON TABLE`, `ALTER TABLE ... SET` or `UNSET TBLPROPERTIES ('comment')`, `ALTER COLUMN ... COMMENT`, `ADD COLUMNS` (top level or a nested field such as `s.z`, with `FIRST` / `AFTER`), `ALTER COLUMN ... DROP NOT NULL` | yes; one metadata-only commit each, as Delta Lake writes it. `ADD COLUMNS` is refused on a column-mapped table, and a `NOT NULL` column, or one holding a `NOT NULL` field, cannot be added (`DELTA_OPERATION_NOT_ALLOWED`), nor can a name with a space or one of `,;{}()=` (`DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES`). `SET NOT NULL` on a nullable column is refused as Delta Lake 4.4 refuses it (`Cannot change nullable column to non-nullable`). Every other `ALTER` is refused |
 | Deletion vectors | read; not written (rows are rewritten) |
 | `VARIANT` columns (`variantType`), shredded files (`variantShredding`, `variantShredding-preview`) | read, shredded or not, whatever `delta.enableVariantShredding` says; not written yet |

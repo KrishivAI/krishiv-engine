@@ -1843,3 +1843,30 @@ pub struct ShowDropped {
     /// Source text.
     pub span: Span,
 }
+
+/// `OPTIMIZE table [FULL] [WHERE predicate] [ZORDER BY (cols)]` (Delta Lake's grammar).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Optimize {
+    /// The table; a quoted path is `` delta.`<path>` ``.
+    pub table: DdlName,
+    /// `FULL`: a liquid clustered table is clustered again in whole.
+    pub full: bool,
+    /// The partitions to rewrite.
+    pub where_clause: Option<Expr>,
+    /// The `ZORDER BY` columns, dotted for a nested field; empty without the clause.
+    pub zorder_by: Vec<ObjectName>,
+    /// Source text.
+    pub span: Span,
+}
+
+/// `REORG TABLE table [WHERE predicate] APPLY (PURGE)` (Delta Lake's grammar): rewrites the files
+/// that hold soft-deleted data.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Reorg {
+    /// The table; a quoted path is `` delta.`<path>` ``.
+    pub table: DdlName,
+    /// The partitions to rewrite.
+    pub where_clause: Option<Expr>,
+    /// Source text.
+    pub span: Span,
+}

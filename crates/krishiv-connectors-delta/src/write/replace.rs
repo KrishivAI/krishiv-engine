@@ -98,6 +98,7 @@ pub(super) fn plan_replace(
         snapshot.version(),
         ProtocolSummary::of_snapshot(snapshot),
         new.description.clone(),
+        crate::properties::stored(&new.properties),
         column_defaults,
     );
     if landed_at(e, state.version(), write_id, name)? {

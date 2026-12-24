@@ -22,7 +22,9 @@ use super::actions::{self, SchemaOp};
 use super::committer::KrishivCommitter;
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
 use super::winner::{self, FileAction, WinningCommit};
-use super::{Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
+use super::{
+    Committed, ReadSet, RetryLimits, SERIALIZABLE, StagedCommit, StagedRemoves, WRITE_ID_TAG,
+};
 use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
@@ -108,8 +110,12 @@ pub async fn commit(
         && staged.actions.is_empty();
     let mut read_set = staged.read_set.clone();
     // Files read with no partition predicate and no whole-table read: as a whole-table read
-    // (wider is safe; Delta's scans always register a predicate).
-    if !read_set.files.is_empty() && read_set.predicates.is_empty() {
+    // (wider is safe; Delta's scans always register a predicate). Not for OPTIMIZE and REORG:
+    // they read exactly the files they rewrite, and a removal elsewhere is no conflict.
+    if !staged.operation.rearranges()
+        && !read_set.files.is_empty()
+        && read_set.predicates.is_empty()
+    {
         read_set.whole_table = true;
     }
     let checker = Arc::new(Checker::new(CurrentTxn {
@@ -122,6 +128,7 @@ pub async fn commit(
         changes_protocol: injected.changes_protocol,
         domains: Vec::new(),
         blind_append,
+        snapshot_isolation: staged.operation.rearranges(),
         limits: *engine.limits(),
         sink_app_id: staged.sink.as_ref().map(|t| t.app_id.clone()),
     }));
@@ -310,8 +317,8 @@ impl Prepared {
 /// Krishiv's own actions ([`actions`]) are prepared again on the attempt's snapshot: a retry
 /// runs only after the conflict checker cleared every winner (a winner's `metaData` or
 /// `protocol` conflicts with ours, §3.4), so this changes nothing but keeps the closure and
-/// feature checks honest against the protocol the commit lands on. When anything is injected,
-/// the commit goes through [`KrishivCommitter`]; the kernel's post-commit snapshot is then stale
+/// feature checks honest against the protocol the commit lands on. When anything is injected
+/// or the commit only rearranges files, the commit goes through [`KrishivCommitter`]; the kernel's post-commit snapshot is then stale
 /// for metadata and protocol (design note §2.3), so only `commits_since_checkpoint` is read
 /// from it. Never read a post-commit snapshot after an injected commit.
 fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outcome, KrishivError> {
@@ -370,8 +377,13 @@ fn transaction(
     }
     let committer: Box<dyn delta_kernel::committer::Committer> = match committer {
         Some(own) => own,
-        None if injected.writes_nothing() => Box::new(FileSystemCommitter::new()),
-        None => Box::new(KrishivCommitter::new(injected)),
+        None if injected.writes_nothing() && !p.staged.operation.rearranges() => {
+            Box::new(FileSystemCommitter::new())
+        }
+        None => Box::new(KrishivCommitter::new(
+            injected,
+            p.staged.operation.rearranges(),
+        )),
     };
     let mut txn = builder.build(e, committer).map_err(|err| kernel(&err))?;
     if let Some(key) = &p.staged.idempotency_key {
@@ -548,6 +560,7 @@ fn commit_info_row(p: &Prepared) -> Result<RecordBatch, KrishivError> {
     commit_info_tagged(
         &p.staged.table,
         &p.staged.write_id,
+        p.staged.operation.isolation_level(),
         extra,
         p.read_version,
         p.staged.user_metadata.as_deref(),
@@ -562,13 +575,21 @@ pub(crate) fn commit_info(
     read_version: u64,
     user_metadata: Option<&str>,
 ) -> Result<RecordBatch, KrishivError> {
-    commit_info_tagged(table, write_id, &[], read_version, user_metadata)
+    commit_info_tagged(
+        table,
+        write_id,
+        SERIALIZABLE,
+        &[],
+        read_version,
+        user_metadata,
+    )
 }
 
 /// [`commit_info`] with `extra` tags after the write id's.
 fn commit_info_tagged(
     table: &str,
     write_id: &str,
+    isolation_level: &str,
     extra: &[(String, String)],
     read_version: u64,
     user_metadata: Option<&str>,
@@ -583,7 +604,7 @@ fn commit_info_tagged(
     let read_version = i64::try_from(read_version)
         .map_err(|_| internal("the read version does not fit a long"))?;
     let mut row = vec![
-        Scalar::String("Serializable".to_owned()),
+        Scalar::String(isolation_level.to_owned()),
         Scalar::Long(read_version),
         Scalar::Map(tags),
     ];
@@ -639,6 +660,7 @@ pub(crate) fn replace_lost(
         changes_protocol: false,
         domains: Vec::new(),
         blind_append: false,
+        snapshot_isolation: false,
         limits: *e.limits(),
         sink_app_id: None,
     });

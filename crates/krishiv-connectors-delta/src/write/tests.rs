@@ -1192,8 +1192,10 @@ fn column_mapping_writes_physical_names_and_field_ids() {
 
 mod dml;
 mod dvs;
+mod layout;
 mod lifecycle;
 mod merge;
+mod optimize;
 mod options;
 mod readback;
 mod replace;

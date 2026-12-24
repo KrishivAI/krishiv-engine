@@ -1079,7 +1079,7 @@ fn totals(units: &[ScanUnit], actions: Vec<FileAction>) -> Removed {
 }
 
 /// The `path` column of scan metadata rows.
-fn paths_of(batch: &RecordBatch) -> Result<Vec<Option<String>>, KrishivError> {
+pub(crate) fn paths_of(batch: &RecordBatch) -> Result<Vec<Option<String>>, KrishivError> {
     let column = batch
         .column_by_name("path")
         .ok_or_else(|| internal("scan metadata without a path"))?;
