@@ -7,7 +7,7 @@
 use std::path::Path;
 
 /// The largest secret file, in bytes (design §2: key files and chains).
-pub(crate) const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024;
 
 /// How the provider's directory is laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub(crate) enum PathFailure {
     Escapes,
     /// Not a regular file, or its mode is refused; the text names the fix.
     Mode(String),
-    /// Longer than [`MAX_SECRET_FILE_BYTES`] or not UTF-8.
+    /// Longer than [`MAX_FILE_BYTES`] or not UTF-8.
     Content(String),
 }
 

@@ -13,7 +13,7 @@ use std::path::Path;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
-use super::{Layout, MAX_SECRET_FILE_BYTES, PathFailure};
+use super::{Layout, MAX_FILE_BYTES, PathFailure};
 
 /// Walks tried before a vanished file is reported missing (design §2).
 const MAX_TRIES: usize = 3;
@@ -121,12 +121,12 @@ fn read_checked(file: File, layout: Layout) -> Result<String, PathFailure> {
     let failed = |e: std::io::Error| PathFailure::Unavailable(e.kind().to_string());
     check_mode(&file.metadata().map_err(failed)?, layout)?;
     let mut bytes = Vec::new();
-    file.take(MAX_SECRET_FILE_BYTES as u64 + 1)
+    file.take(MAX_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(failed)?;
-    if bytes.len() > MAX_SECRET_FILE_BYTES {
+    if bytes.len() > MAX_FILE_BYTES {
         return Err(PathFailure::Content(format!(
-            "longer than {MAX_SECRET_FILE_BYTES} bytes"
+            "longer than {MAX_FILE_BYTES} bytes"
         )));
     }
     let mut text =

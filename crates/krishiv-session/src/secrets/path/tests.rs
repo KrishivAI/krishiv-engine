@@ -230,17 +230,12 @@ fn a_link_inside_the_directory_is_followed() {
 #[test]
 fn size_cap_and_utf8() {
     let d = tempfile::tempdir().unwrap();
-    put(
-        d.path(),
-        "big",
-        &"a".repeat(MAX_SECRET_FILE_BYTES + 1),
-        0o600,
-    );
+    put(d.path(), "big", &"a".repeat(MAX_FILE_BYTES + 1), 0o600);
     assert!(matches!(
         read_key(d.path(), "big", Layout::File),
         Err(PathFailure::Content(_))
     ));
-    put(d.path(), "ok", &"a".repeat(MAX_SECRET_FILE_BYTES), 0o600);
+    put(d.path(), "ok", &"a".repeat(MAX_FILE_BYTES), 0o600);
     assert!(read_key(d.path(), "ok", Layout::File).is_ok());
     std::fs::write(d.path().join("bin"), [0xff, 0xfe]).unwrap();
     std::fs::set_permissions(d.path().join("bin"), std::fs::Permissions::from_mode(0o600)).unwrap();
