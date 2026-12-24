@@ -93,7 +93,7 @@ impl NonIncrementalOp {
                 "add a join key",
             ),
             Self::NonLinearAggregate => (
-                "an aggregate that cannot be kept incrementally, such as min or max",
+                "an aggregate that cannot be kept incrementally, such as a percentile or a median",
                 "use an aggregate from the incremental list",
             ),
             Self::MultiDistinctAggregate => (

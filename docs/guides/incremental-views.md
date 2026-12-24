@@ -34,12 +34,12 @@ materialized view is not available yet.
   `DISTINCT` argument set.
 
 Some aggregates stay incremental but recompute the groups a change touches: a floating-point `sum` or `try_sum`,
-`avg` of any type other than DECIMAL (integers included), the variance, standard deviation, covariance, correlation,
-regression, `skewness` and `kurtosis` functions, and `first`, `last`, `any_value`, `collect_list`, `collect_set`,
+`avg` of any type other than DECIMAL (integers included), `min`, `max`, the variance, standard deviation,
+covariance, correlation, regression, `skewness` and `kurtosis` functions, and `first`, `last`, `any_value`, `collect_list`, `collect_set`,
 `array_agg`, `listagg` and `string_agg` written without `WITHIN GROUP`. `EXPLAIN INCREMENTAL` lists these under
 Operator Annotations.
 
-`min`, `max`, percentiles, sketches, user-defined aggregates, and `listagg` or `string_agg` with
+`min_by`, `max_by`, percentiles, sketches, user-defined aggregates, and `listagg` or `string_agg` with
 `WITHIN GROUP (ORDER BY ...)` are not incremental.
 
 ## Operators that need a full refresh
