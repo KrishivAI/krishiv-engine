@@ -5,8 +5,8 @@ description: "How the platform protects an install: sign-in, tokens, isolation, 
 # Security
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/trust-boundaries-dark.svg">
-  <img src="../assets/diagrams/trust-boundaries-light.svg" alt="Five boundaries: callers to platformd, platformd to PostgreSQL, platformd to computes, computes to the catalog, and browsers to the object store.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/trust-boundaries-dark.svg">
+  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/trust-boundaries-light.svg" alt="Five boundaries: callers to platformd, platformd to PostgreSQL, platformd to computes, computes to the catalog, and browsers to the object store.">
 </picture>
 
 ## Sign-in

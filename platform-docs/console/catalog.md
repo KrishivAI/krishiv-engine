@@ -14,8 +14,8 @@ Open a catalog to see its schemas, and a schema to see its objects. If you know 
 for example `main.sales.orders`.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/console/catalog/table-dark.png">
-  <img src="../assets/console/catalog/table-light.png" alt="The page of the table samples.tpch.customer on its Columns tab, with the name and type of eight columns. The other tabs are Sample, Details, History, Branches and Grants.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/console/catalog/table-dark.png">
+  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/console/catalog/table-light.png" alt="The page of the table samples.tpch.customer on its Columns tab, with the name and type of eight columns. The other tabs are Sample, Details, History, Branches and Grants.">
 </picture>
 
 An object opens on these tabs. Each kind of object has only the tabs that apply to it.
@@ -79,8 +79,8 @@ Workspace admins also have the **Access** page:
   Asking about someone else is recorded in the audit log.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/console/catalog/access-dark.png">
-  <img src="../assets/console/catalog/access-light.png" alt="The Access page on its Members tab. Each person has a role to choose: Viewer, Operator, Admin, or member without a role. Two agents are listed as Viewer.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/console/catalog/access-dark.png">
+  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/console/catalog/access-light.png" alt="The Access page on its Members tab. Each person has a role to choose: Viewer, Operator, Admin, or member without a role. Two agents are listed as Viewer.">
 </picture>
 
 ## Branches

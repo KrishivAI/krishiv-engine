@@ -66,6 +66,19 @@ log_retention_days = 30       # the days a run's logs are kept after it ended (1
 Older logs are deleted within about an hour; the run itself stays in the job's history. The logs of an organization with
 a legal hold stay while the hold does.
 
+The same file can limit how fast the API is called. The limits are off by default:
+
+```toml
+[limits]
+enabled = true                  # false by default: no request is counted
+principal_per_minute = 600      # the points a person or a service principal gets back each minute
+principal_burst = 60            # the most points they can have at once (at least 5)
+organization_per_minute = 3000  # the points of a whole organization each minute; its most at once is a tenth of it
+```
+
+A read costs 1 point and most changes cost 5. What a client sees is under
+[Request limits](api/index.md#request-limits).
+
 Every key is optional. `platformd` does not start with a file it cannot read, a key it does not know or a value out of
 range, and its log says which.
 
@@ -118,6 +131,35 @@ trust policy must admit that user. Without both, every upload and download answe
 
 Without `s3:ListMultipartUploadParts`, resuming an upload fails with `403`. The `aws` dialect has not been run against
 AWS.
+
+### Keys for a volume's files
+
+In the `sts` mode a program can ask for a storage key of its own, to read or write a volume's files with an S3 client:
+`POST /api/v1/w/{ws}/volumes/{vol}:credentials` with a `prefix` (a folder ending in `/`, one file, or empty for the
+whole volume) and a `mode`. `read` needs `READ` on the volume; `write_files` and `delete_files` need `WRITE`. In the
+`static` mode the answer is `409 KRISHIV_STORAGE_KEYS_UNAVAILABLE`.
+
+- **A key works for at most 15 minutes, and taking a right away does not end it.** From then on no new key is given,
+  but one that is already out works until it expires.
+- **A key has no limit on bytes.** A schema over its quota gets no `write_files` key, but a key given before can go past
+  the quota.
+- **Files written or deleted with a key are not in the platform's own list.** The list of files, their versions and
+  the quota know only files that came through the platform. A key that writes over an existing file replaces its bytes
+  and keeps no version of them.
+- **A file uploaded a moment ago can be missing.** Until the server has moved it to its path, a key does not reach it.
+  Read it through the platform, or wait.
+- A key never reaches the volume's `.staging/` and `.versions/` folders. A listing of the whole volume still shows
+  their entries: ids in place of file names, sizes, times and `ETag`s. Where the store does not encrypt with a KMS key,
+  as MinIO by default, an `ETag` is computed from the file's bytes, so the holder of a `read` key for the whole volume
+  can test whether a file they already have is in someone else's upload or among the kept versions.
+- **A `read` key for one file also lists the files whose paths begin with that file's path.** A key for `reports` shows
+  the names, sizes, times and `ETag`s of the files under `reports-secret/`, but cannot read them. Do not hand on a key
+  for one file where the names of the others are a secret.
+- **On MinIO a path with `*`, `?` or `${` in it gets no key, and no download URL.** MinIO reads them as a pattern, so a
+  key for such a path would open others. The answers are `403 KRISHIV_STORAGE_KEY_REFUSED` and
+  `409 KRISHIV_FILE_URL_UNAVAILABLE`. Ask for the folder above, or move the files.
+
+A key that is refused is written to the audit log; each key that is given is recorded in the table `vended_keys`.
 
 ## What this form does not do
 

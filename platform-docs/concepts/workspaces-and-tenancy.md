@@ -5,8 +5,8 @@ description: "Organization, workspace and project: what each one holds, what sep
 # Workspaces and tenancy
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/tenancy-dark.svg">
-  <img src="../assets/diagrams/tenancy-light.svg" alt="An install holds one organization. It owns people, teams, service principals, sign-in providers and workspaces. Each workspace owns its catalogs, computes, members and grants.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/tenancy-dark.svg">
+  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/tenancy-light.svg" alt="An install holds one organization. It owns people, teams, service principals, sign-in providers and workspaces. Each workspace owns its catalogs, computes, members and grants.">
 </picture>
 
 ## The levels

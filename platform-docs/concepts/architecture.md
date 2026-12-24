@@ -8,8 +8,8 @@ The platform separates three things: the **control plane** that decides, the **c
 **storage** that keeps the data.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/architecture-dark.svg">
-  <img src="../assets/diagrams/architecture-light.svg" alt="Browsers, API clients and agents call platformd. It keeps its state in PostgreSQL, runs statements on computes and signs URLs for the object store. Computes read tables in the storage root.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/architecture-dark.svg">
+  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/architecture-light.svg" alt="Browsers, API clients and agents call platformd. It keeps its state in PostgreSQL, runs statements on computes and signs URLs for the object store. Computes read tables in the storage root.">
 </picture>
 
 ## The parts
@@ -39,8 +39,8 @@ query history and audit records. Your table rows are not in it.
 ## How data moves
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/data-flow-dark.svg">
-  <img src="../assets/diagrams/data-flow-light.svg" alt="Top: a file goes from the browser straight to the object store with a URL that platformd signed. Bottom: a query goes through platformd to a compute, which reads the table's files and sends rows back.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/data-flow-dark.svg">
+  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/data-flow-light.svg" alt="Top: a file goes from the browser straight to the object store with a URL that platformd signed. Bottom: a query goes through platformd to a compute, which reads the table's files and sends rows back.">
 </picture>
 
 **A file into a volume.** The browser asks `platformd`, which checks the grant and answers with a signed URL. The URL

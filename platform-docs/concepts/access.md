@@ -5,8 +5,8 @@ description: "Who can hold access in the Krishiv Platform, what a grant and a ro
 # Access
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/auth-dark.svg">
-  <img src="../assets/diagrams/auth-light.svg" alt="A person signs in and gets a session. A service principal uses a service token. An agent will use its credential. Each request goes to platformd, which finds out who calls, applies the token's limits and decides from roles, grants and ownership. The answer is allowed, 403 or 404, and actions are written to the audit log.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/auth-dark.svg">
+  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/auth-light.svg" alt="A person signs in and gets a session. A service principal uses a service token. An agent will use its credential. Each request goes to platformd, which finds out who calls, applies the token's limits and decides from roles, grants and ownership. The answer is allowed, 403 or 404, and actions are written to the audit log.">
 </picture>
 
 ## Who holds access

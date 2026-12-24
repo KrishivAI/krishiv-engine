@@ -13,8 +13,8 @@ The SQL itself is the engine's, which follows Spark SQL: see the
 ## Write a query
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/console/sql/editor-dark.png">
-  <img src="../assets/console/sql/editor-light.png" alt="The SQL editor. The Catalog pane is on the left. A query that counts customers by region is above its result of five rows, and the compute picker is beside Run.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/console/sql/editor-dark.png">
+  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/console/sql/editor-light.png" alt="The SQL editor. The Catalog pane is on the left. A query that counts customers by region is above its result of five rows, and the compute picker is beside Run.">
 </picture>
 
 - `Ctrl Enter` (`Cmd Enter` on a Mac) or **Run** runs the statement. With text selected, only the selection runs.
