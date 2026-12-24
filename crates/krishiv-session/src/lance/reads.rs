@@ -2,16 +2,23 @@
 //! [`LanceReads`], the Lance tables one query reads (feature `lance`): each opened once, before
 //! planning (see the parent module).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::FutureExt as _;
-use krishiv_common::config::{Config, ConfigValue, LANCE_METADATA_CACHE_MAX_BYTES};
-use krishiv_common::error::KrishivError;
+use krishiv_common::config::{
+    Config, ConfigValue, LANCE_METADATA_CACHE_MAX_BYTES, SESSION_TIME_ZONE,
+};
+use krishiv_common::error::{
+    InvalidTimeTravelTimestampExprOption, KrishivError, MultipleTimeTravelSpec,
+};
 use krishiv_common::secret::OptionValue;
-use krishiv_connectors_lance::{ElsewhereCheck, LanceCaches, LanceReadOptions, LanceTable};
+use krishiv_connectors_lance::{
+    ElsewhereCheck, LanceCaches, LanceReadOptions, LanceRef, LanceTable,
+};
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::ReadSource;
-use krishiv_plan::analyzer::{AllowAll, TableColumn};
+use krishiv_plan::analyzer::{AllowAll, SessionZone, TableColumn, timestamp_micros};
+use krishiv_plan::{ReadSource, TableVersionSpec, TimeTravel, TimeTravelOption};
 use url::Url;
 
 use super::LanceInputs;
@@ -89,12 +96,54 @@ impl LanceReads {
             .map(|(_, t)| t.clone())
     }
 
+    /// The version the read's clause or its `versionAsOf` / `timestampAsOf` option names.
+    fn travelled(
+        &self,
+        options: &BTreeMap<String, OptionValue>,
+        clause: Option<&TimeTravel>,
+    ) -> Result<Option<LanceRef>, KrishivError> {
+        let zone = self
+            .inputs
+            .config
+            .get(&SESSION_TIME_ZONE)
+            .and_then(ConfigValue::as_str)
+            .and_then(|name| SessionZone::resolve(name.trim()));
+        let option = TableVersionSpec::from_reader_options(options, |t| timestamp_micros(t, zone));
+        let spec = match (clause, option) {
+            (None, None) => return Ok(None),
+            (Some(_), Some(_)) | (None, Some(TimeTravelOption::Both)) => {
+                return Err(MultipleTimeTravelSpec {}.into());
+            }
+            (None, Some(TimeTravelOption::InvalidTimestamp(text))) => {
+                return Err(InvalidTimeTravelTimestampExprOption {
+                    expr: format!("'{text}'"),
+                }
+                .into());
+            }
+            (Some(TimeTravel::Spec(spec)), None) => spec.clone(),
+            (None, Some(TimeTravelOption::Spec(spec))) => spec,
+            // Valid in Spark, or not: analysis could not tell (`krishiv_plan::TimeTravel`).
+            _ => {
+                return Err(unsupported(
+                    "TIMESTAMP AS OF with an expression that is not a constant the engine can \
+                     evaluate during analysis (write the timestamp as a literal)",
+                ));
+            }
+        };
+        match spec {
+            TableVersionSpec::Version(text) => LanceRef::from_version(&text).map(Some),
+            TableVersionSpec::TimestampMicros(micros) => Ok(Some(LanceRef::Timestamp(micros))),
+            _ => Err(unsupported("this time travel clause on a Lance table")),
+        }
+    }
+
     /// The table and version the Lance read `source` asks for.
     fn wanted(&self, source: &ReadSource) -> Result<Wanted, KrishivError> {
         let ReadSource::Files {
             paths,
             options,
             schema,
+            time_travel,
             ..
         } = source
         else {
@@ -104,7 +153,13 @@ impl LanceReads {
         if schema.is_some() {
             return Err(unsupported("a user-specified schema on a Lance read"));
         }
-        let read = LanceReadOptions::parse(options)?;
+        let mut read = LanceReadOptions::parse(options)?;
+        if let Some(at) = self.travelled(options, time_travel.as_ref())? {
+            if read.at != LanceRef::Latest {
+                return Err(MultipleTimeTravelSpec {}.into());
+            }
+            read.at = at;
+        }
         let (store, root) = located(self.inputs.paths.as_ref(), paths, options, "Lance")?;
         let key = format!("{}\u{0}{read:?}", table_key(&store, &root));
         Ok(Wanted { root, read, key })
@@ -168,7 +223,13 @@ impl LanceReads {
         scanned: &arrow_schema::SchemaRef,
     ) -> Result<(), KrishivError> {
         let table = self.open(source).await?;
+        let older = !matches!(self.wanted(source)?.read.at, LanceRef::Latest);
         same_columns(&fields_columns(table.schema())?, scanned, || {
+            if older {
+                return "reading a version of a Lance table whose columns are not the catalog \
+                        table's (read it by path: lance.`<path>` VERSION AS OF n)"
+                    .to_owned();
+            }
             "reading a Lance table after its schema changed (the catalog keeps the schema the \
              table was created with; create it again)"
                 .to_owned()

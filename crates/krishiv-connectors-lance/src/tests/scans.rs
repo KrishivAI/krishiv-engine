@@ -12,10 +12,10 @@ use futures::stream::BoxStream;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::planner::TableProvider as _;
 use krishiv_exec::{
-    ExecConfig, ExecNode, PipelineBuilder, QueryContext, QueryId, QueryRunner, ScanPushdowns,
-    Source, TokioExecutor, WorkloadClass,
+    ExecConfig, ExecNode, FnPredicate, PipelineBuilder, PushedFilter, QueryContext, QueryId,
+    QueryRunner, ScanPushdowns, Source, TokioExecutor, WorkloadClass,
 };
-use krishiv_io::ColumnPath;
+use krishiv_io::{CmpOp, Collation, ColumnPath, PushdownExpr, RowLevel, ScalarValue};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_types::batch::Batch;
 use lance_core::utils::deletion::DeletionVector;
@@ -98,10 +98,22 @@ async fn run(
         let path = |c: &&[&str]| ColumnPath(c.iter().map(|&n| n.to_owned()).collect());
         columns.iter().map(path).collect()
     });
-    let source = table.scan()?.build(ScanPushdowns {
+    let pushdowns = ScanPushdowns {
         projection,
-        partition_order: true,
         ..ScanPushdowns::default()
+    };
+    run_with(table, pushdowns, query).await
+}
+
+/// `table` read with `pushdowns` by `query`.
+async fn run_with(
+    table: &LanceTable,
+    pushdowns: ScanPushdowns,
+    query: &Arc<QueryContext>,
+) -> Result<Vec<Batch>, KrishivError> {
+    let source = table.scan()?.build(ScanPushdowns {
+        partition_order: true,
+        ..pushdowns
     })?;
     let schema = source.schema();
     let runner = QueryRunner::new(TokioExecutor::deterministic(2).unwrap());
@@ -282,22 +294,55 @@ async fn versions_tags_and_branches() {
             "{missing:?}: {error}"
         );
     }
-    let error = plan(&dir.path().join("none"), LanceRef::Latest, nowhere())
-        .await
-        .unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::PathNotFound, "{error}");
+    for at in [LanceRef::Latest, LanceRef::Timestamp(0)] {
+        let error = plan(&dir.path().join("none"), at, nowhere())
+            .await
+            .unwrap_err();
+        assert_eq!(error.error_class(), ErrorClass::PathNotFound, "{error}");
+    }
 }
 
 #[tokio::test]
-async fn deleted_rows_are_not_read() {
+async fn a_timestamp_reads_the_version_it_falls_in() {
     let dir = tempfile::tempdir().unwrap();
-    let table = write(dir.path(), batch(0..10)).await;
+    // More versions than one page of the version list holds.
+    let mut table = write(dir.path(), batch(0..1)).await;
+    for i in 1..40 {
+        table = write(dir.path(), batch(i..i + 1)).await;
+    }
+    let versions = table.versions().await.unwrap();
+    assert_eq!(versions.len(), 40);
+    let read = async |micros| {
+        numbers(&plan(dir.path(), LanceRef::Timestamp(micros), nowhere()).await?).await
+    };
+    let rows = |version: u64| (0..i64::try_from(version).unwrap()).collect::<Vec<_>>();
+    for (i, version) in versions.iter().enumerate().step_by(13) {
+        // The first whole microsecond the version exists at.
+        let nanos = version.timestamp.timestamp_nanos_opt().unwrap();
+        let micros = nanos.div_euclid(1000) + i64::from(nanos.rem_euclid(1000) > 0);
+        let next = versions.get(i + 1).map(|next| next.timestamp);
+        if next.is_none_or(|next| next.timestamp_micros() > micros) {
+            assert_eq!(read(micros).await.unwrap(), rows(version.version));
+        }
+    }
+    assert_eq!(read(i64::MAX).await.unwrap(), rows(40));
+    let first = versions[0].timestamp.timestamp_micros();
+    let error = read(first - 1).await.unwrap_err();
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivTimeTravelNotFound,
+        "{error}"
+    );
+}
+
+/// Commits a deletion of the rows at `positions` of the only fragment.
+async fn delete(table: &Table, positions: &[u32]) {
     let mut fragment = table.get_fragments()[0].metadata().clone();
     fragment.deletion_file = write_deletion_file(
         &table.branch_location().path,
         fragment.id,
         table.version_id(),
-        &DeletionVector::from_iter([3, 4, 9]),
+        &DeletionVector::from_iter(positions.iter().copied()),
         &table.object_store(None).await.unwrap(),
         0,
     )
@@ -306,13 +351,19 @@ async fn deleted_rows_are_not_read() {
     let delete = Operation::Delete {
         updated_fragments: vec![fragment],
         deleted_fragment_ids: Vec::new(),
-        predicate: "a in (3, 4, 9)".to_owned(),
+        predicate: "true".to_owned(),
     };
     let version = table.version_id();
-    CommitBuilder::new(&table)
+    CommitBuilder::new(table)
         .execute(Transaction::new(version, delete, None))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn deleted_rows_are_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    delete(&write(dir.path(), batch(0..10)).await, &[3, 4, 9]).await;
 
     let table = plan(dir.path(), LanceRef::Latest, nowhere()).await.unwrap();
     assert_eq!(table.statistics().unwrap().rows, 7);
@@ -497,6 +548,21 @@ async fn a_cancelled_query_reads_nothing() {
     assert_eq!(error, Some(query.cancellation().to_string()));
 }
 
+/// Writes `rows` as a table of the file `version`.
+async fn write_as(folder: &Path, rows: RecordBatch, version: LanceFileVersion) {
+    let params = WriteParams {
+        data_storage_version: Some(version),
+        session: Some(lance_session(&local(), folder)),
+        ..Default::default()
+    };
+    let schema = rows.schema();
+    InsertBuilder::new(url(folder).as_str())
+        .with_params(&params)
+        .execute_stream(RecordBatchIterator::new([Ok(rows)], schema))
+        .await
+        .unwrap();
+}
+
 /// Writes `blobs`, one column `data`, as a table of the file `version` and reads it back.
 async fn blobs_read(
     field: Field,
@@ -505,17 +571,8 @@ async fn blobs_read(
 ) -> Vec<Vec<Option<Vec<u8>>>> {
     let dir = tempfile::tempdir().unwrap();
     let schema = Arc::new(Schema::new(vec![field]));
-    let rows = RecordBatch::try_new(Arc::clone(&schema), vec![blobs]).unwrap();
-    let params = WriteParams {
-        data_storage_version: Some(version),
-        session: Some(lance_session(&local(), dir.path())),
-        ..Default::default()
-    };
-    InsertBuilder::new(url(dir.path()).as_str())
-        .with_params(&params)
-        .execute_stream(RecordBatchIterator::new([Ok(rows)], schema))
-        .await
-        .unwrap();
+    let rows = RecordBatch::try_new(schema, vec![blobs]).unwrap();
+    write_as(dir.path(), rows, version).await;
 
     let table = plan(dir.path(), LanceRef::Latest, nowhere()).await.unwrap();
     assert_eq!(
@@ -566,4 +623,194 @@ async fn blobs_of_file_version_2_2_are_read_wherever_they_are_stored() {
     let read = blobs_read(field, blobs.finish().unwrap(), LanceFileVersion::V2_2).await;
     // The long blob does not fit in a batch with the others.
     assert_eq!(read, [&values[..3], &values[3..]]);
+}
+
+/// Writes ten thousand rows of `a` (NULL where it is 7) and `t`, 500 bytes of text.
+async fn write_wide(folder: &Path) -> Table {
+    let a: Int64Array = (0..10_000).map(|a| (a != 7).then_some(a)).collect();
+    let t: a59::StringArray = (0..10_000).map(|a| Some(format!("{a:0500}"))).collect();
+    let batch = RecordBatch::try_from_iter_with_nullable([
+        ("a", Arc::new(a) as a59::ArrayRef, true),
+        ("t", Arc::new(t) as a59::ArrayRef, true),
+    ]);
+    write(folder, batch.unwrap()).await
+}
+
+async fn wide(folder: &Path) -> LanceTable {
+    write_wide(folder).await;
+    plan(folder, LanceRef::Latest, nowhere()).await.unwrap()
+}
+
+/// `a op value`, dropping rows by `rows`.
+fn on_a(op: CmpOp, value: i64, rows: RowLevel) -> PushedFilter {
+    // The scan reads `expr`; it never runs the predicate itself.
+    let unused = FnPredicate(|batch: &arrow_array::RecordBatch| {
+        Ok(arrow_array::BooleanArray::from(vec![
+            false;
+            batch.num_rows()
+        ]))
+    });
+    PushedFilter {
+        expr: Some(PushdownExpr::Cmp {
+            column: ColumnPath(vec!["a".to_owned()]),
+            op,
+            value: ScalarValue::Int64(value),
+            collation: Collation::Utf8Binary,
+        }),
+        rows,
+        ..PushedFilter::opaque(Arc::new(unused))
+    }
+}
+
+/// The values of `a` the scan returns with `filter` pushed; each row's `t` is checked against it.
+async fn kept(table: &LanceTable, filter: PushedFilter) -> Vec<Option<i64>> {
+    let pushdowns = ScanPushdowns {
+        filters: vec![filter],
+        ..ScanPushdowns::default()
+    };
+    let mut all = Vec::new();
+    for batch in run_with(table, pushdowns, &query()).await.unwrap() {
+        let batch = batch.data();
+        let a = batch.column(0).as_primitive::<engine::Int64Type>();
+        let t = arrow_cast::cast(batch.column(1), &arrow_schema::DataType::Utf8).unwrap();
+        for (a, t) in a.iter().zip(t.as_string::<i32>()) {
+            assert_eq!(t.unwrap().parse::<i64>().unwrap(), a.unwrap_or(7));
+            all.push(a);
+        }
+    }
+    all
+}
+
+#[tokio::test]
+async fn a_selective_filter_reads_only_the_rows_that_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = wide(dir.path()).await;
+    let equal = |a| on_a(CmpOp::Eq, a, RowLevel::Full);
+    assert_eq!(kept(&table, equal(5_000)).await, [Some(5_000)]);
+    assert!(kept(&table, equal(-1)).await.is_empty());
+    let low = on_a(CmpOp::Lt, 10, RowLevel::Full);
+    let expected = [0, 1, 2, 3, 4, 5, 6, 8, 9].map(Some);
+    assert_eq!(kept(&table, low).await, expected);
+}
+
+#[tokio::test]
+async fn a_filter_that_keeps_many_rows_leaves_the_scan_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = wide(dir.path()).await;
+    let half = on_a(CmpOp::Lt, 5_000, RowLevel::Full);
+    assert_eq!(kept(&table, half).await.len(), 10_000);
+}
+
+#[tokio::test]
+async fn rows_a_conjunct_may_raise_on_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = wide(dir.path()).await;
+    let raising = on_a(CmpOp::Eq, 5_000, RowLevel::Prefix(None));
+    assert_eq!(kept(&table, raising).await.len(), 10_000);
+    let prefix = on_a(CmpOp::Eq, 3, RowLevel::Full).expr;
+    let after = on_a(CmpOp::Eq, 5_000, RowLevel::Prefix(prefix));
+    assert_eq!(kept(&table, after).await, [Some(3)]);
+}
+
+#[tokio::test]
+async fn a_scan_of_the_filter_column_alone_reads_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = wide(dir.path()).await;
+    let pushdowns = ScanPushdowns {
+        projection: Some(vec![ColumnPath(vec!["a".to_owned()])]),
+        filters: vec![on_a(CmpOp::Eq, 5_000, RowLevel::Full)],
+        ..ScanPushdowns::default()
+    };
+    let batches = run_with(&table, pushdowns, &query()).await.unwrap();
+    assert_eq!(batches.iter().map(Batch::num_rows).sum::<usize>(), 10_000);
+}
+
+#[tokio::test]
+async fn a_filter_finds_its_rows_past_deleted_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    delete(&write_wide(dir.path()).await, &[0, 1, 4, 100]).await;
+    let table = plan(dir.path(), LanceRef::Latest, nowhere()).await.unwrap();
+    let low = on_a(CmpOp::Lt, 10, RowLevel::Full);
+    assert_eq!(kept(&table, low).await, [2, 3, 5, 6, 8, 9].map(Some));
+    let equal = on_a(CmpOp::Eq, 5_000, RowLevel::Full);
+    assert_eq!(kept(&table, equal).await, [Some(5_000)]);
+}
+
+#[tokio::test]
+async fn a_selective_filter_reads_fewer_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    write_wide(dir.path()).await;
+    let mut bytes_read = Vec::new();
+    for (value, rows) in [(5_000, 1), (-1, 0)] {
+        for (level, rows) in [(RowLevel::Full, rows), (RowLevel::Prefix(None), 10_000)] {
+            let io = local();
+            let table = plan_in(io.clone(), dir.path(), LanceRef::Latest, nowhere());
+            let table = table.await.unwrap();
+            let before = IoCounters::get(&io.counters().bytes_read);
+            let filter = on_a(CmpOp::Eq, value, level);
+            assert_eq!(kept(&table, filter).await.len(), rows);
+            bytes_read.push(IoCounters::get(&io.counters().bytes_read) - before);
+        }
+    }
+    let [one, all, none, _] = bytes_read[..] else {
+        panic!("{bytes_read:?}");
+    };
+    assert!(none > 0 && none < one && one < all / 2, "{bytes_read:?}");
+}
+
+#[tokio::test]
+async fn a_filter_picks_the_blobs_of_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = Field::new("data", DataType::LargeBinary, true)
+        .with_metadata([("lance-encoding:blob".to_owned(), "true".to_owned())].into());
+    let a = Field::new("a", DataType::Int64, true);
+    let numbers: Int64Array = (0..10_000).map(Some).collect();
+    let blobs: a59::LargeBinaryArray = (0..10_000)
+        .map(|a| (a != 7).then(|| format!("blob {a}").into_bytes()))
+        .collect();
+    let rows = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![a, data])),
+        vec![Arc::new(numbers), Arc::new(blobs)],
+    );
+    write_as(dir.path(), rows.unwrap(), LanceFileVersion::V2_1).await;
+
+    let table = plan(dir.path(), LanceRef::Latest, nowhere()).await.unwrap();
+    let pushdowns = ScanPushdowns {
+        filters: vec![on_a(CmpOp::Lt, 9, RowLevel::Full)],
+        ..ScanPushdowns::default()
+    };
+    let mut read = Vec::new();
+    for batch in run_with(&table, pushdowns, &query()).await.unwrap() {
+        let data = batch.data().column(1).as_binary_view();
+        read.extend(data.iter().map(|v| v.map(<[u8]>::to_vec)));
+    }
+    let expected = |a| (a != 7).then(|| format!("blob {a}").into_bytes());
+    assert_eq!(read, (0..9).map(expected).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn a_filter_keeps_the_split_numbers_of_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    write_wide(dir.path()).await;
+    write_wide(dir.path()).await;
+    let table = plan(dir.path(), LanceRef::Latest, nowhere()).await.unwrap();
+    let mut splits = Vec::new();
+    for level in [RowLevel::Full, RowLevel::Prefix(None)] {
+        let pushdowns = ScanPushdowns {
+            filters: vec![on_a(CmpOp::Eq, 5_000, level)],
+            ..ScanPushdowns::default()
+        };
+        let mut found = Vec::new();
+        for batch in run_with(&table, pushdowns, &query()).await.unwrap() {
+            let a = batch.data().column(0).as_primitive::<engine::Int64Type>();
+            if a.iter().any(|a| a == Some(5_000)) {
+                found.push(batch.split().unwrap());
+            }
+        }
+        found.sort_unstable();
+        splits.push(found);
+    }
+    assert_eq!(splits[0].len(), 2);
+    assert_ne!(splits[0][0], splits[0][1]);
+    assert_eq!(splits[0], splits[1]);
 }

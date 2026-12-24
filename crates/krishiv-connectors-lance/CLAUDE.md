@@ -15,7 +15,9 @@ Lance tables on Lance's storage crates (`lance-table-runtime` and below), withou
 - `src/provider.rs` `LanceSession` (one per query) over `StoreProvider`: every scheme Lance may open maps to our stores.
   `LanceCaches` is shared by queries of all principals: the cache prefix names the principal.
 - `src/table.rs` `LanceTable`: a table at one pinned version, its options (`version`, `tag`, `branch`) and scan units.
-- `src/scan.rs` `LanceScan`, `LanceSource`: the pushed columns and the drivers' reads. Filters are not pushed yet.
+- `src/scan.rs` `LanceScan`, `LanceSource`: the pushed columns and the drivers' reads.
+- `src/matching.rs` `FilterFirst`: reads a filter's columns first, then only the rows that may match, when that reads
+  less (estimated from column widths and the share of rows kept so far). A superset: the `Filter` above stays.
 - `src/blobs.rs` `rows_within`: cuts a batch of blob descriptions so that at most 64 MiB of blobs load at once.
 - `src/types.rs`: Lance's Arrow types as the engine's. `src/error.rs`: Lance's errors as ours.
 - `src/tests/scans.rs`: the engine reads what Lance wrote.

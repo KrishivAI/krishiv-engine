@@ -18,6 +18,7 @@
 
 mod blobs;
 mod error;
+mod matching;
 mod places;
 mod provider;
 mod scan;

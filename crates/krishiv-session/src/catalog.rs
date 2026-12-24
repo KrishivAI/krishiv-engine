@@ -721,7 +721,7 @@ impl QueryCatalog {
         for scan in scans {
             match &scan.scan.source {
                 ReadSource::Table {
-                    time_travel: _,
+                    time_travel,
                     name,
                     options,
                 } => {
@@ -771,7 +771,7 @@ impl QueryCatalog {
                             permanent,
                             ..
                         } => {
-                            let key = if options.is_empty() {
+                            let key = if options.is_empty() && time_travel.is_none() {
                                 FilesKey::View(last.to_lowercase())
                             } else {
                                 // The key `open_files` and the provider build: the entry's own.
@@ -782,6 +782,7 @@ impl QueryCatalog {
                                     *permanent,
                                     source,
                                     options,
+                                    time_travel.as_ref(),
                                 )
                                 .0
                             };
@@ -1077,7 +1078,7 @@ impl QueryCatalog {
         else {
             return Err(unsupported("a change data feed read of this table"));
         };
-        let (_, effective) = reference_key(key.clone(), *known, *permanent, source, &options);
+        let (_, effective) = reference_key(key.clone(), *known, *permanent, source, &options, None);
         // Only a catalog table over a Delta log has a feed; its options are checked here
         // (`readChangeFeed`'s value) as the read will be.
         if !crate::delta::is_delta(&effective) {
@@ -1453,7 +1454,7 @@ impl TableProviderResolver for QueryCatalog {
                     })
             }
             ReadSource::Table {
-                time_travel: _,
+                time_travel,
                 name,
                 options,
             } => {
@@ -1496,8 +1497,14 @@ impl TableProviderResolver for QueryCatalog {
                         // The source `file_scans` opened: a permanent table's
                         // reference options are merged in, and for a cloud
                         // path they are part of the store's key.
-                        let (key, effective) =
-                            reference_key(key, *known, *permanent, source, options);
+                        let (key, effective) = reference_key(
+                            key,
+                            *known,
+                            *permanent,
+                            source,
+                            options,
+                            time_travel.as_ref(),
+                        );
                         #[cfg(feature = "delta")]
                         if crate::delta::is_delta(&effective) {
                             return self.delta.provider(&effective);

@@ -35,6 +35,9 @@ const UNIT_ROWS: u64 = 262_144;
 /// Fragments whose row count is read from their files at once, when the manifest lacks it.
 const COUNTING: usize = 16;
 
+/// Versions whose manifests are read at once to find the one a timestamp names.
+const VERSIONS_PAGE: usize = 32;
+
 /// Which version of a table to read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LanceRef {
@@ -47,12 +50,35 @@ pub enum LanceRef {
     Tag(String),
     /// The newest version of a branch.
     Branch(String),
+    /// The newest version of the main branch committed at or before this time, in microseconds
+    /// since the epoch.
+    Timestamp(i64),
+}
+
+impl LanceRef {
+    /// What `VERSION AS OF 'text'` or `versionAsOf` names, as lance-spark reads it: a whole number
+    /// is a version, also when a tag has that name; anything else is a tag.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for version 0, a number no version can have, and no
+    /// text.
+    pub fn from_version(text: &str) -> Result<Self, KrishivError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(invalid("version", text, "expected a version or a tag"));
+        }
+        if text.bytes().all(|b| b.is_ascii_digit()) {
+            return positive("version", text).map(Self::Version);
+        }
+        Ok(Self::Tag(text.to_owned()))
+    }
 }
 
 /// The read options of a Lance table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LanceReadOptions {
-    /// `version`, `tag` or `branch`.
+    /// `version`, `tag` or `branch`; the caller sets it for SQL's `VERSION AS OF` and
+    /// `TIMESTAMP AS OF`.
     pub at: LanceRef,
     /// `batch_size`: rows per batch. `krishiv.exec.batchSize` when absent.
     pub batch_size: Option<u32>,
@@ -153,7 +179,8 @@ impl Opener {
         };
         let builder = latest();
         let builder = match *at {
-            At::Ref(LanceRef::Latest) => builder,
+            // A timestamp is resolved from the newest version, see `open_ref`.
+            At::Ref(LanceRef::Latest | LanceRef::Timestamp(_)) => builder,
             At::Ref(LanceRef::Version(v)) => builder.with_version(*v),
             At::Ref(LanceRef::Tag(tag)) => builder.with_tag(tag),
             At::Ref(LanceRef::Branch(branch)) => builder.with_branch(branch, None),
@@ -176,6 +203,46 @@ impl Opener {
         }
         Err(from_lance(&error, &self.name))
     }
+
+    /// The table at `at`, a timestamp resolved to its version.
+    async fn open_ref(&self, at: &LanceRef) -> Result<Table, KrishivError> {
+        let table = self.open(self.ctx.clone(), &At::Ref(at)).await?;
+        let LanceRef::Timestamp(micros) = *at else {
+            return Ok(table);
+        };
+        let version = version_at(&table, micros)
+            .await
+            .map_err(|e| from_lance(&e, &self.name))?
+            .ok_or_else(|| KrishivTimeTravelNotFound {
+                message: format!("{} has no {}", self.name, At::Ref(at)),
+            })?;
+        if version == table.manifest().version {
+            return Ok(table);
+        }
+        self.open(self.ctx.clone(), &At::Pinned(None, version))
+            .await
+    }
+}
+
+/// The newest version of `table` committed at or before `micros`, `None` before the first one.
+/// Compared in whole microseconds, so a time copied from the table's history finds its version.
+async fn version_at(table: &Table, micros: i64) -> lance_core::Result<Option<u64>> {
+    let mut offset = 0;
+    loop {
+        let page = table
+            .versions_with_options(offset, Some(VERSIONS_PAGE), true)
+            .await?;
+        if let Some(found) = page
+            .iter()
+            .find(|v| v.timestamp.timestamp_micros() <= micros)
+        {
+            return Ok(Some(found.version));
+        }
+        if page.len() < VERSIONS_PAGE {
+            return Ok(None);
+        }
+        offset += VERSIONS_PAGE;
+    }
 }
 
 /// The version to open: the user's words, or a version already resolved.
@@ -191,6 +258,12 @@ impl fmt::Display for At<'_> {
             At::Ref(LanceRef::Version(v)) | At::Pinned(None, v) => write!(f, "version {v}"),
             At::Ref(LanceRef::Tag(tag)) => write!(f, "version for tag {tag}"),
             At::Ref(LanceRef::Branch(branch)) => write!(f, "version on branch {branch}"),
+            At::Ref(LanceRef::Timestamp(micros)) => {
+                write!(
+                    f,
+                    "version at or before {micros} microseconds since the epoch"
+                )
+            }
             At::Pinned(Some(branch), v) => write!(f, "version {v} on branch {branch}"),
         }
     }
@@ -266,7 +339,7 @@ impl LanceTable {
             elsewhere,
             name,
         };
-        let table = opener.open(opener.ctx.clone(), &At::Ref(&read.at)).await?;
+        let table = opener.open_ref(&read.at).await?;
         let manifest = table.manifest();
         if manifest.data_storage_format.lance_file_format() == ConcreteFileVersion::V1 {
             return Err(UnsupportedFeatureTableOperation {
@@ -486,6 +559,25 @@ mod tests {
                 .error_class(),
             ErrorClass::MultipleTimeTravelSpec
         );
+    }
+
+    #[test]
+    fn a_version_is_a_number_or_a_tag() {
+        for (text, at) in [
+            ("3", LanceRef::Version(3)),
+            ("123", LanceRef::Version(123)),
+            ("one", LanceRef::Tag("one".to_owned())),
+            ("1.0", LanceRef::Tag("1.0".to_owned())),
+        ] {
+            assert_eq!(LanceRef::from_version(text).unwrap(), at);
+        }
+        for text in ["0", "", "99999999999999999999"] {
+            assert_eq!(
+                LanceRef::from_version(text).unwrap_err().error_class(),
+                ErrorClass::KrishivInvalidFormatOptionValue,
+                "{text}"
+            );
+        }
     }
 
     #[test]

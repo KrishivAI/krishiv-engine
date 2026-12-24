@@ -110,6 +110,126 @@ fn two_versions_of_a_table_in_one_query_are_two_tables() {
     assert_eq!(ids(&rows), [1, 1, 2]);
 }
 
+/// The ids of `refs` read by path in SQL with the time travel `clause`.
+fn travel(s: &Session, clause: &str) -> Result<Vec<i32>, KrishivError> {
+    let query = format!("SELECT * FROM lance.`{}` {clause}", refs());
+    block_on(async { s.sql(&query).await?.collect().await }).map(|b| ids(&b))
+}
+
+/// As lance-spark 0.9.0 reads the same table (`REFS.json`): digits are a version, quoted or not,
+/// any other text is a tag, and a time after the last version reads the last one.
+#[test]
+fn sql_time_travel_reads_a_version_a_tag_and_a_time() {
+    let s = Session::new().unwrap();
+    for (clause, expected) in [
+        ("VERSION AS OF 1", &[][..]),
+        ("VERSION AS OF 2", &[1]),
+        ("VERSION AS OF 3", &[1, 2]),
+        ("VERSION AS OF 4", &[2]),
+        ("VERSION AS OF '3'", &[1, 2]),
+        ("FOR VERSION AS OF 2", &[1]),
+        ("VERSION AS OF 'copy'", &[1]),
+        ("TIMESTAMP AS OF '2990-01-01'", &[2]),
+    ] {
+        assert_eq!(travel(&s, clause).unwrap(), expected, "{clause}");
+    }
+    // Spark reads the last version; analysis has no query start to evaluate the clock with.
+    let e = travel(&s, "TIMESTAMP AS OF current_timestamp()").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+}
+
+/// `123` is also a tag of the table, and `b1` a branch: neither is what the clause names.
+#[test]
+fn sql_time_travel_to_what_the_table_lacks_is_an_error() {
+    let s = Session::new().unwrap();
+    for clause in [
+        "VERSION AS OF 5",
+        "VERSION AS OF '123'",
+        "VERSION AS OF 'nope'",
+        "VERSION AS OF 'b1'",
+        "TIMESTAMP AS OF '1990-01-01'",
+    ] {
+        let e = travel(&s, clause).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivTimeTravelNotFound,
+            "{clause}: {e}"
+        );
+    }
+    let e = travel(&s, "VERSION AS OF 0").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInvalidFormatOptionValue,
+        "{e}"
+    );
+}
+
+#[test]
+fn the_reader_time_travel_options_work_as_the_clause() {
+    let s = Session::new().unwrap();
+    for (options, expected) in [
+        ([("versionAsOf", "3")], &[1, 2][..]),
+        ([("versionAsOf", "copy")], &[1]),
+        ([("timestampAsOf", "2990-01-01")], &[2]),
+    ] {
+        assert_eq!(read(&s, &options).unwrap(), expected, "{options:?}");
+    }
+    let e = read(&s, &[("timestampAsOf", "not a time")]).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidTimeTravelTimestampExprOption,
+        "{e}"
+    );
+    for options in [
+        [("versionAsOf", "2"), ("timestampAsOf", "2990-01-01")],
+        [("versionAsOf", "2"), ("tag", "copy")],
+    ] {
+        let e = read(&s, &options).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::MultipleTimeTravelSpec,
+            "{options:?}: {e}"
+        );
+    }
+}
+
+/// The clause and any option that also names what to read, even the same version.
+#[test]
+fn a_clause_and_an_option_that_both_name_a_version_are_an_error() {
+    let s = Session::new().unwrap();
+    for option in [
+        "'versionAsOf' = '3'",
+        "'timestampAsOf' = '2990-01-01'",
+        "'version' = '3'",
+        "'tag' = 'copy'",
+        "'branch' = 'b1'",
+    ] {
+        let clause = format!("VERSION AS OF 3 WITH ({option})");
+        let e = travel(&s, &clause).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::MultipleTimeTravelSpec,
+            "{clause}: {e}"
+        );
+    }
+}
+
+#[test]
+fn one_query_joins_two_versions_named_in_sql() {
+    let s = Session::new().unwrap();
+    let path = refs();
+    let query = format!(
+        "SELECT a.id FROM lance.`{path}` VERSION AS OF 3 a \
+         JOIN lance.`{path}` VERSION AS OF 4 b ON a.id = b.id"
+    );
+    let rows = block_on(async { s.sql(&query).await?.collect().await }).unwrap();
+    assert_eq!(ids(&rows), [2]);
+}
+
 #[test]
 fn a_declared_schema_is_refused() {
     let s = Session::new().unwrap();

@@ -32,6 +32,7 @@ use tokio::sync::OnceCell;
 
 use crate::blobs::rows_within;
 use crate::error::{from_lance, internal};
+use crate::matching::FilterFirst;
 use crate::table::{Inner, ScanUnit};
 use crate::types::{engine_schema, to_engine};
 
@@ -46,11 +47,11 @@ pub(crate) struct ReadSchemas {
     /// The columns read, blobs as bytes.
     view: LanceSchema,
     /// What the fragment reader is asked for: `view`, or blob descriptions in place of bytes.
-    read: LanceSchema,
+    pub(crate) read: LanceSchema,
     /// The bytes of `view`'s blobs are fetched in a second step.
-    blobs: bool,
+    pub(crate) blobs: bool,
     /// `view` in engine types.
-    pruned: SchemaRef,
+    pub(crate) pruned: SchemaRef,
     /// `pruned` in the order asked for.
     pub(crate) output: SchemaRef,
 }
@@ -125,8 +126,12 @@ impl ScanPushdown for LanceScan {
         Arc::clone(&self.schema)
     }
 
-    fn filter_pushdown(&self, _: &PushedFilter) -> FilterPushdown {
-        FilterPushdown::Unsupported
+    fn filter_pushdown(&self, filter: &PushedFilter) -> FilterPushdown {
+        if filter.expr.is_some() {
+            FilterPushdown::Inexact
+        } else {
+            FilterPushdown::Unsupported
+        }
     }
 
     fn build(&self, pushdowns: ScanPushdowns) -> krishiv_exec::Result<Arc<dyn Source>> {
@@ -144,8 +149,15 @@ impl ScanPushdown for LanceScan {
             pushdowns.projection.as_deref(),
             &self.table.opener.name,
         )?;
+        let first = FilterFirst::new(
+            &pushdowns.filters,
+            &self.table.stored,
+            &schemas.view,
+            &self.table.opener.name,
+        )?;
         Ok(Arc::new(LanceSource {
             table: Arc::clone(&self.table),
+            first,
             schemas,
             projection: pushdowns.projection,
             runtime: pushdowns.dynamic,
@@ -155,6 +167,8 @@ impl ScanPushdown for LanceScan {
 
 struct LanceSource {
     table: Arc<Inner>,
+    /// The filter whose columns are read before the others.
+    first: Option<FilterFirst>,
     schemas: ReadSchemas,
     projection: Option<Vec<ColumnPath>>,
     runtime: RuntimeFilters,
@@ -282,16 +296,33 @@ impl LanceSource {
             .batch_size
             .unwrap_or_else(|| u32::try_from(query.config().batch_size).unwrap_or(u32::MAX))
             .max(1);
+        let split = u32::try_from(index).unwrap_or(u32::MAX);
+        let mut rows = vec![unit.rows.clone()];
+        if let Some(first) = self.first.as_ref().filter(|first| first.worthwhile()) {
+            let config = config.clone();
+            let found = first
+                .rows(&fragment, &unit.rows, config, batch_size, share, ahead)
+                .await?;
+            rows = found.unwrap_or(rows);
+            if rows.is_empty() {
+                return Ok(Open {
+                    split,
+                    batches: futures::stream::empty().boxed(),
+                    described: None,
+                    ahead,
+                });
+            }
+        }
         let reader = fragment
             .open(&self.schemas.read, config)
             .await
             .map_err(|e| self.lance(&e))?;
         let batches = reader
-            .read_ranges(Arc::from([unit.rows.clone()]), batch_size)
+            .read_ranges(rows.into(), batch_size)
             .await
             .map_err(|e| self.lance(&e))?;
         Ok(Open {
-            split: u32::try_from(index).unwrap_or(u32::MAX),
+            split,
             batches,
             described: None,
             ahead,

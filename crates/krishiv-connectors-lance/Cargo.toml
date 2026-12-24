@@ -20,6 +20,7 @@ arrow-array-59.workspace = true
 arrow-cast.workspace = true
 arrow-data.workspace = true
 arrow-schema.workspace = true
+arrow-schema-59.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["std"] }
@@ -40,7 +41,6 @@ tokio = { workspace = true, features = ["macros", "sync"] }
 url.workspace = true
 
 [dev-dependencies]
-arrow-schema-59.workspace = true
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
