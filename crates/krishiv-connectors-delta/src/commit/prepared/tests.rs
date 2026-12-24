@@ -237,15 +237,18 @@ fn full(env: &Env, snapshot: &SnapshotRef) -> PreparedCommit {
     let dv = json!({"storageType": "u", "pathOrInlineDv": "ab^-aqEH.-t@S}K{vb[*k^",
         "offset": 4, "sizeInBytes": 40, "cardinality": 6});
     staged.dv_descriptors = HashMap::from([("f".to_owned(), serde_json::from_value(dv).unwrap())]);
-    staged.actions.cdc = vec![CdcFile {
-        path: "_change_data/c.parquet".to_owned(),
-        partition_values: HashMap::from([
-            ("p".to_owned(), Some("a".to_owned())),
-            ("n".to_owned(), None),
-        ]),
+    // One entry per map: `a_part_survives_its_bytes` compares `Debug` text, and a `HashMap` with two
+    // entries prints them in any order.
+    let cdc = |path: &str, column: &str, value: Option<&str>| CdcFile {
+        path: path.to_owned(),
+        partition_values: HashMap::from([(column.to_owned(), value.map(str::to_owned))]),
         size: 9,
         tags: BTreeMap::from([("t".to_owned(), "v".to_owned())]),
-    }];
+    };
+    staged.actions.cdc = vec![
+        cdc("_change_data/c.parquet", "p", Some("a")),
+        cdc("_change_data/d.parquet", "n", None),
+    ];
     part(staged, snapshot)
 }
 
