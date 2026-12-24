@@ -85,3 +85,20 @@ fn spark_4_3_reads_insert_aliases() {
     let wrong = mismatches("4.3.0", &options);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// `REPLACE ON` takes no column names in the alias of the target or of the rows.
+#[test]
+fn replace_on_refuses_column_names_in_an_alias() {
+    for sql in [
+        "INSERT INTO t REPLACE ON t.a = s.b (SELECT 1 AS a) AS s(b)",
+        "INSERT INTO t AS x(b) REPLACE ON x.b = 1 SELECT 1 AS a",
+    ] {
+        let e = parse_statement(sql, &ParserOptions::default()).unwrap_err();
+        assert_eq!(
+            e.error.error_class().name(),
+            "COLUMN_ALIASES_NOT_ALLOWED",
+            "{sql}"
+        );
+        assert_eq!(e.error.sql_state(), Some("42601"), "{sql}");
+    }
+}
