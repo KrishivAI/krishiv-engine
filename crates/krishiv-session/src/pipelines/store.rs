@@ -13,6 +13,13 @@ use std::sync::Arc;
 use super::DatasetName;
 use super::diff::Progress;
 use super::record::{OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
+use super::run_record::RunRecord;
+
+#[expect(
+    dead_code,
+    reason = "`Pipelines::run` and the lifecycle calls use it, next in M4 commit 5"
+)]
+pub(crate) mod runs;
 
 /// How many versions stay only because a member was last refreshed before them. Past it the
 /// decisions of the dropped versions are carried in the row, and the reason a refresh reports is
@@ -125,6 +132,10 @@ pub(crate) struct PipelineCatalog {
     storage: BTreeMap<String, StorageMapping>,
     storage_version: u64,
     owners: BTreeMap<DatasetName, String>,
+    /// The runs of each pipeline, oldest first.
+    runs: BTreeMap<String, Vec<RunRecord>>,
+    /// The version each member was last refreshed under, by pipeline.
+    refreshed: BTreeMap<String, BTreeMap<DatasetName, u64>>,
 }
 
 impl PipelineCatalog {
@@ -225,9 +236,11 @@ impl PipelineCatalog {
             deployment,
             name,
             storage,
-            retention,
+            mut retention,
         } = write;
         let id = deployment.pipeline_id.clone();
+        // Read here, under the lock of the write: a run may have started since the deploy was prepared.
+        retention.held.extend(self.versions_in_use(&id));
         let version = deployment.version;
 
         let row = self.rows.entry(id.clone()).or_insert_with(|| PipelineRow {

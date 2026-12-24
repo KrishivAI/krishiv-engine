@@ -325,8 +325,11 @@ async fn attempt(
             graph_fingerprint: graph_fingerprint(&request, &graph, &analysed),
         },
     );
-    let refreshed = refreshed_versions(&id);
-    let progress = store.pipelines(|catalog| catalog.progress(&id, &refreshed));
+    let (refreshed, progress) = store.pipelines(|catalog| {
+        let refreshed = catalog.refreshed_versions(&id);
+        let progress = catalog.progress(&id, &refreshed);
+        (refreshed, progress)
+    });
     let decisions: BTreeMap<DatasetName, StoredDecision> = request
         .decisions
         .iter()
@@ -771,11 +774,6 @@ fn graph_fingerprint(
         }
     }
     text_fingerprint(&parts.into_iter().collect::<Vec<_>>())
-}
-
-/// The version each member was last refreshed under. No run is recorded yet, so none was.
-fn refreshed_versions(_pipeline_id: &str) -> BTreeMap<DatasetName, u64> {
-    BTreeMap::new()
 }
 
 /// Saved state no one can read yet: only a member that never ran passes.

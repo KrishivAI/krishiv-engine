@@ -515,6 +515,12 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_PIPELINE_AWAITING_OWNER" : {
+    "message" : [
+      "The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_PIPELINE_CONCURRENT_DEPLOY" : {
     "message" : [
       "The pipeline <pipeline> was deployed by someone else while this deploy was being prepared: it is now at version <version>. Nothing was changed. Deploy again."
@@ -563,12 +569,30 @@
     ],
     "sqlState" : "55000"
   },
+  "KRISHIV_PIPELINE_NOT_FOUND" : {
+    "message" : [
+      "The pipeline <pipeline> does not exist, or you are not allowed to manage it. Deploy it first, or check its name."
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_PIPELINE_PAUSED" : {
+    "message" : [
+      "The pipeline <pipeline> is <state>, so no run starts. Resume it first."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_PIPELINE_RECORD_UNREADABLE" : {
     "message" : [
       "A stored pipeline deployment cannot be read: <reason>."
     ],
     "sqlState" : "58030",
     "audience" : "operator"
+  },
+  "KRISHIV_PIPELINE_RUN_ABANDONED" : {
+    "message" : [
+      "The run <runId> of the pipeline <pipeline> did not finish, because the server that ran it stopped. Run the pipeline again; the datasets the run had already refreshed are kept."
+    ],
+    "sqlState" : "57000"
   },
   "KRISHIV_PIPELINE_SECRET_LITERAL" : {
     "message" : [

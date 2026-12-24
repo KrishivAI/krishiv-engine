@@ -29,6 +29,7 @@ mod diff;
 mod plans;
 mod policy;
 mod record;
+mod run_record;
 mod storage;
 pub(crate) mod store;
 
@@ -421,6 +422,8 @@ pub enum RunTrigger {
     Manual,
     /// A Spark Declarative Pipelines client.
     Sdp,
+    /// An administrator who is not the pipeline's owner asked for it.
+    Admin,
 }
 
 /// A request to run a deployed pipeline.

@@ -36,3 +36,17 @@ pub static PIPELINE_DEPLOYMENT_RETENTION: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
 };
+
+/// `krishiv.pipeline.historyRetention`.
+pub static PIPELINE_HISTORY_RETENTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.pipeline.historyRetention",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(1000)),
+    doc: "How many run records the catalog keeps for each declarative pipeline. The oldest \
+          finished runs are dropped first; a run that is queued or running is never dropped.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

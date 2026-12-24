@@ -310,6 +310,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.optimizer.latePayloadJoin", &LATE_PAYLOAD_JOIN),
     ("krishiv.optimizer.metadataAnswers", &METADATA_ANSWERS),
     (
+        "krishiv.pipeline.historyRetention",
+        &PIPELINE_HISTORY_RETENTION,
+    ),
+    (
         "krishiv.python.worker.executables",
         &PYTHON_WORKER_EXECUTABLES,
     ),

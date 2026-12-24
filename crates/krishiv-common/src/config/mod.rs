@@ -57,7 +57,9 @@ pub use join_cost::JOIN_COST;
 pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;
 pub use registry_join::*;
-pub use registry_pipeline::{PIPELINE_DEPLOYMENT_RETENTION, PIPELINE_ON_DEFINITION_CHANGE};
+pub use registry_pipeline::{
+    PIPELINE_DEPLOYMENT_RETENTION, PIPELINE_HISTORY_RETENTION, PIPELINE_ON_DEFINITION_CHANGE,
+};
 pub use scan_instance::EXEC_SCAN_INSTANCE_PROJECTION;
 pub use spark_defaults::{
     CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
