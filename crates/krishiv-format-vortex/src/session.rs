@@ -10,13 +10,16 @@
 
 use std::sync::LazyLock;
 
+use vortex_array::dtype::session::DTypeSessionExt;
 use vortex_edition::declarations::core::CORE_2026_08_3;
-use vortex_edition::{EDITION_DECLARATIONS, EditionId, EditionSession, EditionSessionExt};
+use vortex_edition::{EDITION_DECLARATIONS, EditionId, EditionSessionExt};
 use vortex_error::VortexResult;
 use vortex_io::runtime::Handle;
 use vortex_io::session::{RuntimeSession, RuntimeSessionExt};
 use vortex_layout::session::LayoutSession;
 use vortex_session::VortexSession;
+
+use crate::uuid::OpaqueUuid;
 
 /// The shared session of footer reads.
 static READ_SESSION: LazyLock<VortexSession> = LazyLock::new(new_session);
@@ -25,6 +28,7 @@ fn new_session() -> VortexSession {
     let session = VortexSession::empty().with::<LayoutSession>();
     vortex_temporal::initialize(&session);
     vortex_file::register_default_encodings(&session);
+    session.dtypes().register(OpaqueUuid);
     session
 }
 
@@ -44,7 +48,9 @@ pub(crate) const WRITTEN_EDITION: EditionId = CORE_2026_08_3;
 
 /// A session of its own for one written file, whose tasks run on `handle`.
 pub(crate) fn write_session(handle: Handle) -> VortexResult<VortexSession> {
-    let session = scan_session(handle).with::<EditionSession>();
+    // `register_default_encodings` has already put the edition registry into the session: Zstd registers its own
+    // edition there, and adding a second registry panics.
+    let session = scan_session(handle);
     for declaration in EDITION_DECLARATIONS {
         session.register_edition(declaration)?;
     }

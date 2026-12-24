@@ -68,7 +68,7 @@ mod nanos_pin;
 mod path_filters;
 mod user_schema;
 mod windows_path;
-use inference::scanned_files;
+use inference::{merge_file_schemas, no_duplicate_columns, scanned_files};
 pub use local_url::{file_display, file_url, native_path};
 use user_schema::{UserPartitions, check_user_schema, user_schema_columns};
 
@@ -744,14 +744,18 @@ impl FileReads {
                 };
                 merged = Some(match merged {
                     None => one,
-                    Some(m) => merge_schemas(&m, &one, case_sensitive)?,
+                    Some(m) => merge_file_schemas(format.name(), &m, &one, case_sensitive)?,
                 });
             }
-            merged.ok_or_else(|| {
+            let merged = merged.ok_or_else(|| {
                 KrishivError::from(UnableToInferSchema {
                     format: display_name(format.name()),
                 })
-            })?
+            })?;
+            if format.name() == "vortex" {
+                no_duplicate_columns(&merged, case_sensitive)?;
+            }
+            merged
         } else {
             match krishiv_io::infer_schema_cached(
                 format.as_ref(),
@@ -1404,22 +1408,25 @@ impl FileReads {
 /// caused by `CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE` naming that column's types
 /// (Spark's `SchemaMergeUtils`).
 fn merge_schemas(a: &SchemaRef, b: &SchemaRef, case_sensitive: bool) -> Result<SchemaRef> {
-    let refused = |x: &FieldRef, y: &FieldRef| {
-        let sql = |s: &SchemaRef| {
-            let t = arrow_schema::DataType::Struct(s.fields().clone());
-            sql_type(&arrow_schema::Field::new("s", t, true))
-        };
-        KrishivError::from(CannotMergeSchemas {
-            left: sql(a),
-            right: sql(b),
-        })
-        .with_cause(merge_refusal(x, x.data_type(), y, y.data_type()).into())
-    };
+    let refused = |x: &FieldRef, y: &FieldRef| schemas_refused(a, b, x, y);
     let fields = merge_fields(a.fields(), b.fields(), case_sensitive, &refused)?;
     Ok(Arc::new(arrow_schema::Schema::new_with_metadata(
         fields,
         a.metadata().clone(),
     )))
+}
+
+/// `CANNOT_MERGE_SCHEMAS` for `a` and `b`, caused by the types of their columns `x` and `y`.
+fn schemas_refused(a: &SchemaRef, b: &SchemaRef, x: &FieldRef, y: &FieldRef) -> KrishivError {
+    let sql = |s: &SchemaRef| {
+        let t = arrow_schema::DataType::Struct(s.fields().clone());
+        sql_type(&arrow_schema::Field::new("s", t, true))
+    };
+    KrishivError::from(CannotMergeSchemas {
+        left: sql(a),
+        right: sql(b),
+    })
+    .with_cause(merge_refusal(x, x.data_type(), y, y.data_type()).into())
 }
 
 /// The merged columns of `a` and `b`. `refused` words the error of a column
@@ -1835,6 +1842,7 @@ fn display_name(format: &str) -> String {
         "json" => "JSON".to_owned(),
         "csv" => "CSV".to_owned(),
         "text" => "Text".to_owned(),
+        "vortex" => "Vortex".to_owned(),
         other => other.to_owned(),
     }
 }

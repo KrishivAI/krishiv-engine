@@ -4057,6 +4057,7 @@ dependencies = [
  "tracing",
  "vortex-array",
  "vortex-arrow",
+ "vortex-btrblocks",
  "vortex-buffer",
  "vortex-edition",
  "vortex-error",
@@ -4399,6 +4400,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-connectors-delta",
  "krishiv-exec",
+ "krishiv-format-vortex",
  "krishiv-functions",
  "krishiv-io",
  "krishiv-kernels",
@@ -8217,6 +8219,7 @@ checksum = "d0244a1e7d19a683adada499dd4a3cbbe9a1abd9e5a7ae6a54a86d14a706a236"
 dependencies = [
  "itertools 0.14.0",
  "parking_lot",
+ "pco",
  "rand 0.10.3",
  "vortex-aggregates",
  "vortex-alp",
@@ -8232,12 +8235,14 @@ dependencies = [
  "vortex-fsst",
  "vortex-mask",
  "vortex-onpair",
+ "vortex-pco",
  "vortex-sequence",
  "vortex-session",
  "vortex-sparse",
  "vortex-temporal",
  "vortex-utils",
  "vortex-zigzag",
+ "vortex-zstd",
 ]
 
 [[package]]
@@ -8463,6 +8468,7 @@ dependencies = [
  "vortex-sparse",
  "vortex-utils",
  "vortex-zigzag",
+ "vortex-zstd",
 ]
 
 [[package]]
@@ -8766,6 +8772,24 @@ dependencies = [
  "vortex-mask",
  "vortex-session",
  "zigzag",
+]
+
+[[package]]
+name = "vortex-zstd"
+version = "0.97.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f014eb5b5a1246402d29be2b192203273a43ba81d39555a3bd99f6aacf568cd8"
+dependencies = [
+ "itertools 0.14.0",
+ "num-traits",
+ "prost",
+ "vortex-array",
+ "vortex-buffer",
+ "vortex-edition",
+ "vortex-error",
+ "vortex-mask",
+ "vortex-session",
+ "zstd 0.14.3",
 ]
 
 [[package]]

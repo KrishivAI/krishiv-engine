@@ -11,6 +11,7 @@ use std::sync::Arc;
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
 use bytes::Bytes;
 use futures::FutureExt as _;
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::{
     FileMetadata, FileRef, FileStatistics, FormatError, FormatResult, IoContext, Precision,
     PushReadAt,
@@ -262,19 +263,47 @@ fn exported_type(dt: &DataType) -> DataType {
     }
 }
 
-/// The engine's carrier of an exported type. Spark has no unsigned integers
-/// and no timestamps coarser than a microsecond: they widen as the Parquet
-/// reader widens them. Vortex's export does not convert either.
+/// The engine's carrier of an exported type: Spark's timestamps are
+/// microseconds, so vortex-spark reads every other unit as those.
 fn engine_type(dt: &DataType) -> DataType {
     match dt {
-        DataType::UInt8 => DataType::Int16,
-        DataType::UInt16 => DataType::Int32,
-        DataType::UInt32 => DataType::Int64,
-        DataType::UInt64 => DataType::Decimal128(20, 0),
-        DataType::Timestamp(TimeUnit::Second | TimeUnit::Millisecond, tz) => {
-            DataType::Timestamp(TimeUnit::Microsecond, tz.clone())
-        }
+        DataType::Timestamp(_, tz) => DataType::Timestamp(TimeUnit::Microsecond, tz.clone()),
         other => other.clone(),
+    }
+}
+
+/// Refuses a column that holds, at any depth, a type vortex-spark cannot read
+/// (0.97.0 on Spark 4.2.0 and 4.3.0, `tests/fixtures/vortex-duckdb-2.0.1`):
+/// unsigned integers, times, and binaries and lists of a fixed size.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` naming the column and the type; Spark's
+/// error has no class.
+pub(crate) fn check_readable(field: &Field) -> Result<(), KrishivError> {
+    unreadable(field.data_type()).map_or(Ok(()), |dt| {
+        let name = field.name();
+        Err(KrishivUnsupportedFeature {
+            feature: format!("the type {dt} of the column `{name}` in a Vortex file"),
+        }
+        .into())
+    })
+}
+
+fn unreadable(dt: &DataType) -> Option<&DataType> {
+    match dt {
+        DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64
+        | DataType::Time32(_)
+        | DataType::Time64(_)
+        | DataType::FixedSizeBinary(_)
+        | DataType::FixedSizeList(..) => Some(dt),
+        DataType::Struct(fields) => fields.iter().find_map(|f| unreadable(f.data_type())),
+        DataType::List(f) | DataType::LargeList(f) | DataType::Map(f, _) => {
+            unreadable(f.data_type())
+        }
+        _ => None,
     }
 }
 

@@ -22,6 +22,8 @@
 #[cfg(feature = "vortex")]
 mod contain;
 #[cfg(feature = "vortex")]
+mod declared;
+#[cfg(feature = "vortex")]
 mod error;
 #[cfg(feature = "vortex")]
 mod format;
@@ -35,6 +37,8 @@ mod reader;
 mod runtime;
 #[cfg(feature = "vortex")]
 mod session;
+#[cfg(feature = "vortex")]
+mod uuid;
 #[cfg(feature = "vortex")]
 mod writer;
 

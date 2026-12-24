@@ -393,7 +393,8 @@ impl ScanStream {
             .read_metadata(format, &self.file, self.options.needs, o)
             .await?;
         self.whole = meta.whole_file().cloned();
-        let file_schema = if format.capabilities(o).self_describing {
+        let capabilities = format.capabilities(o);
+        let file_schema = if capabilities.self_describing {
             meta.schema()
         } else {
             std::sync::Arc::clone(&req.table_schema)
@@ -403,7 +404,12 @@ impl ScanStream {
         format
             .check_read(meta.as_ref(), req, o)
             .map_err(|e| e.into_error(&path))?;
-        let mapper = SchemaMapper::new(req, file_schema, &path)?;
+        let mapper = SchemaMapper::with_dates_as_numbers(
+            req,
+            file_schema,
+            &path,
+            capabilities.dates_as_numbers,
+        )?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {
             check_unchanged(self.io.clone(), self.file.clone(), &path).await?;

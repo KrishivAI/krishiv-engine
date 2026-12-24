@@ -105,6 +105,8 @@ struct Resolver {
     /// The file has no field id and the mapping reads such files by
     /// position ([`WithoutFieldIds::Position`]).
     positional: bool,
+    /// [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers) of the file's format.
+    dates_as_numbers: bool,
 }
 
 /// Maps a table-level request to one file and its batches back (see the
@@ -132,6 +134,20 @@ impl SchemaMapper {
     /// type change of a projected column; `FAILED_READ_FILE.NO_HINT` caused
     /// by `_LEGACY_ERROR_TEMP_2093` for an ambiguous case-insensitive match.
     pub fn new(req: &ScanRequest, file_schema: SchemaRef, path: &str) -> Result<Self> {
+        Self::with_dates_as_numbers(req, file_schema, path, false)
+    }
+
+    /// [`Self::new`] for a file of a format with this
+    /// [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers).
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn with_dates_as_numbers(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        path: &str,
+        dates_as_numbers: bool,
+    ) -> Result<Self> {
         let without_ids = match &req.mapping {
             FieldMapping::FieldIdOr(w) if !has_field_ids(file_schema.fields()) => Some(w),
             _ => None,
@@ -157,6 +173,7 @@ impl SchemaMapper {
             mapping: req.mapping.clone(),
             path: path.to_owned(),
             positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
+            dates_as_numbers,
         });
         let projected = project_schema(&req.table_schema, &req.projection)?;
         let mut file_projection = Vec::new();
@@ -515,6 +532,17 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
     }
 }
 
+/// The reads [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers) adds.
+fn date_as_number(file: &DataType, table: &DataType) -> bool {
+    use DataType as D;
+    matches!(
+        (file, table),
+        (D::Int32, D::Date32)
+            | (D::Date32, D::Int32)
+            | (D::Timestamp(TimeUnit::Microsecond, _), D::Int64)
+    )
+}
+
 impl Resolver {
     /// The file field among `children` (the file's top-level columns when
     /// `top`) that `table_field` maps to.
@@ -695,7 +723,9 @@ impl Resolver {
                     .map_or(Conv::Same, |(c, _)| c);
                 Ok(Some((Conv::Map(Box::new(k), Box::new(v)), whole)))
             }
-            _ if leaf_castable(f, t) => Ok(Some((Conv::Cast, whole))),
+            _ if leaf_castable(f, t) || self.dates_as_numbers && date_as_number(f, t) => {
+                Ok(Some((Conv::Cast, whole)))
+            }
             _ => Err(self.mismatch(at, t, f)),
         }
     }
@@ -1320,6 +1350,21 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
             let wide = cast_leaf(array, &D::Int32)?;
             return cast_leaf(&wide, target);
         }
+        (D::Int32, D::Date32) => Arc::new(
+            array
+                .as_primitive::<Int32Type>()
+                .reinterpret_cast::<Date32Type>(),
+        ),
+        (D::Date32, D::Int32) => Arc::new(
+            array
+                .as_primitive::<Date32Type>()
+                .reinterpret_cast::<Int32Type>(),
+        ),
+        (D::Timestamp(TimeUnit::Microsecond, _), D::Int64) => Arc::new(
+            array
+                .as_primitive::<TimestampMicrosecondType>()
+                .reinterpret_cast::<Int64Type>(),
+        ),
         (D::Int32, D::Interval(IntervalUnit::YearMonth)) => Arc::new(
             array
                 .as_primitive::<Int32Type>()

@@ -26,6 +26,8 @@ pub struct DataFrameWriter {
     /// path has no name check for csv). `df.write.csv` still refuses them here, which differs from
     /// Spark (it writes them too); the check moves onto the csv format when that is fixed.
     pub(crate) skip_duplicate_check: bool,
+    /// Set by [`Self::save`]: a schema without columns is refused.
+    pub(crate) refuse_empty_schema: bool,
     /// Whether [`Self::format`] was called: a table writer without one uses
     /// `spark.sql.sources.default`.
     pub(super) format_set: bool,
@@ -153,11 +155,13 @@ impl DataFrameWriter {
     /// Analysis and planning errors; `INVALID_SAVE_MODE` (checked before
     /// partitioning, so a bad mode wins over a partitioned write);
     /// `PATH_ALREADY_EXISTS` (`errorifexists` on an existing path, or an
-    /// append to a file); the format's option errors; write failures;
+    /// append to a file); `EMPTY_SCHEMA_NOT_SUPPORTED_FOR_DATASOURCE` (no
+    /// columns, or a struct column without fields); the format's option errors; write failures;
     /// `PARTITION_COLUMN_NOT_FOUND_IN_SCHEMA` for a `partition_by` column
     /// the output has not; `ALL_PARTITION_COLUMNS_NOT_ALLOWED` when every
     /// output column is a partition column.
-    pub async fn save(self, path: &str) -> Result<(), KrishivError> {
+    pub async fn save(mut self, path: &str) -> Result<(), KrishivError> {
+        self.refuse_empty_schema = true;
         self.save_reporting(path, None).await.map(drop)
     }
 
@@ -222,6 +226,7 @@ impl DataFrameWriter {
             table_options: self.table_options,
             partition_by: self.partition_by,
             skip_duplicate_check: self.skip_duplicate_check,
+            refuse_empty_schema: self.refuse_empty_schema,
             replace_under: self.replace_under,
             overwrite_dynamic: self.overwrite_dynamic,
         };

@@ -15,11 +15,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow_array::cast::AsArray;
+use arrow_array::types::TimestampNanosecondType;
 use arrow_array::{
-    ArrayRef as ArrowArrayRef, BooleanArray, Int64Array, RecordBatch, RecordBatchOptions,
+    Array as _, ArrayRef as ArrowArrayRef, BooleanArray, GenericListArray, Int64Array, MapArray,
+    OffsetSizeTrait, RecordBatch, RecordBatchOptions, StructArray, TimestampMicrosecondArray,
 };
 use arrow_cast::{CastOptions, cast_with_options};
-use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
+use arrow_schema::{ArrowError, DataType, Field, FieldRef, Fields, Schema, SchemaRef, TimeUnit};
 use arrow_select::filter::filter_record_batch;
 use bytes::Bytes;
 use futures::StreamExt;
@@ -37,7 +39,7 @@ use vortex_file::{Footer, OpenOptionsSessionExt, VortexFile};
 use vortex_session::VortexSession;
 
 use crate::error::vortex_error;
-use crate::metadata::VortexMetadata;
+use crate::metadata::{VortexMetadata, check_readable};
 use crate::read_at::ScanReadAt;
 use crate::runtime::{Driven, Tasks};
 use crate::session::scan_session;
@@ -80,6 +82,7 @@ impl VortexDecoder {
             let i = m.schema.index_of(path.root()).map_err(|_| {
                 FormatError::Corrupt(format!("projected column {path} is not in the Vortex file"))
             })?;
+            check_readable(m.schema.field(i)).map_err(FormatError::Failed)?;
             if !columns.contains(&i) {
                 columns.push(i);
             }
@@ -358,14 +361,71 @@ impl Scan {
 /// `column` as `to`, its type's carrier in the engine. A value the carrier
 /// cannot hold (a timestamp past the microsecond range) is an error, not NULL.
 fn widened(column: &ArrowArrayRef, to: &DataType) -> Result<ArrowArrayRef, ArrowError> {
-    if column.data_type() == to {
-        return Ok(Arc::clone(column));
-    }
-    let options = CastOptions {
-        safe: false,
-        ..CastOptions::default()
-    };
-    cast_with_options(column, to, &options)
+    Ok(match (column.data_type(), to) {
+        (from, to) if from == to => Arc::clone(column),
+        // Rounded down, as vortex-spark does; Arrow's cast rounds towards 1970.
+        (DataType::Timestamp(TimeUnit::Nanosecond, _), DataType::Timestamp(_, tz)) => {
+            let micros: TimestampMicrosecondArray = column
+                .as_primitive::<TimestampNanosecondType>()
+                .unary(|ns| ns.div_euclid(1_000));
+            Arc::new(micros.with_timezone_opt(tz.clone()))
+        }
+        (DataType::Struct(_), DataType::Struct(fields)) => {
+            let from = column.as_struct();
+            Arc::new(widened_struct(from, fields)?)
+        }
+        (DataType::List(_), DataType::List(item)) => {
+            let from = column.as_list::<i32>();
+            Arc::new(widened_list(from, item)?)
+        }
+        (DataType::LargeList(_), DataType::LargeList(item)) => {
+            let from = column.as_list::<i64>();
+            Arc::new(widened_list(from, item)?)
+        }
+        (DataType::Map(..), DataType::Map(entry, sorted)) => {
+            let from = column.as_map();
+            let DataType::Struct(fields) = entry.data_type() else {
+                return Err(ArrowError::SchemaError("a map without entries".to_owned()));
+            };
+            Arc::new(MapArray::try_new(
+                Arc::clone(entry),
+                from.offsets().clone(),
+                widened_struct(from.entries(), fields)?,
+                from.nulls().cloned(),
+                *sorted,
+            )?)
+        }
+        _ => {
+            let options = CastOptions {
+                safe: false,
+                ..CastOptions::default()
+            };
+            cast_with_options(column, to, &options)?
+        }
+    })
+}
+
+fn widened_struct(from: &StructArray, to: &Fields) -> Result<StructArray, ArrowError> {
+    let columns = from
+        .columns()
+        .iter()
+        .zip(to)
+        .map(|(column, field)| widened(column, field.data_type()))
+        .collect::<Result<_, _>>()?;
+    StructArray::try_new(to.clone(), columns, from.nulls().cloned())
+}
+
+fn widened_list<O: OffsetSizeTrait>(
+    from: &GenericListArray<O>,
+    item: &FieldRef,
+) -> Result<GenericListArray<O>, ArrowError> {
+    let values = widened(from.values(), item.data_type())?;
+    GenericListArray::try_new(
+        Arc::clone(item),
+        from.offsets().clone(),
+        values,
+        from.nulls().cloned(),
+    )
 }
 
 /// Vortex's scan of `rows` of `file`, `schema`'s columns only, as one array.

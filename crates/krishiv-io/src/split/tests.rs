@@ -33,6 +33,7 @@ fn text_source() -> Capabilities {
         write: false,
         variant_requests: false,
         random_access: None,
+        dates_as_numbers: false,
         fixed_schema: Default::default(),
         suffixes: crate::text::codec::CompressionSuffixes::default(),
     }

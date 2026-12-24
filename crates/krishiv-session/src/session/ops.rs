@@ -458,6 +458,7 @@ impl Session {
             table_options,
             partition_by,
             skip_duplicate_check,
+            refuse_empty_schema,
             replace_under,
             overwrite_dynamic,
         } = target;
@@ -466,6 +467,9 @@ impl Session {
             unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
         }
         let format = self.writable_format(&format)?;
+        if refuse_empty_schema {
+            super::writes::check_not_empty(format.name(), types)?;
+        }
         let user = format.options().without_session_confs(&options);
         let (parsed, _) = format.options().parse(&user, &env.config)?;
         let Some(text) = path.as_plain() else {

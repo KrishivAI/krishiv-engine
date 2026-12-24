@@ -32,6 +32,7 @@ vortex = [
   "dep:tracing",
   "dep:vortex-array",
   "dep:vortex-arrow",
+  "dep:vortex-btrblocks",
   "dep:vortex-buffer",
   "dep:vortex-edition",
   "dep:vortex-error",
@@ -56,11 +57,14 @@ krishiv-types = { path = "../krishiv-types", version = "=0.3.0", optional = true
 tracing = { workspace = true, features = ["std"], optional = true }
 vortex-array = { workspace = true, optional = true }
 vortex-arrow = { workspace = true, optional = true }
+vortex-btrblocks = { workspace = true, optional = true }
 vortex-buffer = { workspace = true, optional = true }
 vortex-edition = { workspace = true, optional = true }
 vortex-error = { workspace = true, optional = true }
 vortex-expr = { workspace = true, optional = true }
-vortex-file = { workspace = true, optional = true }
+# `zstd`: the encodings of files written with `vortex.write.compact`, which is also what Spark users have; the `zstd`
+# version is the one the workspace has.
+vortex-file = { workspace = true, features = ["zstd"], optional = true }
 vortex-io = { workspace = true, optional = true }
 vortex-layout = { workspace = true, optional = true }
 vortex-session = { workspace = true, optional = true }

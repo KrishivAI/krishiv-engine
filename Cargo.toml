@@ -208,6 +208,7 @@ jiff = { version = "1.1.1", default-features = false }
 # and type names the four read and write through (none is re-exported); all are in the closure of `vortex-file`.
 vortex-array = { version = "=0.97.0", default-features = false }
 vortex-arrow = { version = "=0.97.0", default-features = false }
+vortex-btrblocks = { version = "=0.97.0", default-features = false }
 vortex-buffer = { version = "=0.97.0", default-features = false }
 vortex-edition = { version = "=0.97.0", default-features = false }
 vortex-error = { version = "=0.97.0", default-features = false }

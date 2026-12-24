@@ -5,19 +5,43 @@ use std::sync::{Arc, LazyLock};
 
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
+use krishiv_common::error::InternalError;
 use krishiv_io::{
     ByteRange, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, FileRef, FormatError,
-    FormatOptions, FormatResult, IoContext, MetadataNeeds, OptionSchema, OptionSpec, ScanRequest,
-    ScanUnit, Splittable, UnitPlan,
+    FormatOptions, FormatResult, IoContext, MetadataNeeds, OptionDefault, OptionKind, OptionSchema,
+    OptionSpec, ScanRequest, ScanUnit, Splittable, UnitPlan,
 };
 
-use crate::metadata::{VortexMetadata, read_metadata};
+use crate::declared::check_declared;
+use crate::metadata::{VortexMetadata, check_readable, read_metadata};
 use crate::reader::VortexDecoder;
 use crate::writer::{VortexEncoder, check_types};
 
+/// Writes the smaller, slower layout (vortex-spark's name).
+const COMPACT: &str = "vortex.write.compact";
+
+static SPECS: [OptionSpec; 2] = [
+    OptionSpec {
+        name: "vortex.mergeSchema",
+        kind: OptionKind::ToBoolean,
+        default: OptionDefault::Bool(true),
+        conf_fallback: None,
+        metadata_key: false,
+        doc: "Read: whether the columns are those of every file together; when false, those of one file.",
+    },
+    OptionSpec {
+        name: COMPACT,
+        kind: OptionKind::ToBoolean,
+        default: OptionDefault::Bool(false),
+        conf_fallback: None,
+        metadata_key: false,
+        doc: "Write: smaller files that take longer to write and to read (Zstd for strings and binary, Pco for numbers).",
+    },
+];
+
 static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchema {
     format: "vortex",
-    options: &[] as &[OptionSpec],
+    options: &SPECS,
 });
 
 /// The Vortex file format: reads whole columns of a file's natural row
@@ -41,11 +65,40 @@ impl FileFormat for VortexFormat {
         c.row_index = true;
         c.selection = true;
         c.write = true;
+        c.dates_as_numbers = true;
         c
     }
 
     fn file_suffix(&self, _o: &FormatOptions) -> String {
         ".vortex".to_owned()
+    }
+
+    /// The first file's columns; a type vortex-spark cannot read fails here,
+    /// so a schema the user declares without that column still reads.
+    fn infer_schema<'a>(
+        &'a self,
+        io: &'a IoContext,
+        files: &'a [FileRef],
+        o: &'a FormatOptions,
+    ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
+        Box::pin(async move {
+            let Some(first) = files.first() else {
+                return Err(FormatError::Other(
+                    InternalError {
+                        message: "schema inference without files".to_owned(),
+                    }
+                    .into(),
+                ));
+            };
+            let m = io
+                .read_metadata(self, first, MetadataNeeds::default(), o)
+                .await?;
+            let schema = m.schema();
+            for field in schema.fields() {
+                check_readable(field).map_err(FormatError::Other)?;
+            }
+            Ok(schema)
+        })
     }
 
     fn read_metadata<'a>(
@@ -88,6 +141,15 @@ impl FileFormat for VortexFormat {
         Ok(plan)
     }
 
+    fn check_read(
+        &self,
+        m: &dyn FileMetadata,
+        req: &ScanRequest,
+        _o: &FormatOptions,
+    ) -> FormatResult<()> {
+        check_declared(&m.schema(), req)
+    }
+
     fn open<'a>(
         &'a self,
         _io: &'a IoContext,
@@ -107,9 +169,10 @@ impl FileFormat for VortexFormat {
         &'a self,
         _io: &'a IoContext,
         schema: SchemaRef,
-        _o: &'a FormatOptions,
+        o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
-        let encoder = VortexEncoder::new(schema).map(|e| Box::new(e) as Box<dyn Encoder>);
+        let compact = o.bool(COMPACT).unwrap_or(false);
+        let encoder = VortexEncoder::new(schema, compact).map(|e| Box::new(e) as Box<dyn Encoder>);
         Box::pin(std::future::ready(encoder))
     }
 
@@ -120,4 +183,28 @@ impl FileFormat for VortexFormat {
 
 fn not_vortex() -> FormatError {
     FormatError::Corrupt("not Vortex metadata".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `cargo xtask docs-io` renders the formats of a default build only.
+    #[test]
+    fn the_docs_page_lists_every_option() {
+        let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/io/vortex.md");
+        let page = std::fs::read_to_string(page).unwrap();
+        let rows = page.lines().filter(|l| l.starts_with("| `")).count();
+        assert_eq!(rows, SPECS.len());
+        for spec in &SPECS {
+            let OptionDefault::Bool(default) = spec.default else {
+                panic!("{}: add its default to this test", spec.name);
+            };
+            let row = format!(
+                "| `{}` | boolean | `{default}` | — | {} |",
+                spec.name, spec.doc
+            );
+            assert!(page.contains(&row), "docs/io/vortex.md lacks: {row}");
+        }
+    }
 }

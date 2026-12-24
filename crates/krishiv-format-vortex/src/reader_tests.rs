@@ -5,20 +5,21 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow_array::builder::{ListBuilder, MapBuilder, StringBuilder, UInt32Builder, UInt64Builder};
+use arrow_array::builder::{ListBuilder, TimestampNanosecondBuilder, UInt8Builder};
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Decimal128Type, Int32Type, Int64Type};
+use arrow_array::types::{Int64Type, TimestampMicrosecondType};
 use arrow_array::{
-    Array, ArrayRef, Decimal128Array, Int16Array, Int32Array, Int64Array, RecordBatch, StructArray,
-    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampSecondArray, UInt8Array,
-    UInt16Array, UInt32Array, UInt64Array,
+    Array, ArrayRef, Decimal128Array, Int64Array, RecordBatch, StructArray,
+    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray, UInt32Array, UInt64Array,
 };
 use arrow_schema::{DataType, Field, Schema};
 use arrow_select::concat::concat_batches;
 use bytes::Bytes;
+use krishiv_common::error::ErrorClass;
 use krishiv_io::{
-    ByteRange, ColumnPath, Decoder, FileFormat, FileMetadata, FormatError, FormatOptions,
-    FormatResult, ROW_INDEX_COLUMN, RowSelection, ScanRequest, Step,
+    ByteRange, ColumnPath, Decoder, FileFormat, FileMetadata, FormatError, FormatResult,
+    ROW_INDEX_COLUMN, RowSelection, ScanRequest, Step, UnitPlan,
 };
 
 use crate::reader::{BATCH_ROWS, VortexDecoder};
@@ -53,11 +54,20 @@ impl Opened {
     }
 
     pub(crate) fn decoder(&self, req: &ScanRequest) -> VortexDecoder {
+        VortexDecoder::new(&self.meta, self.plan(req), req).unwrap()
+    }
+
+    fn plan(&self, req: &ScanRequest) -> UnitPlan {
         let whole = ByteRange::new(0, self.bytes.len() as u64);
-        let plan = VortexFormat
+        VortexFormat
             .plan_units(self.meta.as_ref(), &whole, req)
-            .unwrap();
-        VortexDecoder::new(&self.meta, plan, req).unwrap()
+            .unwrap()
+    }
+
+    /// The plan and the request of a read of `columns`.
+    pub(crate) fn planned(&self, columns: &[&str]) -> (UnitPlan, ScanRequest) {
+        let req = self.request(columns);
+        (self.plan(&req), req)
     }
 
     /// The file's bytes at `ranges`, as a decoder is pushed them.
@@ -232,75 +242,80 @@ fn through_a_file(columns: &[(&str, ArrayRef)]) -> RecordBatch {
     concat_batches(&batches[0].schema(), &batches).unwrap()
 }
 
+/// vortex-spark reads none of these; the file's other columns still read.
 #[test]
-fn unsigned_integers_widen_to_the_types_spark_has() {
-    let nested = StructArray::from(vec![(
-        Arc::new(Field::new("u", DataType::UInt32, true)),
-        Arc::new(UInt32Array::from(vec![Some(u32::MAX), None])) as ArrayRef,
-    )]);
-    let got = through_a_file(&[
-        ("a", Arc::new(UInt8Array::from(vec![Some(u8::MAX), None]))),
-        ("b", Arc::new(UInt16Array::from(vec![Some(u16::MAX), None]))),
-        ("c", Arc::new(UInt32Array::from(vec![Some(u32::MAX), None]))),
-        ("d", Arc::new(UInt64Array::from(vec![Some(u64::MAX), None]))),
-        ("s", Arc::new(nested)),
-    ]);
-    let long = Int64Array::from(vec![Some(i64::from(u32::MAX)), None]);
-    let wide = Decimal128Array::from(vec![Some(i128::from(u64::MAX)), None])
-        .with_precision_and_scale(20, 0)
-        .unwrap();
-    let want: [ArrayRef; 4] = [
-        Arc::new(Int16Array::from(vec![Some(255), None])),
-        Arc::new(Int32Array::from(vec![Some(65_535), None])),
-        Arc::new(long.clone()),
-        Arc::new(wide),
-    ];
-    for (i, want) in want.iter().enumerate() {
-        assert_eq!(got.column(i), want, "column {i}");
-    }
-    assert_eq!(
-        got.column(4)
-            .as_struct()
-            .column(0)
-            .as_primitive::<Int64Type>(),
-        &long
-    );
-}
-
-/// Unsigned values under a list, a map and a NULL struct widen as well.
-#[test]
-fn nested_unsigned_integers_widen() {
-    let mut list = ListBuilder::new(UInt32Builder::new());
-    list.append_value([Some(u32::MAX), None]);
+fn types_spark_cannot_read_are_refused_by_column() {
+    let unsigned: ArrayRef = Arc::new(UInt32Array::from(vec![Some(u32::MAX), None]));
+    let mut list = ListBuilder::new(UInt8Builder::new());
+    list.append_value([Some(u8::MAX), None]);
     list.append_null();
-    let mut map = MapBuilder::new(None, StringBuilder::new(), UInt64Builder::new());
-    map.keys().append_value("k");
-    map.values().append_value(u64::MAX);
-    map.append(true).unwrap();
-    map.append(false).unwrap();
-    let field = Arc::new(Field::new("u", DataType::UInt16, true));
-    let inner: ArrayRef = Arc::new(UInt16Array::from(vec![Some(u16::MAX), Some(1)]));
-    let nulls = Some(vec![true, false].into());
-    let row = StructArray::new(vec![field].into(), vec![inner], nulls);
-    let got = through_a_file(&[
+    let field = Arc::new(Field::new("u", DataType::UInt64, true));
+    let inner: ArrayRef = Arc::new(UInt64Array::from(vec![Some(u64::MAX), Some(1)]));
+    let row = StructArray::new(
+        vec![field].into(),
+        vec![inner],
+        Some(vec![true, false].into()),
+    );
+    let f = file_of(&[
+        ("id", Arc::new(Int64Array::from(vec![1, 2]))),
+        ("u", unsigned),
         ("l", Arc::new(list.finish())),
-        ("m", Arc::new(map.finish())),
         ("s", Arc::new(row)),
     ]);
-    for c in got.columns() {
-        assert!(c.is_valid(0) && c.is_null(1), "{:?}", c.data_type());
+    for (name, dt) in [("u", "UInt32"), ("l", "UInt8"), ("s", "UInt64")] {
+        let (plan, req) = f.planned(&["id", name]);
+        let Err(FormatError::Failed(e)) = VortexDecoder::new(&f.meta, plan, &req) else {
+            panic!("{name} was read");
+        };
+        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+        let text = e.to_string();
+        assert!(
+            text.contains(&format!("the type {dt} of the column `{name}`")),
+            "{text}"
+        );
     }
-    let list = got.column(0).as_list::<i32>().value(0);
-    assert_eq!(
-        list.as_primitive::<Int64Type>(),
-        &Int64Array::from(vec![Some(i64::from(u32::MAX)), None])
+    let ids = f.drain(&f.request(&["id"])).unwrap().batches;
+    assert_eq!(ids.iter().map(RecordBatch::num_rows).sum::<usize>(), 2);
+}
+
+/// Before 1970 as well, where Arrow's cast would round up.
+#[test]
+fn nanoseconds_are_rounded_down_at_any_depth() {
+    let nanos =
+        || TimestampNanosecondArray::from(vec![Some(-1), Some(1_999), None, Some(i64::MIN)]);
+    let micros = TimestampMicrosecondArray::from(vec![
+        Some(-1),
+        Some(1),
+        None,
+        Some(i64::MIN.div_euclid(1_000)),
+    ]);
+    let field = Arc::new(Field::new("t", nanos().data_type().clone(), true));
+    let row = StructArray::new(
+        vec![field].into(),
+        vec![Arc::new(nanos()) as ArrayRef],
+        None,
     );
-    let map = got.column(1).as_map().value(0);
-    let values = map.column(1).as_primitive::<Decimal128Type>();
-    assert_eq!(values.data_type(), &DataType::Decimal128(20, 0));
-    assert_eq!(values.values(), &[i128::from(u64::MAX)]);
-    let inner = got.column(2).as_struct().column(0);
-    assert_eq!(inner.as_primitive::<Int32Type>().value(0), 65_535);
+    let mut list = ListBuilder::new(TimestampNanosecondBuilder::new());
+    for value in &nanos() {
+        list.append_value([value]);
+    }
+    let got = through_a_file(&[
+        ("t", Arc::new(nanos())),
+        ("s", Arc::new(row)),
+        ("l", Arc::new(list.finish())),
+    ]);
+    let within = [
+        Arc::clone(got.column(0)),
+        Arc::clone(got.column(1).as_struct().column(0)),
+        Arc::clone(got.column(2).as_list::<i32>().values()),
+    ];
+    for (i, column) in within.iter().enumerate() {
+        assert_eq!(
+            column.as_primitive::<TimestampMicrosecondType>(),
+            &micros,
+            "column {i}"
+        );
+    }
 }
 
 #[test]
@@ -416,14 +431,6 @@ fn flipped_data_bytes_never_escape_as_a_panic() {
             Err(e) => panic!("byte {at}: {e:?}"),
         }
     }
-}
-
-#[test]
-fn writing_is_refused() {
-    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, true)]));
-    let options = FormatOptions::defaults(VortexFormat.options());
-    let e = VortexFormat.check_write(&schema, &options).unwrap_err();
-    assert!(e.to_string().contains("writing the vortex format"), "{e}");
 }
 
 #[test]

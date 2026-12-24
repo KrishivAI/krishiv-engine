@@ -392,7 +392,7 @@ impl Session {
                 .unwrap_or_else(|| "parquet".to_owned())
         });
         let lower = provider.to_lowercase();
-        if PROVIDERS.contains(&lower.as_str()) || crate::delta::handles(&lower) {
+        if is_file_provider(&lower) || crate::delta::handles(&lower) {
             Ok(lower)
         } else {
             Err(DataSourceNotFound { provider }.into())
@@ -1568,7 +1568,7 @@ pub(super) fn layout_of(
     bucket: Option<&krishiv_sql::ast::BucketSpec>,
     case_sensitive: bool,
 ) -> Result<TableLayout, KrishivError> {
-    krishiv_io::check_declared_schema(
+    crate::vortex::check_declared_schema(
         provider,
         &arrow_schema::Schema::new(
             columns

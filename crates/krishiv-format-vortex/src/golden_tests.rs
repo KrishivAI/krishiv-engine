@@ -4,7 +4,7 @@
 //! value, as the text Spark shows for it.
 #![cfg(feature = "vortex")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
@@ -17,14 +17,20 @@ use krishiv_io::FileMetadata;
 use krishiv_types::DataType as SparkType;
 use serde_json::{Map, Value};
 
+use crate::metadata::check_readable;
+use crate::reader::VortexDecoder;
 use crate::reader_tests::Opened;
 
 const DAY_US: i64 = 86_400_000_000;
 
-fn fixtures(spark: &str) -> PathBuf {
+fn fixtures(set: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/vortex-spark-0.97.0")
-        .join(format!("spark-{spark}"))
+        .join("../../tests/fixtures")
+        .join(set)
+}
+
+fn golden(path: PathBuf) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
 /// `days` since 1970 as `yyyy-MM-dd` (the civil-from-days algorithm).
@@ -139,6 +145,13 @@ fn json(array: &dyn Array, i: usize) -> Option<Value> {
         }
         DataType::Boolean => array.as_boolean().value(i).into(),
         DataType::Int64 => array.as_primitive::<Int64Type>().value(i).into(),
+        // `to_json`'s default format has three digits of the second.
+        DataType::Timestamp(TimeUnit::Microsecond, None) => {
+            let us = array.as_primitive::<TimestampMicrosecondType>().value(i);
+            let shown = timestamp(us.div_euclid(1_000) * 1_000);
+            let (whole, millis) = shown.split_once('.').unwrap_or((&shown, ""));
+            format!("{}.{millis:0<3}", whole.replace(' ', "T")).into()
+        }
         _ => text(array, i)?.into(),
     })
 }
@@ -155,10 +168,12 @@ fn object(array: &StructArray, i: usize) -> Option<Value> {
     Some(out.into())
 }
 
+fn open(files: &Path, name: &str) -> Opened {
+    Opened::new(std::fs::read(files.join(format!("{name}.vortex"))).unwrap())
+}
+
 /// What differs from Spark for one file; empty when nothing does.
-fn differences(spark: &str, name: &str, case: &Value) -> Vec<String> {
-    let bytes = std::fs::read(fixtures(spark).join(format!("{name}.vortex"))).unwrap();
-    let file = Opened::new(bytes);
+fn differences(file: &Opened, name: &str, case: &Value) -> Vec<String> {
     let mut out = Vec::new();
 
     let schema = file.meta.schema();
@@ -200,12 +215,12 @@ fn differences(spark: &str, name: &str, case: &Value) -> Vec<String> {
 #[test]
 fn files_of_vortex_spark_read_as_spark_reads_them() {
     for spark in ["4.2.0", "4.3.0"] {
-        let golden = std::fs::read(fixtures(spark).join("spark.json")).unwrap();
-        let golden: Value = serde_json::from_slice(&golden).unwrap();
+        let files = fixtures(&format!("vortex-spark-0.97.0/spark-{spark}"));
+        let golden = golden(files.join("spark.json"));
         let (mut refused, mut wrong) = (Vec::new(), Vec::new());
         for (name, case) in golden["cases"].as_object().unwrap() {
             if case.get("values").is_some() {
-                wrong.extend(differences(spark, name, case));
+                wrong.extend(differences(&open(&files, name), name, case));
             } else {
                 refused.push(name.as_str());
             }
@@ -216,6 +231,57 @@ fn files_of_vortex_spark_read_as_spark_reads_them() {
         assert_eq!(
             refused,
             ["interval_dt", "interval_ym", "time", "variant", "void"],
+            "Spark {spark}"
+        );
+    }
+}
+
+/// Files DuckDB's `vortex` extension wrote (`tests/scripts/gen_vortex_duckdb.py`), against what
+/// Spark reads from them; the types Spark cannot read are refused, and only when they are asked for.
+#[test]
+fn files_of_duckdb_read_as_spark_reads_them() {
+    let files = fixtures("vortex-duckdb-2.0.1");
+    for spark in ["4.2.0", "4.3.0"] {
+        let golden = golden(files.join(format!("spark-{spark}.json")));
+        let (mut refused, mut wrong) = (Vec::new(), Vec::new());
+        for (name, case) in golden["cases"].as_object().unwrap() {
+            let file = open(&files, name);
+            if case.get("values").is_some() {
+                wrong.extend(differences(&file, name, case));
+                continue;
+            }
+            refused.push(name.as_str());
+            let schema = file.meta.schema();
+            assert!(
+                check_readable(schema.field_with_name("v").unwrap()).is_err(),
+                "{name}"
+            );
+            let (plan, req) = file.planned(&["id", "v"]);
+            assert!(
+                VortexDecoder::new(&file.meta, plan, &req).is_err(),
+                "{name}"
+            );
+            assert_eq!(file.rows(&file.request(&["id"])).num_rows(), 40, "{name}");
+            assert!(
+                case["declared"]["id BIGINT"].get("values").is_some(),
+                "{name}"
+            );
+        }
+        assert!(wrong.is_empty(), "Spark {spark}:\n{}", wrong.join("\n"));
+        refused.sort_unstable();
+        assert_eq!(
+            refused,
+            [
+                "array",
+                "list_unsigned",
+                "struct_time",
+                "time",
+                "ubigint",
+                "uinteger",
+                "usmallint",
+                "utinyint",
+                "uuid"
+            ],
             "Spark {spark}"
         );
     }

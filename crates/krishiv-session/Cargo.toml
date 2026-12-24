@@ -66,6 +66,8 @@ tracing-subscriber = { workspace = true, optional = true, features = ["registry"
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
 url = { workspace = true, optional = true }
+# Vortex files (`vortex.rs`, feature `vortex`).
+krishiv-format-vortex = { path = "../krishiv-format-vortex", version = "=0.3.0", optional = true }
 # The local file system as a store (`fs`); no other store features.
 object_store = { workspace = true, features = ["fs"] }
 # The persisted query history (`profile_history.rs`): Parquet segments of finished queries' profiles.
@@ -104,6 +106,9 @@ tls = ["dep:rustls"]
 oidc = ["dep:aws-lc-rs", "dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
+# Vortex files (`format("vortex")`, `USING vortex`). Off by default and in no `full`: on Linux it needs a C++17
+# compiler and libclang (owner 2026-12-17, option B).
+vortex = ["dep:krishiv-format-vortex", "krishiv-format-vortex/vortex"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -144,6 +149,10 @@ required-features = ["telemetry-logs"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "vortex_goldens"
+required-features = ["vortex"]
 
 [[test]]
 name = "delta_tables"

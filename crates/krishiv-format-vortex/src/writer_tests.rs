@@ -9,7 +9,8 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{
     ArrayRef, BinaryViewArray, BooleanArray, Date32Array, Decimal64Array, Decimal128Array,
-    Float64Array, Int32Array, Int64Array, RecordBatch, StringViewArray, TimestampMicrosecondArray,
+    Float64Array, Int8Array, Int32Array, Int64Array, RecordBatch, StringViewArray, StructArray,
+    TimestampMicrosecondArray,
 };
 use arrow_schema::{DataType, Field, IntervalUnit, Schema, SchemaRef};
 use krishiv_common::error::ErrorClass;
@@ -21,7 +22,7 @@ use krishiv_types::DataType as SparkType;
 use crate::VortexFormat;
 use crate::reader_tests::Opened;
 use crate::tests::batch;
-use crate::writer::VortexEncoder;
+use crate::writer::{VortexEncoder, column_buffer_bytes};
 
 /// A finished file: its bytes, what `finish` returned and the most the
 /// encoder held.
@@ -32,7 +33,11 @@ struct File {
 }
 
 fn encode(schema: &SchemaRef, batches: &[RecordBatch]) -> FormatResult<File> {
-    let mut e = VortexEncoder::new(Arc::clone(schema))?;
+    encode_as(schema, batches, false)
+}
+
+fn encode_as(schema: &SchemaRef, batches: &[RecordBatch], compact: bool) -> FormatResult<File> {
+    let mut e = VortexEncoder::new(Arc::clone(schema), compact)?;
     let (mut bytes, mut peak) = (Vec::new(), 0);
     for b in batches {
         e.write(b)?;
@@ -130,7 +135,7 @@ fn a_file_without_rows_keeps_its_schema() {
 #[test]
 fn between_calls_the_encoder_is_idle_and_accounts_for_its_rows() {
     let rows = batch(200_000);
-    let mut e = VortexEncoder::new(rows.schema()).unwrap();
+    let mut e = VortexEncoder::new(rows.schema(), false).unwrap();
     let mut before = 0;
     for i in 0..10 {
         e.write(&rows.slice(i * 20_000, 20_000)).unwrap();
@@ -173,12 +178,44 @@ fn a_dictionary_column_does_not_hold_the_file_in_memory() {
     assert!(file.peak < size / 2, "held {} of {size}", file.peak);
 }
 
+/// A block of booleans at Vortex's default size is eight million rows, and it
+/// holds back the other columns until the next one is full.
+#[test]
+fn boolean_columns_do_not_hold_the_file_in_memory() {
+    const ROWS: usize = 262_144;
+    const BATCHES: usize = 80;
+    let mut state = 1_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let flags: Vec<bool> = (0..ROWS).map(|_| random() & 1 == 1).collect();
+    let noise: Vec<i8> = (0..ROWS)
+        .map(|_| random().to_le_bytes()[0].cast_signed())
+        .collect();
+    let flags: ArrayRef = Arc::new(BooleanArray::from(flags));
+    let inner = Field::new("flag", DataType::Boolean, true);
+    let nested = StructArray::from(vec![(Arc::new(inner), Arc::clone(&flags))]);
+    let rows = nullable(&[
+        ("flag", flags),
+        ("nested", Arc::new(nested)),
+        ("noise", Arc::new(Int8Array::from(noise))),
+    ]);
+    let file = encode(&rows.schema(), &vec![rows; BATCHES]).unwrap();
+    let size = file.bytes.len();
+    assert!(size > 20 << 20, "{size}");
+    // What the buffers of three columns hold; at the default, 8 MB more.
+    assert!(file.peak < 12 << 20, "held {} of {size}", file.peak);
+}
+
 #[test]
 fn types_a_file_would_not_give_back_are_refused_when_the_write_is_planned() {
     let variant = SparkType::Variant.to_arrow_field("v", true);
     let interval = Field::new("v", DataType::Interval(IntervalUnit::MonthDayNano), true);
     let nested = Field::new("v", DataType::Struct(vec![variant.clone()].into()), true);
-    let options = FormatOptions::default();
+    let options = FormatOptions::defaults(VortexFormat.options());
     for field in [variant, interval, nested] {
         let schema = Arc::new(Schema::new(vec![
             Field::new("id", DataType::Int64, false),
@@ -202,14 +239,14 @@ fn a_comment_does_not_make_a_column_unwritable() {
     let field = Field::new("id", DataType::Int64, true).with_metadata(comment);
     let schema = Arc::new(Schema::new(vec![field]));
     VortexFormat
-        .check_write(&schema, &FormatOptions::default())
+        .check_write(&schema, &FormatOptions::defaults(VortexFormat.options()))
         .unwrap();
 }
 
 #[test]
 fn after_a_failed_write_every_call_repeats_the_error_and_nothing_is_held() {
     let rows = batch(50_000);
-    let mut e = VortexEncoder::new(rows.schema()).unwrap();
+    let mut e = VortexEncoder::new(rows.schema(), false).unwrap();
     e.write(&rows).unwrap();
     // A batch of another shape: the framework never sends one.
     let other = nullable(&[("id", Arc::new(Int64Array::from(vec![1])))]);
@@ -219,4 +256,46 @@ fn after_a_failed_write_every_call_repeats_the_error_and_nothing_is_held() {
     let held = e.buffered_bytes();
     assert!(held < 1 << 20, "{held}");
     assert_eq!(Box::new(e).finish().unwrap_err().to_string(), first);
+}
+
+#[test]
+fn a_compact_file_is_smaller_and_holds_the_same_rows() {
+    const ROWS: i64 = 20_000;
+    let text = |i: i64| {
+        format!(
+            "order {} shipped to customer {}",
+            i * 7_919 % 100_003,
+            i * 104_729 % 99_991
+        )
+    };
+    let rows = nullable(&[
+        ("id", Arc::new(Int64Array::from_iter_values(0..ROWS))),
+        (
+            "s",
+            Arc::new(StringViewArray::from_iter_values((0..ROWS).map(text))),
+        ),
+    ]);
+    let batches = std::slice::from_ref(&rows);
+    let plain = encode_as(&rows.schema(), batches, false).unwrap();
+    let compact = encode_as(&rows.schema(), batches, true).unwrap();
+    assert!(
+        compact.bytes.len() < plain.bytes.len(),
+        "compact {} bytes, default {}",
+        compact.bytes.len(),
+        plain.bytes.len()
+    );
+    let got = read(compact.bytes, &["id", "s"]);
+    assert_eq!(got.num_rows(), rows.num_rows());
+    let ids = got.column(0).as_primitive::<Int64Type>();
+    assert!(ids.values().iter().copied().eq(0..ROWS));
+    let got = got.column(1).as_string_view().iter();
+    assert!(got.eq(rows.column(1).as_string_view().iter()));
+}
+
+#[test]
+fn the_buffers_of_a_wide_schema_are_smaller() {
+    assert_eq!(column_buffer_bytes(0), 2 << 20);
+    assert_eq!(column_buffer_bytes(64), 2 << 20);
+    assert_eq!(column_buffer_bytes(256), 512 << 10);
+    assert_eq!(column_buffer_bytes(1_000_000), 128 << 10);
 }

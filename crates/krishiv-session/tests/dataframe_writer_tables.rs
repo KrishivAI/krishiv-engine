@@ -1156,3 +1156,34 @@ fn write_to_append_assigns_columns_by_name() {
         assert_eq!(rows, 1);
     });
 }
+
+/// Spark 4.2.0 and 4.3.0 runs: `save` refuses it in every file format, before an overwrite deletes anything.
+#[test]
+fn save_refuses_a_schema_without_columns() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let people = || s.table("people");
+    for format in ["parquet", "orc", "json", "csv", "text", "xml"] {
+        let at = dir.path().join(format).display().to_string();
+        std::fs::create_dir(&at).unwrap();
+        std::fs::write(format!("{at}/kept"), "x").unwrap();
+        let none = people().select_expr(Vec::<String>::new()).unwrap();
+        let nested = |e: &str| people().select_expr(["id", e]).unwrap();
+        for df in [
+            none,
+            nested("struct() AS e"),
+            nested("struct(struct() AS x) AS e"),
+        ] {
+            let w = df.write().format(format).mode("overwrite");
+            assert_eq!(
+                class(block_on(w.save(&at))),
+                "EMPTY_SCHEMA_NOT_SUPPORTED_FOR_DATASOURCE",
+                "{format}"
+            );
+        }
+        assert!(dir.path().join(format).join("kept").exists(), "{format}");
+    }
+    let list = people().select_expr(["array(struct()) AS e"]).unwrap();
+    let at = dir.path().join("list").display().to_string();
+    block_on(list.write().format("json").save(&at)).unwrap();
+}

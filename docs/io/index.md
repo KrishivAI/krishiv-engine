@@ -25,6 +25,7 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | ORC | yes | no | yes (stripes) | — | [ORC](orc.md) |
 | XML | yes | yes | no | none | [XML](xml.md) |
 | Excel (Krishiv extension) | yes | no | no (a workbook is read whole) | n/a | [Excel](excel.md) |
+| Vortex (only in a build with the `vortex` feature) | yes | yes | yes (row blocks) | none | [Vortex](vortex.md) |
 
 **Not available.** The other Spark file sources (`image`, `libsvm`) are recognised by name and refused with
 `KRISHIV_UNSUPPORTED_FEATURE`; an ORC write is refused the same way; any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather)

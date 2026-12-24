@@ -24,11 +24,14 @@ use krishiv_common::error::UnsupportedDataTypeForDatasource;
 use krishiv_io::{Encoder, FormatError, FormatResult, WrittenFile};
 use krishiv_types::DataType as SparkType;
 use vortex_array::ArrayRef;
+use vortex_array::dtype::{DType, Field as PathPart, FieldPath};
 use vortex_array::stream::ArrayStreamAdapter;
 use vortex_arrow::ArrowSessionExt;
+use vortex_btrblocks::BtrBlocksCompressorBuilder;
 use vortex_error::VortexResult;
-use vortex_file::{WriteOptionsSessionExt, WriteSummary};
+use vortex_file::{WriteOptionsSessionExt, WriteStrategyBuilder, WriteSummary};
 use vortex_io::{Backpressure, IoBuf, VortexWrite};
+use vortex_layout::LayoutStrategy;
 use vortex_session::VortexSession;
 
 use crate::contain::caught;
@@ -84,6 +87,77 @@ impl VortexWrite for Sink {
     }
 }
 
+/// The uncompressed size of a boolean column's blocks: 1,048,576 rows.
+const BOOLEAN_BLOCK_BYTES: u64 = 128 << 10;
+
+/// The compressed bytes a column gathers before they are written side by side:
+/// Vortex's default, and the least a wide schema is given.
+const COLUMN_BUFFER_BYTES: u64 = 2 << 20;
+const LEAST_COLUMN_BUFFER_BYTES: u64 = 128 << 10;
+
+/// What the buffers of all columns together are sized for. A column holds up
+/// to twice its share.
+const ALL_COLUMN_BUFFER_BYTES: u64 = 128 << 20;
+
+/// The buffer of each of `columns` columns: the default for up to 64 of them.
+pub(crate) fn column_buffer_bytes(columns: u64) -> u64 {
+    (ALL_COLUMN_BUFFER_BYTES / columns.max(1)).clamp(LEAST_COLUMN_BUFFER_BYTES, COLUMN_BUFFER_BYTES)
+}
+
+/// The columns Vortex writes one by one: a struct's fields each count.
+fn column_count(dtype: &DType) -> u64 {
+    dtype.as_struct_fields_opt().map_or(1, |columns| {
+        columns.fields().map(|c| column_count(&c)).sum()
+    })
+}
+
+/// Vortex's default layout, with smaller blocks for boolean columns and
+/// smaller buffers for a schema of many columns.
+///
+/// Segments leave in the order of their rows, and a column's block holds back
+/// all later segments of the file until the column's next block is full. At the default of
+/// 1 MiB that is at most a million rows for a column of a byte or more per row, but
+/// eight million for one of bits, all kept in memory for every column.
+///
+/// `compact` picks Zstd and Pco where they are smaller, as vortex-spark's option does.
+fn strategy(session: &VortexSession, dtype: &DType, compact: bool) -> Arc<dyn LayoutStrategy> {
+    let mut paths = Vec::new();
+    boolean_columns(dtype, &FieldPath::root(), &mut paths);
+    let buffer = column_buffer_bytes(column_count(dtype));
+    let builder = || {
+        let layout = WriteStrategyBuilder::from_session(session).with_column_buffer_bytes(buffer);
+        if compact {
+            let compressor = BtrBlocksCompressorBuilder::from_session(session).with_compact();
+            layout.with_btrblocks_builder(compressor)
+        } else {
+            layout
+        }
+    };
+    let mut layout = builder();
+    if !paths.is_empty() {
+        let small = builder()
+            .with_data_block_target_bytes(Some(BOOLEAN_BLOCK_BYTES))
+            .build();
+        for path in paths {
+            layout = layout.with_field_writer(path, Arc::clone(&small));
+        }
+    }
+    layout.build()
+}
+
+/// The boolean columns of `dtype`, also inside structs. A list's elements are
+/// written with their offsets, which have bytes enough.
+fn boolean_columns(dtype: &DType, at: &FieldPath, found: &mut Vec<FieldPath>) {
+    if matches!(dtype, DType::Bool(_)) {
+        found.push(at.clone());
+    } else if let Some(columns) = dtype.as_struct_fields_opt() {
+        for (name, dtype) in columns.names().iter().zip(columns.fields()) {
+            let path = at.clone().push(PathPart::from(name.clone()));
+            boolean_columns(&dtype, &path, found);
+        }
+    }
+}
+
 /// Encodes one Vortex file on the thread that calls it.
 pub(crate) struct VortexEncoder {
     schema: SchemaRef,
@@ -100,14 +174,16 @@ pub(crate) struct VortexEncoder {
 }
 
 impl VortexEncoder {
-    pub(crate) fn new(schema: SchemaRef) -> FormatResult<Self> {
+    pub(crate) fn new(schema: SchemaRef, compact: bool) -> FormatResult<Self> {
         check_types(&schema)?;
         let tasks = Tasks::new();
         let session = write_session(tasks.handle()).map_err(failed)?;
         let dtype = session.arrow().from_arrow_schema(&schema).map_err(failed)?;
         let input = Arc::<Mutex<Input>>::default();
         let sink = Sink::default();
-        let options = session.write_options();
+        // Vortex panics on two columns of one name.
+        let layout = caught(|| strategy(&session, &dtype, compact)).map_err(failed)?;
+        let options = session.write_options().with_strategy(layout);
         let counted = options.backpressure();
         let chunks = Arc::clone(&input);
         let chunks = stream::poll_fn(move |cx| locked(&chunks).poll_next(cx));
@@ -276,7 +352,7 @@ fn comes_back(session: &VortexSession, field: &Field) -> bool {
 
 /// Whether two types hold the same values. A string's collation belongs to the
 /// table, not to the file, as in Parquet.
-fn same(a: &SparkType, b: &SparkType) -> bool {
+pub(crate) fn same(a: &SparkType, b: &SparkType) -> bool {
     use SparkType as T;
     match (a, b) {
         (T::String | T::CollatedString(_), T::String | T::CollatedString(_)) => true,

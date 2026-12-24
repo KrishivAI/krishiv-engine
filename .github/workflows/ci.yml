@@ -1107,6 +1107,9 @@ jobs:
       - run: cargo clippy -p krishiv-format-vortex --features vortex --all-targets --locked -- -D warnings
       - run: cargo nextest run -p krishiv-format-vortex --features vortex --locked
       - run: cargo doc -p krishiv-format-vortex --features vortex --no-deps --locked
+      # `format("vortex")` and `USING vortex` in a session, against Spark's answers.
+      - run: cargo clippy -p krishiv-session --features vortex --lib --test vortex_goldens --locked -- -D warnings
+      - run: cargo nextest run -p krishiv-session --features vortex --test vortex_goldens --locked
 
   # P2-T147: `cargo publish --dry-run` for `krishiv` and the workspace crates it
   # depends on. Nothing is uploaded and the repository stays unpublishable: the

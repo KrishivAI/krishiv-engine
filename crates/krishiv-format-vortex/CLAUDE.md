@@ -6,16 +6,19 @@
 ## Purpose
 The Vortex file format. `read_metadata` reads a file's footer through `krishiv_io::IoContext`; `VortexFormat` implements
 `FileFormat` over it: schema, planning by natural split, and a sans-IO decoder with projection, row selections and the
-row index; and a sans-IO encoder. Not there yet: filter pushdown, pruning, statistics, dictionary export
-and the registration as `format("vortex")`. The scan's predicate and limit are applied by the engine above. Decisions: the V1 design note
+row index; and a sans-IO encoder. `krishiv-session` registers it as `format("vortex")` with its own `vortex` feature
+(`src/vortex.rs` there). Not there yet: filter pushdown, pruning, statistics and dictionary export. The scan's predicate and limit are applied by the engine above. Decisions: the V1 design note
 `design/0.4-vortex-V1.md` and the ADR draft `adr/drafts/0000-vortex-format-dependency.md` in krishiv-internal.
 
 ## Layout
 `lib.rs` module doc, re-exports · `session.rs` the shared footer session, and `scan_session` (a new session per decoder:
 clones of a `VortexSession` share one registry, so a runtime handle set on a clone reaches every user of it) ·
+`uuid.rs` the `vortex.uuid` type, registered so that a file with a UUID column opens and its other columns read ·
 `metadata.rs` `read_metadata`, `VortexMetadata` (footer, natural splits, encoded bytes per split, and two schemas:
-`exported`, what Vortex exports, a decimal of precision 18 or less as `Decimal64`; and the engine's, where unsigned
-integers widen and second and millisecond timestamps are microseconds, cast by the decoder, overflow an error) ·
+`exported`, what Vortex exports, a decimal of precision 18 or less as `Decimal64`; and the engine's, where every
+timestamp is in microseconds, nanoseconds rounded down, cast by the decoder, overflow an error; `check_readable` refuses
+the types vortex-spark cannot read, at inference and when a scan asks for the column) ·
+`declared.rs` `check_declared`: which declared types a stored type reads as (vortex-spark's rule, before the shared mapper's) ·
 `error.rs` `vortex_error`: an encoding the registry does not know is `KRISHIV_UNSUPPORTED_FEATURE` naming it, any other
 Vortex error is corruption · `format.rs` `VortexFormat` (one unit per natural split, since
 Vortex decodes the whole chunk a split overlaps; a file split owns the units whose midpoint it holds) · `reader.rs`
@@ -47,5 +50,14 @@ bytes, damaged data) files written by Vortex at the pin.
 Files Spark wrote: `tests/fixtures/vortex-spark-0.97.0/spark-{4.2.0,4.3.0}/` (one file per type and `spark.json`, from
 `tests/scripts/gen_vortex_spark.py`), checked by `src/golden_tests.rs`. vortex-spark refuses intervals, TIME, VOID
 and VARIANT.
+Files DuckDB wrote: `tests/fixtures/vortex-duckdb-2.0.1/` with Spark's answers beside them (`spark-*.json`), from
+`tests/scripts/gen_vortex_duckdb.py`; checked by `src/golden_tests.rs` and the session test.
+What a session does with `vortex` (save modes, partitions, tables, schema merging, errors) is `session.json` beside
+them, from `tests/scripts/gen_vortex_spark_session.py`, checked by `krishiv-session/tests/vortex_goldens.rs`. vortex-spark
+merges the files' schemas unless `vortex.mergeSchema` is false, by exact name and only for equal types
+(`krishiv-exec/src/files/inference.rs`).
+`vortex.write.compact` (Zstd and Pco: `vortex-file`'s `zstd` feature) has its own `compact.json` and a file Spark wrote,
+from `gen_vortex_spark_compact.py`, checked by the same session test. What each stored type reads as when another is declared:
+`declared.json`, from `gen_vortex_spark_declared.py`, same session test.
 `tests/conformance.rs` runs the testkit's `FileFormat` suite over `VortexFormat`; files that need blocks of a set
 number of rows come from a writer of the tests. The suite asks for pruned units once `capabilities` declares `statistics`.
