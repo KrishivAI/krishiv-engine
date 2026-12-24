@@ -587,6 +587,27 @@ fn others(meta: &TableMetadata, changes: &[TableChange]) -> Before {
     Before::Other(request.unwrap().1)
 }
 
+/// `ALTER COLUMN .. TYPE` with a nested or interval type is refused with Spark's class for that
+/// type, whatever the column's type is, and nothing is sent to the catalog.
+#[test]
+fn a_column_does_not_take_a_nested_or_interval_type() {
+    for (to, class) in [
+        ("struct<x: int>", "CANNOT_UPDATE_FIELD.STRUCT_TYPE"),
+        ("array<bigint>", "CANNOT_UPDATE_FIELD.ARRAY_TYPE"),
+        ("map<string, int>", "CANNOT_UPDATE_FIELD.MAP_TYPE"),
+        ("interval day", "CANNOT_UPDATE_FIELD.INTERVAL_TYPE"),
+        ("interval year", "CANNOT_UPDATE_FIELD.INTERVAL_TYPE"),
+        ("interval", "CANNOT_UPDATE_FIELD.INTERVAL_TYPE"),
+    ] {
+        let sql = format!("ALTER TABLE cat.db.t ALTER COLUMN id TYPE {to}");
+        let table = Memory::new(base());
+        let e = run(&table, &changes_of(&sql).unwrap()).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{to}");
+        assert_eq!(e.sql_state(), Some("0A000"), "{to}");
+        assert_eq!(table.requests(), 0, "{to}");
+    }
+}
+
 /// A column added by another writer between the load and the commit keeps its id: the change is
 /// resolved again on the new schema.
 #[test]
