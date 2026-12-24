@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use krishiv_common::error::ErrorClass;
+use krishiv_types::stream::SourceId;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStoreExt as _, PutPayload};
@@ -29,6 +30,8 @@ enum Bad {
     /// Damaged, and `manifests/1.json` is retired while the start runs (a live older
     /// coordinator), so the fall-back's read of it fails.
     DamagedWhileRetired,
+    /// Usable, but another start takes generation 9 during the read.
+    StartedMeanwhile,
 }
 
 #[derive(Default)]
@@ -108,6 +111,12 @@ impl StartChecks for Fake {
                         cause: "block checksum".to_owned(),
                     })
                 }
+                Some(Bad::StartedMeanwhile) => {
+                    if let Some(store) = store {
+                        put_raw(&store, "generations/9", b"x".to_vec()).await;
+                    }
+                    Ok(())
+                }
                 Some(Bad::Store) => Err(VerifyError::Store(
                     InternalError {
                         message: "503".to_owned(),
@@ -131,6 +140,7 @@ fn config() -> StartConfig {
         key_group_hash: 1,
         key_groups: 4096,
         plan_features: ReaderFeatures::all(),
+        sources: PlanSources::Unnamed(1),
         started_at_ms: 1_765_000_000_000,
     }
 }
@@ -202,11 +212,30 @@ fn graceful() -> GenerationEnd {
     end(EndReason::Graceful, VerifyOutcome::NotNeeded, false)
 }
 
+/// The sources of a fresh query with one source, not named.
+fn one_source() -> Vec<SourceEntry> {
+    vec![SourceEntry {
+        id: SourceId(0),
+        name: None,
+    }]
+}
+
+/// The `.restore` of a fresh query with one source.
+fn fresh_restore() -> GenerationRestore {
+    GenerationRestore {
+        restored_from: None,
+        fall_back: None,
+        sources: one_source(),
+        next_source_id: 1,
+    }
+}
+
 /// A query that ran as generation 0, stopped gracefully, and wrote manifests at `epochs`.
 async fn ran(epochs: &[u64]) -> (Arc<InMemory>, CheckpointLog) {
     let (store, log) = log();
     put_raw(&store, "metadata", b"{}".to_vec()).await;
     assert!(log.create_start(0, &gen_start(1)).await.is_ok());
+    assert!(log.create_restore(0, &fresh_restore()).await.is_ok());
     for &e in epochs {
         assert!(log.create_manifest(&manifest(e, 0)).await.is_ok());
     }
@@ -286,6 +315,8 @@ async fn the_previous_record_decides_whether_the_start_is_full() {
                 &GenerationRestore {
                     restored_from: Some(1),
                     fall_back: None,
+                    sources: one_source(),
+                    next_source_id: 1,
                 }
             )
             .await
@@ -502,6 +533,8 @@ async fn a_newer_builds_live_generation_is_refused_and_not_counted() {
             &GenerationRestore {
                 restored_from: Some(1),
                 fall_back: None,
+                sources: one_source(),
+                next_source_id: 1,
             }
         )
         .await
@@ -1072,4 +1105,87 @@ async fn an_error_after_the_generation_is_taken_ends_it_like_a_refusal() {
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!((s.generation, s.verify), (2, VerifyDepth::Structure));
     assert_eq!(s.failed_starts.count, 0);
+}
+
+fn named(names: &[&str]) -> StartConfig {
+    StartConfig {
+        sources: PlanSources::Named(names.iter().map(|n| (*n).to_owned()).collect()),
+        ..config()
+    }
+}
+
+fn ids(sources: &[SourceEntry]) -> Vec<(u32, &str)> {
+    sources
+        .iter()
+        .map(|s| (s.id.0, s.name.as_deref().unwrap_or_default()))
+        .collect()
+}
+
+/// Design D9: the ids are in `.restore` before the start returns, so a query killed before its
+/// first record keeps them; a removed source is reported and its id not given again.
+#[tokio::test]
+async fn a_start_gives_source_ids_once_and_reads_them_back() {
+    let (_, log) = log();
+    let fake = Fake::default();
+    let s = start(&log, &named(&["a", "b"]), &fake).await.unwrap();
+    assert_eq!(ids(&s.sources), [(0, "a"), (1, "b")]);
+    let (g, r) = log.newest_restore().await.unwrap().unwrap();
+    let r = r.unwrap();
+    assert_eq!((g, &r.sources, r.next_source_id), (0, &s.sources, 2));
+
+    let s = start(&log, &named(&["b", "a"]), &fake).await.unwrap();
+    assert_eq!(ids(&s.sources), [(1, "b"), (0, "a")]);
+    assert!(s.removed_sources.is_empty());
+
+    let s = start(&log, &named(&["c", "a"]), &fake).await.unwrap();
+    assert_eq!(ids(&s.sources), [(2, "c"), (0, "a")]);
+    assert_eq!(ids(&s.removed_sources), [(1, "b")]);
+    let (_, r) = log.newest_restore().await.unwrap().unwrap();
+    assert_eq!(r.unwrap().next_source_id, 3);
+}
+
+#[tokio::test]
+async fn a_damaged_newest_restore_refuses_the_start_and_names_the_file() {
+    let (store, log) = ran(&[1]).await;
+    put_raw(&store, "generations/1", b"x".to_vec()).await;
+    put_raw(&store, "generations/1.restore", b"x".to_vec()).await;
+    let r = start(&log, &config(), &Fake::default()).await;
+    let e = r.unwrap_err().to_string();
+    assert!(e.contains("generations/1.restore"), "{e}");
+}
+
+#[tokio::test]
+async fn a_checkpoint_whose_source_ids_are_not_known_is_refused() {
+    let (store, log) = ran(&[1]).await;
+    let _ = store.delete(&Path::from("q/generations/0.restore")).await;
+    let r = start(&log, &config(), &Fake::default()).await;
+    let e = r.unwrap_err().to_string();
+    assert!(e.contains("no `generations/<g>.restore`"), "{e}");
+
+    let (store, log) = ran(&[1]).await;
+    put_raw(&store, "epochs/1.json", b"x".to_vec()).await;
+    let r = start(&log, &config(), &Fake::default()).await;
+    let e = r.unwrap_err().to_string();
+    assert!(e.contains("epoch record"), "{e}");
+}
+
+/// Two live starts could give one id to two sources; the older one stops. Without a new id there
+/// is nothing to give twice, and the start goes on.
+#[tokio::test]
+async fn a_start_that_gave_ids_stops_when_a_later_one_appeared() {
+    for (sources, stops) in [(2, true), (1, false)] {
+        let (store, log) = ran(&[1]).await;
+        let fake = Fake {
+            store: Some(store),
+            bad: HashMap::from([(handle(1), Bad::StartedMeanwhile)]),
+            ..Fake::default()
+        };
+        let c = StartConfig {
+            sources: PlanSources::Unnamed(sources),
+            ..config()
+        };
+        let r = start(&log, &c, &fake).await;
+        let want = stops.then_some(ErrorClass::ConcurrentStreamLogUpdate);
+        assert_eq!(class(&r), want, "{sources} sources");
+    }
 }
