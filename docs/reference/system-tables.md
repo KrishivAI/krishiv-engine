@@ -28,6 +28,9 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 
 Run `DESCRIBE system.<table>` for the columns of your version.
 
+In `system.queries` and `system.sessions`, `delegated_by` names the service that acted for the principal and `actor` the
+agent or token it acted for them with, as the platform named it. Both are null when the principal connected directly.
+
 ## `system.capabilities`
 
 Stability: stable since 0.3 for the row shape and the `surface` rows. The set of `feature` row names is experimental, because it follows the build's Cargo features.
