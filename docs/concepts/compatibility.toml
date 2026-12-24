@@ -95,8 +95,8 @@ note = "Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist."
 [[surface]]
 group = "SQL"
 name = "`bucketBy` on writes"
-status = "not yet"
-note = "Fails with a clear unsupported-feature error."
+status = "partial"
+note = "`saveAsTable` creates and writes a bucketed table on main (buckets, sort columns, `CLUSTERED BY` in `SHOW CREATE TABLE`). `save` and `insertInto` of a bucketed writer are refused, as in Spark."
 
 [[surface]]
 group = "SQL"

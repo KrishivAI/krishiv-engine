@@ -64,7 +64,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | Queries (SELECT, joins, aggregates, window functions, set operations, CTEs) | partial | Measured by the Spark golden suite below. |
 | Subqueries (scalar, IN, EXISTS, correlated) | partial | Common shapes are supported; remaining gaps appear as failures in the golden suite. |
 | DDL and DML (CREATE/INSERT/DELETE on file-backed tables and views) | partial | Statements the golden suite covers are counted in its pass rates. |
-| `bucketBy` on writes | yes | Works on 0.3.2 and main: buckets, sort columns, and `CLUSTERED BY` in `SHOW CREATE TABLE`. |
+| `bucketBy` on writes | partial | `saveAsTable` creates and writes a bucketed table on main (buckets, sort columns, `CLUSTERED BY` in `SHOW CREATE TABLE`). `save` and `insertInto` of a bucketed writer are refused, as in Spark. |
 | DataFrameWriterV2 (`writeTo`) | partial | `create`, `append` and `partitionedBy` on columns work, from a Python session and from Spark Connect clients. `replace` and `createOrReplace` replace a Delta table in place and are refused for a table of another format; `overwrite(condition)` and `overwritePartitions` always fail with KRISHIV_UNSUPPORTED_FEATURE; `clusterBy` fails when the write runs. |
 | Spark version | partial | `krishiv server` gives each Spark Connect session the behaviour of the Spark release its client declares (`--spark-profile auto`, the default: a PySpark 3.5 client gets Spark 3.5 behaviour, ANSI mode off), or one release for every session (`--spark-profile 3.5` to `4.3`, also `krishiv.connect.sparkProfile`). Embedded sessions choose one with `SessionBuilder::profile`. Differences between releases are covered where the goldens show them, the ANSI default first. |
 
