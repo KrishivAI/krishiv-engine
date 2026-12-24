@@ -1549,6 +1549,7 @@ an enclosing `AND`, `OR` or `BETWEEN` decides anything. Under ANSI mode an error
 even when the short circuit would have skipped it. Observed on Spark 4.2.0 (a real run, 2026-12-16; Spark 3.5 and 4.0/4.1 were not checked and may not evaluate the argument early). With a table whose column `m` is 0 on some row:
 
 ```sql
+CREATE TEMPORARY VIEW t AS SELECT 0 AS m, 1 AS i;
 SELECT (false AND nullif(m % m, m % i) = 0) FROM t;   -- Spark: REMAINDER_BY_ZERO; Krishiv: false
 SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 ```
