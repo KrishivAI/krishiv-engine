@@ -18,8 +18,9 @@ import json
 import os
 import sys
 
-from iceberg_golden_common import error_record
 from pyspark.sql import SparkSession
+
+from iceberg_golden_common import error_record
 
 OUT = sys.argv[1]
 WH = "/tmp/wh"
