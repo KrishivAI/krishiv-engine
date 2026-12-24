@@ -271,7 +271,7 @@ impl Session {
         } else if self.global_entry_of(name, env) {
             format!("{}.{}", name.namespace, name.name)
         } else {
-            return self.refuse_replace_into_view(name, env);
+            return self.refuse_replace_into_view(name, true, env);
         };
         Err(krishiv_common::error::ViewWriteNotAllowed { name: view_name }.into())
     }
@@ -1404,6 +1404,7 @@ impl Session {
             delta_writer_options: true,
             sql_options: &dynamic,
             declared: None,
+            view: None,
         };
         self.insert_rows(name, &table, df, &target).await
     }
