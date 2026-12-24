@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `OPTIMIZE` and `REORG TABLE … APPLY (PURGE)` on Delta tables (feature `delta`, ice-d3) against
+//! `OPTIMIZE [ZORDER BY]` and `REORG TABLE … APPLY (PURGE)` on Delta tables (feature `delta`, ice-d3) against
 //! Spark 4.2.0 + delta-spark 4.4.1 (`tests/fixtures/delta-4.4.1/OPTIMIZE.json`, written by
 //! `tests/scripts/gen_delta_optimize_goldens.py`). Each case is replayed on a table Krishiv
 //! creates: every statement must fail with the oracle's condition, SQLSTATE and parameters, or
@@ -32,7 +32,6 @@ const EXCLUDED: &[(&str, &str)] = &[
         "column_mapping",
         "ALTER TABLE .. RENAME COLUMN and DROP COLUMN on Delta tables are not supported yet",
     ),
-    ("zorder_", "ZORDER BY is not supported yet"),
     ("cluster_", "liquid clustering is not supported yet"),
 ];
 
@@ -375,7 +374,7 @@ fn delta_optimize_matches_spark() {
         replayed += 1;
     }
     assert_eq!(used.len(), EXCLUDED.len(), "an exclusion matches no case");
-    assert_eq!(replayed, 22, "the cases replayed");
+    assert_eq!(replayed, 29, "the cases replayed");
     assert!(
         report.0.is_empty(),
         "{} differences from the oracle:\n{}",

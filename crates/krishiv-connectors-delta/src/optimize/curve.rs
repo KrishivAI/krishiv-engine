@@ -15,17 +15,25 @@ use std::collections::HashMap;
 const MAX_HILBERT_COLUMNS: usize = 9;
 
 /// A curve over a fixed number of columns.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Curve {
     /// Bits of the ids interleaved.
     ZOrder,
     /// A Hilbert curve.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "liquid clustered tables are refused for now")
+    )]
     Hilbert(Hilbert),
 }
 
 impl Curve {
     /// The curve liquid clustering uses for `columns` columns of ids below `ranges`: z-order for
     /// one column, Hilbert above; `None` for more columns than Hilbert takes.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "liquid clustered tables are refused for now")
+    )]
     pub(crate) fn clustering(columns: usize, ranges: u32) -> Option<Self> {
         match columns {
             0 | 1 => Some(Self::ZOrder),
@@ -88,7 +96,7 @@ struct Step {
 }
 
 /// A Hilbert curve over `columns` dimensions of `bits` bits each.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Hilbert {
     columns: usize,
     bits: u32,

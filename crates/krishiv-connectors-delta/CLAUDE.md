@@ -30,7 +30,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
 - `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`
-- `src/optimize/` `OPTIMIZE` and `REORG .. APPLY (PURGE)`: `plan.rs` the bins (no IO), `files.rs` the files considered, `run.rs` `Optimize` (hands each bin out as a scan and a sink, then commits; the session runs the copies), `metrics.rs` the result row and `operationMetrics`, `curve.rs` the Z-order and Hilbert keys
+- `src/optimize/` `OPTIMIZE` and `REORG .. APPLY (PURGE)`: `plan.rs` the bins (no IO), `files.rs` the files considered, `run.rs` `Optimize` (hands each bin out as a scan and a sink, then commits; the session runs the copies), `metrics.rs` the result row and `operationMetrics`, `curve.rs` the Z-order and Hilbert keys, `columns.rs`, `ranges.rs` and `zorder.rs` `ZORDER BY`: its columns, the bounds from a sample, the rows split by file
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
 - `src/mv.rs` `DeltaMvTable`, krishiv-exec's `MvTable` on a Delta table
 - Metadata-only DDL: `src/alter/` and `src/commit/metadata.rs`

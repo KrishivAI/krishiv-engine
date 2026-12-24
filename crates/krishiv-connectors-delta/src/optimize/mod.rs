@@ -2,17 +2,13 @@
 //! `OPTIMIZE`, `ZORDER BY`, liquid clustering and `REORG … APPLY (PURGE)`: the files a table's
 //! layout statements rewrite.
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the curves of `ZORDER BY` and clustering, refused for now"
-    )
-)]
+mod columns;
 mod curve;
 pub(crate) mod files;
 pub(crate) mod metrics;
 pub(crate) mod plan;
+mod ranges;
 mod run;
+pub(crate) mod zorder;
 
-pub use run::{BinWrite, Optimize, OptimizeBatch, OptimizeSpec};
+pub use run::{BinSampler, BinWrite, Optimize, OptimizeBatch, OptimizeSpec};

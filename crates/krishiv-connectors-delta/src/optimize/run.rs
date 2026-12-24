@@ -3,7 +3,8 @@
 //! and a sink, and commits what the sinks wrote.
 //!
 //! The crate runs no queries: the caller copies each [`BinWrite`]'s scan into its sink, with one
-//! writer (so a bin becomes one file), then gives the batch back to [`Optimize::commit`].
+//! writer (so a bin becomes one file, or with `ZORDER BY` the files its rows are split over, after
+//! a pass that feeds [`BinWrite::sampler`]), then gives the batch back to [`Optimize::commit`].
 //!
 //! Every batch commits on the version the statement read, so an earlier batch of the same
 //! statement is a winner that removed other files. A concurrent change of the table's metadata or
@@ -11,13 +12,14 @@
 //! unchanged there, as delta-spark's `OptimizeExecutor.commitAndRetry` does.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_schema::{DataType as ArrowType, Field, Schema};
+use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use delta_kernel::schema::{DataType, StructType};
 use delta_kernel::table_features::ColumnMappingMode;
 use delta_kernel::table_properties::DataSkippingNumIndexedCols;
@@ -32,9 +34,12 @@ use krishiv_common::error::{
 use krishiv_exec::{ScanPushdown, Sink};
 use krishiv_plan::Expr;
 
+use super::columns::{CHECK_STATS, OrderColumns};
+use super::curve::Curve;
 use super::files::candidates;
 use super::metrics::{self, DvCounts, Totals};
 use super::plan::{Bin, Mode, batches, plan};
+use super::zorder::{ZOrder, ZOrderConf, ZSampler};
 use crate::commit::actions::TableActions;
 use crate::commit::winner::FileAction;
 use crate::commit::{CommitOperation, ReadSet, StagedCommit, StagedRemoves, commit};
@@ -54,6 +59,9 @@ const FOOTER_READS: usize = 16;
 /// The prefix of the confs.
 const CONF: &str = "spark.databricks.delta.optimize.";
 
+/// The prefix of the confs of multi-dimensional clustering.
+const MDC: &str = "spark.databricks.io.skipping.mdc.";
+
 fn internal(message: &str) -> KrishivError {
     InternalError {
         message: message.to_owned(),
@@ -68,8 +76,10 @@ pub struct OptimizeSpec {
     pub purge: bool,
     /// `OPTIMIZE .. FULL`.
     pub full: bool,
-    /// `ZORDER BY`, which is not supported yet.
-    pub z_order: bool,
+    /// The columns of `ZORDER BY`, each as its name parts; empty without the clause.
+    pub z_order: Vec<Vec<String>>,
+    /// `spark.sql.caseSensitive`, for the names in `z_order`.
+    pub case_sensitive: bool,
     /// The `WHERE` condition, over the table's columns.
     pub predicate: Option<Expr>,
     /// The condition as the commit's `operationParameters.predicate` shows it.
@@ -86,6 +96,57 @@ pub struct BinWrite {
     pub sink: Arc<dyn Sink>,
     staged: Staged,
     files: Vec<usize>,
+    order: Option<(Arc<ZOrder>, SchemaRef)>,
+}
+
+impl BinWrite {
+    /// The sample `ZORDER BY` takes of the bin before it is copied; `None` when the copy needs
+    /// none (another statement, or a bin that stays one file).
+    #[must_use]
+    pub fn sampler(&self) -> Option<BinSampler> {
+        let (order, schema) = self.order.as_ref()?;
+        let seed = RandomState::new().build_hasher().finish();
+        Some(BinSampler {
+            sampler: order.sampler(Arc::clone(schema), seed)?,
+            schema: Arc::clone(schema),
+        })
+    }
+}
+
+/// Reads a bin's rows once, before its copy, for the ranges `ZORDER BY` cuts it into.
+#[derive(Debug)]
+pub struct BinSampler {
+    sampler: ZSampler,
+    schema: SchemaRef,
+}
+
+impl BinSampler {
+    /// The top-level columns the batches of [`add`](Self::add) hold, in this order.
+    pub fn columns(&self) -> impl Iterator<Item = &str> {
+        self.schema.fields().iter().map(|f| f.name().as_str())
+    }
+
+    /// Takes rows of the bin into account.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a batch of other columns.
+    pub fn add(&mut self, batch: &RecordBatch) -> Result<(), KrishivError> {
+        self.sampler.add(batch)
+    }
+
+    /// The bytes the sample holds.
+    #[must_use]
+    pub fn held_bytes(&self) -> usize {
+        self.sampler.held_bytes()
+    }
+
+    /// Fixes the ranges; the bin's sink can take its rows from then on.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the bin was sampled twice.
+    pub fn finish(self) -> Result<(), KrishivError> {
+        self.sampler.finish()
+    }
 }
 
 impl std::fmt::Debug for BinWrite {
@@ -131,6 +192,8 @@ pub struct Optimize {
     config: Config,
     batches: VecDeque<Vec<Bin>>,
     totals: Totals,
+    confs: Confs,
+    order: Option<OrderColumns>,
 }
 
 impl Optimize {
@@ -139,6 +202,8 @@ impl Optimize {
     /// # Errors
     /// `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` for a table Krishiv does not write,
     /// `DELTA_OPTIMIZE_FULL_NOT_SUPPORTED` for `FULL` on an unclustered table,
+    /// `DELTA_ZORDERING_*` for a `ZORDER BY` column that does not exist, is a partition column or
+    /// has no statistics, `DATATYPE_MISMATCH` for one that has no order,
     /// `DELTA_NON_PARTITION_COLUMN_REFERENCE` when the condition names another column,
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a condition of a form that is not translated,
     /// `INVALID_CONF_VALUE` for a conf, or a failed read.
@@ -153,18 +218,19 @@ impl Optimize {
         if spec.full {
             return Err(DeltaOptimizeFullNotSupported {}.into());
         }
-        if spec.z_order {
-            return Err(KrishivUnsupportedFeature {
-                feature: "OPTIMIZE .. ZORDER BY".to_owned(),
-            }
-            .into());
-        }
         let start_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0);
         let confs = Confs::read(config)?;
+        let order = if spec.z_order.is_empty() {
+            None
+        } else {
+            let check = confs.check_stats.then(|| format!("{CONF}{CHECK_STATS}"));
+            let names = &spec.z_order;
+            Some(OrderColumns::resolve(&table, names, spec.case_sensitive, check).await?)
+        };
         let selected = match &spec.predicate {
             Some(filter) => Some(selected_paths(&table, filter).await?),
             None => None,
@@ -174,6 +240,8 @@ impl Optimize {
             Mode::Purge {
                 extra_columns: units_with_extra_columns(&table, &keep).await?,
             }
+        } else if order.is_some() {
+            Mode::ZOrder
         } else {
             Mode::Compaction {
                 min_file_size: confs.min_file_size,
@@ -197,6 +265,9 @@ impl Optimize {
             .map_err(|e| from_kernel(&e, table.name()))?;
         let considered = files.len() as u64;
         let planned = plan(&mode, files, confs.max_file_size);
+        if let (false, Some(order)) = (planned.bins.is_empty(), &order) {
+            order.check_orderable()?;
+        }
         let partitions: HashSet<usize> = planned.bins.iter().map(|b| b.partition).collect();
         let bins = planned.bins.len() as u64;
         let batches = batches(planned.bins, confs.batch_size);
@@ -218,6 +289,7 @@ impl Optimize {
             start_ms,
             table_columns,
             columns_with_stats: indexed.min(table_columns),
+            z_order: order.is_some(),
             ..Totals::default()
         };
         Ok(Self {
@@ -226,26 +298,30 @@ impl Optimize {
             config: config.clone(),
             batches: batches.into(),
             totals,
+            confs,
+            order,
         })
     }
 
     /// The next bins to copy and commit together; `None` when nothing is left.
-    pub fn next_batch(&mut self) -> Option<OptimizeBatch> {
-        loop {
-            let bins: Vec<BinWrite> = self
-                .batches
-                .pop_front()?
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when a `ZORDER BY` column is not in the table's Arrow schema.
+    pub fn next_batch(&mut self) -> Result<Option<OptimizeBatch>, KrishivError> {
+        while let Some(batch) = self.batches.pop_front() {
+            let bins = batch
                 .into_iter()
                 .filter(|bin| !bin.files.is_empty())
                 .map(|bin| self.bin_write(&bin))
-                .collect();
+                .collect::<Result<Vec<BinWrite>, _>>()?;
             if !bins.is_empty() {
-                return Some(OptimizeBatch { bins });
+                return Ok(Some(OptimizeBatch { bins }));
             }
         }
+        Ok(None)
     }
 
-    fn bin_write(&self, bin: &Bin) -> BinWrite {
+    fn bin_write(&self, bin: &Bin) -> Result<BinWrite, KrishivError> {
         let files: Vec<usize> = bin.files.iter().map(|f| f.unit).collect();
         let paths = files
             .iter()
@@ -253,17 +329,34 @@ impl Optimize {
             .map(|u| u.path.clone())
             .collect();
         let staged: Staged = Arc::new(Mutex::new(None));
-        // delta-spark writes a bin as one file, whatever its size.
+        let order = match &self.order {
+            None => None,
+            Some(columns) => {
+                let files = bin.bytes() / self.confs.max_file_size.max(1);
+                let conf = ZOrderConf {
+                    curve: Curve::ZOrder,
+                    ranges: self.confs.ranges,
+                    files: usize::try_from(files).unwrap_or(usize::MAX).max(1),
+                    noise: self.confs.noise,
+                };
+                let order = ZOrder::new(&columns.schema, &columns.paths, conf)?;
+                Some((Arc::new(order), columns.roots()))
+            }
+        };
+        // delta-spark writes a bin (of a z-order, each of its ranges) as one file, whatever its
+        // size.
         let limits = FileLimits {
             target_bytes: 0,
             ..FileLimits::default()
         };
-        BinWrite {
+        let ranges = order.as_ref().map(|(order, _)| Arc::clone(order));
+        Ok(BinWrite {
             scan: Arc::new(self.table.files_scan(&paths)),
-            sink: stage_sink(&self.table, Arc::clone(&staged), limits),
+            sink: stage_sink(&self.table, Arc::clone(&staged), ranges, limits),
             staged,
             files,
-        }
+            order,
+        })
     }
 
     /// Commits a batch whose bins have all been copied.
@@ -378,12 +471,14 @@ impl Optimize {
     fn parameters(&self) -> Vec<(String, Option<String>)> {
         let predicate: Vec<&str> = self.spec.predicate_text.as_deref().into_iter().collect();
         let predicate = serde_json::Value::from(predicate).to_string();
+        let z_order: Vec<String> = self.spec.z_order.iter().map(|c| c.join(".")).collect();
+        let z_order = serde_json::Value::from(z_order).to_string();
         let entries = if self.spec.purge {
             vec![("predicate", predicate), ("applyPurge", "true".to_owned())]
         } else {
             vec![
                 ("predicate", predicate),
-                ("zOrderBy", "[]".to_owned()),
+                ("zOrderBy", z_order),
                 ("clusterBy", "[]".to_owned()),
                 ("auto", "false".to_owned()),
             ]
@@ -609,13 +704,19 @@ async fn file_schema(engine: &DeltaEngine, unit: &ScanUnit) -> Result<Arc<Schema
     Ok(meta.schema())
 }
 
-/// The `spark.databricks.delta.optimize.*` confs (`DeltaSQLConf`).
+/// The `spark.databricks.delta.optimize.*` confs (`DeltaSQLConf`), and those of the z-order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Confs {
     min_file_size: u64,
     max_file_size: u64,
     max_deleted_ratio: f64,
     batch_size: Option<u64>,
+    /// `zorder.checkStatsCollection.enabled`.
+    check_stats: bool,
+    /// `mdc.rangeId.max`: the ranges each `ZORDER BY` column is cut into.
+    ranges: usize,
+    /// `mdc.addNoise`: rows of one key may go to several files.
+    noise: bool,
 }
 
 impl Confs {
@@ -666,7 +767,33 @@ impl Confs {
                 Some(bytes)
             }
         };
+        let ranges_key = format!("{MDC}rangeId.max");
+        let ranges = match config.get_unregistered(&ranges_key) {
+            None => 1000,
+            Some(raw) => {
+                let ranges = raw
+                    .trim()
+                    .parse::<i32>()
+                    .map_err(|_| wrong_type(&ranges_key, raw, "int"))?;
+                match usize::try_from(ranges) {
+                    Ok(ranges) if ranges > 1 => ranges,
+                    _ => {
+                        let requirement = format!("'{ranges_key}' must be greater than 1");
+                        return Err(refused(ranges_key, &ranges.to_string(), &requirement));
+                    }
+                }
+            }
+        };
+        if flag(config, &format!("{MDC}sortWithinFiles"), false)? {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!("{MDC}sortWithinFiles"),
+            }
+            .into());
+        }
         Ok(Self {
+            check_stats: flag(config, &format!("{CONF}{CHECK_STATS}"), true)?,
+            ranges,
+            noise: flag(config, &format!("{MDC}addNoise"), true)?,
             min_file_size: size("minFileSize")?,
             max_file_size: size("maxFileSize")?,
             max_deleted_ratio,
@@ -679,6 +806,17 @@ fn conf<'a>(config: &'a Config, name: &str) -> Option<(String, &'a str)> {
     let key = format!("{CONF}{name}");
     let value = config.get_unregistered(&key)?;
     Some((key, value))
+}
+
+fn flag(config: &Config, key: &str, default: bool) -> Result<bool, KrishivError> {
+    match config.get_unregistered(key) {
+        None => Ok(default),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(wrong_type(key, raw, "boolean")),
+        },
+    }
 }
 
 fn wrong_type(key: &str, value: &str, conf_type: &str) -> KrishivError {

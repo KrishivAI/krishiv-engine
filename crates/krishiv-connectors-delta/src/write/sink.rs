@@ -48,6 +48,7 @@ use crate::commit::{
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_create, check_write};
+use crate::optimize::zorder::ZOrder;
 use crate::table::{DeltaTable, hadoop_path, partition_scalar};
 
 /// The default `delta.checkpointInterval`.
@@ -65,7 +66,8 @@ enum Mode {
     /// A copy-on-write `DELETE` or `UPDATE` ([`super::dml`]).
     RowLevel(Arc<RowLevelPlan>),
     /// Not committed: what was written is left here ([`crate::optimize`]).
-    Stage(Staged),
+    /// The order: `ZORDER BY`'s, which spreads the rows over files.
+    Stage(Staged, Option<Arc<ZOrder>>),
 }
 
 /// Where a [`Mode::Stage`] sink leaves what it wrote; the taker commits it or deletes it.
@@ -478,10 +480,15 @@ pub(super) fn row_level_sink(
 }
 
 /// A sink that writes files for `table` and leaves them in `staged`, uncommitted.
-pub(crate) fn stage_sink(table: &DeltaTable, staged: Staged, files: FileLimits) -> Arc<dyn Sink> {
+pub(crate) fn stage_sink(
+    table: &DeltaTable,
+    staged: Staged,
+    order: Option<Arc<ZOrder>>,
+    files: FileLimits,
+) -> Arc<dyn Sink> {
     Arc::new(DeltaWriteSink {
         target: Target::Existing(table.clone()),
-        mode: Mode::Stage(staged),
+        mode: Mode::Stage(staged, order),
         write_id: super::files::file_uuid(),
         idempotency_key: None,
         reads_target: true,
@@ -1226,15 +1233,13 @@ fn plan_existing(
         )),
         _ => None,
     };
+    let (name, partitions) = (table.name(), table.partition_columns());
+    let mut plan = snapshot_plan(e, table.snapshot(), name, partitions, files, check)?;
+    if let Mode::Stage(_, order) = mode {
+        plan.order.clone_from(order);
+    }
     Ok(Planned::Ready {
-        plan: Arc::new(snapshot_plan(
-            e,
-            table.snapshot(),
-            table.name(),
-            table.partition_columns(),
-            files,
-            check,
-        )?),
+        plan: Arc::new(plan),
         create: Mutex::new(None),
         replace: None,
     })
@@ -1281,6 +1286,7 @@ pub(crate) fn snapshot_plan(
         table: name.to_owned(),
         limits: files,
         check,
+        order: None,
     })
 }
 
@@ -1382,6 +1388,7 @@ pub(super) fn ready(
             table: name.to_owned(),
             limits: files,
             check: None,
+            order: None,
         }),
         create: Mutex::new(Some(Box::new(txn))),
         replace,
@@ -1445,7 +1452,7 @@ impl DeltaWriteSink {
         table: &DeltaTable,
         written: Written,
     ) -> Result<(), Failure> {
-        if let Mode::Stage(staged) = &self.mode {
+        if let Mode::Stage(staged, _) = &self.mode {
             g.release_writers();
             *staged.lock().unwrap_or_else(PoisonError::into_inner) = Some(written);
             return Ok(());
@@ -1495,7 +1502,7 @@ impl DeltaWriteSink {
         let snapshot = Arc::clone(table.snapshot());
         let partitions = table.partition_columns();
         let predicate: Option<Option<PredicateRef>> = match &self.mode {
-            Mode::RowLevel(_) | Mode::Stage(_) => {
+            Mode::RowLevel(_) | Mode::Stage(..) => {
                 return Err(Failure::NotCommitted(internal("a row-level mode")));
             }
             Mode::Append => None,
@@ -1519,7 +1526,7 @@ impl DeltaWriteSink {
         match &self.mode {
             Mode::Append => read_set.whole_table = self.reads_target,
             // Truncate and dynamic overwrite remove what they find anywhere in the table.
-            Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) | Mode::Stage(_) => {
+            Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) | Mode::Stage(..) => {
                 read_set.whole_table = true;
             }
             Mode::Filter(pred, _) => {

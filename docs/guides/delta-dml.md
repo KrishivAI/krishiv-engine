@@ -80,6 +80,7 @@ all the attempts of one commit.
 ```sql
 OPTIMIZE trips;                              -- the whole table
 OPTIMIZE trips WHERE region = 'east';        -- some partitions
+OPTIMIZE trips ZORDER BY (rider, day);       -- and keep near values in the same files
 OPTIMIZE delta.`/data/trips`;                -- a table addressed by path
 REORG TABLE trips APPLY (PURGE);             -- drop deleted rows and dropped columns from the files
 ```
@@ -100,7 +101,13 @@ compacted, `OPTIMIZE` fails with `DELTA_CONCURRENT_DELETE_READ` and that batch c
 | `spark.databricks.delta.optimize.maxDeletedRowsRatio` | `0.05` | a larger file is rewritten too when more than this share of its rows is deleted |
 | `spark.databricks.delta.optimize.batchSize` | not set | commit after about this much input (such as `10g`), so that a failure keeps the batches already committed |
 
-`OPTIMIZE ... ZORDER BY`, `OPTIMIZE ... FULL` and tables with liquid clustering or row tracking are refused.
+`ZORDER BY` places rows with near values of the named columns in the same files, so that a query filtering on any of
+them can skip more files. It rewrites every file of the chosen partitions each time it runs, even when nothing changed.
+A partition column cannot be named (`DELTA_ZORDERING_ON_PARTITION_COLUMN`), nor can a column without file statistics
+(`DELTA_ZORDERING_ON_COLUMN_WITHOUT_STATS`) while `spark.databricks.delta.optimize.zorder.checkStatsCollection.enabled`
+is on, the default. It helps only when the data fills several files: one file per `maxFileSize` of input.
+
+`OPTIMIZE ... FULL` and tables with liquid clustering or row tracking are refused.
 
 ## What is refused
 

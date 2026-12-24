@@ -2,10 +2,12 @@
 //! `OPTIMIZE` and `REORG TABLE .. APPLY (PURGE)` on a Delta table (D3).
 //!
 //! The connector plans the bins and commits ([`krishiv_connectors_delta::optimize`]); each bin
-//! is one query here, a copy of the bin's files by one driver into one file. The oracle is
+//! is one query here, a copy of the bin's files by one driver into one file. `ZORDER BY` reads
+//! the ordering columns of a bin that becomes several files once before, for the ranges of the
+//! curve, and the copy holds all of its files open. The oracle is
 //! `tests/fixtures/delta-4.4.1/OPTIMIZE.json`.
 //!
-//! Not here yet: `ZORDER BY` and liquid clustered tables (refused).
+//! Not here yet: liquid clustered tables (refused).
 
 use arrow_array::RecordBatch;
 use futures::future::BoxFuture;
@@ -15,6 +17,7 @@ use krishiv_connectors_delta::optimize::{BinWrite, Optimize as Run, OptimizeSpec
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
 use krishiv_exec::{ScanPushdown, Sink};
+use krishiv_memory::Reservation;
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_plan::{Expr, ExprNode, Literal, TypedLiteralKind};
 use krishiv_sql::ast::{DdlName, Optimize, Reorg};
@@ -61,7 +64,11 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         let spec = OptimizeSpec {
             full: o.full,
-            z_order: !o.zorder_by.is_empty(),
+            z_order: o
+                .zorder_by
+                .iter()
+                .map(|c| c.parts.iter().map(|p| p.value.clone()).collect())
+                .collect(),
             ..OptimizeSpec::default()
         };
         self.rewrite_delta_files(
@@ -123,6 +130,7 @@ impl Session {
             spec.predicate = Some(plain_dates(lowered));
         }
         spec.user_metadata = crate::conf::get(&env.config, USER_METADATA_CONF);
+        spec.case_sensitive = env.analysis.conf.case_sensitive;
 
         let source = crate::catalog::table_source(&table);
         let columns: Vec<TableColumn> = env
@@ -160,7 +168,7 @@ impl Session {
         label: &str,
         at_once: usize,
     ) -> Result<(), KrishivError> {
-        while let Some(batch) = run.next_batch() {
+        while let Some(batch) = run.next_batch()? {
             // Boxed: the compiler cannot prove the stream of unboxed copies `Send`.
             let mut copies: Vec<BoxFuture<'_, Result<(), KrishivError>>> = Vec::new();
             for bin in &batch.bins {
@@ -193,13 +201,37 @@ impl Session {
                 sink: Arc::clone(&bin.sink),
             }),
         );
-        let select = columns
-            .iter()
-            .map(|c| {
-                crate::functions::expr(&format!("`t`.{}", ident(&c.name)))
-                    .map(|e| e.alias(c.name.as_str()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let select = |names: &mut dyn Iterator<Item = &str>| {
+            names
+                .map(|name| {
+                    crate::functions::expr(&format!("`t`.{}", ident(name))).map(|e| e.alias(name))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        if let Some(mut sampler) = bin.sampler() {
+            let frame = self
+                .hidden_frame(&part, Arc::clone(&entry), columns)
+                .alias("t")
+                .select(select(&mut sampler.columns())?);
+            let analysis = frame.action_analysis().await?;
+            let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
+            let pool = self.state.memory.child("zorder_sample", None);
+            let consumer = pool.register("zorder_sample", None);
+            let mut held = Reservation::new(Arc::clone(&pool), consumer);
+            let mut reserved = 0;
+            let mut stream = self.run_internal(&physical, &analysis.env).await?;
+            while let Some(batch) = stream.next().await {
+                sampler.add(&batch?)?;
+                let bytes = sampler.held_bytes();
+                if bytes > reserved {
+                    held.try_grow(bytes - reserved)
+                        .map_err(KrishivError::from)?;
+                    reserved = bytes;
+                }
+            }
+            sampler.finish()?;
+        }
+        let select = select(&mut columns.iter().map(|c| c.name.as_str()))?;
         let frame = self
             .hidden_frame(&part, entry, columns)
             .alias("t")

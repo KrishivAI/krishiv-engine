@@ -3,7 +3,7 @@
 //! `tests/fixtures/delta-4.4.1/OPTIMIZE.json`, each with delta-spark's winner committed between the
 //! copy and the commit, and what an unfinished or given up batch leaves.
 //!
-//! Not replayed: the races of `ZORDER BY` and of a clustered table, which are not supported yet, and
+//! Not replayed: the races of a clustered table, which is not supported yet, and
 //! `dv_delete_during_reorg`, which conflicts in the same code as `dv_delete_on_input`.
 
 use std::collections::{BTreeSet, HashMap};
@@ -84,17 +84,36 @@ fn copy(env: &Env, bin: &BinWrite) {
 }
 
 fn plan(env: &Env, spec: OptimizeSpec) -> Optimize {
+    plan_with(env, spec, &Config::new())
+}
+
+fn plan_with(env: &Env, spec: OptimizeSpec, config: &Config) -> Optimize {
     let table = env.open().unwrap();
     env.rt
-        .block_on(Optimize::plan(table, spec, &Config::new()))
+        .block_on(Optimize::plan(table, spec, config))
         .unwrap()
+}
+
+/// Reads the bin once for the ranges of its `ZORDER BY`, as the session does before the copy.
+fn sample(env: &Env, bin: &BinWrite) {
+    let mut sampler = bin.sampler().expect("the bin becomes several files");
+    let scan = bin.scan.build(ScanPushdowns::default()).unwrap();
+    for rows in env.run(Arc::new(Leaf(scan))).unwrap() {
+        let schema = rows.schema();
+        let columns: Vec<usize> = sampler
+            .columns()
+            .map(|c| schema.index_of(c).unwrap())
+            .collect();
+        sampler.add(&rows.project(&columns).unwrap()).unwrap();
+    }
+    sampler.finish().unwrap();
 }
 
 /// Runs `spec` to its end, `winner` called after the first copy and before its commit.
 fn optimize(env: &Env, spec: OptimizeSpec, winner: impl FnOnce()) -> Result<(), KrishivError> {
     let mut run = plan(env, spec);
     let mut winner = Some(winner);
-    while let Some(batch) = run.next_batch() {
+    while let Some(batch) = run.next_batch()? {
         for bin in &batch.bins {
             copy(env, bin);
         }
@@ -202,9 +221,7 @@ fn summary(actions: &[Value]) -> Value {
 /// Each race ends as delta-spark's: the same conflict, or the same commit after the winner's.
 #[test]
 fn a_race_ends_as_delta_sparks() {
-    const NOT_SUPPORTED: [&str; 6] = [
-        "append_during_zorder",
-        "dv_delete_during_zorder",
+    const NOT_SUPPORTED: [&str; 4] = [
         "append_during_clustering",
         "dv_delete_during_clustering",
         "alter_clustering",
@@ -228,6 +245,13 @@ fn a_race_ends_as_delta_sparks() {
         let commits = race["commits"].as_array().unwrap();
         let winner = translated(&env, commits[0]["actions"].as_array().unwrap());
         let mut spec = OptimizeSpec::default();
+        if race["optimize"]
+            .as_str()
+            .unwrap()
+            .ends_with(" ZORDER BY (id)")
+        {
+            spec.z_order = vec![vec!["id".to_owned()]];
+        }
         if race["optimize"].as_str().unwrap().contains(" WHERE ") {
             let a = Expr::literal(Literal::String("a".to_owned()));
             spec.predicate = Some(Expr::function("=", vec![Expr::column(["p"]), a]));
@@ -261,7 +285,7 @@ fn a_race_ends_as_delta_sparks() {
             wrong.push(format!("{name}: the last version is {}", env.latest()));
         }
     }
-    assert_eq!(replayed, 15);
+    assert_eq!(replayed, 17);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -289,7 +313,12 @@ fn a_compaction_keeps_the_rows_and_converges() {
     assert_eq!(env.latest(), 4);
     assert_eq!(env.open().unwrap().units().len(), 2);
     assert_eq!(read(), before);
-    assert!(plan(&env, OptimizeSpec::default()).next_batch().is_none());
+    assert!(
+        plan(&env, OptimizeSpec::default())
+            .next_batch()
+            .unwrap()
+            .is_none()
+    );
     env.assert_memory_returned("OPTIMIZE");
 }
 
@@ -298,7 +327,7 @@ fn a_compaction_keeps_the_rows_and_converges() {
 fn an_unfinished_batch_leaves_nothing() {
     let env = race_table(&[]);
     let mut run = plan(&env, OptimizeSpec::default());
-    let batch = run.next_batch().unwrap();
+    let batch = run.next_batch().unwrap().unwrap();
     for bin in &batch.bins {
         copy(&env, bin);
     }
@@ -307,9 +336,73 @@ fn an_unfinished_batch_leaves_nothing() {
     assert_eq!(data_files(&env.dir), 3);
 
     let mut run = plan(&env, OptimizeSpec::default());
-    let batch = run.next_batch().unwrap();
+    let batch = run.next_batch().unwrap().unwrap();
     let refused = env.rt.block_on(run.commit(batch)).unwrap_err();
     assert_eq!(refused.error_class().name(), "INTERNAL_ERROR");
     assert_eq!(data_files(&env.dir), 3);
     assert_eq!(env.latest(), 3);
+}
+
+/// `ZORDER BY` cuts a bin into files of separate key ranges, and keeps every row.
+#[test]
+fn a_z_order_writes_separate_ranges() {
+    let env = Env::new();
+    let rows = ids(0, 120, "a");
+    let table = new_table(&env, &rows.schema(), &[]);
+    // Every file holds every id, so nothing is separate before.
+    env.write(&table, WriteMode::Append, vec![rows.clone()], &[])
+        .unwrap();
+    for _ in 0..2 {
+        let table = env.open().unwrap();
+        env.write(&table, WriteMode::Append, vec![rows.clone()], &[])
+            .unwrap();
+    }
+    let version = env.latest();
+    let spec = OptimizeSpec {
+        z_order: vec![vec!["id".to_owned()]],
+        ..OptimizeSpec::default()
+    };
+    assert_eq!(env.open().unwrap().units().len(), 3);
+    let mut config = Config::new();
+    config
+        .set("spark.databricks.delta.optimize.maxFileSize", "500")
+        .unwrap();
+    config
+        .set("spark.databricks.io.skipping.mdc.addNoise", "false")
+        .unwrap();
+    let mut run = plan_with(&env, spec, &config);
+    let batch = run.next_batch().unwrap().unwrap();
+    assert_eq!(batch.bins.len(), 1);
+    sample(&env, &batch.bins[0]);
+    copy(&env, &batch.bins[0]);
+    env.rt.block_on(run.commit(batch)).unwrap();
+    assert!(run.next_batch().unwrap().is_none());
+    assert_eq!(env.latest(), version + 1);
+
+    let mut ranges: Vec<(i64, i64, i64)> = adds(&env.log(version + 1))
+        .iter()
+        .map(|add| {
+            let stats: Value = serde_json::from_str(add["stats"].as_str().unwrap()).unwrap();
+            let of = |bound: &str| stats[bound]["id"].as_i64().unwrap();
+            let count = stats["numRecords"].as_i64().unwrap();
+            (of("minValues"), of("maxValues"), count)
+        })
+        .collect();
+    ranges.sort_unstable();
+    assert!(ranges.len() > 1, "{ranges:?}");
+    assert!(ranges.windows(2).all(|w| w[0].1 < w[1].0), "{ranges:?}");
+    assert_eq!(ranges.iter().map(|r| r.2).sum::<i64>(), 360);
+
+    let mut read: Vec<i64> = env
+        .read(&env.open().unwrap())
+        .iter()
+        .flat_map(|b| {
+            let id = b.column(0).as_any().downcast_ref::<Int64Array>();
+            id.unwrap().values().to_vec()
+        })
+        .collect();
+    read.sort_unstable();
+    let expected: Vec<i64> = (0..120).flat_map(|id| [id; 3]).collect();
+    assert_eq!(read, expected);
+    env.assert_memory_returned("OPTIMIZE");
 }
