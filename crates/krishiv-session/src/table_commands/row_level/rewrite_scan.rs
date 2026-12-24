@@ -38,11 +38,11 @@ pub(super) fn key_name(i: usize) -> String {
     format!("__krishiv_rewrite_key_{i}")
 }
 
-/// A column computed from a top-level column of the rows read.
+/// A column computed from top-level columns of the rows read.
 #[derive(Debug, Clone)]
 pub(super) struct KeyColumn {
     pub(super) name: String,
-    pub(super) source: String,
+    pub(super) sources: Vec<String>,
     pub(super) transform: Arc<dyn RewriteTransform>,
 }
 
@@ -278,11 +278,13 @@ impl ScanPushdown for KeyedScan {
             .cloned()
             .collect();
         for key in wanted.iter().filter_map(key_of) {
-            let source = ColumnPath::new(key.source.clone());
-            if !read.contains(&source) {
-                // The whole column takes the place of any part of it the query reads.
-                read.retain(|c| c.0.first() != Some(&key.source));
-                read.push(source);
+            for name in &key.sources {
+                let source = ColumnPath::new(name.clone());
+                if !read.contains(&source) {
+                    // The whole column takes the place of any part of it the query reads.
+                    read.retain(|c| c.0.first() != Some(name));
+                    read.push(source);
+                }
             }
         }
         pushdowns.projection = Some(read);
@@ -299,7 +301,12 @@ impl ScanPushdown for KeyedScan {
             let top = c.0.first().map(String::as_str).unwrap_or_default();
             if let Some(key) = key_of(c) {
                 fields.push(Arc::new(key.field()));
-                columns.push(Output::Key(at(&key.source)?, Arc::clone(&key.transform)));
+                let sources = key
+                    .sources
+                    .iter()
+                    .map(|s| at(s))
+                    .collect::<Result<_, _>>()?;
+                columns.push(Output::Key(sources, Arc::clone(&key.transform)));
             } else {
                 let i = at(top)?;
                 if !columns
@@ -319,10 +326,10 @@ impl ScanPushdown for KeyedScan {
     }
 }
 
-/// An output column of [`Keyed`]: one read, or a transform of one read.
+/// An output column of [`Keyed`]: one read, or a transform of some read.
 enum Output {
     Read(usize),
-    Key(usize, Arc<dyn RewriteTransform>),
+    Key(Vec<usize>, Arc<dyn RewriteTransform>),
 }
 
 /// A source whose batches get the computed columns.
@@ -344,7 +351,13 @@ impl Keyed {
             .iter()
             .map(|c| match c {
                 Output::Read(i) => Ok(Arc::clone(data.column(*i))),
-                Output::Key(i, transform) => transform.apply(data.column(*i)),
+                Output::Key(sources, transform) => {
+                    let sources: Vec<_> = sources
+                        .iter()
+                        .map(|i| Arc::clone(data.column(*i)))
+                        .collect();
+                    transform.apply(&sources)
+                }
             })
             .collect::<krishiv_exec::Result<Vec<_>>>()?;
         let data = RecordBatch::try_new(Arc::clone(&self.schema), columns)

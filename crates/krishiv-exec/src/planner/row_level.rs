@@ -313,25 +313,28 @@ pub const REWRITE_GROUP_OPTION: &str = "__krishiv_rewrite_group";
 /// come sorted by (absent or `0`: no order of the table).
 pub const REWRITE_SORT_ORDER_OPTION: &str = "__krishiv_rewrite_sort_order_id";
 
-/// A table's own transform of a column, sorted by (Iceberg's `bucket(4, id)`): the rewrite adds
-/// its values to the rows it reads, sorts by them and drops them before the write.
+/// A table's own transform of one or more columns, sorted by (Iceberg's `bucket(4, id)` and
+/// `zorder(a, b)`): the rewrite adds its values to the rows it reads, sorts by them and drops
+/// them before the write.
 pub trait RewriteTransform: Send + Sync + fmt::Debug {
     /// The type of the values.
     fn data_type(&self) -> krishiv_types::DataType;
 
-    /// The values for the rows of `column`, the key's top-level column; null for a null source.
+    /// The values for the rows of `columns`, the top-level columns of the key's sources in
+    /// [`RewriteKey::columns`]' order.
     ///
     /// # Errors
     /// A value the transform cannot take.
-    fn apply(&self, column: &arrow_array::ArrayRef) -> Result<arrow_array::ArrayRef>;
+    fn apply(&self, columns: &[arrow_array::ArrayRef]) -> Result<arrow_array::ArrayRef>;
 }
 
 /// One key of a rewrite's sort.
 #[derive(Debug, Clone)]
 pub struct RewriteKey {
-    /// The source column, by its names from the top-level column down.
-    pub column: Vec<String>,
-    /// The transform of it, `None` for the column itself.
+    /// The source columns, each by its names from the top-level column down. One, unless the
+    /// transform takes more.
+    pub columns: Vec<Vec<String>>,
+    /// The transform of them, `None` for the column itself.
     pub transform: Option<Arc<dyn RewriteTransform>>,
     /// Whether the key is sorted downwards.
     pub descending: bool,
@@ -339,11 +342,41 @@ pub struct RewriteKey {
     pub nulls_first: bool,
 }
 
+/// How a `rewrite_data_files` call lays out the rows it writes; each has options of its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RewriteStrategy {
+    /// Rows are written as they are read.
+    #[default]
+    BinPack,
+    /// Rows are sorted by columns and transforms of them.
+    Sort,
+    /// Rows are sorted by their place on a Z-order curve.
+    ZOrder,
+    /// Rows are sorted by their place on a Hilbert curve.
+    Hilbert,
+}
+
+/// The arguments of a `rewrite_data_files` call that decide its [`RewriteOrder`].
+#[derive(Debug, Clone, Copy)]
+pub struct RewriteOrderRequest<'a> {
+    /// The table's full name, for messages.
+    pub table: &'a str,
+    /// The `strategy` argument.
+    pub strategy: Option<&'a str>,
+    /// The `sort_order` argument.
+    pub sort_order: Option<&'a str>,
+    /// The `options` argument. [`RowLevelTable::plan_rewrite`] checks it, after the call's other
+    /// arguments; an order that needs an option reads a bad value as the default.
+    pub options: &'a std::collections::BTreeMap<String, String>,
+    /// The session's `spark.sql.caseSensitive`.
+    pub case_sensitive: bool,
+}
+
 /// How a `rewrite_data_files` call orders the rows it writes.
 #[derive(Debug, Clone, Default)]
 pub struct RewriteOrder {
-    /// Whether the call's strategy is `sort` (its options differ from bin-packing's).
-    pub sort: bool,
+    /// The strategy, which decides the options the call takes.
+    pub strategy: RewriteStrategy,
     /// The id of the table sort order the keys are, `0` when they are none of the table's.
     pub sort_order_id: i32,
     /// The keys, first to last; empty for rows written as they are read.
@@ -426,19 +459,13 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         .into())
     }
 
-    /// The order a `rewrite_data_files` call with these `strategy` and `sort_order` arguments
-    /// writes in; `table` is the table's full name, for messages.
+    /// The order a `rewrite_data_files` call with these arguments writes in.
     ///
     /// # Errors
     /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for an argument the table refuses;
     /// `UNSUPPORTED_FEATURE` unless the table overrides it.
-    fn rewrite_order(
-        &self,
-        table: &str,
-        strategy: Option<&str>,
-        sort_order: Option<&str>,
-    ) -> Result<RewriteOrder> {
-        let _ = (table, strategy, sort_order);
+    fn rewrite_order(&self, request: &RewriteOrderRequest<'_>) -> Result<RewriteOrder> {
+        let _ = request;
         Err(krishiv_common::error::KrishivUnsupportedFeature {
             feature: "rewriting data files of this table".to_owned(),
         }

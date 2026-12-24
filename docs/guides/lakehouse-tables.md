@@ -181,7 +181,7 @@ CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 | Procedure | Arguments | Not yet available (refused with `KRISHIV_UNSUPPORTED_FEATURE`) |
 |---|---|---|
 | `expire_snapshots` | `older_than`, `retain_last`, `max_concurrent_deletes`, `stream_results`, `snapshot_ids`, `clean_expired_metadata` | none |
-| `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | `branch`, and `zorder(...)` or `hilbert(...)` in `sort_order` |
+| `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | `branch` |
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
 
@@ -190,6 +190,12 @@ table, set `partial-progress.enabled` to `true` in `options`: the call then comm
 `partial-progress.max-commits` commits (default 10), and keeps what it committed when a later group fails. It fails at
 the end when more than `partial-progress.max-failed-commits` commits are missing. `remove-dangling-deletes` set to
 `true` also drops delete files that no longer apply to any data file.
+
+To cluster a table on several columns at once, pass `zorder(...)` or `hilbert(...)` (lower case) as `sort_order`, for
+example `sort_order => 'zorder(customer_id, day)'`. The rows are sorted along that curve, so a filter on any of the
+columns can skip files. A curve cannot be mixed with plain sort columns or with the other curve. Decimal, struct, array
+and map columns cannot be used. For `zorder`, the options `var-length-contribution` (bytes taken from a string or
+binary column) and `max-output-size` (bytes of the whole key) set the size of the sort key.
 
 Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does

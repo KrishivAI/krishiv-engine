@@ -22,6 +22,7 @@ use krishiv_plan::procedure::{
 use super::sink::io_clock;
 use super::table::IcebergTable;
 
+pub(crate) mod curve;
 pub(crate) mod expire;
 pub(crate) mod orphans;
 pub(crate) mod paths;
