@@ -10,6 +10,9 @@ Writes ``CHECKPOINTS.json`` with Spark 4.2.0 + delta-spark 4.4.1:
 * ``isolation``: the ``isolationLevel`` and ``isBlindAppend`` of each operation's ``commitInfo``,
   with and without a stored ``delta.isolationLevel``.
 
+Values that differ between runs (UUIDs, clock times, the sizes and checksums of log files) are
+replaced, and rows and actions are sorted, so that a rerun writes the same file.
+
 Run it inside the Spark image (it fetches delta-spark from Maven Central), from the repo root:
 
     OUT=$(mktemp -d)
@@ -36,6 +39,38 @@ from pyspark.sql import SparkSession
 from gen_delta_fixtures import FORMAT_VERSION, log_actions, oracle_error, session
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# Keys whose values come from the clock, a random name or the bytes of a log file.
+VOLATILE = {
+    "checksum",
+    "createdTime",
+    "deletionTimestamp",
+    "modificationTime",
+    "pathOrInlineDv",
+    "sidecarSizeInBytes",
+    "timestamp",
+    "txnId",
+}
+# Lists whose order follows file names or task completion.
+UNORDERED = {"actions", "allFiles", "rows", "sidecars", "top_level"}
+
+
+def stable(value: object, key: str = "") -> object:
+    """``value`` with run-dependent values replaced and unordered lists sorted."""
+    # `checksum` also names this file's list of version checksums, so only scalars are replaced.
+    if key in VOLATILE and isinstance(value, (int, str)):
+        return f"<{key}>"
+    if isinstance(value, dict):
+        # A log file's size changes with the values above; a data file's `size` does not.
+        log_file = "modificationTime" in value or "v2Checkpoint" in value
+        return {k: "<sizeInBytes>" if k == "sizeInBytes" and log_file else stable(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        items = [stable(v) for v in value]
+        if key in UNORDERED:
+            items.sort(key=lambda v: json.dumps(v, sort_keys=True))
+        return items
+    if isinstance(value, str):
+        return UUID.sub("<uuid>", value)
+    return value
 
 
 def log_files(path: str) -> list[str]:
@@ -164,7 +199,7 @@ def run(spark: SparkSession, out: str) -> None:
         "isolation": isolation(spark, root),
     }
     with open(os.path.join(out, "CHECKPOINTS.json"), "w") as f:
-        json.dump(result, f, indent=1, sort_keys=True, default=str)
+        json.dump(stable(result), f, indent=1, sort_keys=True, default=str)
         f.write("\n")
 
 

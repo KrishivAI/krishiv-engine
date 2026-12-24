@@ -299,12 +299,12 @@
     },
     "metadata": {
      "configuration": {},
-     "createdTime": 1798031180855,
+     "createdTime": "<createdTime>",
      "format": {
       "options": {},
       "provider": "parquet"
      },
-     "id": "6992d6d7-2067-4c42-8f1e-4b5f97c1e0c8",
+     "id": "<uuid>",
      "partitionColumns": [
       "p"
      ],
@@ -319,7 +319,7 @@
     },
     "setTransactions": [],
     "tableSizeBytes": 0,
-    "txnId": "43bf7283-7929-4553-a970-36e0bb511178"
+    "txnId": "<txnId>"
    },
    "sql": "CREATE TABLE delta.`<path>` (id BIGINT, p STRING) USING delta PARTITIONED BY (p)"
   },
@@ -328,23 +328,23 @@
     "allFiles": [
      {
       "dataChange": false,
-      "modificationTime": 1798031194275,
-      "partitionValues": {
-       "p": "b"
-      },
-      "path": "p=b/part-00000-0fcdaeb7-8b25-426e-8546-78916dd31e84.c000.snappy.parquet",
-      "size": 691,
-      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
-     },
-     {
-      "dataChange": false,
-      "modificationTime": 1798031194177,
+      "modificationTime": "<modificationTime>",
       "partitionValues": {
        "p": "a"
       },
-      "path": "p=a/part-00000-41741b20-b95b-421e-8436-2dbbf698cdc5.c000.snappy.parquet",
+      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
+     },
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "b"
+      },
+      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
     ],
     "domainMetadata": [],
@@ -643,12 +643,12 @@
     },
     "metadata": {
      "configuration": {},
-     "createdTime": 1798031180855,
+     "createdTime": "<createdTime>",
      "format": {
       "options": {},
       "provider": "parquet"
      },
-     "id": "6992d6d7-2067-4c42-8f1e-4b5f97c1e0c8",
+     "id": "<uuid>",
      "partitionColumns": [
       "p"
      ],
@@ -663,7 +663,7 @@
     },
     "setTransactions": [],
     "tableSizeBytes": 1382,
-    "txnId": "893d269e-c127-4f28-a468-7adc8a11d1dd"
+    "txnId": "<txnId>"
    },
    "sql": "INSERT INTO delta.`<path>` VALUES (1, 'a'), (2, 'b')"
   },
@@ -672,33 +672,33 @@
     "allFiles": [
      {
       "dataChange": false,
-      "modificationTime": 1798031194275,
-      "partitionValues": {
-       "p": "b"
-      },
-      "path": "p=b/part-00000-0fcdaeb7-8b25-426e-8546-78916dd31e84.c000.snappy.parquet",
-      "size": 691,
-      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
-     },
-     {
-      "dataChange": false,
-      "modificationTime": 1798031195185,
+      "modificationTime": "<modificationTime>",
       "partitionValues": {
        "p": "a"
       },
-      "path": "p=a/part-00000-34b71c12-1416-4503-b19e-39e57c3e5a72.c000.snappy.parquet",
+      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
+     },
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "a"
+      },
+      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
      },
      {
       "dataChange": false,
-      "modificationTime": 1798031194177,
+      "modificationTime": "<modificationTime>",
       "partitionValues": {
-       "p": "a"
+       "p": "b"
       },
-      "path": "p=a/part-00000-41741b20-b95b-421e-8436-2dbbf698cdc5.c000.snappy.parquet",
+      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
       "size": 691,
-      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
     ],
     "domainMetadata": [],
@@ -997,12 +997,12 @@
     },
     "metadata": {
      "configuration": {},
-     "createdTime": 1798031180855,
+     "createdTime": "<createdTime>",
      "format": {
       "options": {},
       "provider": "parquet"
      },
-     "id": "6992d6d7-2067-4c42-8f1e-4b5f97c1e0c8",
+     "id": "<uuid>",
      "partitionColumns": [
       "p"
      ],
@@ -1017,7 +1017,7 @@
     },
     "setTransactions": [],
     "tableSizeBytes": 2073,
-    "txnId": "baa28264-1df6-420e-9e0f-84cf4d1a7416"
+    "txnId": "<txnId>"
    },
    "sql": "INSERT INTO delta.`<path>` VALUES (3, 'a')"
   },
@@ -1026,23 +1026,23 @@
     "allFiles": [
      {
       "dataChange": false,
-      "modificationTime": 1798031194275,
-      "partitionValues": {
-       "p": "b"
-      },
-      "path": "p=b/part-00000-0fcdaeb7-8b25-426e-8546-78916dd31e84.c000.snappy.parquet",
-      "size": 691,
-      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
-     },
-     {
-      "dataChange": false,
-      "modificationTime": 1798031195185,
+      "modificationTime": "<modificationTime>",
       "partitionValues": {
        "p": "a"
       },
-      "path": "p=a/part-00000-34b71c12-1416-4503-b19e-39e57c3e5a72.c000.snappy.parquet",
+      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+     },
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "b"
+      },
+      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
     ],
     "domainMetadata": [],
@@ -1341,12 +1341,12 @@
     },
     "metadata": {
      "configuration": {},
-     "createdTime": 1798031180855,
+     "createdTime": "<createdTime>",
      "format": {
       "options": {},
       "provider": "parquet"
      },
-     "id": "6992d6d7-2067-4c42-8f1e-4b5f97c1e0c8",
+     "id": "<uuid>",
      "partitionColumns": [
       "p"
      ],
@@ -1361,7 +1361,7 @@
     },
     "setTransactions": [],
     "tableSizeBytes": 1382,
-    "txnId": "2241356d-f34c-417b-9668-9b4596cef2a4"
+    "txnId": "<txnId>"
    },
    "sql": "DELETE FROM delta.`<path>` WHERE id = 1"
   },
@@ -1370,23 +1370,23 @@
     "allFiles": [
      {
       "dataChange": false,
-      "modificationTime": 1798031194275,
-      "partitionValues": {
-       "p": "b"
-      },
-      "path": "p=b/part-00000-0fcdaeb7-8b25-426e-8546-78916dd31e84.c000.snappy.parquet",
-      "size": 691,
-      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
-     },
-     {
-      "dataChange": false,
-      "modificationTime": 1798031195185,
+      "modificationTime": "<modificationTime>",
       "partitionValues": {
        "p": "a"
       },
-      "path": "p=a/part-00000-34b71c12-1416-4503-b19e-39e57c3e5a72.c000.snappy.parquet",
+      "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+     },
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "b"
+      },
+      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
     ],
     "domainMetadata": [],
@@ -1687,12 +1687,12 @@
      "configuration": {
       "delta.enableDeletionVectors": "true"
      },
-     "createdTime": 1798031180855,
+     "createdTime": "<createdTime>",
      "format": {
       "options": {},
       "provider": "parquet"
      },
-     "id": "6992d6d7-2067-4c42-8f1e-4b5f97c1e0c8",
+     "id": "<uuid>",
      "partitionColumns": [
       "p"
      ],
@@ -1715,7 +1715,7 @@
     },
     "setTransactions": [],
     "tableSizeBytes": 1382,
-    "txnId": "c4605456-75a6-4cd2-8763-c22bf5824235"
+    "txnId": "<txnId>"
    },
    "sql": "ALTER TABLE delta.`<path>` SET TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')"
   },
@@ -1724,11 +1724,11 @@
     "allFiles": [
      {
       "dataChange": false,
-      "modificationTime": 1798031194275,
+      "modificationTime": "<modificationTime>",
       "partitionValues": {
        "p": "b"
       },
-      "path": "p=b/part-00000-0fcdaeb7-8b25-426e-8546-78916dd31e84.c000.snappy.parquet",
+      "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
       "size": 691,
       "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
      }
@@ -2045,12 +2045,12 @@
      "configuration": {
       "delta.enableDeletionVectors": "true"
      },
-     "createdTime": 1798031180855,
+     "createdTime": "<createdTime>",
      "format": {
       "options": {},
       "provider": "parquet"
      },
-     "id": "6992d6d7-2067-4c42-8f1e-4b5f97c1e0c8",
+     "id": "<uuid>",
      "partitionColumns": [
       "p"
      ],
@@ -2075,7 +2075,7 @@
     },
     "setTransactions": [],
     "tableSizeBytes": 691,
-    "txnId": "1906eb63-19c7-45fb-badf-b226f3279843"
+    "txnId": "<txnId>"
    },
    "sql": "DELETE FROM delta.`<path>` WHERE id = 3"
   }
@@ -2611,12 +2611,12 @@
  "v2": {
   "json": {
    "last_checkpoint": {
-    "checksum": "30ed954a69cd53c71a19bf9871390176",
+    "checksum": "<checksum>",
     "numOfAddFiles": 2,
     "size": 7,
-    "sizeInBytes": 17396,
+    "sizeInBytes": "<sizeInBytes>",
     "v2Checkpoint": {
-     "modificationTime": 1798031298020,
+     "modificationTime": "<modificationTime>",
      "nonFileActions": [
       {
        "protocol": {
@@ -2638,12 +2638,12 @@
          "delta.checkpointInterval": "3",
          "delta.checkpointPolicy": "v2"
         },
-        "createdTime": 1798031265151,
+        "createdTime": "<createdTime>",
         "format": {
          "options": {},
          "provider": "parquet"
         },
-        "id": "631c0a1a-7074-4f9a-a83f-681d40575748",
+        "id": "<uuid>",
         "partitionColumns": [
          "p"
         ],
@@ -2656,21 +2656,21 @@
          "numOfAddFiles": "2",
          "sidecarFileSchema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"add\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"modificationTime\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"tags\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"clusteringProvider\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"stats\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"stats_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"numRecords\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"minValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"maxValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"nullCount\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"remove\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionTimestamp\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extendedFileMetadata\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
          "sidecarNumActions": "3",
-         "sidecarSizeInBytes": "12492"
+         "sidecarSizeInBytes": "<sidecarSizeInBytes>"
         },
         "version": 3
        }
       }
      ],
-     "path": "00000000000000000003.checkpoint.8ceef127-ba7c-4494-929b-265782d193ee.json",
+     "path": "00000000000000000003.checkpoint.<uuid>.json",
      "sidecarFiles": [
       {
-       "modificationTime": 1798031297890,
-       "path": "00000000000000000003.checkpoint.0000000001.0000000001.cd5b795f-7cd4-4113-8203-0a9a0338da9e.parquet",
-       "sizeInBytes": 12492
+       "modificationTime": "<modificationTime>",
+       "path": "00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet",
+       "sizeInBytes": "<sizeInBytes>"
       }
      ],
-     "sizeInBytes": 4904
+     "sizeInBytes": "<sizeInBytes>"
     },
     "version": 3
    },
@@ -2691,28 +2691,16 @@
     {
      "rows": [
       {
-       "remove": {
-        "dataChange": false,
-        "deletionTimestamp": 1798031280406,
-        "extendedFileMetadata": true,
-        "partitionValues": {
-         "p": "a"
-        },
-        "path": "p=a/part-00000-c9474f92-3735-4d81-a1b7-8e2425b7e338.c000.snappy.parquet",
-        "size": 691
-       }
-      },
-      {
        "add": {
         "dataChange": false,
-        "modificationTime": 1798031280953,
+        "modificationTime": "<modificationTime>",
         "partitionValues": {
          "p": "a"
         },
         "partitionValues_parsed": {
          "p": "a"
         },
-        "path": "p=a/part-00000-b339c3fd-ef63-495c-aeec-485d8ba75556.c000.snappy.parquet",
+        "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
         "size": 691,
         "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}",
         "stats_parsed": {
@@ -2732,14 +2720,14 @@
       {
        "add": {
         "dataChange": false,
-        "modificationTime": 1798031265991,
+        "modificationTime": "<modificationTime>",
         "partitionValues": {
          "p": "b"
         },
         "partitionValues_parsed": {
          "p": "b"
         },
-        "path": "p=b/part-00000-bc611dac-f672-42cd-a4df-ad82feafecaa.c000.snappy.parquet",
+        "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
         "size": 691,
         "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}",
         "stats_parsed": {
@@ -2754,6 +2742,18 @@
          },
          "numRecords": 1
         }
+       }
+      },
+      {
+       "remove": {
+        "dataChange": false,
+        "deletionTimestamp": "<deletionTimestamp>",
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "a"
+        },
+        "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
+        "size": 691
        }
       }
      ],
@@ -3088,16 +3088,27 @@
          "numOfAddFiles": "2",
          "sidecarFileSchema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"add\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"modificationTime\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"tags\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"clusteringProvider\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"stats\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"stats_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"numRecords\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"minValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"maxValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"nullCount\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"remove\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionTimestamp\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extendedFileMetadata\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
          "sidecarNumActions": "3",
-         "sidecarSizeInBytes": "12492"
+         "sidecarSizeInBytes": "<sidecarSizeInBytes>"
         },
         "version": 3
        }
       },
       {
-       "sidecar": {
-        "modificationTime": 1798031297890,
-        "path": "00000000000000000003.checkpoint.0000000001.0000000001.cd5b795f-7cd4-4113-8203-0a9a0338da9e.parquet",
-        "sizeInBytes": 12492
+       "metaData": {
+        "configuration": {
+         "delta.checkpointInterval": "3",
+         "delta.checkpointPolicy": "v2"
+        },
+        "createdTime": "<createdTime>",
+        "format": {
+         "options": {},
+         "provider": "parquet"
+        },
+        "id": "<uuid>",
+        "partitionColumns": [
+         "p"
+        ],
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
        }
       },
       {
@@ -3115,21 +3126,10 @@
        }
       },
       {
-       "metaData": {
-        "configuration": {
-         "delta.checkpointInterval": "3",
-         "delta.checkpointPolicy": "v2"
-        },
-        "createdTime": 1798031265151,
-        "format": {
-         "options": {},
-         "provider": "parquet"
-        },
-        "id": "631c0a1a-7074-4f9a-a83f-681d40575748",
-        "partitionColumns": [
-         "p"
-        ],
-        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+       "sidecar": {
+        "modificationTime": "<modificationTime>",
+        "path": "00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet",
+        "sizeInBytes": "<sizeInBytes>"
        }
       }
      ]
@@ -3713,12 +3713,12 @@
      ],
      "type": "struct"
     },
-    "checksum": "ed89cfda214a8b67f9b1bdc7172498c3",
+    "checksum": "<checksum>",
     "numOfAddFiles": 2,
     "size": 7,
-    "sizeInBytes": 38698,
+    "sizeInBytes": "<sizeInBytes>",
     "v2Checkpoint": {
-     "modificationTime": 1798031339300,
+     "modificationTime": "<modificationTime>",
      "nonFileActions": [
       {
        "protocol": {
@@ -3740,12 +3740,12 @@
          "delta.checkpointInterval": "3",
          "delta.checkpointPolicy": "v2"
         },
-        "createdTime": 1798031302482,
+        "createdTime": "<createdTime>",
         "format": {
          "options": {},
          "provider": "parquet"
         },
-        "id": "1bc4a4d7-5968-4827-b292-fe29c592c3a5",
+        "id": "<uuid>",
         "partitionColumns": [
          "p"
         ],
@@ -3758,21 +3758,21 @@
          "numOfAddFiles": "2",
          "sidecarFileSchema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"add\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"modificationTime\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"tags\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"clusteringProvider\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"stats\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"stats_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"numRecords\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"minValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"maxValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"nullCount\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"remove\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionTimestamp\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extendedFileMetadata\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
          "sidecarNumActions": "3",
-         "sidecarSizeInBytes": "12520"
+         "sidecarSizeInBytes": "<sidecarSizeInBytes>"
         },
         "version": 3
        }
       }
      ],
-     "path": "00000000000000000003.checkpoint.5da25440-c1bb-4b7d-aa5a-007310cb9ed1.parquet",
+     "path": "00000000000000000003.checkpoint.<uuid>.parquet",
      "sidecarFiles": [
       {
-       "modificationTime": 1798031337541,
-       "path": "00000000000000000003.checkpoint.0000000001.0000000001.26929592-fed7-4b0a-86bc-fcf638171e08.parquet",
-       "sizeInBytes": 12520
+       "modificationTime": "<modificationTime>",
+       "path": "00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet",
+       "sizeInBytes": "<sizeInBytes>"
       }
      ],
-     "sizeInBytes": 26178
+     "sizeInBytes": "<sizeInBytes>"
     },
     "version": 3
    },
@@ -3795,41 +3795,14 @@
       {
        "add": {
         "dataChange": false,
-        "modificationTime": 1798031306730,
-        "partitionValues": {
-         "p": "b"
-        },
-        "partitionValues_parsed": {
-         "p": "b"
-        },
-        "path": "p=b/part-00000-908c5959-86cf-4181-88df-5f89f7aaf7c4.c000.snappy.parquet",
-        "size": 691,
-        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}",
-        "stats_parsed": {
-         "maxValues": {
-          "id": 2
-         },
-         "minValues": {
-          "id": 2
-         },
-         "nullCount": {
-          "id": 0
-         },
-         "numRecords": 1
-        }
-       }
-      },
-      {
-       "add": {
-        "dataChange": false,
-        "modificationTime": 1798031322336,
+        "modificationTime": "<modificationTime>",
         "partitionValues": {
          "p": "a"
         },
         "partitionValues_parsed": {
          "p": "a"
         },
-        "path": "p=a/part-00000-f0c8fdde-8cb5-4b7d-86dc-79115acd09c7.c000.snappy.parquet",
+        "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
         "size": 691,
         "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}",
         "stats_parsed": {
@@ -3847,14 +3820,41 @@
        }
       },
       {
+       "add": {
+        "dataChange": false,
+        "modificationTime": "<modificationTime>",
+        "partitionValues": {
+         "p": "b"
+        },
+        "partitionValues_parsed": {
+         "p": "b"
+        },
+        "path": "p=b/part-00000-<uuid>.c000.snappy.parquet",
+        "size": 691,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}",
+        "stats_parsed": {
+         "maxValues": {
+          "id": 2
+         },
+         "minValues": {
+          "id": 2
+         },
+         "nullCount": {
+          "id": 0
+         },
+         "numRecords": 1
+        }
+       }
+      },
+      {
        "remove": {
         "dataChange": false,
-        "deletionTimestamp": 1798031321886,
+        "deletionTimestamp": "<deletionTimestamp>",
         "extendedFileMetadata": true,
         "partitionValues": {
          "p": "a"
         },
-        "path": "p=a/part-00000-91cd2cf2-e4b5-451e-8760-6a5ddc2f3e44.c000.snappy.parquet",
+        "path": "p=a/part-00000-<uuid>.c000.snappy.parquet",
         "size": 691
        }
       }
@@ -4190,16 +4190,27 @@
          "numOfAddFiles": "2",
          "sidecarFileSchema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"add\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"modificationTime\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"tags\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"clusteringProvider\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"stats\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"stats_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"numRecords\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"minValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"maxValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"nullCount\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"remove\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionTimestamp\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extendedFileMetadata\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
          "sidecarNumActions": "3",
-         "sidecarSizeInBytes": "12520"
+         "sidecarSizeInBytes": "<sidecarSizeInBytes>"
         },
         "version": 3
        }
       },
       {
-       "sidecar": {
-        "modificationTime": 1798031337541,
-        "path": "00000000000000000003.checkpoint.0000000001.0000000001.26929592-fed7-4b0a-86bc-fcf638171e08.parquet",
-        "sizeInBytes": 12520
+       "metaData": {
+        "configuration": {
+         "delta.checkpointInterval": "3",
+         "delta.checkpointPolicy": "v2"
+        },
+        "createdTime": "<createdTime>",
+        "format": {
+         "options": {},
+         "provider": "parquet"
+        },
+        "id": "<uuid>",
+        "partitionColumns": [
+         "p"
+        ],
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
        }
       },
       {
@@ -4217,21 +4228,10 @@
        }
       },
       {
-       "metaData": {
-        "configuration": {
-         "delta.checkpointInterval": "3",
-         "delta.checkpointPolicy": "v2"
-        },
-        "createdTime": 1798031302482,
-        "format": {
-         "options": {},
-         "provider": "parquet"
-        },
-        "id": "1bc4a4d7-5968-4827-b292-fe29c592c3a5",
-        "partitionColumns": [
-         "p"
-        ],
-        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+       "sidecar": {
+        "modificationTime": "<modificationTime>",
+        "path": "00000000000000000003.checkpoint.0000000001.0000000001.<uuid>.parquet",
+        "sizeInBytes": "<sizeInBytes>"
        }
       }
      ],
