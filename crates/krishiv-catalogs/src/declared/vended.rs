@@ -801,6 +801,23 @@ impl CredentialSource for VendedSource {
     }
 }
 
+/// Whose entry a declared catalog's table and credential caches use: the caller's own on a
+/// `delegated` catalog, the server's otherwise (§3.5). The actor is left out: two agents of one
+/// person read as that person, so they share the entry. That is sound only while the platform never
+/// gives an actor fewer rights than its person; if it starts to, the actor belongs in this key.
+pub(crate) fn cache_identity(
+    identity: &IdentityKey,
+    catalog: &str,
+    delegated: bool,
+) -> IdentityKey {
+    if !delegated {
+        return IdentityKey::server(catalog);
+    }
+    let mut key = identity.clone();
+    key.actor = None;
+    key
+}
+
 /// The block-cache scope of a vended read (§4.4): every part length-prefixed, an absent part `-`.
 pub(crate) fn cache_scope(identity: &IdentityKey, delegated: bool) -> CacheScope {
     let mut parts = vec![Some(identity.catalog.as_str())];

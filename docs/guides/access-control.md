@@ -92,10 +92,32 @@ runs, do not configure impersonation (`krishiv.auth.principals.<name>.privileges
 did not authenticate.
 
 The platform renews the member token and the platform's CA file (`krishiv.platform.accessCheck.caFile`) in place: the
-token file is read for every check, and the CA file is read again when it changes (a file that no longer reads keeps
-the last good roots, with a warning in the log). A `401` or `403` from the platform is logged as this compute's member
-token refused, apart from a platform that did not answer; clients see `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` in
-both cases.
+token file is read for every check, and the CA file is read again when it changes (a file that is missing or no longer
+reads keeps the last good roots, with a warning in the log). A `401` or `403` from the platform is logged as this
+compute's member token refused, apart from a platform that did not answer; clients see
+`KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` in both cases.
+
+### Program certificates
+
+A program of the platform connects with a certificate from `krishiv.auth.clientCa` that has exactly one URI name,
+`spiffe://<install>/<program>/<role>`. Two startup lists of `<program>/<role>` say what each may do:
+
+- `krishiv.auth.program.trustedRoles`: the program is an ordinary service principal, named by the full URI.
+- `krishiv.auth.program.confirmedRoles`: the program has no rights of its own. The platform confirms the user it names.
+
+A confirmed program sends three gRPC headers with every request: `x-krishiv-act-as-user` (the person),
+`x-krishiv-act-as-actor` (the agent) and `x-krishiv-token-id` (the id of the person's token). It is refused if one is
+missing, and it can only open sessions: the web console and the admin API refuse it.
+
+The session has the role `viewer`. Under the `roles` provider a viewer sees metadata and reads no table, so such a
+session reads data only where an `external` provider allows it. The policy service is sent the program as
+`delegated_by`, and not the agent.
+
+The platform is asked when a session opens, not on each request. A session therefore stays usable after the person's
+token expires or is revoked, for as long as the program keeps sending the same token id.
+
+Both lists are empty by default, and then certificates work as described above. Once either is set, a certificate whose
+role is in neither list, or that has no such name or more than one, is refused.
 
 ## No-paths sessions
 

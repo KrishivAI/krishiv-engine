@@ -76,11 +76,13 @@ fn allow(keys: &str) -> (&str, &str) {
 }
 
 fn read(session: &Session) -> Result<Vec<i64>, KrishivError> {
-    let batches = block_on(
+    let batches = block_on(async {
         session
-            .sql("SELECT id FROM lake.db.t ORDER BY id")?
-            .collect(),
-    )?;
+            .sql("SELECT id FROM lake.db.t ORDER BY id")
+            .await?
+            .collect()
+            .await
+    })?;
     Ok(batches
         .iter()
         .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())

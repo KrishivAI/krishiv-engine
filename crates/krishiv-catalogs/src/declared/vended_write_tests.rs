@@ -462,3 +462,79 @@ fn a_procedure_writes_to_the_allowed_endpoint_of_the_table_answer() {
     assert!(s3.seen().iter().any(|r| r.method == "PUT"));
     assert_eq!(ids(&s), vec![1, 2, 3]);
 }
+
+fn run(s: &Session, sql: &str) {
+    block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+}
+
+/// The access key ids of the objects written (`PUT`/`POST`) since the last clear.
+fn wrote_with(s3: &S3Server) -> std::collections::BTreeSet<Option<String>> {
+    s3.seen()
+        .into_iter()
+        .filter(|r| r.method == "PUT" || r.method == "POST")
+        .map(|r| r.key_id)
+        .collect()
+}
+
+/// `INSERT`, `INSERT OVERWRITE`, `DELETE` and `UPDATE` write with the write key of the
+/// target alone; a table they only read is read with its read key.
+#[test]
+fn dml_on_a_vended_table_writes_with_the_targets_write_key() {
+    for sql in [
+        "INSERT INTO lake.db.t SELECT * FROM other.db.t",
+        "INSERT INTO lake.db.t SELECT * FROM lake.db.t",
+        "INSERT OVERWRITE lake.db.t SELECT * FROM other.db.t",
+        "DELETE FROM lake.db.t WHERE id = 1",
+        // Both are taken whole from the metadata: no file is rewritten.
+        "DELETE FROM lake.db.t",
+        "DELETE FROM lake.db.t WHERE id > 0",
+        "DELETE FROM lake.db.t WHERE id IN (SELECT id FROM other.db.t WHERE id = 1)",
+        "UPDATE lake.db.t SET id = id + 10 WHERE id = 2",
+    ] {
+        let s3 = serve_s3();
+        let table = s3_table(&s3);
+        let lake = catalog(&s3, &table, Grants::Write, "{}");
+        let other = catalog(&s3, &table, Grants::Write, "{}");
+        let s = session_with(&[("lake", &lake), ("other", &other)], &s3);
+        s3.deny(WRITER);
+        s3.clear_seen();
+        run(&s, sql);
+        assert!(
+            wrote_with(&s3)
+                .iter()
+                .all(|k| k.as_deref().is_some_and(|k| k.starts_with("AKIAWRITE"))),
+            "{sql}: {:?}",
+            s3.seen()
+        );
+        assert!(asked(&other).is_empty(), "{sql}: {:?}", asked(&other));
+        assert!(!asked(&lake).is_empty(), "{sql}");
+        assert!(posts(&lake) > 0, "{sql}");
+    }
+}
+
+/// A caller refused a write key changes nothing and reads no file.
+#[test]
+fn a_refused_write_key_fails_dml_before_any_file_is_read() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let server = catalog(&s3, &table, Grants::ReadOnly, "{}");
+    let s = session(&server, &s3);
+    s3.clear_seen();
+    for sql in [
+        "INSERT INTO lake.db.t SELECT * FROM lake.db.t",
+        "DELETE FROM lake.db.t WHERE id = 1",
+        "DELETE FROM lake.db.t",
+        "UPDATE lake.db.t SET id = 5 WHERE id = 2",
+        "MERGE INTO lake.db.t t USING lake.db.t s ON t.id = s.id WHEN MATCHED THEN DELETE",
+    ] {
+        let e = call(&s, sql);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivCatalogFailure,
+            "{sql}: {e}"
+        );
+        assert!(s3.seen().is_empty(), "{sql}: {:?}", s3.seen());
+    }
+    assert_eq!(posts(&server), 0);
+    assert_eq!(ids(&s), vec![1, 2, 3], "the table still reads");
+}
