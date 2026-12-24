@@ -144,6 +144,8 @@ mod concat_binary;
 mod concat_ws_array_goldens;
 #[path = "config_defaults.rs"]
 mod config_defaults;
+#[path = "connector_sdk.rs"]
+mod connector_sdk;
 #[path = "corrupt_record_only.rs"]
 mod corrupt_record_only;
 #[path = "count_action.rs"]
@@ -320,6 +322,8 @@ mod input_file_goldens;
 mod insert_overwrite_directory;
 #[path = "insert_replace_where.rs"]
 mod insert_replace_where;
+#[path = "insert_temp_view.rs"]
+mod insert_temp_view;
 #[path = "interval_storage.rs"]
 mod interval_storage;
 #[path = "intervals.rs"]
@@ -510,6 +514,8 @@ mod range_tvf;
 mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
+#[path = "reader_table_options.rs"]
+mod reader_table_options;
 #[path = "recursion.rs"]
 mod recursion;
 #[path = "regexp_extract_all.rs"]
