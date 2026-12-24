@@ -373,6 +373,8 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         // `window_time(w)`: the catalog row is an aggregate (Spark's `Unevaluable` expression), so the analyzer
         // renames the calls to this scalar.
         "__window_time" => "__window_time",
+        // `try_to_timestamp` under `spark.sql.timestampType = TIMESTAMP_NTZ`; the analyzer builds it.
+        "__try_to_timestamp_ntz" => "__try_to_timestamp_ntz",
         // The time column of `session_window(ts, gap)`, cast as Spark's `SessionWindow` casts it.
         "__session_time" => "__session_time",
         // The comparison key of a collated value (ADR 0043); the analyzer and the optimizer build it.
@@ -411,6 +413,8 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         Arity::new([false, false, false, false, true, false, false], "4")
     } else if name == "__window_time" || name == "__session_time" {
         Arity::new([false, true, false, false, false, false, false], "1")
+    } else if name == "__try_to_timestamp_ntz" {
+        Arity::new([false, true, true, false, false, false, false], "[1, 2]")
     } else if name == "__indeterminate_collation" {
         Arity::new([false, false, false, true, false, false, false], "3")
     } else if name == "__collation_array_set" {
