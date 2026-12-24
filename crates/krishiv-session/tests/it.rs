@@ -518,6 +518,8 @@ mod reader_table_options;
 mod recursion;
 #[path = "regexp_extract_all.rs"]
 mod regexp_extract_all;
+#[path = "relist.rs"]
+mod relist;
 #[path = "request_tags.rs"]
 mod request_tags;
 #[path = "resource_groups_file.rs"]
