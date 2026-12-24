@@ -15,13 +15,16 @@ use crate::session::QueryEnv;
 use crate::session::RecordBatchStream;
 
 impl DataFrame {
-    /// The result stream; with `edge`, on the carriers a caller reads (`carrier.rs`), else on the engine's own.
-    pub(crate) async fn execute_stream_here(
+    /// One run of the query (`relist.rs` decides whether there is another): its result stream; with `edge`,
+    /// on the carriers a caller reads (`carrier.rs`), else on the engine's own.
+    pub(super) async fn execute_once(
         &self,
         edge: bool,
+        notes: &mut super::relist::RunNotes,
     ) -> Result<RecordBatchStream, KrishivError> {
         use tracing::Instrument as _;
         let span = self.span();
+        notes.observed = self.observers_through(Vec::new()).complete_once();
         async {
             // A closed session answers nothing, not even from the result cache; the frame's own
             // observations end with the refusal (no later run can complete them).
@@ -38,18 +41,24 @@ impl DataFrame {
                 .action_analysis()
                 .instrument(tracing::info_span!("krishiv.analyze"))
                 .await?;
+            notes.observed |= a.env.observers.complete_once();
+            notes.schema = Some(super::client_schema_of(&a.analyzed));
             // The reads were authorized by the analysis: a hit serves only what this principal's
             // own run of the query would return.
             // A plan that holds a registered relation (`cache()`, `persist()`) runs the query: the
             // snapshot is filled from the run, whatever the shared store holds.
-            let result = crate::result_cache::settings(&a.env)
-                .and_then(|settings| self.session.result_key(&a).map(|key| (settings, key)))
+            let settings = crate::result_cache::settings(&a.env)
                 // A cached relation in the plan makes the rows depend on this session's state:
                 // neither served from nor stored into the shared cache.
                 .filter(|_| !self.session.state.cache.would_substitute(&a.analyzed))
                 // An internal run takes no result cap, so what it produces must never reach the
                 // shared cache, where a later plain read would be served it uncapped.
                 .filter(|_| !self.is_internal());
+            // The key lists the tables' files, so it is built only for a query that may use it.
+            let result = match settings {
+                Some(settings) => self.session.result_key(&a).await.map(|key| (settings, key)),
+                None => None,
+            };
             // While draining nothing is replayed: the run path refuses a query that reads more than
             // `system.*` (design P3-T066 §5.1), and a cached answer must not get around that.
             if let Some((settings, key)) = &result

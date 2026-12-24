@@ -180,3 +180,21 @@ fn an_encoded_surrogate_is_one_replacement_character() {
         );
     }
 }
+
+/// Schema inference warns on a file that starts with a UTF-16 mark and is read as something else.
+#[test]
+fn a_utf16_mark_is_noticed_only_when_the_charset_is_another() {
+    use super::infer::unread_utf16;
+    use crate::text::Charset;
+    for little in [true, false] {
+        let marked = utf16(TEXT, little, true);
+        assert!(unread_utf16(Charset::Utf8, &marked));
+        for c in [Charset::Utf16, Charset::Utf16Le, Charset::Utf16Be] {
+            assert!(!unread_utf16(c, &marked));
+        }
+        assert!(!unread_utf16(Charset::Utf8, &utf16(TEXT, little, false)));
+    }
+    assert!(!unread_utf16(Charset::Utf8, TEXT.as_bytes()));
+    assert!(!unread_utf16(Charset::Utf8, b"\xFF"));
+    assert!(!unread_utf16(Charset::Utf8, b"\xFF\xFE\0\0a\0\0\0"));
+}

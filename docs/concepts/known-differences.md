@@ -70,7 +70,8 @@ writes slowed as it grew; writing to a new directory was the workaround).
 
 Files that another engine or writer adds to such a directory are not read: after `MSCK REPAIR TABLE` or
 `ALTER TABLE .. RECOVER PARTITIONS` the new partition is listed by `SHOW PARTITIONS`, but `SELECT` returns none of its
-rows, and nothing warns. Spark reads them. Write such a table only through Krishiv, or create it with
+rows. Spark reads them. The read logs one warning with the number of files it left out and the first of them; files
+that an unfinished or stopped Krishiv write or overwrite left there are counted too. Write such a table only through Krishiv, or create it with
 `krishiv.sql.files.commitProtocol=NONE` so that it has no log.
 
 ## An unset `spark.sql.warehouse.dir` has no value
@@ -108,7 +109,9 @@ Without `multiLine` a UTF-16 or UTF-32 read fails: for JSON with Spark's message
 and without `multiLine`, which Spark reads line by line, fails too (with `multiLine` it reads as in Spark), as do
 writes in these charsets. Under the 3.5 profile, or with
 `spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
-charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
+charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`. When a CSV read infers its schema and
+the first file starts with a UTF-16 byte order mark that the charset does not read, Krishiv logs a warning that names
+the file; a read with a schema of its own, and later files, log none.
 
 ## A string that fails inside a nested value of a JSON record
 

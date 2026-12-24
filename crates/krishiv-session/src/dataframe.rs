@@ -42,6 +42,7 @@ mod count;
 mod metadata;
 mod methods;
 mod pivot;
+mod relist;
 pub(crate) mod show;
 mod stat;
 mod summary;
@@ -907,7 +908,8 @@ impl DataFrame {
 
     /// The analysis to run with: the cached one while the configuration, the
     /// temporary tables and the session's functions are unchanged, no cache
-    /// invalidation ran since and no files are read (by path or through a file view), else a fresh one,
+    /// invalidation ran since, no files are read (by path or through a file view) and it listed no
+    /// table's files (`QueryCatalog::has_listed_files`), else a fresh one,
     /// which lists them again. A run ([`Self::action_analysis`]) also takes, once, an analysis
     /// that read files but has not run yet.
     pub(crate) async fn analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
@@ -950,6 +952,7 @@ impl DataFrame {
         };
         if let Some(a) = cached
             && !a.env.catalog.has_bound_scans()
+            && !a.env.catalog.has_listed_files()
             && a.is_current(&env)
             // Files are listed again by every run but the first (taken last, so only a reuse
             // spends it).

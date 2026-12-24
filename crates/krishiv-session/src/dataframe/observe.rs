@@ -138,6 +138,14 @@ pub(crate) struct Observers {
     sinks: Vec<Arc<SinkSlot>>,
 }
 
+impl Observers {
+    /// Whether a run completes something no later run can: an `Observation` takes the first action's
+    /// metrics, or its failure. (A sink keeps those of the last action that succeeded.)
+    pub(super) fn complete_once(&self) -> bool {
+        !self.observations.is_empty()
+    }
+}
+
 /// The state of an [`ObservedSink`].
 pub(crate) type SinkSlot = Mutex<Option<BTreeMap<String, Result<RecordBatch, KrishivError>>>>;
 

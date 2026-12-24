@@ -616,6 +616,27 @@ fn error_json_omits_unknown_position_and_query_id() {
 }
 
 #[test]
+fn error_json_lists_the_causes_nearest_first() {
+    use krishiv_common::error::{KrishivError, KrishivFileNotDecoded};
+    let cause = |reason: &str| {
+        KrishivError::from(KrishivFileNotDecoded {
+            reason: reason.to_owned(),
+        })
+    };
+    let error = cause("one").with_cause(cause("two").with_cause(cause("three")));
+    let out = render_error(&error, None, None);
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let causes = json["caused_by"].as_array().unwrap();
+    assert_eq!(causes.len(), 2, "{out}");
+    for (c, reason) in causes.iter().zip(["two", "three"]) {
+        let c = c.as_str().unwrap();
+        assert!(c.starts_with("[KRISHIV_FILE_NOT_DECODED]"), "{c}");
+        assert!(c.contains(&format!("decoded: {reason}.")), "{c}");
+    }
+    assert!(!render_error(&cause("one"), None, None).contains("caused_by"));
+}
+
+#[test]
 fn error_json_escapes_multiline_and_control_messages() {
     use krishiv_common::error::ColumnAlreadyExists;
     let error: krishiv_common::error::KrishivError = ColumnAlreadyExists {

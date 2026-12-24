@@ -157,7 +157,8 @@ fn read(s: &Session, dir: &Path) -> Result<(i64, i64), String> {
 /// scan meets (the second file, without `mergeSchema`) is
 /// `FAILED_READ_FILE.NO_HINT`. Spark's SQL `parquet.<dir>` wraps the
 /// inference failures in `FAILED_TO_CREATE_PLAN_FOR_DIRECT_QUERY`, which
-/// Krishiv does not (a known difference).
+/// Krishiv does not (a known difference). `KRISHIV_FILE_NOT_DECODED` stands
+/// for the Java cause of Spark's footer error, which has no error class.
 #[test]
 fn without_the_key_a_corrupt_footer_fails_as_in_spark() {
     let s = Session::new().unwrap();
@@ -174,7 +175,8 @@ fn without_the_key_a_corrupt_footer_fails_as_in_spark() {
         "bad_good",
         &[("a.parquet", half), ("b.parquet", &good)],
     );
-    let footer = Err("FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER".to_owned());
+    let footer =
+        Err("FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER <- KRISHIV_FILE_NOT_DECODED".to_owned());
     // The scan's error carries the footer error as its cause.
     let no_hint =
         Err("FAILED_READ_FILE.NO_HINT <- FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER".to_owned());

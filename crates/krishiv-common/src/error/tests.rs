@@ -735,6 +735,7 @@ fn every_internal_error_class_is_operator_only() {
     for c in [
         ErrorClass::PathNotFound,
         ErrorClass::KrishivConcurrentCommit,
+        ErrorClass::KrishivCommittedFileMissing,
     ] {
         assert_eq!(c.audience(), Audience::Operator, "{}", c.name());
     }
