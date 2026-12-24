@@ -160,6 +160,15 @@ impl ReadTools {
         self
     }
 
+    /// The same tools for one call, asking `approval` and nobody else.
+    pub(crate) fn for_call(&self, approval: Option<Arc<dyn CostApproval>>) -> Self {
+        Self {
+            session: self.session.clone(),
+            limits: self.limits,
+            approval,
+        }
+    }
+
     /// What to tell the model about the tools.
     #[must_use]
     pub fn definitions() -> Vec<ToolDefinition> {

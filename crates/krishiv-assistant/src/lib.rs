@@ -3,7 +3,8 @@
 //! of them, and the mapping of its events to the server.
 //!
 //! [`ReadTools`] holds the tools that read: tables, metric views, queries, plans and the function
-//! list, over a read-only copy of the user's session. The adapter to the harness is not here yet.
+//! list, over a read-only copy of the user's session. [`HarnessTools`] is the adapter to
+//! the harness, Sarathi.
 //!
 //! The rules the crate keeps:
 //!
@@ -26,10 +27,12 @@
 
 mod approval;
 mod args;
+mod harness;
 mod read_check;
 mod read_tools;
 
 pub use approval::{CostApproval, CostQuestion};
+pub use harness::HarnessTools;
 pub use read_tools::{
     DATA_FRAMING, DEFAULT_MAX_SCAN_BYTES, DEFAULT_MAX_SECONDS, ReadLimits, ReadTools,
     ToolDefinition,
