@@ -34,6 +34,10 @@ guards, made by the maintainer.
   `release-plz update` (Conventional Commits; edits a local checkout only) and
   are edited by hand.
 - The first release has not been published anywhere.
+- One crate has its own version: the experimental `krishiv-connector-sdk` (`0.0.x`, no semver promise). The release
+  workflow reads each crate's version from `cargo metadata`. A change under `crates/krishiv-connector-sdk/src` raises
+  its version and the `=` pins in `krishiv-exec`, `krishiv-session` and the other dependents (`release-check` fails on
+  a pin that names another version), or the next release builds them against the old crates.io copy.
 
 ## Dry runs (safe, run in CI)
 
