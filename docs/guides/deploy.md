@@ -80,9 +80,14 @@ work, an admin may also write, create, drop and change the cluster. A caller wit
 TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others) turn on TLS for
 both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. The server refuses to start
 when the settings do not fit: a non-loopback address without an authentication method, a token or OIDC on a
-non-loopback address without TLS, or client certificates without TLS. On Unix, `SIGHUP` reloads the certificate and
-key; new connections get the new ones, open connections keep theirs, and a file that fails to load leaves the old
-pair serving.
+non-loopback address without TLS, or client certificates without TLS. On Unix, `SIGHUP` reloads the certificate, the
+key and the client CA file (`krishiv.auth.clientCa`); new connections get the new ones, open connections keep theirs,
+and if any file fails to load, all the old ones stay in use. To rotate the client CA, put the old and the new CA in the file, reload, renew the
+client certificates, then remove the old CA and reload again. A reload does not close connections, so a client whose CA
+you removed keeps the connection it has; to end its access at once, restart the server.
+
+With client certificates on, the server resumes no TLS session, so every new connection makes a full handshake, and it
+does not tell clients which CAs it accepts: a client with several certificates must be told which one to use.
 
 Every refused request is counted on `/metrics`: `krishiv_auth_failed_total` (unauthenticated or throttled, by port and
 method) and `krishiv_auth_denied_total` (permission denied, by port and privilege). The `krishiv::auth` and
