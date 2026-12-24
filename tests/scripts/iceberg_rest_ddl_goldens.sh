@@ -15,6 +15,18 @@ trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT INT TERM
 # The warehouse is mounted at the same path in both containers: Spark reads the files the catalog writes.
 rm -rf "$OUT/wh" && mkdir -p "$OUT/wh"
 docker run -d --rm --name "$name" --user "$(id -u)" -p 127.0.0.1::8181 -v "$OUT:$OUT" -e CATALOG_WAREHOUSE="$OUT/wh" "$REST" >/dev/null
+port="$(docker port "$name" 8181/tcp | head -n1 | sed 's/.*://')"
+python3 -I - "http://127.0.0.1:${port}/v1/config" <<'PY'
+import sys, time, urllib.request
+
+for _ in range(60):
+    try:
+        urllib.request.urlopen(sys.argv[1], timeout=2)
+        sys.exit(0)
+    except OSError:
+        time.sleep(1)
+sys.exit("the fixture did not start")
+PY
 # Spark shares the fixture's network namespace, so the catalog is at its own localhost.
 docker run --rm --network "container:$name" --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -e ICEBERG_REST_URL=http://127.0.0.1:8181 \
     -v "$OUT:$OUT" -v /etc/passwd:/etc/passwd:ro -v "$PWD/tests/scripts:/scripts:ro" \

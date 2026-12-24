@@ -19,13 +19,18 @@ const FIRST_PARTITION_ID: i32 = 1000;
 struct Ids(i32);
 
 impl Ids {
-    fn take(&mut self) -> i32 {
-        self.0 += 1;
-        self.0
+    fn take(&mut self) -> Result<i32, KrishivError> {
+        self.0 = self.0.checked_add(1).ok_or_else(too_many_fields)?;
+        Ok(self.0)
     }
 }
 
-/// The body of `POST /v1/{prefix}/namespaces/{ns}/tables` for `info`.
+fn too_many_fields() -> KrishivError {
+    unsupported("a table with more fields than Iceberg's field ids hold".to_owned())
+}
+
+/// The body of `POST /v1/{prefix}/namespaces/{ns}/tables` for `info`, whose partition columns
+/// are spelled as the columns are (the session applies its case rule).
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a type Iceberg cannot hold, a `USING` of another format,
@@ -33,7 +38,11 @@ impl Ids {
 pub(super) fn request(info: &TableInfo) -> Result<Value, KrishivError> {
     let mut ids = Ids(0);
     // Iceberg numbers every column of a level before it goes into any of them.
-    let top: Vec<i32> = info.columns.iter().map(|_| ids.take()).collect();
+    let top: Vec<i32> = info
+        .columns
+        .iter()
+        .map(|_| ids.take())
+        .collect::<Result<_, _>>()?;
     let mut fields = Vec::new();
     for (column, id) in info.columns.iter().zip(&top) {
         let ty = type_of(&column.data_type, &mut ids)?;
@@ -41,17 +50,21 @@ pub(super) fn request(info: &TableInfo) -> Result<Value, KrishivError> {
             .push(json!({"id": id, "name": column.name, "required": !column.nullable, "type": ty}));
     }
     let mut partitions = Vec::new();
-    for (partition, field_id) in info.partition_columns.iter().zip(FIRST_PARTITION_ID..) {
+    for (index, partition) in info.partition_columns.iter().enumerate() {
         let Some((column, id)) = info
             .columns
             .iter()
             .zip(&top)
-            .find(|(c, _)| c.name.eq_ignore_ascii_case(partition))
+            .find(|(c, _)| c.name == *partition)
         else {
             return Err(unsupported(format!(
                 "PARTITIONED BY {partition}, which is not a column of the table"
             )));
         };
+        let field_id = i32::try_from(index)
+            .ok()
+            .and_then(|i| FIRST_PARTITION_ID.checked_add(i))
+            .ok_or_else(too_many_fields)?;
         partitions.push(json!({
             "source-id": id,
             "field-id": field_id,
@@ -106,7 +119,7 @@ fn type_of(data_type: &DataType, ids: &mut Ids) -> Result<Value, KrishivError> {
             return Ok(json!(format!("decimal({}, {})", d.precision(), d.scale())));
         }
         DataType::Array(array) => {
-            let element_id = ids.take();
+            let element_id = ids.take()?;
             return Ok(json!({
                 "type": "list",
                 "element-id": element_id,
@@ -115,7 +128,7 @@ fn type_of(data_type: &DataType, ids: &mut Ids) -> Result<Value, KrishivError> {
             }));
         }
         DataType::Map(map) => {
-            let (key_id, value_id) = (ids.take(), ids.take());
+            let (key_id, value_id) = (ids.take()?, ids.take()?);
             return Ok(json!({
                 "type": "map",
                 "key-id": key_id,
@@ -136,7 +149,10 @@ fn type_of(data_type: &DataType, ids: &mut Ids) -> Result<Value, KrishivError> {
 }
 
 fn struct_of(fields: &[StructField], ids: &mut Ids) -> Result<Value, KrishivError> {
-    let own: Vec<i32> = fields.iter().map(|_| ids.take()).collect();
+    let own: Vec<i32> = fields
+        .iter()
+        .map(|_| ids.take())
+        .collect::<Result<_, _>>()?;
     let mut out = Vec::new();
     for (field, id) in fields.iter().zip(own) {
         let ty = type_of(field.data_type(), ids)?;
@@ -197,7 +213,7 @@ mod tests {
             ),
             ("p", DataType::Short, false),
         ]);
-        t.partition_columns = vec!["P".to_owned()];
+        t.partition_columns = vec!["p".to_owned()];
         t.comment = Some("c".to_owned());
         t.properties
             .insert("provider".to_owned(), "parquet".to_owned());
@@ -228,6 +244,9 @@ mod tests {
         assert!(request(&info(vec![("v", DataType::Null, true)])).is_err());
         let mut t = info(vec![("a", DataType::Long, true)]);
         t.partition_columns = vec!["nope".to_owned()];
+        assert!(request(&t).is_err());
+        // Another case is another name here; the session has already applied its case rule.
+        t.partition_columns = vec!["A".to_owned()];
         assert!(request(&t).is_err());
         t.partition_columns.clear();
         t.properties.insert("provider".to_owned(), "csv".to_owned());

@@ -57,6 +57,11 @@ DROP NAMESPACE r.props
 """
 
 
+def stable(text: str, out: str) -> str:
+    """The text with the run's warehouse folder replaced, so that the recording does not depend on where it ran."""
+    return text.replace(os.path.join(out, "wh"), "$WAREHOUSE")
+
+
 def main() -> None:
     out = sys.argv[1]
     spark = (
@@ -73,11 +78,16 @@ def main() -> None:
     for sql in SQL.strip().splitlines():
         r: dict = {"sql": sql}
         try:
-            r["rows"] = [[None if v is None else str(v) for v in row] for row in spark.sql(sql).collect()]
+            df = spark.sql(sql)
+            r["schema"] = [[f.name, f.dataType.simpleString(), f.nullable] for f in df.schema.fields]
+            r["rows"] = [[None if v is None else stable(str(v), out) for v in row] for row in df.collect()]
             r["ok"] = True
         except Exception as e:
             r["ok"] = False
-            r["error"] = error_record(e)
+            error = error_record(e)
+            error["message"] = stable(error["message"], out)
+            error["parameters"] = {k: stable(v, out) for k, v in error["parameters"].items()}
+            r["error"] = error
         records.append(r)
     with open(os.path.join(out, "rest-ddl.json"), "w") as f:
         json.dump(records, f, indent=1)

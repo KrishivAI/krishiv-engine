@@ -19,6 +19,7 @@ use krishiv_sql::ast::{
     DropNamespace, DropTable,
 };
 
+use super::assign::names_match;
 use super::{options_of, unsupported};
 use crate::catalog::CATALOG;
 use crate::dataframe::DataFrame;
@@ -228,7 +229,17 @@ impl Session {
         info.comment.clone_from(&t.comment);
         info.location.clone_from(&t.location);
         info.properties = properties;
-        info.partition_columns = partitions;
+        // A partition column is named under the session's case rule; the catalog matches exactly.
+        let case_sensitive = env.analysis.conf.case_sensitive;
+        info.partition_columns = partitions
+            .into_iter()
+            .map(|p| {
+                info.columns
+                    .iter()
+                    .find(|c| names_match(&c.name, &p, case_sensitive))
+                    .map_or(p, |c| c.name.clone())
+            })
+            .collect();
         let mode = if t.if_not_exists {
             CreateMode::IgnoreIfExists
         } else {

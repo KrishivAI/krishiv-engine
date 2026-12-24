@@ -51,8 +51,10 @@ use super::transport::{Request, Transport};
 use super::types::{self, CatalogConfig, LoadedTable, Page, StorageCredential, TableIdent};
 use crate::location::{LocationPolicy, check_location, check_scheme};
 
+#[cfg(feature = "session")]
 #[path = "client_ddl.rs"]
 mod ddl;
+#[cfg(feature = "session")]
 pub(crate) use ddl::Ddl;
 
 /// The endpoint `loadCredentials` is advertised as.

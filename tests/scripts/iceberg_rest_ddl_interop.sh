@@ -27,7 +27,7 @@ for _ in range(60):
         time.sleep(1)
 sys.exit("the fixture did not start")
 PY
-KRISHIV_ICEBERG_REST_INTEROP_URL="http://127.0.0.1:${port}" cargo nextest run -p krishiv-catalogs --features iceberg-rest \
+KRISHIV_ICEBERG_REST_INTEROP_URL="http://127.0.0.1:${port}" cargo nextest run -p krishiv-catalogs --features session \
     -E 'test(krishiv_ddl_on_a_real_server_for_spark_to_check)' --no-tests=fail
 docker run --rm --network "container:$name" --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -e ICEBERG_REST_URL=http://127.0.0.1:8181 \
     -v "$OUT:$OUT" -v /etc/passwd:/etc/passwd:ro -v "$PWD/tests/scripts:/scripts:ro" \

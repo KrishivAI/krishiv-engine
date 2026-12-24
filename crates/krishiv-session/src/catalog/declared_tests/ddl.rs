@@ -6,7 +6,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::executor::block_on;
-use krishiv_common::error::{KrishivError, SchemaAlreadyExists, SchemaNotFound};
+use krishiv_common::error::{
+    KrishivError, KrishivUnsupportedFeature, SchemaAlreadyExists, SchemaNotFound,
+    UnsupportedFeatureCatalogOperation,
+};
 use krishiv_plan::analyzer::{
     BoxFuture, CreateMode, NameForm, NamespaceChange, NamespaceInfo, TableIdent, TableInfo,
     TableMeta,
@@ -351,15 +354,26 @@ fn clauses_a_catalog_table_cannot_hold_are_refused_before_the_call() {
 #[test]
 fn a_catalog_without_a_write_half_refuses_by_name() {
     let s = session(&Arc::new(Lake::default()));
-    for sql in [
-        "CREATE SCHEMA lake.s",
-        "ALTER SCHEMA lake.s SET PROPERTIES ('k'='v')",
-        "DROP SCHEMA lake.s",
-        "CREATE TABLE lake.db.a (x INT) USING delta",
-        "DROP TABLE lake.db.t",
+    for (sql, operation) in [
+        ("CREATE SCHEMA lake.s", "CREATE SCHEMA"),
+        (
+            "ALTER SCHEMA lake.s SET PROPERTIES ('k'='v')",
+            "ALTER SCHEMA",
+        ),
+        ("DROP SCHEMA lake.s", "DROP SCHEMA"),
+        ("CREATE TABLE lake.db.a (x INT) USING delta", "CREATE TABLE"),
+        ("DROP TABLE lake.db.t", "DROP TABLE"),
     ] {
         let e = run(&s, sql).unwrap_err();
-        assert!(e.to_string().contains("lake"), "{sql}: {e}");
+        let expected = KrishivError::from(KrishivUnsupportedFeature {
+            feature: format!("{operation} in the catalog `lake` (it has no `option.write`)"),
+        });
+        assert_eq!(
+            e.error_class().name(),
+            expected.error_class().name(),
+            "{sql}"
+        );
+        assert_eq!(e.to_string(), expected.to_string(), "{sql}");
     }
 }
 
@@ -374,10 +388,13 @@ fn a_catalog_that_does_not_build_raises_the_build_failure() {
         "DROP TABLE lake.db.a",
     ] {
         let e = run(&s, sql).unwrap_err();
-        assert!(
-            e.to_string().contains("the secret does not resolve"),
-            "{sql}: {e}"
+        let expected = crate::session::internal("the secret does not resolve".to_owned());
+        assert_eq!(
+            e.error_class().name(),
+            expected.error_class().name(),
+            "{sql}"
         );
+        assert_eq!(e.to_string(), expected.to_string(), "{sql}");
     }
 }
 
@@ -399,8 +416,14 @@ fn alter_and_rename_are_refused_by_the_declared_catalog() {
         block_on(write.alter_table(&id, krishiv_plan::TableVersion(1), &[])).unwrap_err(),
         block_on(write.rename_table(&id, &id)).unwrap_err(),
     ];
-    for e in errors {
-        assert!(e.to_string().contains("`lake`"), "{e}");
+    let operations = ["ALTER SCHEMA", "ALTER TABLE", "ALTER TABLE .. RENAME"];
+    for (e, operation) in errors.into_iter().zip(operations) {
+        let expected = KrishivError::from(UnsupportedFeatureCatalogOperation {
+            catalog_name: "`lake`".to_owned(),
+            operation: operation.to_owned(),
+        });
+        assert_eq!(e.error_class().name(), expected.error_class().name());
+        assert_eq!(e.to_string(), expected.to_string());
     }
     assert!(w.take().is_empty());
 }
