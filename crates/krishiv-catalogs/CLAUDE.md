@@ -20,7 +20,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/http/` and `src/auth/` the layer the REST catalogs share
 - `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read
 - `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns
-- `src/unity/` the Unity Catalog read-only client for the OSS UC REST API
+- `src/unity/` the Unity Catalog client for the OSS UC REST API; a drop renames to a private name first, never deletes by the table's own
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
