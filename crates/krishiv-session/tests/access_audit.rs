@@ -225,6 +225,38 @@ fn a_withheld_explain_leaves_no_audit_record() {
     assert_eq!(vee().len(), 1, "{:?}", vee());
 }
 
+/// The record of a read refused inside `EXPLAIN` is the read-only copy's alone: a read-only session that
+/// is no copy leaves none, as before. The `SELECT` leaves one in both.
+#[test]
+fn a_withheld_explain_of_a_read_only_session_leaves_no_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let base = Session::new().unwrap();
+    let s = base.new_read_only_session_as_with_profile(
+        Principal::new("ivo", PrincipalKind::User),
+        Arc::new(BrowseOnly),
+        base.spark_profile(),
+    );
+    let copy = s.clone_read_only().unwrap();
+    let records = |s: &Session, sql: &str| {
+        let shown = block_on(async { s.sql(sql).await?.collect().await });
+        assert_eq!(
+            shown.is_ok(),
+            sql.starts_with("EXPLAIN"),
+            "{sql}: {shown:?}"
+        );
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition::<Vec<String>, _>(|r| r.contains("principal=ivo "));
+        *all = rest;
+        own.len()
+    };
+    let query = "SELECT * FROM system.memory";
+    let explain = format!("EXPLAIN {query}");
+    assert_eq!((records(&s, query), records(&s, &explain)), (1, 0));
+    assert_eq!((records(&copy, query), records(&copy, &explain)), (1, 1));
+}
+
 /// ON-E1: every refusal the read-only rule makes itself, before any policy is asked (a statement
 /// class, a setting through SQL or `conf()`, a temporary view, a drop through the catalog API),
 /// leaves one `krishiv::audit` record with provider `read_only`.

@@ -447,8 +447,8 @@ fn failure(s: &Session, sql: &str) -> (String, String) {
 }
 
 /// The ways to ask for the query history: by name in any letter case, by a column, with no column at
-/// all, in a subquery, and through the views of [`history_views`].
-const HISTORY: [&str; 9] = [
+/// all, in a subquery, and through the views of [`history_views`], with read options too.
+const HISTORY: [&str; 10] = [
     "SELECT * FROM system.queries",
     "SELECT CAST(query_text AS STRING) FROM SYSTEM.Queries",
     "SELECT count(*) FROM system.queries",
@@ -458,6 +458,7 @@ const HISTORY: [&str; 9] = [
     "WITH q AS (SELECT query_text FROM system.queries) SELECT * FROM q",
     "SELECT * FROM temp_history",
     "SELECT * FROM stored_history",
+    "SELECT * FROM temp_history WITH ('a' = 'b')",
 ];
 
 fn history_views(s: &Session) {
@@ -488,6 +489,16 @@ fn the_copy_refuses_the_query_history_and_the_session_still_reads_it() {
         let sql = format!("SELECT * FROM {view}");
         let seen = rows(&s, &sql).unwrap();
         assert!(seen.contains("secret-in-a-statement"), "{sql}:\n{seen}");
+    }
+    // Its columns are refused as its rows are.
+    for sql in [
+        "DESCRIBE system.queries",
+        "DESCRIBE TABLE EXTENDED system.queries",
+        "SHOW COLUMNS IN system.queries",
+    ] {
+        let (class, message) = failure(&c, sql);
+        assert_eq!(class, REFUSED, "{sql}: {message}");
+        run(&s, sql);
     }
     // The other system tables hold no statement text and stay readable.
     for table in ["capabilities", "sessions", "memory", "operators", "metrics"] {
