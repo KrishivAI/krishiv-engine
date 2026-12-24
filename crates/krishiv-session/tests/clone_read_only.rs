@@ -447,7 +447,7 @@ fn failure(s: &Session, sql: &str) -> (String, String) {
 }
 
 /// The ways to ask for the query history: by name in any letter case, by a column, with no column at
-/// all, in a subquery, with `system` current, and through the views of [`history_views`].
+/// all, in a subquery, and through the views of [`history_views`].
 const HISTORY: [&str; 9] = [
     "SELECT * FROM system.queries",
     "SELECT CAST(query_text AS STRING) FROM SYSTEM.Queries",
@@ -493,6 +493,41 @@ fn the_copy_refuses_the_query_history_and_the_session_still_reads_it() {
     for table in ["capabilities", "sessions", "memory", "operators", "metrics"] {
         run(&c, &format!("SELECT * FROM system.{table}"));
     }
+}
+
+/// The ways that name the history elsewhere than in the statement: `system` as the current catalog, a
+/// function's body, a definer view (whose refusal names nothing the reader did not write), the
+/// `DataFrame` API.
+#[test]
+fn the_copy_refuses_the_query_history_reached_another_way() {
+    let (_dir, s) = user();
+    run(&s, "SELECT 'secret-in-a-statement'");
+    for sql in [
+        "CREATE FUNCTION history_size() RETURNS BIGINT RETURN (SELECT count(*) FROM system.queries)",
+        "CREATE VIEW definer_history SQL SECURITY DEFINER AS SELECT query_text AS x FROM system.queries",
+    ] {
+        run(&s, sql);
+    }
+    let c = s.clone_read_only().unwrap();
+    for sql in [
+        "SELECT history_size()",
+        "SELECT * FROM definer_history",
+        "EXPLAIN EXTENDED SELECT history_size()",
+        "EXPLAIN EXTENDED SELECT * FROM definer_history",
+    ] {
+        run(&s, sql);
+        let shown = match rows(&c, sql) {
+            Ok(out) if sql.starts_with("EXPLAIN") => out,
+            Ok(out) => panic!("{sql} ran:\n{out}"),
+            Err(e) => e.to_string(),
+        };
+        assert!(shown.contains(REFUSED), "{sql}:\n{shown}");
+        assert!(!shown.contains("secret-in-a"), "{sql}:\n{shown}");
+    }
+    let read = block_on(c.table("system.queries").collect());
+    assert_eq!(read.unwrap_err().error_class().name(), REFUSED);
+    run(&c, "USE system");
+    assert_eq!(class(&c, "SELECT * FROM queries"), REFUSED);
 }
 
 #[test]

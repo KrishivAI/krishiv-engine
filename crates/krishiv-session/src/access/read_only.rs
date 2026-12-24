@@ -94,7 +94,8 @@ impl ReadOnlyPolicy {
 }
 
 /// Whether `securable` is the query history: `system.queries` or a column of it, in any letter case.
-/// It is the only `system` table that holds statement texts.
+/// It is the only `system` table that holds statement texts: a stream's `error` holds none, by the
+/// contract of [`crate::streams::StreamInfo::error`].
 pub(super) fn is_query_history(securable: &Securable) -> bool {
     matches!(
         securable,

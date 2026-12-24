@@ -380,7 +380,8 @@ impl Session {
     /// §3: a denial names only what the statement wrote; design §6: the canary never shows in
     /// error text): its class and SQLSTATE, every message parameter redacted, no position in a
     /// text. The record of a refusal keeps the whole error (the definer, the securable): it is
-    /// audited here, before the redaction.
+    /// audited here, before the redaction. A trial analysis audits nothing: it leaves the whole error
+    /// to its caller ([`QueryEnv::keep_whole_refusal`]).
     pub(crate) fn definer_failure(&self, env: &QueryEnv, e: KrishivError) -> KrishivError {
         let Err(e) = crate::access::audit_read::<()>(self, env, Err(e)) else {
             return krishiv_common::error::InternalError {
@@ -388,6 +389,7 @@ impl Session {
             }
             .into();
         };
+        env.keep_whole_refusal(&e);
         e.redacted().without_pending_site()
     }
 

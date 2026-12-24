@@ -526,9 +526,10 @@ impl DataFrame {
     /// `AnalyzePlan.explain`, SQL `EXPLAIN`; ADR 0046 §3b, design P3 PR-14d D1). A principal whose
     /// ordinary (`Select`) analysis passes gets [`Self::explain_text`], unchanged. Otherwise the
     /// plan is shown with the data withheld ([`Self::explain_withheld`]). The trial analysis logs
-    /// no audit record: its denial is an answer, not a refusal. In a read-only session it is a
-    /// refusal, and leaves one record: that session runs what a program or a model wrote, and the
-    /// audit log must show what it probed (ADR 0071 point 3). `cost` keeps `Select`: its numbers
+    /// no audit record: its denial is an answer, not a refusal. On the read-only copy
+    /// ([`Session::clone_read_only`](crate::Session::clone_read_only)) it is a refusal, and leaves the
+    /// record the query itself would leave: that session runs what a program or a model wrote, and
+    /// the audit log must show what it probed (ADR 0071 point 3). `cost` keeps `Select`: its numbers
     /// are the data.
     pub(crate) async fn explain_for_metadata_text(
         &self,
@@ -538,17 +539,19 @@ impl DataFrame {
         if mode == ExplainMode::Cost {
             return self.explain_text(mode, lenient).await;
         }
-        match self.trial_analysis().await {
+        match self.trial_analysis_for_record().await {
             // An access refusal (a denial, a policy error, a row filter or mask on `Select`):
             // the withheld plan. Any other failure is the ordinary explain's to show.
-            Err(e)
+            Err(refusal)
                 if matches!(
-                    e.error_class(),
+                    refusal.0.error_class(),
                     ErrorClass::KrishivInsufficientPermissions
                         | ErrorClass::KrishivUnsupportedFeature
                 ) =>
             {
-                self.explain_withheld(mode, lenient, e).await
+                let (e, whole) = *refusal;
+                self.explain_withheld(mode, lenient, whole.unwrap_or(e))
+                    .await
             }
             _ => self.explain_text(mode, lenient).await,
         }
@@ -559,8 +562,8 @@ impl DataFrame {
     /// note; a note line says so. A plan that reads a permanent view still needs `Select` on it:
     /// the plan shows the inlined body, and a view's text is data (ADR 0046, update 2026-11-12).
     /// A file listing or footer failure is shown without its
-    /// paths, which can carry partition values. `refusal` is why the data is withheld: a read-only
-    /// session's audit log gets it once the checks here, which log their own denials, have passed.
+    /// paths, which can carry partition values. `refusal` is why the data is withheld,
+    /// unredacted and so never shown: the audit log of the read-only copy gets it once the checks here, which log their own denials, have passed.
     async fn explain_withheld(
         &self,
         mode: ExplainMode,
@@ -592,7 +595,7 @@ impl DataFrame {
                 Err(e)
             };
         }
-        if self.session.is_read_only() {
+        if self.session.state.hides_history {
             // Logged for its record; the plan below is still the answer.
             let _: Result<(), _> =
                 crate::access::audit(&self.session, StatementClass::Read, Err(refusal));
