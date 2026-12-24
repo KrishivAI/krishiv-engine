@@ -61,8 +61,9 @@ shop:
 |---|---|---|
 | `host`, `port` | `localhost`, `15002` | the server's Spark Connect and Flight SQL port |
 | `schema` | required | where the models go; leave `database` out |
+| `catalog` | the server's default | the catalog of `schema` and of every other name without one. It is made current in each session; a catalog the server does not have is refused. In a [declared catalog](#what-does-not-work-yet) dbt cannot build models yet |
 | `token` | none | sent as a bearer token; write `"{{ env_var('KRISHIV_SERVER_TOKEN') }}"`, never the token itself |
-| `tls` | `false` | with a token it must be `true`: the profile is refused otherwise, so that the token is never sent in the clear. Only `localhost` and loopback addresses (`127.0.0.0/8`, `::1`) need no TLS. The server's certificate must be one this machine trusts |
+| `tls` | `false` | with a token it must be `true`: the profile is refused otherwise, so that the token is never sent in the clear. Only `localhost` and loopback addresses (`127.0.0.0/8`, `::1`) need no TLS. The server's certificate must be one this machine trusts. On Linux, `SSL_CERT_FILE` names the roots to trust instead; a Python model reads `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` |
 | `query_timeout` | none | seconds; a statement that takes longer is cancelled on the server |
 
 `dbt debug` tests the connection.
@@ -117,6 +118,7 @@ refuses.
 
 | In the project | What happens | Use instead |
 |---|---|---|
+| `catalog` naming a declared catalog, with `dbt run`, `seed` or `snapshot` | `create schema` and the other namespace and table commands are refused | leave `catalog` out; queries over a declared catalog's tables can name it |
 | `file_format: iceberg` | every write is refused | `delta` or `parquet` |
 | `on_schema_change: sync_all_columns` on a Delta model, when a column left the model | dbt-spark itself stops: a Delta table does not drop a column here (`DROP COLUMN` is refused) | `dbt run --full-refresh` after the change. `append_new_columns`, and `sync_all_columns` that only adds columns, work |
 | a contract with a `not_null` constraint on a Delta model | `SET NOT NULL` on a nullable column is refused, as Delta Lake refuses it | a `not_null` test |
