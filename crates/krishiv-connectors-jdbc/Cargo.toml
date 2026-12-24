@@ -15,8 +15,8 @@ workspace = true
 arrow-buffer.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
