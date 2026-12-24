@@ -4,6 +4,7 @@ krishiv-types
 krishiv-kernels
 krishiv-udf-sdk
 krishiv-udf-sandbox
+krishiv-ai-sdk
 krishiv-memory
 krishiv-store
 krishiv-io

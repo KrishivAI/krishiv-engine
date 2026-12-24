@@ -10,6 +10,7 @@
     reason = "test helpers sit outside #[test] fns; the TPC-H runs print their timings"
 )]
 
+mod ai_calls;
 mod asof_sites;
 mod barrier;
 mod broadcast_reuse;

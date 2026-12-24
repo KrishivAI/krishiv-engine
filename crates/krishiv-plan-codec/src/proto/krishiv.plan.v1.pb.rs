@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -289,6 +289,9 @@ pub mod node {
         /// feature: ivm_v1
         #[prost(message, tag = "42")]
         StreamRecomputeGroups(super::StreamAggregateNode),
+        /// feature: ai_functions
+        #[prost(message, tag = "43")]
+        AiEval(super::AiEvalNode),
     }
 }
 /// feature: table_write
@@ -727,6 +730,34 @@ pub struct PythonCall {
     #[prost(uint32, tag = "1")]
     pub call: u32,
     #[prost(uint64, tag = "2")]
+    pub output: u64,
+}
+/// feature: ai_functions
+/// The rows of `input`, then one column per model call.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AiEvalNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub layout: ::prost::alloc::vec::Vec<u64>,
+    #[prost(message, repeated, tag = "3")]
+    pub calls: ::prost::alloc::vec::Vec<AiEvalCall>,
+}
+/// feature: ai_functions
+/// One call of an `AiEvalNode`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AiEvalCall {
+    /// The call expression, whose function is an `AiFunctionCall`.
+    #[prost(uint32, tag = "1")]
+    pub call: u32,
+    /// The ANSI mode its arguments are evaluated in; absent, the query's.
+    #[prost(bool, optional, tag = "2")]
+    pub ansi: ::core::option::Option<bool>,
+    /// True on the rows that send a request; absent, every row sends one.
+    #[prost(uint32, optional, tag = "3")]
+    pub guard: ::core::option::Option<u32>,
+    /// The attribute of its output column.
+    #[prost(uint64, tag = "4")]
     pub output: u64,
 }
 /// feature: exchange_source
@@ -1953,7 +1984,7 @@ pub mod expr {
 /// and the raw argument type the states were built from. Only a whole `Project`
 /// item.
 /// feature: finalize_state
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FinalizeStateExpr {
     #[prost(message, optional, tag = "1")]
     pub function: ::core::option::Option<Function>,
@@ -2017,7 +2048,7 @@ pub struct Cast {
     #[prost(enumeration = "CastMode", tag = "3")]
     pub mode: i32,
 }
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Function {
     #[prost(enumeration = "FunctionKind", tag = "3")]
     pub kind: i32,
@@ -2035,14 +2066,14 @@ pub struct Function {
     pub deterministic: bool,
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
-    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11")]
+    #[prost(oneof = "function::Id", tags = "1, 2, 10, 11, 12")]
     pub id: ::core::option::Option<function::Id>,
 }
 /// Nested message and enum types in `Function`.
 pub mod function {
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
-    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
     pub enum Id {
         #[prost(string, tag = "1")]
         Builtin(::prost::alloc::string::String),
@@ -2054,6 +2085,9 @@ pub mod function {
         /// feature: python_udf
         #[prost(message, tag = "11")]
         PythonUdf(super::PythonUdfFunction),
+        /// feature: ai_functions
+        #[prost(message, tag = "12")]
+        Ai(super::AiFunctionCall),
     }
 }
 /// A function of the registry, by name and registry id. A worker must run
@@ -2089,6 +2123,28 @@ pub struct PythonUdfFunction {
     pub eval_type: i32,
     #[prost(bool, tag = "4")]
     pub thread_safe: bool,
+}
+/// A call of a model by its declared name. The process that runs the call
+/// resolves the name through its own provider registry: an endpoint, a header
+/// or a credential is never part of a plan.
+/// feature: ai_functions
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AiFunctionCall {
+    #[prost(enumeration = "AiFunctionKind", tag = "1")]
+    pub function: i32,
+    /// The `try_` form: a failed row gives an error value.
+    #[prost(bool, tag = "2")]
+    pub is_try: bool,
+    #[prost(string, tag = "3")]
+    pub model: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "4")]
+    pub template_version: u32,
+    /// The answer's schema as the query wrote it.
+    #[prost(string, optional, tag = "5")]
+    pub response_format: ::core::option::Option<::prost::alloc::string::String>,
+    /// The named options, in key order, each key once.
+    #[prost(message, repeated, tag = "6")]
+    pub options: ::prost::alloc::vec::Vec<MapLiteralEntry>,
 }
 /// A Spark type.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3368,6 +3424,39 @@ impl FunctionKind {
             "FUNCTION_KIND_AGGREGATE" => Some(Self::Aggregate),
             "FUNCTION_KIND_WINDOW" => Some(Self::Window),
             "FUNCTION_KIND_GENERATOR" => Some(Self::Generator),
+            _ => None,
+        }
+    }
+}
+/// feature: ai_functions
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AiFunctionKind {
+    Unspecified = 0,
+    Complete = 1,
+    Embed = 2,
+    CountTokens = 3,
+}
+impl AiFunctionKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "AI_FUNCTION_KIND_UNSPECIFIED",
+            Self::Complete => "AI_FUNCTION_KIND_COMPLETE",
+            Self::Embed => "AI_FUNCTION_KIND_EMBED",
+            Self::CountTokens => "AI_FUNCTION_KIND_COUNT_TOKENS",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AI_FUNCTION_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "AI_FUNCTION_KIND_COMPLETE" => Some(Self::Complete),
+            "AI_FUNCTION_KIND_EMBED" => Some(Self::Embed),
+            "AI_FUNCTION_KIND_COUNT_TOKENS" => Some(Self::CountTokens),
             _ => None,
         }
     }

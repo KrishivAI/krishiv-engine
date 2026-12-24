@@ -385,6 +385,10 @@ pub enum FunctionId {
         /// Whether calls may run concurrently; `false` serialises them.
         thread_safe: bool,
     },
+    /// A call of a model (I13): plan data only, resolved to a provider by the
+    /// process that runs it. Build one with [`AiCall::over`](crate::AiCall::over),
+    /// which marks the call nondeterministic.
+    Ai(Box<crate::AiCall>),
 }
 
 /// The Python UDF kinds a plan can name, with Spark's `PythonEvalType`
@@ -633,6 +637,7 @@ impl FunctionId {
             Self::Registry { name, .. } | Self::Udf { name, .. } | Self::PythonUdf { name, .. } => {
                 name
             }
+            Self::Ai(call) => call.name(),
         }
     }
 }

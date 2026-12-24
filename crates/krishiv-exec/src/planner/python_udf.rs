@@ -24,6 +24,7 @@ use krishiv_plan::{
 };
 use krishiv_types::DataType;
 
+use super::ai_guard::{has_ai_call, holds_call};
 use super::build::{Planned, Planner, has_subquery, internal};
 use super::explain::ExplainNode;
 use super::runtime_filter::kept;
@@ -158,7 +159,7 @@ impl Planner<'_> {
     /// [`Self::extract_python`] for the calls `wanted` accepts only (a
     /// join side's: the calls reading only its columns); the others stay in
     /// the expressions.
-    fn extract_python_where(
+    pub(super) fn extract_python_where(
         &mut self,
         mut input: Planned,
         exprs: &[Arc<Expr>],
@@ -286,7 +287,7 @@ impl Planner<'_> {
         }
         let mut conjuncts = Vec::new();
         super::join::conjuncts_of(on, &mut conjuncts);
-        let (udf, rest): (Vec<_>, Vec<_>) = conjuncts.into_iter().partition(|c| has_python_udf(c));
+        let (udf, rest): (Vec<_>, Vec<_>) = conjuncts.into_iter().partition(|c| holds_call(c));
         let condition = match conjoined(rest) {
             Some(rest) => JoinCondition::On(rest),
             None => JoinCondition::None,
@@ -294,7 +295,7 @@ impl Planner<'_> {
         let joined = self.join(left, right, kind, &condition, None)?;
         let predicate =
             conjoined(udf).ok_or_else(|| internal("a Python UDF join without its conjuncts"))?;
-        let (input, exprs) = self.extract_python(joined, std::slice::from_ref(&predicate))?;
+        let (input, exprs) = self.extract_calls(joined, std::slice::from_ref(&predicate))?;
         let predicate = exprs
             .first()
             .ok_or_else(|| internal("a filter without a predicate"))?;
@@ -303,7 +304,6 @@ impl Planner<'_> {
 }
 
 impl Planner<'_> {
-    /// The non-inner case of [`Self::join_with_python_udfs`].
     /// A filter whose predicate calls Python UDFs: the calls evaluated below
     /// it (`PythonEval`), the predicate reading their columns.
     pub(super) fn python_filter(
@@ -312,6 +312,9 @@ impl Planner<'_> {
         predicate: &Arc<Expr>,
     ) -> Result<Planned> {
         let input = self.plan(input)?;
+        if has_ai_call(predicate) {
+            return self.ai_filter(input, predicate);
+        }
         let (input, exprs) = self.extract_python(input, std::slice::from_ref(predicate))?;
         let predicate = exprs
             .first()
@@ -319,6 +322,7 @@ impl Planner<'_> {
         self.filter(input, predicate)
     }
 
+    /// The non-inner case of [`Self::join_with_python_udfs`].
     fn outer_join_with_python_udfs(
         &mut self,
         left: &Arc<LogicalPlan>,
@@ -346,6 +350,9 @@ impl Planner<'_> {
             return Err(KrishivError::from(UnsupportedFeaturePythonUdfInOnClause {
                 join_type: spark_join_type(kind).to_owned(),
             }));
+        }
+        if has_ai_call(on) {
+            return self.outer_join_with_ai_calls((left, right), (lp, rp), hints, kind, on);
         }
         // A side's calls are those reading nothing of the other side: a call
         // over an inner one already extracted reads that call's new column,
@@ -387,7 +394,7 @@ fn visit_calls_in(e: &Expr, f: &mut dyn FnMut(&Expr), seen: &mut HashSet<usize>)
 }
 
 /// `conjuncts` joined by `AND`; `None` when there are none.
-fn conjoined(conjuncts: Vec<Arc<Expr>>) -> Option<Arc<Expr>> {
+pub(super) fn conjoined(conjuncts: Vec<Arc<Expr>>) -> Option<Arc<Expr>> {
     conjuncts.into_iter().reduce(|l, r| {
         let nullable = nullable_of(&l) || nullable_of(&r);
         Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(

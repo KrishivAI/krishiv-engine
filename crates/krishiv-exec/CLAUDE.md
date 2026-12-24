@@ -183,6 +183,7 @@ Paths are relative to this crate.
 
 ## Extension points
 - New operator: follow skill `krishiv-operator`; stateless ones go in `src/operators/`, stateful ones next to aggregate or join.
+- `src/ai_eval.rs` the `AiEval` operator (batches, concurrency, input order kept), `src/ai_eval/requests.rs` its requests, `src/ai_eval/runtime.rs` what a session supplies (`AiRuntime`, `AiLimits`, `CallLog`, `CallKey`: it holds the input text, so hash it before writing it anywhere); `src/planner/ai_call.rs` moves AI calls out of expressions into the operator, `src/planner/ai_guard.rs` keeps the calls behind lazy branches guarded; `src/physical/ai.rs` `AiCallPlan`, built by `src/physical/instantiate/ai_eval.rs`.
 - New plan node: a `PhysNode` variant in `src/physical/mod.rs` with its builder in `src/physical/instantiate.rs`; the planner validates it with the same builder.
 
 ## Invariants

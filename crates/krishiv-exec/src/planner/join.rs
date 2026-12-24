@@ -65,7 +65,7 @@ impl Planner<'_> {
             _ => return Err(unsupported("JOIN ... USING in physical plans")),
         };
         if let Some(on) = on
-            && super::python_udf::has_python_udf(on)
+            && super::ai_guard::holds_call(on)
         {
             return self.join_with_python_udfs(left, right, kind, on);
         }

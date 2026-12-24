@@ -615,6 +615,7 @@ impl Decoder {
                     })
                     .collect::<Result<_>>()?,
             },
+            Kind::AiEval(a) => self.ai_eval(a)?,
             Kind::PythonMap(p) => PhysNode::PythonMap {
                 input: self.boxed(p.input)?,
                 udf: python_relation(required(&p.udf, "a Python relation UDF")?)?,
@@ -1124,6 +1125,7 @@ impl Decoder {
                 version: u32::try_from(u.version)
                     .map_err(|_| corrupt("a UDF version out of range"))?,
             },
+            pb::function::Id::Ai(c) => FunctionId::Ai(Box::new(crate::ai_eval::decode_call(c)?)),
             pb::function::Id::PythonUdf(u) => FunctionId::PythonUdf {
                 name: u.name.clone(),
                 version: u32::try_from(u.version)

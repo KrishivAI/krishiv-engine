@@ -171,13 +171,14 @@ fn scalar_iter(call: &Expr) -> bool {
 
 /// Whether `n` ends in a sort (through row-wise nodes): its rows are in
 /// order, so a breaker over it keeps that order (one driver above it).
-fn ends_in_sort(n: &PhysNode) -> bool {
+pub(super) fn ends_in_sort(n: &PhysNode) -> bool {
     match n {
         PhysNode::Sort { .. } | PhysNode::TopN { .. } => true,
         PhysNode::Project { input, .. }
         | PhysNode::Filter { input, .. }
         | PhysNode::LateFetch { input, .. }
         | PhysNode::PythonEval { input, .. }
+        | PhysNode::AiEval { input, .. }
         | PhysNode::Sample { input, .. }
         | PhysNode::Limit { input, .. } => ends_in_sort(input),
         _ => false,

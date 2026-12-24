@@ -2725,6 +2725,73 @@ pub(crate) fn python_eval() -> PhysNode {
     }
 }
 
+/// A model call over column `a`, with a result of type `t`.
+fn model_call(c: krishiv_plan::AiCall, t: DataType) -> Expr {
+    Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        c.over(vec![col(1, "a", DataType::Integer)], t),
+    )))
+}
+
+/// Model calls (`ai_functions`): an `AiEval` with two calls. The first has every field set (a guard, an ANSI mode,
+/// options, a response format, the `try_` form); the other has none. The embedding is a plan of its own
+/// ([`ai_embed`]): its array type also needs `nested_types`.
+pub(crate) fn ai_eval() -> PhysNode {
+    use krishiv_plan::{AiCall, AiFunction};
+    let call = |c, t| Arc::new(model_call(c, t));
+    let mut complete = AiCall::new(AiFunction::Complete, "small");
+    complete.is_try = true;
+    complete.template_version = 2;
+    complete.response_format = Some("STRUCT<label: STRING>".to_owned());
+    complete.options = [
+        ("max_tokens", "64"),
+        ("system", "Be brief."),
+        ("temperature", "0"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .into();
+    let plan = |call, output| krishiv_exec::physical::AiCallPlan {
+        call,
+        ansi: None,
+        guard: None,
+        output: AttrId(output),
+    };
+    let mut first = plan(call(complete, DataType::String), 9);
+    first.ansi = Some(true);
+    first.guard = Some(col(2, "b", DataType::Boolean));
+    PhysNode::AiEval {
+        input: boxed(scan()),
+        layout: vec![AttrId(1), AttrId(2)],
+        calls: vec![
+            first,
+            plan(
+                call(
+                    AiCall::new(AiFunction::CountTokens, "small"),
+                    DataType::Long,
+                ),
+                10,
+            ),
+        ],
+    }
+}
+
+/// An embedding (`ai_functions` and, for its array of floats, `nested_types`).
+pub(crate) fn ai_embed() -> PhysNode {
+    use krishiv_plan::{AiCall, AiFunction};
+    PhysNode::AiEval {
+        input: boxed(scan()),
+        layout: vec![AttrId(1), AttrId(2)],
+        calls: vec![krishiv_exec::physical::AiCallPlan {
+            call: Arc::new(model_call(
+                AiCall::new(AiFunction::Embed, "embedder"),
+                DataType::Array(krishiv_types::ArrayType::new(DataType::Float, false).into()),
+            )),
+            ansi: None,
+            guard: None,
+            output: AttrId(9),
+        }],
+    }
+}
+
 /// A Python UDF reference of a relation node (`python_udf_relations`).
 fn python_udf_ref(eval_type: krishiv_plan::PythonEvalType) -> krishiv_plan::PythonUdfRef {
     krishiv_plan::PythonUdfRef {
@@ -3173,6 +3240,8 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
     out.push(("expressions".to_owned(), plan_of(expressions())));
     out.push(("rust_udf".to_owned(), plan_of(udf_call())));
     out.push(("python_udf".to_owned(), plan_of(python_eval())));
+    out.push(("ai_functions".to_owned(), plan_of(ai_eval())));
+    out.push(("ai_embed".to_owned(), plan_of(ai_embed())));
     out.push(("observe".to_owned(), plan_of(collect_metrics())));
     out.extend(
         python_relations()

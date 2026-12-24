@@ -1083,8 +1083,15 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 FunctionId::Builtin(b) => Some(*b),
                 FunctionId::Registry { .. }
                 | FunctionId::Udf { .. }
-                | FunctionId::PythonUdf { .. } => None,
+                | FunctionId::PythonUdf { .. }
+                | FunctionId::Ai(_) => None,
             };
+            // The model and the options are not arguments: only an identity shows them.
+            if let FunctionId::Ai(call) = id
+                && IDENTITY.with(std::cell::Cell::get)
+            {
+                out.push(Piece::Owned(format!("system.ai[{}].", call.identity())));
+            }
             // A session UDF may share a built-in's name: its identity
             // says which (the shown name stays Spark's).
             if let FunctionId::Udf { version, .. } = id

@@ -208,7 +208,7 @@ pub(crate) struct Encoder {
     nested: Cell<bool>,
 }
 
-fn layout(layout: &[AttrId]) -> Vec<u64> {
+pub(crate) fn layout(layout: &[AttrId]) -> Vec<u64> {
     layout.iter().map(|a| a.0).collect()
 }
 
@@ -396,6 +396,7 @@ impl Encoder {
                     })
                     .collect::<Result<_>>()?,
             }),
+            PhysNode::AiEval { .. } => Kind::AiEval(self.ai_eval(node)?),
             PhysNode::PythonMap { input, udf } => Kind::PythonMap(pb::PythonMapNode {
                 input: self.node_index(input)?,
                 udf: Some(self.python_relation(udf)?),
@@ -922,7 +923,7 @@ impl Encoder {
 
     /// The index of `root`'s entry in the expression table, writing it and
     /// the entries below it first.
-    fn expr(&mut self, root: &Arc<Expr>) -> Result<u32> {
+    pub(crate) fn expr(&mut self, root: &Arc<Expr>) -> Result<u32> {
         let mut stack = vec![(root, false)];
         while let Some((e, ready)) = stack.pop() {
             let key = Arc::as_ptr(e);
@@ -1093,6 +1094,7 @@ impl Encoder {
                 eval_type: eval_type.code(),
                 thread_safe: *thread_safe,
             }),
+            FunctionId::Ai(call) => pb::function::Id::Ai(crate::ai_eval::encode_call(call)?),
             _ => return Err(unresolved("a function identity this version does not know")),
         };
         Ok(pb::Function {
@@ -1714,7 +1716,7 @@ fn write_plan(write: &WritePlan, nested: &Cell<bool>) -> Result<pb::WritePlan> {
 /// One entry of an options map literal. Its entries are a call's options,
 /// classified as a source's are: an inline secret or a URL with credentials
 /// is refused (ADR 0038), and a literal cannot hold a secret reference.
-fn map_entry(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
+pub(crate) fn map_entry(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
     match OptionValue::from_user(key, value) {
         OptionValue::Plain(value) => Ok(pb::MapLiteralEntry {
             key: key.to_owned(),

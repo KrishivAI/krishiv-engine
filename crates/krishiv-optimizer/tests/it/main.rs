@@ -8,6 +8,7 @@
     reason = "test helpers sit outside #[test] fns"
 )]
 
+mod ai_calls;
 mod as_of;
 mod barrier;
 mod cse;
