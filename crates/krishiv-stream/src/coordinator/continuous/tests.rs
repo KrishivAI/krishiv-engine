@@ -460,6 +460,7 @@ fn config() -> LoopConfig {
         close_timeout: Duration::from_secs(10),
         previous_tasks: Vec::new(),
         cancel_grace_period: Duration::from_secs(30),
+        released: crate::ReleasedThrough::default(),
     }
 }
 

@@ -55,6 +55,7 @@ use crate::checkpoint_file::WriterId;
 use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{encode_record, record_path};
+use crate::released::ReleasedThrough;
 use crate::source::ReadLimit;
 use crate::task::{AckKind, SourceControl};
 
@@ -82,7 +83,7 @@ pub struct LoopConfig {
     pub tasks: Vec<TaskId>,
     /// The tasks past the sources (operators and sinks, R4): every epoch waits for their acks
     /// too, and the close waits for their `Closed` (R16 (a)). They get no control message: their
-    /// barriers come in band. `Release` to the tasks that hold state is DS-0's.
+    /// barriers come in band, and those that hold state read `released`.
     pub aligned_tasks: Vec<TaskId>,
     /// The sources' read limit (`maxOffsetsPerTrigger` and the like).
     pub limit: ReadLimit,
@@ -98,6 +99,8 @@ pub struct LoopConfig {
     /// `krishiv.stream.cancelGracePeriod`: after a failure cancels the `foreachBatch` call, the
     /// call is waited for twice this long before the query fails instead of retrying (S0 §2.7).
     pub cancel_grace_period: Duration,
+    /// The cell this query's stateful tasks read: raised where `Release` is sent (R16 (b)).
+    pub released: ReleasedThrough,
 }
 
 /// The R16 (a) state S7's end record reads.
@@ -257,7 +260,7 @@ impl<'a> EpochBatchedLoop<'a> {
     /// knows none from before the run.
     #[must_use]
     pub fn with_retention(mut self, retention: Retention) -> Self {
-        self.core.retention = retention;
+        self.core.set_retention(retention);
         self
     }
 

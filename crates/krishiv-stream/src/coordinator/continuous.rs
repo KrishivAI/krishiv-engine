@@ -260,7 +260,7 @@ impl<'a> ContinuousLoop<'a> {
     /// The run's manifest retention (R16 (b)); see [`super::run::EpochBatchedLoop::with_retention`].
     #[must_use]
     pub fn with_retention(mut self, retention: Retention) -> Self {
-        self.core.retention = retention;
+        self.core.set_retention(retention);
         self
     }
 
