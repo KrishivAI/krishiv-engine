@@ -34,3 +34,9 @@ docstring), delete the `*.crc` files, and replace `changelog/wh/`.
 columns only, and its vectorized reader refuses the shredded files it writes. Regenerate with
 `tests/scripts/gen_iceberg_variant_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
 `variant/wh/`.
+
+`defaults/` (P4-W2 V3-T): format v3 tables whose columns have default values, set through Iceberg's `UpdateSchema`
+(Spark 4.1 SQL cannot add one to an Iceberg table). `defaults/wh/EXPECTED.json` has, per table, the Spark schema with
+its `EXISTS_DEFAULT` and `CURRENT_DEFAULT` metadata and the rows of a few queries over the view `t`. Regenerate with
+`tests/scripts/gen_iceberg_default_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
+`defaults/wh/`.
