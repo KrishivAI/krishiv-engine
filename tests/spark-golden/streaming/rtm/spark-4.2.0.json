@@ -1,0 +1,199 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_rtm_goldens.py",
+ "mode": "local[8], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "select",
+   "what": "A projection of a Kafka stream.",
+   "observed": {
+    "kind": "ran"
+   }
+  },
+  {
+   "id": "filter-project",
+   "what": "A filter and a computed column.",
+   "observed": {
+    "kind": "ran"
+   }
+  },
+  {
+   "id": "union",
+   "what": "The union of a Kafka stream with itself.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "[STREAMING_REAL_TIME_MODE.IDENTICAL_SOURCES_IN_UNION_NOT_SUPPORTED] Streaming real-time mode has the following limitation: Real-time mode does not support union on two or more identical streaming data sources in a single query. This includes scenarios such as referencing the same source DataFrame more than once, or using two data sources with identical configurations for some sources. For Kafka, avoid reusing the same DataFrame and create different ones. Sources provided in the query: KafkaV2[Subscribe[gold-s-rtm-union]], KafkaV2[Subscribe[gold-s-rtm-union]] SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.IDENTICAL_SOURCES_IN_UNION_NOT_SUPPORTED"
+   }
+  },
+  {
+   "id": "stream-static-join",
+   "what": "An inner broadcast join with a static table.",
+   "observed": {
+    "kind": "ran"
+   }
+  },
+  {
+   "id": "aggregation",
+   "what": "A grouped count without a window.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "[STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST] Streaming real-time mode has the following limitation: The operator(s): org.apache.spark.sql.execution.aggregate.HashAggregateExec, org.apache.spark.sql.execution.exchange.ShuffleExchangeExec, org.apache.spark.sql.execution.streaming.operators.stateful.StateStoreRestoreExec, org.apache.spark.sql.execution.streaming.operators.stateful.StateStoreSaveExec are not in the operator allowlist for Real-Time Mode. To bypass this check, set spark.sql.streaming.realTimeMode.allowlistCheck to false. By changing this, you agree to run the query at your own risk. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST"
+   }
+  },
+  {
+   "id": "window-aggregation",
+   "what": "A tumbling-window count with a watermark.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "[STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST] Streaming real-time mode has the following limitation: The operator(s): org.apache.spark.sql.execution.aggregate.HashAggregateExec, org.apache.spark.sql.execution.exchange.ShuffleExchangeExec, org.apache.spark.sql.execution.streaming.operators.stateful.StateStoreRestoreExec, org.apache.spark.sql.execution.streaming.operators.stateful.StateStoreSaveExec are not in the operator allowlist for Real-Time Mode. To bypass this check, set spark.sql.streaming.realTimeMode.allowlistCheck to false. By changing this, you agree to run the query at your own risk. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST"
+   }
+  },
+  {
+   "id": "session-window",
+   "what": "A session-window count with a watermark, by key.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "operation": "session window streaming aggregations",
+     "outputMode": "update"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: update. This output mode is not supported for session window streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE",
+    "cause": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION"
+   }
+  },
+  {
+   "id": "drop-duplicates",
+   "what": "dropDuplicates on the key.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "[STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST] Streaming real-time mode has the following limitation: The operator(s): org.apache.spark.sql.execution.exchange.ShuffleExchangeExec, org.apache.spark.sql.execution.streaming.operators.stateful.StreamingDeduplicateExec are not in the operator allowlist for Real-Time Mode. To bypass this check, set spark.sql.streaming.realTimeMode.allowlistCheck to false. By changing this, you agree to run the query at your own risk. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST"
+   }
+  },
+  {
+   "id": "stream-stream-join",
+   "what": "An inner join of two Kafka streams on the key.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "[STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST] Streaming real-time mode has the following limitation: The operator(s): org.apache.spark.sql.execution.exchange.ShuffleExchangeExec, org.apache.spark.sql.execution.streaming.operators.stateful.join.StreamingSymmetricHashJoinExec are not in the operator allowlist for Real-Time Mode. To bypass this check, set spark.sql.streaming.realTimeMode.allowlistCheck to false. By changing this, you agree to run the query at your own risk. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST"
+   }
+  },
+  {
+   "id": "output-append",
+   "what": "A projection in append mode.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED",
+    "sqlstate": "0A000",
+    "parameters": {
+     "outputMode": "Append"
+    },
+    "message": "[STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED] Streaming real-time mode has the following limitation: The output mode Append is not supported. To work around this limitation, set the output mode to Update. In the future, Append may be supported. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED"
+   }
+  },
+  {
+   "id": "output-complete",
+   "what": "A grouped count in complete mode.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED",
+    "sqlstate": "0A000",
+    "parameters": {
+     "outputMode": "Complete"
+    },
+    "message": "[STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED] Streaming real-time mode has the following limitation: The output mode Complete is not supported. To work around this limitation, set the output mode to Update. In the future, Complete may be supported. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED"
+   }
+  },
+  {
+   "id": "sink-foreach-batch",
+   "what": "A projection into foreachBatch.",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST",
+    "sqlstate": "0A000",
+    "parameters": {
+     "errorType": "sink",
+     "message": "org.apache.spark.sql.execution.streaming.sources.ForeachBatchSink is"
+    },
+    "message": "[STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST] Streaming real-time mode has the following limitation: The sink(s): org.apache.spark.sql.execution.streaming.sources.ForeachBatchSink is not in the sink allowlist for Real-Time Mode. To bypass this check, set spark.sql.streaming.realTimeMode.allowlistCheck to false. By changing this, you agree to run the query at your own risk. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST"
+   }
+  },
+  {
+   "id": "sink-memory",
+   "what": "A projection into the memory sink.",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST",
+    "sqlstate": "0A000",
+    "parameters": {
+     "errorType": "sink",
+     "message": "org.apache.spark.sql.execution.streaming.sources.MemorySink is"
+    },
+    "message": "[STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST] Streaming real-time mode has the following limitation: The sink(s): org.apache.spark.sql.execution.streaming.sources.MemorySink is not in the sink allowlist for Real-Time Mode. To bypass this check, set spark.sql.streaming.realTimeMode.allowlistCheck to false. By changing this, you agree to run the query at your own risk. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST"
+   }
+  },
+  {
+   "id": "source-rate",
+   "what": "The rate source.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "[STREAMING_REAL_TIME_MODE.INPUT_STREAM_NOT_SUPPORTED] Streaming real-time mode has the following limitation: The input stream org.apache.spark.sql.execution.streaming.sources.RateStreamMicroBatchStream is not supported in Real-time Mode. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.INPUT_STREAM_NOT_SUPPORTED"
+   }
+  },
+  {
+   "id": "source-file",
+   "what": "The JSON file source.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "[STREAMING_REAL_TIME_MODE.INPUT_STREAM_NOT_SUPPORTED] Streaming real-time mode has the following limitation: The input stream org.apache.spark.sql.execution.streaming.runtime.FileStreamSource is not supported in Real-time Mode. SQLSTATE: 0A000",
+    "cause": "STREAMING_REAL_TIME_MODE.INPUT_STREAM_NOT_SUPPORTED"
+   }
+  }
+ ]
+}

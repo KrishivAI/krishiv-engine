@@ -177,6 +177,7 @@ impl Session {
             deadline: None,
             query_start: None,
             drain_exempt: false,
+            write_open: false,
             request_tags: Arc::from([]),
             inbound_trace: None,
             inbound_baggage: Arc::from([]),
@@ -192,6 +193,7 @@ impl Session {
                 policy: parts.policy,
                 mode: parts.mode,
                 managed: parts.managed,
+                hides_history: parts.hides_history,
                 grants: parts.grants,
                 functions,
                 base_functions,
@@ -281,6 +283,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
             managed: state.managed.clone(),
+            hides_history: state.hides_history,
         };
         // The runtime's starting configuration, validated when it was built
         // (for a private runtime, the builder's configuration).
@@ -318,6 +321,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::ReadOnly,
             managed: None,
+            hides_history: state.hides_history,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -411,6 +415,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::NoPaths,
             managed: Some(managed),
+            hides_history: state.hides_history,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -480,6 +485,8 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode,
             managed,
+            // `policy` is the caller's own, not this session's.
+            hides_history: false,
         };
         let config = runtime.current_config();
         Self::on_runtime(runtime, config, parts)
@@ -535,12 +542,18 @@ impl Session {
     ///
     /// `${name}` in a statement stays as written (`spark.sql.variable.substitute` is false in the copy
     /// alone): whoever writes the statements could otherwise read this process's environment with
-    /// `${env:NAME}`.
+    /// `${env:NAME}`. This is a setting of the copy, not of the read-only mode: a session made from the
+    /// copy with [`Self::new_session`] starts from the default settings and substitutes again.
     ///
     /// User code does not come along: the copy has no Rust UDF, no Python UDF or table function and no
-    /// Python runtime, so a query, or a copied view, that calls one fails. Functions the embedder put in
-    /// the function registry are the engine's and stay. A copied view of an observed frame does not
-    /// complete this session's [`Observation`](crate::Observation).
+    /// Python runtime, so a query, or a copied view, that calls one fails. Code the embedder gave the
+    /// engine stays and runs in the copy: functions in the function registry, and temporary tables made
+    /// with [`Self::register_batch_source`]. A copied view of an observed frame does not complete this
+    /// session's [`Observation`](crate::Observation).
+    ///
+    /// The query history, `system.queries`, is refused, by name and through a view: it holds the texts of
+    /// the statements this session ran. A caller that wants the copy's reader to have one passes that
+    /// text itself. `input_file_name()` over a registered view does give the full path of the file.
     ///
     /// Nor does the user token of the session's latest request ([`Self::set_inbound_credential`]): a
     /// `delegated` catalog refuses the copy until its caller sets one, as for [`Self::clone_session`].
@@ -607,10 +620,13 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
             managed: state.managed.clone(),
+            hides_history: state.hides_history,
         };
-        // A session that already only reads keeps its policy: wrapping it again adds nothing.
-        if read_only && !state.mode.reads_only() {
-            parts.policy = Arc::new(crate::ReadOnlyPolicy::for_session(parts.policy));
+        // A copy of such a copy keeps its policy: wrapping it again adds nothing. Another session that
+        // only reads (the MCP server's) shows its own history, so it is wrapped too.
+        if read_only && !(state.mode.reads_only() && state.hides_history) {
+            parts.policy = Arc::new(crate::ReadOnlyPolicy::for_copy(parts.policy));
+            parts.hides_history = true;
             parts.mode = SessionMode::ReadOnly;
             parts.managed = None;
         }
@@ -1055,6 +1071,7 @@ impl Session {
             deadline: options.deadline.or(self.deadline),
             query_start: options.query_start_micros.or(self.query_start),
             drain_exempt: options.drain_exempt || self.drain_exempt,
+            write_open: self.write_open,
             request_tags: options.request_tags.into(),
             inbound_trace,
             inbound_baggage,

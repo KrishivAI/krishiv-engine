@@ -117,6 +117,9 @@ pub struct Session {
     pub(crate) query_start: Option<i64>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
+    /// The queries this handle runs open declared tables as write targets: only the handle a
+    /// table rewrite reads through (`CALL ... rewrite_data_files`).
+    pub(crate) write_open: bool,
     /// The statement's request tags ([`crate::QueryOptions::tags`]).
     pub(crate) request_tags: Arc<[Arc<str>]>,
     /// The trace of the request that started the statement ([`crate::QueryOptions::inbound_trace`]):
@@ -147,6 +150,9 @@ pub(crate) struct SessionState {
     pub(crate) mode: SessionMode,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// Whether `policy` also refuses the query history: a [`Session::clone_read_only`], and what is
+    /// made from it for the same principal.
+    pub(crate) hides_history: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -424,6 +430,7 @@ impl SessionBuilder {
             admission: self.admission,
             mode: SessionMode::Full,
             managed: None,
+            hides_history: false,
         };
         let session = Session::on_runtime(runtime, config, parts);
         if let Some(source) = self.source.as_deref() {
@@ -444,6 +451,7 @@ struct SessionParts {
     admission: Option<Arc<dyn AdmissionController>>,
     mode: SessionMode,
     managed: Option<Arc<crate::grants::ManagedDirs>>,
+    hides_history: bool,
 }
 
 impl Session {
@@ -779,6 +787,23 @@ impl Session {
     /// ```
     #[must_use]
     pub fn table(&self, name: &str) -> DataFrame {
+        self.table_with(name, BTreeMap::new())
+    }
+
+    /// [`Self::table`] read with the reader's `options`, which the plan carries to the table as a
+    /// Connect `Read.NamedTable` does (time travel, the change feed, Iceberg's snapshot options).
+    pub(crate) fn table_with(
+        &self,
+        name: &str,
+        options: BTreeMap<String, OptionValue>,
+    ) -> DataFrame {
+        let read = |name: Vec<String>| {
+            Arc::new(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+                time_travel: None,
+                name,
+                options,
+            })))
+        };
         // Spark parses the name as SQL (`parseMultipartIdentifier`): dots
         // separate parts outside backquotes, and a syntax error is the
         // first action's error.
@@ -788,11 +813,9 @@ impl Session {
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
-                DataFrame::new(self.clone(), Arc::new(LogicalPlan::table(parts)))
+                DataFrame::new(self.clone(), read(parts.collect()))
             }
-            Err(e) => {
-                DataFrame::invalid(self.clone(), Arc::new(LogicalPlan::table([name])), e.error)
-            }
+            Err(e) => DataFrame::invalid(self.clone(), read(vec![name.to_owned()]), e.error),
         }
     }
 
@@ -1259,15 +1282,16 @@ impl Session {
             relations: Arc::clone(&self.state.relations),
             memory: Arc::clone(&self.state.memory),
         };
-        let declared =
-            self.declared_catalogs()
-                .for_query(crate::catalog_registry::ScanInputs::new(
-                    io.clone(),
-                    declared_paths,
-                    Arc::clone(&config),
-                    scans.slots,
-                    self.declared_stores(&config),
-                ));
+        let declared = self.declared_catalogs().for_query(
+            crate::catalog_registry::ScanInputs::new(
+                io.clone(),
+                declared_paths,
+                Arc::clone(&config),
+                scans.slots,
+                self.declared_stores(&config),
+            ),
+            self.write_open,
+        );
         let catalog = Arc::new(QueryCatalog::new(
             Arc::clone(&self.state.catalog),
             Arc::clone(&self.state.cache),
