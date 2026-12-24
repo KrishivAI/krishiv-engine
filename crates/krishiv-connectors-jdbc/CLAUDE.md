@@ -19,11 +19,17 @@ ADR 0068 (krishiv-internal).
 - `types.rs`: which Spark type a built-in scalar Postgres type reads as, and its decoder (design 4.1).
 - `url.rs`: a `jdbc:postgresql:` URL and the driver options to connection properties, as pgjdbc (design 4.4).
 - `options.rs`: Spark's jdbc options.
+- `dialect.rs`: what differs between databases when Spark writes: DDL and insert text, column types, error states.
+- `write/options.rs`: the options only a write reads. `write/modes.rs`: save mode to steps.
+- `write/columns.rs`: the column list of a `CREATE TABLE`, and the columns an insert names.
+- `write/commit.rs`: whether a failed `COMMIT` is known to have failed.
+- `write/target.rs` (feature `postgres`): makes the target table ready before the first row.
 - `partition.rs`: Spark's partition `WHERE` clauses (`decimal.rs`: its `BigDecimal` rounding).
 - `java.rs`: Java's text parsing rules.
 
 ## Rules
 - The driver answers any sign-in request, so it never reads the server's first message before `signin.rs` passed it.
 - Text the caller wrote goes only through the extended protocol, and is parsed alone before the `COPY` that holds it.
+- A `COMMIT` whose result is unknown is never retried.
 - A refusal writes no byte, and no error or log holds the password or the URL's parameters.
 - Driver, decoders and SQL text take plain data and Arrow; only one module may name engine types.

@@ -147,7 +147,7 @@ pub enum OptionError {
 }
 
 /// Java's `Integer.parseInt`.
-fn int(text: &str) -> Result<i32, OptionError> {
+pub(crate) fn int(text: &str) -> Result<i32, OptionError> {
     let wrong = || OptionError::Input(text.to_owned());
     let (negative, digits) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -169,7 +169,7 @@ fn int(text: &str) -> Result<i32, OptionError> {
 }
 
 /// Scala's `toBoolean`: `true` or `false` in any case.
-fn boolean(text: &str) -> Result<bool, OptionError> {
+pub(crate) fn boolean(text: &str) -> Result<bool, OptionError> {
     let upper = || text.chars().flat_map(char::to_uppercase);
     if upper().eq("TRUE".chars()) {
         Ok(true)
