@@ -1514,6 +1514,7 @@ impl Session {
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
             .err();
         let mut inlined = std::mem::take(&mut expansion.views);
+        let mut metrics = std::mem::take(&mut expansion.metrics);
         // What a definer view being created pins (review r10 M10).
         env.sql_functions.note_views(&expansion.reached);
         let mut keeps = std::mem::take(&mut expansion.keeps);
@@ -1673,8 +1674,14 @@ impl Session {
         }
         // The view side table: where each view the query and its functions' bodies inlined landed.
         inlined.extend(env.sql_functions.body_views());
+        metrics.extend(env.sql_functions.body_metrics());
         keeps.extend(env.sql_functions.body_keeps());
         analyzed.views = krishiv_plan::analyzer::views::locate_views(analyzed.plan.root(), inlined);
+        analyzed.view_reads = krishiv_plan::analyzer::views::view_reads(
+            analyzed.plan.root(),
+            &analyzed.views,
+            &metrics,
+        );
         for view in views {
             let securable = krishiv_plan::analyzer::Securable::View(view);
             if !analyzed.securables.iter().any(|s| s.securable == securable) {

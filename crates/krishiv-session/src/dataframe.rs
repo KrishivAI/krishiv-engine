@@ -1264,10 +1264,9 @@ impl DataFrame {
         // planned must not fail it, nor free memory it still reads.
         let mut lease = SnapshotLease::pin(&a.env.catalog, cache, sub.tables);
         lease.scans = sub.scans;
-        let plan = AnalyzedPlan {
-            plan: krishiv_plan::Plan::try_new(sub.plan)?,
-            ..analyzed.clone()
-        };
+        let plan = analyzed
+            .clone()
+            .with_plan(krishiv_plan::Plan::try_new(sub.plan)?);
         Ok((Some(plan), lease))
     }
 
