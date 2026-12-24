@@ -807,6 +807,44 @@ fn snapshot_choosing_read_options_are_refused_not_ignored() {
     );
 }
 
+/// `spark.read.option(..).table(name)` refuses the same options: the reader dropped them and
+/// read the current snapshot (SC-13).
+#[test]
+fn reader_options_reach_a_declared_table_read_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = catalog(body(&table, "{}", ""));
+    let s = session(&server, None);
+    let first = table.snapshots[0].to_string();
+    for (opt, class) in [
+        ("versionAsOf", ErrorClass::UnsupportedFeatureTimeTravel),
+        ("timestampAsOf", ErrorClass::UnsupportedFeatureTimeTravel),
+        ("snapshot-id", ErrorClass::KrishivUnsupportedFeature),
+        ("Snapshot-Id", ErrorClass::KrishivUnsupportedFeature),
+        ("as-of-timestamp", ErrorClass::KrishivUnsupportedFeature),
+        ("branch", ErrorClass::KrishivUnsupportedFeature),
+        ("tag", ErrorClass::KrishivUnsupportedFeature),
+        ("start-snapshot-id", ErrorClass::KrishivUnsupportedFeature),
+    ] {
+        let value = if opt == "timestampAsOf" {
+            "1970-01-02"
+        } else {
+            &first
+        };
+        let frame = s.read().option(opt, value).table("lake.db.t");
+        let e = block_on(frame.collect()).unwrap_err();
+        assert_eq!(e.error_class(), class, "{opt}: {e}");
+    }
+    // `spark.table` reads the current snapshot's three rows.
+    let now = block_on(s.table("lake.db.t").collect()).unwrap();
+    assert_eq!(
+        now.iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        3
+    );
+}
+
 /// The SQL clause on a declared table is refused naming the table as written, not as a
 /// `spark_catalog` table.
 #[test]
