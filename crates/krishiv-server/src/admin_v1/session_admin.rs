@@ -12,6 +12,7 @@
 //!   principals' with `Admin`, so `admin` in `system.queries.cancel_reason` always means someone
 //!   else acted.
 
+use krishiv_session::log_levels;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -38,8 +39,8 @@ use super::{
     GetResourceGroupConfigResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
     ReadinessCheck, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
-    ResumeServingResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
-    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    ResumeServingResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest,
+    SetLogLevelResponse, ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use crate::drain::{DrainController, DrainState, Exiting, MAX_GRACE, MIN_GRACE};
 use crate::readiness::{CheckState, Readiness};
@@ -389,6 +390,15 @@ impl AdminApi for SessionAdmin {
     ) -> BoxFuture<'_, AdminResult<SetConfigDefaultsResponse>> {
         let call = call.clone();
         async move { self.do_set_config_defaults(&call, &request) }.boxed()
+    }
+
+    fn set_log_level(
+        &self,
+        call: &Call,
+        request: SetLogLevelRequest,
+    ) -> BoxFuture<'_, AdminResult<SetLogLevelResponse>> {
+        let call = call.clone();
+        async move { self.do_set_log_level(&call, &request, log_levels::table()) }.boxed()
     }
 
     fn idempotency_scope(&self, call: &Call) -> String {

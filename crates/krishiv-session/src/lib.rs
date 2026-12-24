@@ -82,6 +82,7 @@ mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
 mod local_relation;
 mod locals;
+pub mod log_levels;
 #[cfg(feature = "telemetry-logs")]
 pub mod logging;
 mod memory_table;

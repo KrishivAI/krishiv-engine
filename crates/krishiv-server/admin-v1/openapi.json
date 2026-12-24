@@ -673,6 +673,31 @@
         },
         "type": "object"
       },
+      "SetLogLevelRequest": {
+        "properties": {
+          "durationSeconds": {
+            "type": "integer"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SetLogLevelResponse": {
+        "properties": {
+          "durationSeconds": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "ValidateResourceGroupConfigRequest": {
         "properties": {
           "document": {
@@ -699,7 +724,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "4"
+    "version": "5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -904,6 +929,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DrainResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/logLevels": {
+      "put": {
+        "operationId": "SetLogLevel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetLogLevelRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetLogLevelResponse"
                 }
               }
             },

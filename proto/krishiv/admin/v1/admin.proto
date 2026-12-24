@@ -78,6 +78,24 @@ service AdminService {
 
   // Changes the session defaults of new sessions, all or none. Needs `Manage` on the cluster.
   rpc SetConfigDefaults(SetConfigDefaultsRequest) returns (SetConfigDefaultsResponse);
+  // Raises the structured logs of one session or one tenant to DEBUG for at most 2 hours, or ends
+  // a raise. A raised record never holds a statement's values. Needs `manage`, and structured
+  // logs on (KRISHIV_LOG=json).
+  rpc SetLogLevel(SetLogLevelRequest) returns (SetLogLevelResponse);
+}
+
+message SetLogLevelRequest {
+  // Exactly one of session_id and tenant.
+  string session_id = 1;
+  string tenant = 2;
+  // How long the raise lasts; 0 ends it. More than 7200 is cut to 7200.
+  uint32 duration_seconds = 3;
+  string request_id = 4;
+}
+
+message SetLogLevelResponse {
+  // How long the raise now lasts: 0 when it was ended.
+  uint32 duration_seconds = 1;
 }
 
 message GetVersionRequest {}

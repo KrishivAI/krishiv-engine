@@ -66,6 +66,22 @@ error also has it as `traceId` in its `ErrorInfo` metadata. Quote it to find the
 without `traceparent` is answered as before; the server does not make up an id. Errors of the SQL statement API
 and the admin API do not carry it yet.
 
+## Debug logs for one session or tenant
+
+On a `krishiv server` that writes JSON logs (`KRISHIV_LOG=json`), a caller with `manage` on the cluster can raise
+one session or one tenant to DEBUG without a restart:
+
+```sh
+curl -X PUT "$ADMIN/api/admin/v1/logLevels" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"sessionId": "...", "durationSeconds": 900}'
+```
+
+Name either `sessionId` or `tenant`. The raise ends by itself after at most 2 hours; `durationSeconds` 0 ends it at
+once. Raised records go to stderr as JSON lines. So that they never hold statement values, every text field is
+written as `?` except ids and error class names. Records written outside a query's span, for example by a background
+task, are not attributed to a session and are not raised. The raise is held in memory by the server that took the
+call.
+
 ## Metrics
 
 Metric names, labels and units are in [metrics v1](../reference/metrics-v1.md). Query-level numbers are in

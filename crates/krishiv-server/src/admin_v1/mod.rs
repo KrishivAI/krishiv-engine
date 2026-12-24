@@ -60,8 +60,8 @@ pub use pb::{
     ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
     ResumeServingRequest, ResumeServingResponse, Session, SetConfigDefaultsRequest,
-    SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 
 #[cfg(test)]
@@ -70,7 +70,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 4;
+pub const ADMIN_V1_REVISION: i64 = 5;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -409,6 +409,15 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: SetConfigDefaultsRequest,
     ) -> BoxFuture<'_, AdminResult<SetConfigDefaultsResponse>> {
         unsupported("SetConfigDefaults")
+    }
+
+    /// `SetLogLevel` (OB8).
+    fn set_log_level(
+        &self,
+        _call: &Call,
+        _request: SetLogLevelRequest,
+    ) -> BoxFuture<'_, AdminResult<SetLogLevelResponse>> {
+        unsupported("SetLogLevel")
     }
 }
 
