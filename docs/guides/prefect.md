@@ -1,7 +1,7 @@
 # Use Prefect with Krishiv
 
 `prefect-krishiv` ([`integrations/prefect-krishiv`](../../integrations/prefect-krishiv)) has Prefect blocks for a
-[`krishiv server`](deploy.md). It is Alpha and not on PyPI yet:
+[`krishiv server`](../deploy/index.md). It is Alpha and not on PyPI yet:
 
 ```sh
 pip install './integrations/prefect-krishiv[pyspark]'   # leave out [pyspark] for SQL only
