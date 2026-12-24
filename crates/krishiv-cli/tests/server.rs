@@ -78,18 +78,12 @@ fn refused(confs: &[&str]) -> String {
 /// Design P3-T067 §2.3: declarations are parsed and checked at startup, and a refusal stops it.
 #[test]
 fn catalog_declarations_are_checked_at_startup() {
-    // A type no factory of this build builds is refused by name, never skipped.
-    let err = refused(&[
-        "krishiv.catalog.h.type=hive",
-        "krishiv.catalog.h.uri=thrift://metastore:9083",
-    ]);
-    assert!(err.contains("`hive`") && err.contains("`h`"), "{err}");
+    // A type no factory of this build builds is refused by name, never skipped (no server build has one for `memory`).
+    let err = refused(&["krishiv.catalog.h.type=memory"]);
+    assert!(err.contains("`memory`") && err.contains("`h`"), "{err}");
     // In any letter case (review 58a2 B1): never dropped, never a silently wider catalog.
-    let err = refused(&[
-        "KRISHIV.CATALOG.h.type=hive",
-        "krishiv.catalog.h.uri=thrift://metastore:9083",
-    ]);
-    assert!(err.contains("`hive`"), "{err}");
+    let err = refused(&["KRISHIV.CATALOG.h.type=memory"]);
+    assert!(err.contains("`memory`"), "{err}");
     let err = refused(&[
         "krishiv.catalog.lake.type=iceberg-rest",
         "krishiv.catalog.lake.uri=https://catalog.example.com/api",
@@ -98,12 +92,15 @@ fn catalog_declarations_are_checked_at_startup() {
     if cfg!(feature = "catalog-iceberg-rest") {
         assert!(err.contains("empty tenant list"), "{err}");
     }
-    let err = refused(&[
-        "Spark.SQL.Catalog.h=org.apache.iceberg.spark.SparkCatalog",
-        "spark.sql.catalog.h.type=hive",
-        "spark.sql.catalog.h.uri=thrift://metastore:9083",
-    ]);
-    assert!(err.contains("`hive`"), "{err}");
+    // With `catalog-hive` this declaration is accepted and the server would run on.
+    if !cfg!(feature = "catalog-hive") {
+        let err = refused(&[
+            "Spark.SQL.Catalog.h=org.apache.iceberg.spark.SparkCatalog",
+            "spark.sql.catalog.h.type=hive",
+            "spark.sql.catalog.h.uri=thrift://metastore:9083",
+        ]);
+        assert!(err.contains("`hive`"), "{err}");
+    }
     // Spark's default-catalog key in any letter case reaches the registry (review 58a2 N3): a
     // default no declaration names stops startup.
     let err = refused(&["SPARK.SQL.DEFAULTCATALOG=nosuch"]);

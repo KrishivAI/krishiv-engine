@@ -24,13 +24,18 @@
 //!   that disagrees with the assertion is refused there, as one audited decision (requirement
 //!   5); only the [`ActAs`] and [`Authenticated`] the server returns are used afterwards
 //!   (requirement 6), so the end user's role is the capped one.
+//! - `x-krishiv-act-as-actor` and `x-krishiv-token-id` are a confirmed program's metadata
+//!   (MCP-E3): any other caller that sends one is refused.
 //! - A name, group or tenant with leading or trailing whitespace is unreadable (` eng` after a
 //!   comma is not `eng`), and so is a `%` escape that is not two hex digits.
 
 use std::net::SocketAddr;
 
 use krishiv_common::error::KrishivError;
-use krishiv_session::auth::{ActAs, ActAsHint, Authenticated, Denial, ServerAuth, Surface};
+use krishiv_common::principal::{Principal, PrincipalKind};
+use krishiv_session::auth::{
+    ActAs, ActAsHint, Authenticated, Denial, ServerAuth, Surface, is_name,
+};
 use tonic::codegen::http::HeaderMap;
 
 /// The end user's name (plain act-as).
@@ -41,8 +46,21 @@ pub const ACT_AS_GROUPS: &str = "x-krishiv-act-as-groups";
 pub const ACT_AS_TENANT: &str = "x-krishiv-act-as-tenant";
 /// A signed act-as assertion (`krishiv.auth.impersonation.signedAssertion`).
 pub const ACT_AS_TOKEN: &str = "x-krishiv-act-as-token";
+/// The agent the end user acts through (a confirmed program's metadata; refused from any other
+/// caller).
+pub(super) const ACT_AS_ACTOR: &str = "x-krishiv-act-as-actor";
+/// The id (`jti`) of the platform token the program holds for the end user (a confirmed
+/// program's metadata; refused from any other caller).
+pub(super) const TOKEN_ID: &str = "x-krishiv-token-id";
 
-const HEADERS: [&str; 4] = [ACT_AS_USER, ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN];
+const HEADERS: [&str; 6] = [
+    ACT_AS_USER,
+    ACT_AS_GROUPS,
+    ACT_AS_TENANT,
+    ACT_AS_TOKEN,
+    ACT_AS_ACTOR,
+    TOKEN_ID,
+];
 
 /// Whether `headers` carry any act-as metadata.
 pub(super) fn asks(headers: &HeaderMap) -> bool {
@@ -56,6 +74,8 @@ struct Metadata {
     groups: Option<Vec<String>>,
     tenant: Option<String>,
     token: Option<String>,
+    actor: Option<String>,
+    token_id: Option<String>,
 }
 
 impl Metadata {
@@ -77,10 +97,14 @@ impl Metadata {
             tenant: decoded(headers, ACT_AS_TENANT)?,
             // A compact JWS is base64url and dots: no escapes to undo.
             token: one(headers, ACT_AS_TOKEN)?.map(str::to_owned),
+            actor: decoded(headers, ACT_AS_ACTOR)?,
+            token_id: decoded(headers, TOKEN_ID)?,
         };
         let padded = |v: &String| v.trim() != v.as_str();
         let any_padded = metadata.user.iter().any(padded)
             || metadata.tenant.iter().any(padded)
+            || metadata.actor.iter().any(padded)
+            || metadata.token_id.iter().any(padded)
             || metadata.groups.iter().flatten().any(padded);
         (!any_padded).then_some(metadata)
     }
@@ -164,6 +188,10 @@ pub(super) async fn resolve(
     let Some(metadata) = Metadata::read(headers) else {
         return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
     };
+    // Only a confirmed program names an actor or a token id: refused here, never dropped.
+    if metadata.actor.is_some() || metadata.token_id.is_some() {
+        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
+    }
     if let Some(token) = &metadata.token {
         let (_, end_user) = server
             .impersonate_signed(&caller, surface, peer, token, &metadata.hint())
@@ -179,6 +207,44 @@ pub(super) async fn resolve(
         act_as = act_as.with_tenant(tenant);
     }
     server.impersonate(&caller, surface, peer, &act_as)
+}
+
+/// The person and agent a confirmed program names (design F4): user, actor and token id are all
+/// required, and groups, tenant and a signed token are refused, because the platform answers them.
+///
+/// The result is only the *requested* identity. It has no role, so it opens nothing until the
+/// session-open check has answered who the person is.
+pub(super) fn named(
+    server: &ServerAuth,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    caller: Authenticated,
+    surface: Surface,
+) -> Result<Authenticated, KrishivError> {
+    let requested = Metadata::read(headers).and_then(|metadata| match metadata {
+        Metadata {
+            user: Some(user),
+            actor: Some(actor),
+            token_id: Some(token_id),
+            groups: None,
+            tenant: None,
+            token: None,
+        } if [&user, &actor, &token_id].into_iter().all(|v| is_name(v)) => {
+            Some((user, actor, token_id))
+        }
+        _ => None,
+    });
+    let Some((user, actor, token_id)) = requested else {
+        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
+    };
+    let mut principal = Principal::new(user, PrincipalKind::User).with_actor(actor);
+    principal.delegated_by = Some(caller.principal.name.clone());
+    // `Authenticated` is non-exhaustive, so the fields are set in place of an update expression.
+    let mut named = caller;
+    named.principal = principal;
+    named.role = None;
+    named.token_id = Some(token_id);
+    Ok(named)
 }
 
 #[cfg(test)]
@@ -219,6 +285,25 @@ mod tests {
                 groups: Some(vec!["eng".to_owned(), "data,team".to_owned()]),
                 tenant: Some("acme".to_owned()),
                 token: None,
+                actor: None,
+                token_id: None,
+            })
+        );
+    }
+
+    #[test]
+    fn an_actor_or_a_token_id_alone_asks_and_is_read() {
+        for (name, padded) in [(ACT_AS_ACTOR, "bot%20"), (TOKEN_ID, "%20id")] {
+            assert!(asks(&headers(&[(name, "x")])));
+            assert_eq!(Metadata::read(&headers(&[(name, padded)])), None);
+        }
+        let both = Metadata::read(&headers(&[(ACT_AS_ACTOR, "bot%2C1"), (TOKEN_ID, "j-1")]));
+        assert_eq!(
+            both,
+            Some(Metadata {
+                actor: Some("bot,1".to_owned()),
+                token_id: Some("j-1".to_owned()),
+                ..Metadata::default()
             })
         );
     }
