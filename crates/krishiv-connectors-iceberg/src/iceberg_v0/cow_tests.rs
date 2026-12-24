@@ -22,7 +22,9 @@ use iceberg::spec::{
 };
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_exec::planner::{RowLevelOperation, RowLevelTable, RowLevelWrite, TableProvider};
+use krishiv_exec::planner::{
+    ReadContext, ReadFiles, RowLevelOperation, RowLevelTable, RowLevelWrite, TableProvider,
+};
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown, Sink};
 use krishiv_types::batch::Batch;
 use krishiv_types::{DataType, StructField, StructType};
@@ -222,7 +224,9 @@ impl<'a> Dml<'a> {
         if batches.is_empty() {
             batches.push(RecordBatch::new_empty(Arc::clone(&schema)));
         }
-        let mut request = RowLevelWrite::new(self.op, "`db`.`t`", schema, touched, None);
+        // As the session builds it: every statement here scanned its target.
+        let mut request = RowLevelWrite::new(self.op, "`db`.`t`", schema, touched, None)
+            .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
         request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
         if let Some(key) = &self.key {
             request
