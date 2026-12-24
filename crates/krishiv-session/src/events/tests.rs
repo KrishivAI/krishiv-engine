@@ -70,6 +70,14 @@ fn finished(seq: u64) -> EngineEvent {
                 name: "`spark_catalog`.`default`.`t`".into(),
                 privilege: "SELECT".into(),
                 columns: vec!["a".into()],
+                catalog: Some("spark_catalog".into()),
+                schema: Some("default".into()),
+                table: Some("t".into()),
+                format: None,
+                table_uuid: None,
+                snapshot_id: None,
+                reference: None,
+                location: None,
             }],
             writes: Vec::new(),
             result_cache_hit: false,
@@ -274,7 +282,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 3);
+        assert_eq!(doc["minor"], 4);
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["actor"], "agent-7");
         assert_eq!(doc["query"]["tags"]["k"], "v");
@@ -375,7 +383,7 @@ fn audit_events_have_the_v1_shape_and_no_query_member() {
     for (i, (k, name)) in kinds.into_iter().zip(names).enumerate() {
         let doc = audit(k, i as u64).to_json();
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 3);
+        assert_eq!(doc["minor"], 4);
         assert_eq!(doc["kind"], name);
         assert_eq!(doc["seq"], i as u64);
         assert_eq!(doc["compute_id"], "c");

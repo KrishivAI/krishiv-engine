@@ -44,7 +44,8 @@ use krishiv_common::config::{Config, ConfigValue, METADATA_ANSWERS};
 use krishiv_common::error::{DeltaTableNotFound, InternalError, KrishivError, PathNotFound};
 use krishiv_exec::ScanPushdown;
 use krishiv_exec::planner::{
-    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold, TableProvider,
+    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold, TableIdentity,
+    TableProvider,
 };
 use krishiv_io::{FieldMapping, ScanOptions};
 use krishiv_optimizer::TableStats;
@@ -606,9 +607,27 @@ impl DeltaTable {
     }
 }
 
+/// The identity of the table at `engine`'s root whose `metaData.id` is `id`, at `version`.
+pub(crate) fn identity_of(engine: &DeltaEngine, id: &str, version: u64) -> TableIdentity {
+    let mut identity = TableIdentity::of_format("delta");
+    identity.table_uuid = Some(id.to_owned());
+    identity.snapshot_id = Some(version.to_string());
+    identity.location = Some(hadoop_path(engine.table_root()));
+    identity
+}
+
 impl TableProvider for DeltaTable {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::new(self.delta_scan()))
+    }
+
+    fn identity(&self) -> Option<TableIdentity> {
+        let snapshot = &self.inner.snapshot;
+        Some(identity_of(
+            &self.inner.engine,
+            snapshot.table_configuration().metadata().id(),
+            snapshot.version(),
+        ))
     }
 
     /// The live rows: every file's `numRecords` less its deletion vector's cardinality, when

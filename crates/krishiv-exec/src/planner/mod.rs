@@ -84,7 +84,7 @@ pub use row_level::{
     RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, exact_pushdown,
 };
 pub use table::{
-    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
+    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableIdentity, TableProvider,
     TableProviderResolver,
 };
 pub use table_base::{

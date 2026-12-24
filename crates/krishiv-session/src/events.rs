@@ -29,12 +29,16 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use krishiv_common::names::{NameRule, quote_if_needed};
+use krishiv_plan::analyzer::Securable;
 use serde_json::{Value, json};
 
 use crate::system::{QueryRow, now_ms};
 
 mod audit;
+mod uses;
 pub use audit::{AuditEvent, AuditEventKind};
+pub(crate) use uses::{ReadIdentity, RowUses, StatementUses};
 
 /// The `schema` member of a serialized event.
 pub const SCHEMA_NAME: &str = "krishiv.event.v1";
@@ -50,7 +54,7 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 3 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 4 };
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,144 +286,89 @@ pub struct SecurableRef {
     /// The columns of a table the query referenced, catalog spelling; empty for anything else and for a
     /// read of whole rows (`count(*)`).
     pub columns: Vec<String>,
+    /// The catalog of a table or view.
+    pub catalog: Option<String>,
+    /// The namespace of a table or view in its catalog: its parts joined by `.`, each quoted as Spark's
+    /// `quoteIfNeeded` does.
+    pub schema: Option<String>,
+    /// The bare name of a table or view.
+    pub table: Option<String>,
+    /// The table format of a read (`iceberg`, `delta`), when the table has an identity of its own.
+    pub format: Option<String>,
+    /// The table's own id (Iceberg `table-uuid`, Delta `metaData.id`): it outlives a rename.
+    pub table_uuid: Option<String>,
+    /// The version read: an Iceberg snapshot id or a Delta version, as decimal text (an Iceberg id does not
+    /// fit a JSON number).
+    pub snapshot_id: Option<String>,
+    /// The branch or tag the version was read through (`ref` in JSON).
+    pub reference: Option<String>,
+    /// The table's root. Never in the JSON: a path can say more than the reader of an event may know.
+    pub location: Option<String>,
 }
 
 impl SecurableRef {
     /// `securable` checked for `privilege`, with `columns`.
     #[must_use]
     pub fn new(
-        securable: &krishiv_plan::analyzer::Securable,
+        securable: &Securable,
         privilege: krishiv_plan::analyzer::Privilege,
         columns: Vec<String>,
     ) -> Self {
         let shown = securable.to_string();
         // The display is `<kind> <name>`; the kind is one word.
         let (kind, name) = shown.split_once(' ').unwrap_or(("", shown.as_str()));
+        let ident = match securable {
+            Securable::Table(ident) | Securable::View(ident) => Some(ident),
+            _ => None,
+        };
         Self {
             kind: kind.to_owned(),
             name: name.to_owned(),
             privilege: privilege.to_string(),
             columns,
+            catalog: ident.map(|i| i.catalog.clone()),
+            schema: ident.map(|i| {
+                let parts: Vec<_> = i
+                    .namespace
+                    .iter()
+                    .map(|p| quote_if_needed(p, NameRule::Spark4))
+                    .collect();
+                parts.join(".")
+            }),
+            table: ident.map(|i| i.name.clone()),
+            format: None,
+            table_uuid: None,
+            snapshot_id: None,
+            reference: None,
+            location: None,
         }
     }
 
-    /// As JSON.
+    /// As JSON. A member that is not known is absent, never `null`; the location is left out.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut doc = json!({
             "kind": self.kind,
             "name": self.name,
             "privilege": self.privilege,
             "columns": self.columns,
-        })
-    }
-}
-
-/// What a `system.queries` row's query used, for its `finished` event.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RowUses {
-    pub(crate) reads: Arc<[SecurableRef]>,
-    pub(crate) writes: Arc<[SecurableRef]>,
-}
-
-/// What a statement's checks asked, gathered while it is analyzed and authorized: the reads of its analysis,
-/// the targets of its write checks. Shared by the clones of one analysis' `QueryEnv`; a fresh analysis (a
-/// re-analysis, a derived frame's first) starts from [`Self::carrying_writes`], so a query's `reads` are those of
-/// the analysis it runs, never another frame's or an analysis that never ran.
-#[derive(Debug, Default)]
-pub(crate) struct StatementUses {
-    inner: Mutex<(Vec<SecurableRef>, Vec<SecurableRef>)>,
-}
-
-impl StatementUses {
-    /// Adds the `SELECT` uses of an analysis (its other checks, `Usage` on a secret, `Manage` on the
-    /// cluster, are not reads), merging the columns of a securable already listed.
-    pub(crate) fn note_reads(&self, used: &[krishiv_plan::analyzer::SecurableUse]) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        for u in used
-            .iter()
-            .filter(|u| u.privilege == krishiv_plan::analyzer::Privilege::Select)
-        {
-            let r = SecurableRef::new(&u.securable, u.privilege, Vec::new());
-            match inner
-                .0
-                .iter_mut()
-                .find(|x| x.kind == r.kind && x.name == r.name)
-            {
-                Some(x) => {
-                    for c in &u.columns {
-                        if !x.columns.contains(c) {
-                            x.columns.push(c.clone());
-                        }
-                    }
-                }
-                None => inner.0.push(SecurableRef {
-                    columns: u.columns.iter().cloned().collect(),
-                    ..r
-                }),
-            }
-        }
-    }
-
-    /// A fresh list holding this one's write targets and no reads: what a new analysis of the statement starts
-    /// from.
-    pub(crate) fn carrying_writes(&self) -> Self {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        Self {
-            inner: Mutex::new((Vec::new(), inner.1.clone())),
-        }
-    }
-
-    /// Adds a target the statement's write checks asked about.
-    pub(crate) fn note_write(
-        &self,
-        securable: &krishiv_plan::analyzer::Securable,
-        privilege: krishiv_plan::analyzer::Privilege,
-    ) {
-        let r = SecurableRef::new(securable, privilege, Vec::new());
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if !inner.1.contains(&r) {
-            inner.1.push(r);
-        }
-    }
-
-    /// What was gathered so far here and in `statement` (the command this query runs for, whose checks
-    /// were made under another env), each securable once.
-    pub(crate) fn snapshot_with(&self, statement: &Self) -> RowUses {
-        let mine = self.snapshot();
-        let theirs = statement.snapshot();
-        let join = |a: &[SecurableRef], b: &[SecurableRef]| -> Arc<[SecurableRef]> {
-            let mut all = a.to_vec();
-            for r in b {
-                match all
-                    .iter_mut()
-                    .find(|x| x.kind == r.kind && x.name == r.name && x.privilege == r.privilege)
-                {
-                    Some(x) => {
-                        for c in &r.columns {
-                            if !x.columns.contains(c) {
-                                x.columns.push(c.clone());
-                            }
-                        }
-                    }
-                    None => all.push(r.clone()),
+        });
+        if let Some(members) = doc.as_object_mut() {
+            for (key, value) in [
+                ("catalog", &self.catalog),
+                ("schema", &self.schema),
+                ("table", &self.table),
+                ("format", &self.format),
+                ("table_uuid", &self.table_uuid),
+                ("snapshot_id", &self.snapshot_id),
+                ("ref", &self.reference),
+            ] {
+                if let Some(value) = value {
+                    members.insert(key.to_owned(), Value::String(value.clone()));
                 }
             }
-            all.into()
-        };
-        RowUses {
-            reads: join(&mine.reads, &theirs.reads),
-            writes: join(&mine.writes, &theirs.writes),
         }
-    }
-
-    /// What was gathered so far.
-    pub(crate) fn snapshot(&self) -> RowUses {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        RowUses {
-            reads: inner.0.clone().into(),
-            writes: inner.1.clone().into(),
-        }
+        doc
     }
 }
 

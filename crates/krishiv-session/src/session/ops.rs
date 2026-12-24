@@ -668,6 +668,10 @@ impl Session {
                 })
             })?;
             let worker = self.worker(env);
+            // The row was made before the query was planned, so without the versions it reads.
+            if let Some(admitted) = &admitted {
+                self.note_used(admitted.log_id(), &held_env);
+            }
             let (rows, _, row_id) = self
                 .run_on_query_logged(&plan, worker, &held_env, false, admitted.take())
                 .await?;
@@ -995,6 +999,17 @@ impl Session {
         }
     }
 
+    /// Stores on a row what its query, and the command it runs for, used so far.
+    fn note_used(&self, log_id: &str, env: &QueryEnv) {
+        let used = match super::ran::command_uses() {
+            Some(statement) if !Arc::ptr_eq(&statement, &env.used) => {
+                env.used.snapshot_with(&statement)
+            }
+            _ => env.used.snapshot(),
+        };
+        self.state.queries.set_used(log_id, used);
+    }
+
     /// Begins the `system.queries` row of a query and waits for its admission permit. A caller
     /// that is about to change something (a write replacing files) takes the permit first and
     /// passes it on, so a refused or cancelled query has changed nothing. `fallback` is the class the
@@ -1024,13 +1039,7 @@ impl Session {
         self.stamp_row(&log_id);
         *env.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());
         // Analysis and the write checks are done by now: what the query read and writes.
-        let used = match super::ran::command_uses() {
-            Some(statement) if !Arc::ptr_eq(&statement, &env.used) => {
-                env.used.snapshot_with(&statement)
-            }
-            _ => env.used.snapshot(),
-        };
-        self.state.queries.set_used(&log_id, used);
+        self.note_used(&log_id, env);
         // The command's listed run: a failure of it is this row, and the statement gets no refused row.
         if let Some(row) = command.as_ref().and_then(|c| c.row.as_ref()) {
             *row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());

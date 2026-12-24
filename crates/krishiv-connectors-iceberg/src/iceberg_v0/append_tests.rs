@@ -448,6 +448,22 @@ fn a_new_branch_starts_from_the_current_snapshot_and_tags_are_refused() {
     let on_dev = env
         .provider(&table, &VersionSpec::Ref("dev".to_owned()))
         .unwrap();
+    // What a read event says of each: the ref it was found by, none for a bare snapshot id.
+    let identity = |p: &super::provider::IcebergTableProvider| {
+        let id = krishiv_exec::planner::TableProvider::identity(p).unwrap();
+        assert_eq!(id.format.as_deref(), Some("iceberg"));
+        assert_eq!(id.table_uuid, Some(m2.uuid().to_string()));
+        assert_eq!(id.location.as_deref(), Some(m2.location()));
+        (id.snapshot_id.unwrap(), id.reference)
+    };
+    let main = env.provider(&table, &VersionSpec::Current).unwrap();
+    let by_id = env.provider(&table, &VersionSpec::Id(402)).unwrap();
+    assert_eq!(
+        identity(&on_dev),
+        ("402".to_owned(), Some("dev".to_owned()))
+    );
+    assert_eq!(identity(&main), ("401".to_owned(), Some("main".to_owned())));
+    assert_eq!(identity(&by_id), ("402".to_owned(), None));
     assert_eq!(
         render(
             &provider_session(on_dev)

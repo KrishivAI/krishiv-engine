@@ -1345,10 +1345,18 @@ pub fn krishiv_session::events::SchemaVersion::fmt(&self, &mut core::fmt::Format
 impl core::marker::Copy for krishiv_session::events::SchemaVersion
 impl core::marker::StructuralPartialEq for krishiv_session::events::SchemaVersion
 #[non_exhaustive] pub struct krishiv_session::events::SecurableRef
+pub krishiv_session::events::SecurableRef::catalog: core::option::Option<alloc::string::String>
 pub krishiv_session::events::SecurableRef::columns: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::events::SecurableRef::format: core::option::Option<alloc::string::String>
 pub krishiv_session::events::SecurableRef::kind: alloc::string::String
+pub krishiv_session::events::SecurableRef::location: core::option::Option<alloc::string::String>
 pub krishiv_session::events::SecurableRef::name: alloc::string::String
 pub krishiv_session::events::SecurableRef::privilege: alloc::string::String
+pub krishiv_session::events::SecurableRef::reference: core::option::Option<alloc::string::String>
+pub krishiv_session::events::SecurableRef::schema: core::option::Option<alloc::string::String>
+pub krishiv_session::events::SecurableRef::snapshot_id: core::option::Option<alloc::string::String>
+pub krishiv_session::events::SecurableRef::table: core::option::Option<alloc::string::String>
+pub krishiv_session::events::SecurableRef::table_uuid: core::option::Option<alloc::string::String>
 impl krishiv_session::events::SecurableRef
 pub fn krishiv_session::events::SecurableRef::new(&krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn krishiv_session::events::SecurableRef::to_json(&self) -> serde_json::value::Value

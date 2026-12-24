@@ -40,7 +40,7 @@ use krishiv_common::config::{
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
-    TableProvider, WriteMode, WriteRequest,
+    TableIdentity, TableProvider, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -89,6 +89,10 @@ pub struct IcebergTableProvider {
     /// Where an append goes: set when the table has a committer and the
     /// provider reads its current state ([`super::sink`]).
     write: Option<Arc<WriteTarget>>,
+    /// The branch or tag the snapshot was found by, when it was found by one.
+    reference: Option<String>,
+    /// The table's root, as its metadata has it.
+    location: String,
 }
 
 impl IcebergTableProvider {
@@ -112,8 +116,17 @@ impl IcebergTableProvider {
         worker_slots: u64,
     ) -> Result<Self, KrishivError> {
         let snapshot = table.snapshot(version)?;
+        // The current snapshot is `main`'s by the spec; one found by id or time may be on no branch.
+        let reference = match version {
+            VersionSpec::Ref(name) => Some(name.clone()),
+            VersionSpec::Current => snapshot
+                .snapshot_id
+                .map(|_| iceberg::spec::MAIN_BRANCH.to_owned()),
+            VersionSpec::Id(_) | VersionSpec::TimestampMicros(_) => None,
+        };
         let (plan, index) = table.plan_files(&snapshot).await?;
         let mut provider = Self::from_plan(table, snapshot, plan, index, config, worker_slots)?;
+        provider.reference = reference;
         // A time-travelled read is not a write target.
         if let (Some(committer), VersionSpec::Current) = (&table.committer, version) {
             let max_open_files = config
@@ -208,6 +221,8 @@ impl IcebergTableProvider {
         Ok(Self {
             scan: Arc::new(scan),
             write: None,
+            reference: None,
+            location: table.table.metadata().location().to_owned(),
         })
     }
 
@@ -518,6 +533,16 @@ impl IcebergTableProvider {
 impl TableProvider for IcebergTableProvider {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::clone(&self.scan) as Arc<dyn ScanPushdown>)
+    }
+
+    fn identity(&self) -> Option<TableIdentity> {
+        let snapshot = &self.scan.snapshot;
+        let mut id = TableIdentity::of_format("iceberg");
+        id.table_uuid = Some(snapshot.table_uuid.clone());
+        id.snapshot_id = snapshot.snapshot_id.map(|s| s.to_string());
+        id.reference.clone_from(&self.reference);
+        id.location = Some(self.location.clone());
+        Some(id)
     }
 
     /// From the manifests (`stats.rs`), worked out once.
