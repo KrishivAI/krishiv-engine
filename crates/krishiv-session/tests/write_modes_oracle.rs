@@ -167,7 +167,10 @@ fn run(case: &Value) -> Result<(), String> {
 }
 
 /// The observed parameters against the error's, with the run's scratch schema (`ws_...`) read as `default`.
-fn compare_params(observed: &Value, e: &krishiv_common::error::KrishivError) -> Result<(), String> {
+pub(crate) fn compare_params(
+    observed: &Value,
+    e: &krishiv_common::error::KrishivError,
+) -> Result<(), String> {
     let Some(params) = observed["params"].as_object() else {
         return Ok(());
     };
