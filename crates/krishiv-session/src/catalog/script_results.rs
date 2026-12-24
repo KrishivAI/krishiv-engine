@@ -53,7 +53,11 @@ impl SessionCatalog {
             "{SCRIPT_RESULT_PREFIX}{}",
             self.hidden.fetch_add(1, Ordering::AcqRel)
         );
-        let entry = Arc::new(TempTable::Provider { columns, table });
+        let entry = Arc::new(TempTable::Provider {
+            columns,
+            table,
+            user_code: false,
+        });
         let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
         tables.insert(name.to_lowercase(), (name.clone(), Arc::clone(&entry)));
         let dropped = Self::collect_garbage(&mut tables);

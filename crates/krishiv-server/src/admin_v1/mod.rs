@@ -12,12 +12,12 @@
 //! - `browser`: the rules for requests that come from a browser (design §3).
 
 pub mod action;
-mod browser;
+pub(crate) mod browser;
 mod core;
 mod grpc;
 pub mod idempotency;
 pub mod page;
-mod rest;
+pub(crate) mod rest;
 #[cfg(feature = "session")]
 mod session_admin;
 #[cfg(feature = "session")]

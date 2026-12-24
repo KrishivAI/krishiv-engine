@@ -45,7 +45,7 @@ pub(super) async fn enforce(
     next.run(req).await
 }
 
-fn content_type_ok(req: &Request, grpc: bool) -> bool {
+pub(crate) fn content_type_ok(req: &Request, grpc: bool) -> bool {
     let Some(value) = req
         .headers()
         .get(header::CONTENT_TYPE)
@@ -67,7 +67,7 @@ fn content_type_ok(req: &Request, grpc: bool) -> bool {
 }
 
 /// The host part of `Host` (no port) is a loopback name or one the operator allowed.
-fn host_allowed(req: &Request, allowed: &[String]) -> bool {
+pub(crate) fn host_allowed(req: &Request, allowed: &[String]) -> bool {
     let Some(host) = req
         .headers()
         .get(header::HOST)

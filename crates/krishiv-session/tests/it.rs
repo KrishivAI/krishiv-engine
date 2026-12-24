@@ -108,6 +108,8 @@ mod binary_math_null_left;
 mod binary_output_style;
 #[path = "bitwise_predicate_number.rs"]
 mod bitwise_predicate_number;
+#[path = "builtins_only.rs"]
+mod builtins_only;
 #[path = "cache.rs"]
 mod cache;
 #[path = "cache_file_sources.rs"]

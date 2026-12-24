@@ -399,6 +399,7 @@ impl Session {
                 declared,
                 planner,
             }),
+            user_code: true,
         })
     }
 }

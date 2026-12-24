@@ -62,6 +62,7 @@ use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
+mod builtins_only;
 mod context;
 mod lifecycle;
 mod mode;
@@ -960,79 +961,6 @@ impl Session {
         dropped
     }
 
-    /// Drops every cached relation (Spark's `CLEAR CACHE` and
-    /// `spark.catalog.clearCache`): later actions run uncached, and the
-    /// `relation_cache` pool returns to baseline.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.clear_cache();
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn clear_cache(&self) {
-        self.state.cache.clear();
-        // The key counts' answers (design P2b A5 (d)) are counted again.
-        self.state.io.key_facts().clear();
-    }
-
-    /// Drops the cached relations reading the table `name` (Spark's
-    /// `UNCACHE TABLE`): later actions over it run uncached.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.uncache_table("t");
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn uncache_table(&self, name: &str) {
-        self.forget_cached_relation(name);
-    }
-
-    /// Drops the cached relations reading the table `name` (Spark's
-    /// `REFRESH TABLE`): the next action reads the table again. Unlike
-    /// `CLEAR CACHE`, other tables' entries survive.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.refresh_table("t");
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn refresh_table(&self, name: &str) {
-        self.state.cache.invalidate_table(name);
-        // The key facts are keyed by file version, not by table: every one
-        // is counted again (a file rewritten in place within the store's
-        // modification-time resolution keeps its version).
-        self.state.io.key_facts().clear();
-    }
-
-    /// Drops the cached relations reading files by path (Spark's
-    /// `REFRESH path`): the next action lists the files again. The engine
-    /// also calls this after its own file writes (`df.write ...`), whose
-    /// target may be a cached path; an external change to a cached path is
-    /// deliberately invisible and drops nothing.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.refresh_files();
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn refresh_files(&self) {
-        self.state.cache.invalidate_files();
-    }
-
-    /// Bytes the relation cache holds now (the `relation_cache` pool's
-    /// reservation): what `unpersist` and the invalidation calls above
-    /// return to baseline.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// assert_eq!(session.cache_reserved(), 0);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn cache_reserved(&self) -> usize {
-        self.state.cache.reserved()
-    }
-
     /// A DataFrame of the logical plan `plan` (the Python facade, Spark
     /// Connect and tests build plans themselves).
     ///
@@ -1361,7 +1289,8 @@ impl Session {
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),
         );
-        let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
+        let refused = (self.state.mode == SessionMode::ReadOnlyBuiltins).then(Arc::default);
+        let functions = builtins_only::functions(refused.as_ref(), Arc::clone(&sql_functions) as _);
         let functions_version = functions.version();
         let udtfs = self.table_functions_over(defined);
         let analysis = AnalysisContext {
@@ -1371,7 +1300,10 @@ impl Session {
             policy: Arc::clone(&self.state.policy),
             catalogs: Arc::new(QueryCatalogs(Arc::clone(&catalog))),
             functions,
-            table_functions: Arc::clone(&udtfs) as _,
+            table_functions: builtins_only::table_functions(
+                refused.as_ref(),
+                Arc::clone(&udtfs) as _,
+            ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
             variables: Arc::clone(&variables),
@@ -1392,6 +1324,7 @@ impl Session {
             io,
             config,
             history_hold: None,
+            refused,
             parser,
             analysis,
             catalog,
@@ -1451,6 +1384,25 @@ impl Session {
         Box::pin(crate::access::AnalysisStage::scope(async {
             let analyzed = self.analyze_in_stage(plan, env, text).await;
             let version = self.state.policy.version().0;
+            if let Some(refused) = &env.refused {
+                // A function a view's stored plan holds already resolved is never looked up, so an
+                // analysis that passed is searched too.
+                let name = match &analyzed {
+                    Ok((analyzed, _)) => {
+                        krishiv_plan::user_function(analyzed.plan.root()).map(str::to_owned)
+                    }
+                    Err(_) => refused.name(),
+                };
+                if let Some(name) = name {
+                    let written = builtins_only::calls(plan, &name);
+                    return Err(self.refuse_user_function(written.as_deref()));
+                }
+                // A global view another of the caller's sessions made can read a table over a user's
+                // data source; its code runs only from physical planning on.
+                if analyzed.is_ok() && env.catalog.loaded_user_code() {
+                    return Err(self.refuse_user_source());
+                }
+            }
             analyzed.map(|(analyzed, keeps)| (analyzed, keeps, version))
         }))
         .await
@@ -1981,6 +1933,7 @@ mod plan_frames;
 // `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
 mod definer;
 
+mod cache_commands;
 mod ran;
 mod search_path;
 mod tagging;

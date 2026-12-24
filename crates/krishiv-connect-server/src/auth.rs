@@ -450,20 +450,14 @@ impl std::fmt::Debug for ExtraProvider {
     }
 }
 
-/// [`role_sessions`] with another provider: each caller's policy is then
-/// `PathPrefixPolicy(IntersectionPolicy[role matrix, extra])`, so the caller needs both to allow
-/// (owner Q6), and the path confinement is still asked first.
-///
-/// # Errors
-/// As [`role_sessions`].
-pub fn provider_sessions(
-    base: Session,
+/// The policy of one caller's session, by its role: `PathPrefixPolicy` over the role matrix, joined
+/// with the extra provider when there is one.
+fn caller_policy(
     config: &Config,
-    denials: Arc<DeniedCounts>,
     extra: Option<ExtraProvider>,
-) -> Result<Box<SessionFactory>, KrishivError> {
+) -> impl Fn(Option<Role>) -> Result<PathPrefixPolicy, KrishivError> + Send + Sync + use<> {
     let config = config.clone();
-    let policy = move |role: Option<Role>| {
+    move |role: Option<Role>| {
         let roles: Arc<dyn AccessPolicy> =
             Arc::new(RolePolicy::new(role, Role::Admin, PolicyVersion(0)));
         let inner = match &extra {
@@ -478,7 +472,50 @@ pub fn provider_sessions(
             }
         };
         PathPrefixPolicy::from_config(&config, inner)
-    };
+    }
+}
+
+/// Builds the session of one MCP tool call, for the principal and role of its token.
+pub type McpSessionFactory = dyn Fn(Principal, Role) -> Result<Session, KrishivError> + Send + Sync;
+
+/// The session factory of the MCP HTTP route: each call's session acts for the token's principal
+/// under the policy [`provider_sessions`] gives the same caller over Connect. It only reads, runs
+/// built-in functions only, and leaves `${...}` in a statement as written, whatever
+/// `krishiv.server.sql.substituteEnvironment` says. Denials are counted under the admin
+/// listener's surface, which serves the route.
+///
+/// # Errors
+/// As [`role_sessions`].
+pub fn mcp_sessions(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+) -> Result<Box<McpSessionFactory>, KrishivError> {
+    let policy = caller_policy(config, extra);
+    policy(None)?;
+    Ok(Box::new(move |principal: Principal, role: Role| {
+        let policy: Arc<dyn AccessPolicy> = Arc::new(policy(Some(role))?);
+        let profile = base.spark_profile();
+        let session = base.new_built_ins_only_session_as_with_profile(principal, policy, profile);
+        session.count_denials(Arc::clone(&denials), Surface::Admin);
+        Ok(session)
+    }))
+}
+
+/// [`role_sessions`] with another provider: each caller's policy is then
+/// `PathPrefixPolicy(IntersectionPolicy[role matrix, extra])`, so the caller needs both to allow
+/// (owner Q6), and the path confinement is still asked first.
+///
+/// # Errors
+/// As [`role_sessions`].
+pub fn provider_sessions(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+) -> Result<Box<SessionFactory>, KrishivError> {
+    let policy = caller_policy(config, extra);
     policy(None)?;
     Ok(Box::new(
         move |caller: &Authenticated, transport: Transport, profile: Option<SparkProfile>| {

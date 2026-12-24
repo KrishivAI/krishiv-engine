@@ -513,6 +513,7 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
         ("connect", cfg!(feature = "connect")),
         ("flight-sql", cfg!(feature = "flight-sql")),
         ("mcp", cfg!(feature = "mcp")),
+        ("mcp-http", cfg!(feature = "mcp-http")),
         ("collations-icu", cfg!(feature = "collations-icu")),
         ("tokio-console", cfg!(feature = "tokio-console")),
         ("telemetry-logs", cfg!(feature = "telemetry-logs")),
