@@ -12,6 +12,7 @@ SQL goes over [Arrow Flight SQL](flight-sql.md), so the server needs the `flight
 
 ## Save the blocks once
 
+<!-- no-run: needs prefect and prefect-krishiv -->
 ```python
 from prefect_krishiv import KrishivConnector, KrishivCredentials
 
@@ -23,6 +24,7 @@ Prefect stores the token as a secret value.
 
 ## Flows
 
+<!-- no-run: needs prefect and prefect-krishiv -->
 ```python
 from prefect import flow
 from prefect_krishiv import KrishivConnector
@@ -40,6 +42,7 @@ def daily_orders() -> int:
 
 For DataFrame code, use the task, or `spark_session()` inside a task of your own:
 
+<!-- no-run: needs prefect and prefect-krishiv -->
 ```python
 from prefect import flow
 from prefect_krishiv import KrishivConnector, krishiv_spark_task
