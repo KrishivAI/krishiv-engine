@@ -40,11 +40,8 @@ fn fixture() -> PathBuf {
 
 fn cases() -> serde_json::Map<String, Value> {
     let text = std::fs::read_to_string(fixture().join("goldens.json")).unwrap();
-    let mut all: Value = serde_json::from_str(&text).unwrap();
-    match all["cases"].take() {
-        Value::Object(cases) => cases,
-        other => panic!("cases: {other}"),
-    }
+    let all: Value = serde_json::from_str(&text).unwrap();
+    all["cases"].as_object().unwrap().clone()
 }
 
 /// A JSON object of strings.
@@ -137,11 +134,11 @@ pub(super) fn session(address: &str, settings: &[(&str, &str)]) -> Session {
 /// A column's name, `simpleString` type and nullability.
 pub(super) type Column = (String, String, bool);
 
+/// The columns of an answer, and its rows with every value as a string.
+pub(super) type Answer = (Vec<Column>, Vec<Vec<Option<String>>>);
+
 /// The columns of `sql`, and its rows cast to strings as the generator casts them, sorted.
-pub(super) fn read(
-    s: &Session,
-    sql: &str,
-) -> Result<(Vec<Column>, Vec<Vec<Option<String>>>), KrishivError> {
+pub(super) fn read(s: &Session, sql: &str) -> Result<Answer, KrishivError> {
     let schema = block_on(async { s.sql(sql).await?.schema().await })?;
     let columns: Vec<Column> = schema
         .fields()

@@ -103,7 +103,7 @@ mod tests {
 
     fn write(o: &mut dyn TOutputProtocol, partitions: &[Sent]) -> thrift::Result<()> {
         field(o, TType::List, 0)?;
-        let n = i32::try_from(partitions.len()).unwrap();
+        let n = i32::try_from(partitions.len()).map_err(|e| thrift::Error::from(e.to_string()))?;
         o.write_list_begin(&TListIdentifier::new(TType::Struct, n))?;
         for (values, location) in partitions {
             o.write_struct_begin(&TStructIdentifier::new("Partition"))?;
@@ -155,7 +155,7 @@ mod tests {
     fn one_batch(sent: Vec<Sent>) -> Result<Vec<CatalogPartition>, KrishivError> {
         let (address, server) = metastore(vec!["dt=a"], vec![sent]);
         let got = catalog(&address, 1_000_000).load_partitions("web", "events", 3, 1, 10);
-        server.join().unwrap();
+        assert!(server.join().is_ok(), "the metastore's thread failed");
         got
     }
 

@@ -48,11 +48,8 @@ fn fixture(version: &str) -> serde_json::Map<String, Value> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../../tests/fixtures/spark-{version}/hive-text-partitions.json"
     ));
-    let mut all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    match all["cases"].take() {
-        Value::Object(cases) => cases,
-        other => panic!("cases: {other}"),
-    }
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    all["cases"].as_object().unwrap().clone()
 }
 
 /// Writes a case's files, whose bytes the fixture keeps as one character each, and its empty directories.
