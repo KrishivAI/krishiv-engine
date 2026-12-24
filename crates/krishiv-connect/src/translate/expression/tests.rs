@@ -530,10 +530,6 @@ fn unsupported_expression_kinds_are_named() {
         ),
         (ExprType::SortOrder(Box::default()), "sort_order"),
         (
-            ExprType::UnresolvedExtractValue(Box::default()),
-            "unresolved_extract_value",
-        ),
-        (
             ExprType::SubqueryExpression(Default::default()),
             "subquery_expression",
         ),

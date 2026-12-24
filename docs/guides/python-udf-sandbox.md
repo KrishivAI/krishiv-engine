@@ -86,7 +86,9 @@ All of these are set at start-up. Restart the server after a change.
 A worker starts with `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and `MKL_NUM_THREADS` set to `1`: NumPy and similar
 libraries would otherwise start one thread per core, which does not fit the memory limit on a machine with many
 cores. The server already runs several workers at once. A UDF that wants more threads can raise the number with
-[`threadpoolctl`](https://github.com/joblib/threadpoolctl), if the worker's interpreter has it.
+[`threadpoolctl`](https://github.com/joblib/threadpoolctl), if the worker's interpreter has it. `OMP_NUM_THREADS`
+also bounds any other OpenMP user in the worker, so a UDF that relied on such a library's own parallelism now runs
+on one thread.
 
 Up to 0.3.2 these variables are not set. If every UDF fails with `KRISHIV_PYTHON_WORKER_EXITED` and OpenBLAS
 `blas_thread_init` errors, start the server with `--conf krishiv.python.worker.memoryLimit=2GB`.

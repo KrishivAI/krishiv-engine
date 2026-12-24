@@ -94,8 +94,10 @@ pub struct PoolConfig {
     pub time_zone: Option<OsString>,
 }
 
-/// [`PoolConfig::free_threaded_memory_limit`]'s value: 2 GiB. A free-threaded CPython 3.14 worker that imports
-/// pyarrow and pandas does not start in 1.25 GiB.
+/// [`PoolConfig::free_threaded_memory_limit`]'s value: 2 GiB. With the sandbox off the bootstrap sets the limit
+/// after the interpreter has started, and a free-threaded CPython 3.14 has by then reserved about 1 GiB, so a
+/// worker that imports pyarrow and pandas does not start in 1.25 GiB. With the sandbox on the limit is set before
+/// `exec` and the interpreter reserves less.
 pub(crate) const DEFAULT_FREE_THREADED_MEMORY_LIMIT: u64 = 2 << 30;
 
 impl PoolConfig {
@@ -171,13 +173,21 @@ impl PoolConfig {
                 "krishiv.python.worker.tenantMemoryLimit is not below krishiv.python.worker.memoryLimit, so it \
                  changes nothing: it only lowers a tenant's workers' limit"
             );
+        } else if matches!((pool.tenant_memory_limit, pool.memory_limit), (Some(t), Some(m)) if t >= m)
+        {
+            tracing::warn!(
+                "krishiv.python.worker.tenantMemoryLimit is not below krishiv.python.worker.memoryLimit, so it \
+                 changes nothing for workers of interpreters with the GIL"
+            );
         }
         pool
     }
 
-    /// Whether `tenant_memory_limit` is set but not below `memory_limit` (the lower of the two applies).
+    /// Whether `tenant_memory_limit` is set but below no interpreter's general limit (the lower of the two
+    /// applies).
     pub(crate) fn tenant_memory_limit_ignored(&self) -> bool {
-        matches!((self.tenant_memory_limit, self.memory_limit), (Some(t), Some(m)) if t >= m)
+        let general = self.memory_limit.max(self.free_threaded_memory_limit);
+        matches!((self.tenant_memory_limit, general), (Some(t), Some(m)) if t >= m)
     }
 }
 
@@ -1459,6 +1469,7 @@ mod tests {
     fn a_tenant_memory_limit_not_below_the_general_one_is_flagged() {
         let mut config = PoolConfig {
             memory_limit: Some(1 << 30),
+            free_threaded_memory_limit: None,
             tenant_memory_limit: Some(512 << 20),
             ..PoolConfig::default()
         };
@@ -1467,6 +1478,10 @@ mod tests {
         assert!(config.tenant_memory_limit_ignored());
         config.tenant_memory_limit = Some(1 << 30);
         assert!(config.tenant_memory_limit_ignored());
+        // Below the free-threaded limit it applies to those workers, so it is not ignored.
+        config.free_threaded_memory_limit = Some(2 << 30);
+        config.tenant_memory_limit = Some(3 << 29);
+        assert!(!config.tenant_memory_limit_ignored());
         config.tenant_memory_limit = None;
         assert!(!config.tenant_memory_limit_ignored());
     }
