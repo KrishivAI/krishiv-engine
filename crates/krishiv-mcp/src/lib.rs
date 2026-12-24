@@ -10,6 +10,8 @@
 #![recursion_limit = "256"]
 
 pub mod gate;
+pub(crate) mod pipelines;
+mod progress;
 pub mod protocol;
 pub mod run;
 pub mod server;
