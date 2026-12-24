@@ -1,3 +1,4 @@
 {
-  "agent-activity": "system.ai.agent_activity"
+  "agent-activity": "system.ai.agent_activity",
+  "lineage-tables": "system.lineage.tables"
 }

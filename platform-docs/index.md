@@ -40,5 +40,6 @@ in review, or the design; its note says which, and values that are only design a
 - [Behind a reverse proxy](reference/reverse-proxy.md): the settings that give `platformd` the caller's address, and why sign-in needs them.
 - [Organizations and workspaces](reference/tenancy/index.md): what each owns, naming rules, deleting and restoring.
 - [`system.ai.agent_activity`](reference/system/agent-activity.md): one row per platform MCP tool call.
+- [`system.lineage.tables`](reference/system/lineage-tables.md): one row per run, table read and table written.
 
 The Krishiv engine has its own docs. Platform pages link to the engine's SQL reference and never copy it.
