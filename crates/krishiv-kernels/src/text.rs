@@ -132,6 +132,23 @@ pub fn spark_string_to_date(s: &str) -> Option<i32> {
     parse_date(s.as_bytes())
 }
 
+/// A date as Spark's `DateFormatter` prints it: `yyyy-MM-dd`, a `+` before years above 9999.
+#[must_use]
+pub fn spark_date_to_string(days: i32) -> String {
+    let mut out = String::new();
+    crate::cast::datetime::format_date(i64::from(days), &mut out);
+    out
+}
+
+/// The instant `micros` as Spark's fraction formatter prints it in `zone` (no zone for a
+/// `TIMESTAMP_NTZ`): the fraction without trailing zeros.
+#[must_use]
+pub fn spark_timestamp_to_string(micros: i64, zone: Option<&dyn TimeZoneRules>) -> String {
+    let mut out = String::new();
+    crate::cast::datetime::format_timestamp_in_zone(micros, zone, &mut out);
+    out
+}
+
 /// Spark's `DateTimeUtils.stringToTimestamp` (the default timestamp
 /// grammar of the CSV and JSON readers) as an instant: a zone or offset in
 /// `s`, else `session`. A time of day without a date (`10:00`) is on

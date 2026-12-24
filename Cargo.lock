@@ -3549,6 +3549,8 @@ dependencies = [
 name = "krishiv-connectors-jdbc"
 version = "0.3.0"
 dependencies = [
+ "arrow-buffer 60.2.0",
+ "krishiv-kernels",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

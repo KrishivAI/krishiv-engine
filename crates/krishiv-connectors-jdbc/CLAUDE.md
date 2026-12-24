@@ -6,6 +6,8 @@ ADR 0068 (krishiv-internal).
 ## Layout
 - `signin.rs`: the stream between the socket and the driver that judges the server's sign-in request (design 1.2).
 - `url.rs`: a `jdbc:postgresql:` URL and the driver options to connection properties, as pgjdbc (design 4.4).
+- `options.rs`: Spark's jdbc options.
+- `partition.rs`: Spark's partition `WHERE` clauses (`decimal.rs`: its `BigDecimal` rounding).
 - `java.rs`: Java's text parsing rules.
 
 ## Rules

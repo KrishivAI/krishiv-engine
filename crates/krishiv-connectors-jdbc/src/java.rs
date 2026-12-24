@@ -17,3 +17,25 @@ pub(crate) fn digit(c: char) -> Option<u32> {
         .iter()
         .find_map(|zero| c.checked_sub(*zero).filter(|value| *value < 10))
 }
+
+/// `java.lang.Long.parseLong`: an optional sign and decimal digits, nothing else.
+pub(crate) fn long(text: &str) -> Option<i64> {
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    // Accumulates below zero, where `Long.MIN_VALUE` fits.
+    let mut value: i64 = 0;
+    for c in digits.chars() {
+        value = value.checked_mul(10)?.checked_sub(i64::from(digit(c)?))?;
+    }
+    if negative {
+        Some(value)
+    } else {
+        value.checked_neg()
+    }
+}

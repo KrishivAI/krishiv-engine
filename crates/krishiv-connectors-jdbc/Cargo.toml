@@ -12,6 +12,8 @@ publish = false
 workspace = true
 
 [dependencies]
+arrow-buffer.workspace = true
+krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 thiserror.workspace = true
 tokio.workspace = true
 

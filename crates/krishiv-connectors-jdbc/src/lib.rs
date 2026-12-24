@@ -3,7 +3,9 @@
 
 #![forbid(unsafe_code)]
 
+mod decimal;
 mod java;
 pub mod options;
+pub mod partition;
 pub mod signin;
 pub mod url;
