@@ -973,9 +973,9 @@ dependencies = [
 
 [[package]]
 name = "datasketches"
-version = "0.6.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17518a0e88b8a18c546a855d9db6455caaea7865774364bff759edf6a4731aca"
+checksum = "664a39706515e5585618f0c835cac28b5038a5025f49d242fa788118e1acc588"
 
 [[package]]
 name = "debug_unsafe"
@@ -2040,6 +2040,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-connector-sdk"
+version = "0.0.2"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "futures-core",
+]
+
+[[package]]
 name = "krishiv-connectors-delta"
 version = "0.3.0"
 dependencies = [
@@ -2088,6 +2097,7 @@ dependencies = [
  "futures",
  "hashbrown",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-functions",
  "krishiv-io",
  "krishiv-kernels",
@@ -2309,6 +2319,7 @@ dependencies = [
  "futures",
  "iana-time-zone",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-functions",
  "krishiv-io",
