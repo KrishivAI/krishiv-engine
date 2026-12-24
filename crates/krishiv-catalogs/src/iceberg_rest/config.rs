@@ -103,6 +103,10 @@ pub struct RestConfig {
     /// this catalog's declared hosts, no redirects. `None` is a connector under no rule (embedded use, tests), still
     /// with no redirect followed and no ambient proxy.
     pub egress: Option<krishiv_store::PolicyConnector>,
+    /// The workspace address of the platform's metric view routes, when the declaration names one
+    /// (`option.metricViewsUrl`). The calls carry the credential and the acting user of the
+    /// catalog's own calls.
+    pub metric_views: Option<Url>,
 }
 
 /// Why a declaration is refused.
@@ -129,6 +133,7 @@ impl RestConfig {
             limits: RestLimits::default(),
             act_as_user: false,
             egress: None,
+            metric_views: None,
         })
     }
 

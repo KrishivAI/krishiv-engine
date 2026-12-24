@@ -426,8 +426,8 @@ fn alter_view_is_refused() {
     fails(
         &s,
         "ALTER VIEW mem.db.mv AS SELECT 1 AS a",
-        ErrorClass::InternalError,
-        "Unexpected ViewSchemaMode",
+        ErrorClass::KrishivMetricViewAlterAs,
+        "`mem`.`db`.`mv` is a metric view",
     );
 }
 

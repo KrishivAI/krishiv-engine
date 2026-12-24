@@ -251,6 +251,7 @@ impl Tokens {
                 pairs.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
                 let request = Request {
                     post: true,
+                    put: false,
                     delete: false,
                     url: endpoint.clone(),
                     bearer: None,

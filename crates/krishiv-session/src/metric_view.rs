@@ -101,5 +101,76 @@ pub(crate) fn bare_expressions(spec: &mut MetricViewSpec, options: &ParserOption
     }
 }
 
+/// What a metric view's YAML text declares, for a catalog that stores the parts beside the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MetricViewOutline {
+    /// `source`, as written.
+    pub source: MetricViewOutlineSource,
+    /// `filter`, as written.
+    pub filter: Option<String>,
+    /// `dimensions`, in YAML order.
+    pub dimensions: Vec<MetricViewOutlineColumn>,
+    /// `measures`, in YAML order.
+    pub measures: Vec<MetricViewOutlineColumn>,
+}
+
+/// The source of a [`MetricViewOutline`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MetricViewOutlineSource {
+    /// A table or view name.
+    Asset(String),
+    /// A query.
+    Sql(String),
+}
+
+/// A dimension or measure of a [`MetricViewOutline`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MetricViewOutlineColumn {
+    /// The name the YAML gives it.
+    pub name: String,
+    /// Its SQL expression, without an alias of its own.
+    pub expr: String,
+}
+
+/// Reads a metric view's YAML text into its parts, under the session settings it was created with
+/// (`options`, the pairs of [`MetricViewContent::options`](krishiv_plan::analyzer::MetricViewContent)).
+///
+/// # Errors
+/// `INVALID_METRIC_VIEW_YAML` with Spark's message.
+pub fn metric_view_outline(
+    yaml: &str,
+    options: &[(String, String)],
+) -> Result<MetricViewOutline, KrishivError> {
+    let options = ParserOptions::from_conf(|key| {
+        options
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    });
+    let mut spec = parse_metric_view_yaml(yaml, &options)?;
+    bare_expressions(&mut spec, &options);
+    let columns = |columns: Vec<MetricViewColumn>| {
+        columns
+            .into_iter()
+            .map(|c| MetricViewOutlineColumn {
+                name: c.name,
+                expr: c.expr,
+            })
+            .collect()
+    };
+    Ok(MetricViewOutline {
+        source: match spec.source {
+            MetricViewSource::Asset(name) => MetricViewOutlineSource::Asset(name),
+            MetricViewSource::Sql(query) => MetricViewOutlineSource::Sql(query),
+        },
+        filter: spec.filter,
+        dimensions: columns(spec.dimensions),
+        measures: columns(spec.measures),
+    })
+}
+
 #[cfg(test)]
 mod tests;
