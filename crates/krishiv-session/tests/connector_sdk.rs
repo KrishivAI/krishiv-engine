@@ -1087,7 +1087,8 @@ fn a_write_never_reads_its_own_target() {
     assert_eq!(*seen.lock().unwrap(), [7]);
 }
 
-/// The paths of `load` reach `open` of a registered connector as those of `save` do, not as options; a write of that read, to another path, writes what the read of the first path returned.
+/// The paths of `load` reach `open` of a registered connector as those of `save` do, not as options;
+/// a write of that read, to another path, writes what the read of the first path returned.
 #[test]
 fn a_loaded_path_is_read_and_a_write_to_another_path_never_reads_it() {
     let (seen, opens) = (Arc::default(), Arc::<Mutex<Vec<String>>>::default());

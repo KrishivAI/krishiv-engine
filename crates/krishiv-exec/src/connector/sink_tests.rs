@@ -356,6 +356,9 @@ fn run_keeping_executor(
         let mut first = None;
         while let Some(b) = stream.next().await {
             if let Err(e) = b {
+                if first.is_none() && log.count("abort finished") == 0 {
+                    log.push("error before the abort finished");
+                }
                 first.get_or_insert(e);
             }
         }
@@ -592,17 +595,19 @@ fn a_commit_outlives_a_cancel_and_a_late_failure_still_aborts() {
     }
 }
 
-/// A cancel while the job abort runs must not make the finished tasks undo their parts: the
-/// abort already has their messages (`abort_task` is only for attempts that lost to another).
+/// A caller may exit on the error, so the job abort has finished by the time it arrives.
 #[test]
 fn a_failed_write_returns_only_after_the_job_abort() {
     let (log, out, _) = run_at(false, "dies-uncancelled", Some("w-11"));
     assert!(out.is_err());
+    assert_eq!(log.count("error before the abort finished"), 0);
     assert_eq!(log.count("abort finished"), 1);
     assert_eq!(log.count("abort_task"), 0);
     assert_eq!(log.count("commit"), 0);
 }
 
+/// A cancel while the job abort runs must not make the finished tasks undo their parts: the
+/// abort already has their messages (`abort_task` is only for attempts that lost to another).
 #[test]
 #[expect(
     clippy::disallowed_methods,

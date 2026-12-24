@@ -427,3 +427,21 @@ fn a_copy_holds_the_same_connectors_and_then_goes_its_own_way() {
     assert_eq!(r.names(), ["range"]);
     assert_eq!(c.names(), ["other", "range"]);
 }
+
+#[test]
+fn paths_named_twice_or_as_no_json_array_are_refused() {
+    let save = vec!["y".to_owned()];
+    for (pairs, paths) in [
+        (&[("path", "x")][..], save.clone()),
+        (&[("paths", r#"["x"]"#)][..], save),
+        (&[("path", "x"), ("paths", r#"["y"]"#)][..], Vec::new()),
+        (&[("paths", "x")][..], Vec::new()),
+    ] {
+        let e = super::open_arguments("range", &opts(pairs), paths).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivConnectorInvalidOption,
+            "{pairs:?}"
+        );
+    }
+}

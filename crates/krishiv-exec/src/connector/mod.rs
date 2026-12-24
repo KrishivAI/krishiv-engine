@@ -135,11 +135,11 @@ pub fn sdk_options(
 
 /// The options and paths of an `open` request. The `path` and `paths` options, which is how a read's
 /// `load(paths)` names them (`paths` is a JSON array), reach the connector as `OpenRequest::paths`, after
-/// `paths`, the arguments of a write's `save`.
+/// `paths`, the arguments of a write's `save`. Only one of the three may name the paths, as in Spark.
 ///
 /// # Errors
-/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a secret reference, or a `paths` value that is not a JSON array
-/// of strings.
+/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a secret reference, a `paths` value that is not a JSON array
+/// of strings, or paths named twice.
 pub fn open_arguments(
     connector: &str,
     options: &BTreeMap<String, OptionValue>,
@@ -149,6 +149,20 @@ pub fn open_arguments(
     let mut rest = options.clone();
     rest.retain(|key, _| !is_path(key));
     let all = sdk_options(connector, options)?;
+    let named = usize::from(!paths.is_empty())
+        + ["path", "paths"]
+            .iter()
+            .filter(|key| all.get(key).is_some())
+            .count();
+    if named > 1 {
+        return Err(KrishivConnectorInvalidOption {
+            connector: connector.to_owned(),
+            message: "the paths are named twice: use one of `path`, `paths` or the argument of \
+                      `load` or `save`"
+                .to_owned(),
+        }
+        .into());
+    }
     for key in ["path", "paths"] {
         let value = match all.get(key) {
             None => continue,
