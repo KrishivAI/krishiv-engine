@@ -167,7 +167,7 @@ struct Tpch {
 async fn open(store: Arc<dyn ObjectStore>) -> Result<Tpch, KrishivError> {
     let sched = IoScheduler::new(IoConfig::default());
     let id = StoreId::new("memory://");
-    sched.register_store(id.clone(), Arc::clone(&store));
+    sched.register_store(id.clone(), store);
     let io = sched.context();
     let format: Arc<dyn FileFormat> = Arc::new(ParquetFormat);
     let options = FormatOptions::defaults(ParquetFormat.options());
@@ -177,9 +177,8 @@ async fn open(store: Arc<dyn ObjectStore>) -> Result<Tpch, KrishivError> {
     let mut listed = BTreeMap::new();
     for t in TABLES {
         let path = object_store::path::Path::from(format!("{t}.parquet").as_str());
-        let meta = object_store::ObjectStoreExt::head(store.as_ref(), &path)
-            .await
-            .unwrap();
+        // Through the scheduler, which retries a store error (`faults.rs`).
+        let meta = io.head(&id, &path).await?.unwrap();
         let files = vec![FileRef::from_meta(id.clone(), &meta)];
         listed.insert(
             format!("spark_catalog.default.{t}"),

@@ -146,6 +146,22 @@ fn store_errors_give_the_right_rows_or_an_error() {
     assert!(got.contains(&Ok(true)), "every query failed: {got:?}");
 }
 
+/// The first request of the run is a worker looking up its first file: it is
+/// retried like any other read, wherever a seed's faults land. The worker
+/// listens only once its tables are open, so the wait before the retry can
+/// cost the first query its connection; the next one finds the worker up.
+#[test]
+fn a_store_error_while_a_worker_opens_its_tables_is_retried() {
+    let first = Rule {
+        op: Op::Get,
+        pick: Pick::Nth(0, 1),
+        moment: Moment::Before,
+    };
+    let (got, _, log) = outcomes(&plan(vec![]), &[first], 2, Duration::from_secs(1));
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(got[1], Ok(true), "{got:?}");
+}
+
 #[test]
 fn the_same_seed_and_faults_give_the_same_run() {
     let plan = plan(vec![(mid_stage(), What::Crash(worker(1)))]);
