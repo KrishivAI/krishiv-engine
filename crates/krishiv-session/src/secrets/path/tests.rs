@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the checked walk to a secret file: links, modes, the size cap and UTF-8.
+
 use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
