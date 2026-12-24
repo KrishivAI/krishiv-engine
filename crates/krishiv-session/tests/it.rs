@@ -490,6 +490,8 @@ mod python_udf;
 mod python_udtf;
 #[path = "query_group_limits.rs"]
 mod query_group_limits;
+#[path = "query_history.rs"]
+mod query_history;
 #[path = "query_scan_limit.rs"]
 mod query_scan_limit;
 #[path = "query_start.rs"]
