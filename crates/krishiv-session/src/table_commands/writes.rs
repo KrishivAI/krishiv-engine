@@ -38,6 +38,16 @@ impl Session {
             && !self.temp_entry_of(name, env)
         {
             if table.view.is_none() {
+                // A connector's table has no files: nothing here may write or measure it yet.
+                if crate::table_commands::connector_tables::is_connector_table(&table)
+                    && (access == Access::Write || operation == "ANALYZE TABLE")
+                {
+                    return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
+                        table_name: name.quoted(),
+                        operation: operation.to_owned(),
+                    }
+                    .into());
+                }
                 // INSERT writes through the Delta writer (`delta_writes.rs`), DELETE, UPDATE and
                 // MERGE through its row-level table (`row_level.rs`, `merge.rs`); the other writes
                 // are refused by name (a read command never reaches here as a write).

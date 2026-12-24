@@ -872,6 +872,18 @@ impl Session {
                 ))
             })
             .collect::<Result<Vec<_>, KrishivError>>()?;
+        let using = v.using.as_ref().map(|u| {
+            u.parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".")
+        });
+        if let Some(connector) = using.and_then(|u| self.connector_named(&u)) {
+            self.create_connector_temp_view(v, name, connector, &columns, env, original)
+                .await?;
+            return self.empty_frame().await;
+        }
         // No column list: Spark reads the schema from the files when the view is created (SQL-19, RS-8).
         let infer = columns.is_empty();
         let mut options = options_of(refuse_secret_options(&v.options, original)?, original);
@@ -1902,6 +1914,7 @@ use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
 mod provider;
+pub(crate) use provider::is_reserved_source;
 pub(crate) use provider::short_provider;
 mod assign;
 use assign::{Source, assign, can_store, overflow_in_table_insert};
@@ -1928,6 +1941,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+pub(crate) mod connector_tables;
 mod connector_writes;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;

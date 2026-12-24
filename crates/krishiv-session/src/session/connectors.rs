@@ -18,7 +18,9 @@ impl Session {
         }
         // Built-in and compiled-in short names come first (D5): a connector may not shadow one.
         let name = connector.name().into_owned();
-        if self.state.runtime.formats.contains(&name) {
+        if self.state.runtime.formats.contains(&name)
+            || crate::table_commands::is_reserved_source(&name)
+        {
             return Err(krishiv_common::error::DataSourceAlreadyExists { provider: name }.into());
         }
         self.state.connectors.register(Arc::new(connector))

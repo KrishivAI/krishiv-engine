@@ -19,6 +19,19 @@ impl Session {
             return Ok(done);
         }
         let env = self.query_env();
+        if let Some(using) = &t.using {
+            let written = using
+                .parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            if let Some(connector) = self.connector_named(&written) {
+                self.create_connector_table(t, original, connector, written)
+                    .await?;
+                return self.empty_frame().await;
+            }
+        }
         #[cfg(feature = "delta")]
         if let Some(path) = self.delta_path_target(t, &env)? {
             self.create_delta_path_table(t, &path, original).await?;

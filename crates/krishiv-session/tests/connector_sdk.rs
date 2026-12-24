@@ -1156,3 +1156,128 @@ fn a_stored_view_over_a_connector_is_refused_once_the_key_is_off() {
         "{err}"
     );
 }
+
+fn run(s: &Session, sql: &str) -> Result<(), krishiv_common::error::KrishivError> {
+    let df = block_on(s.sql(sql))?;
+    block_on(df.collect()).map(drop)
+}
+
+fn refused(s: &Session, sql: &str) -> ErrorClass {
+    run(s, sql).unwrap_err().error_class()
+}
+
+#[test]
+fn a_table_and_a_temporary_view_using_a_connector_read_it() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '6')").unwrap();
+    run(
+        &s,
+        "CREATE TABLE d (id BIGINT, twice BIGINT) USING RaNgE OPTIONS (N '4')",
+    )
+    .unwrap();
+    run(&s, "CREATE TEMPORARY VIEW v USING range OPTIONS (n '3')").unwrap();
+    run(
+        &s,
+        "CREATE OR REPLACE TEMPORARY VIEW v USING range OPTIONS (n '5')",
+    )
+    .unwrap();
+    assert_eq!(scalar(&s, "SELECT sum(t.twice) FROM t"), 30);
+    assert_eq!(scalar(&s, "SELECT count(*) FROM default.d"), 4);
+    assert_eq!(scalar(&s, "SELECT sum(v.id) FROM v"), 10);
+    // `IF NOT EXISTS` on an existing table opens nothing.
+    run(&s, "CREATE TABLE IF NOT EXISTS t USING range").unwrap();
+    assert_eq!(
+        refused(&s, "CREATE TABLE t USING range OPTIONS (n '1')"),
+        ErrorClass::TableOrViewAlreadyExists
+    );
+    run(&s, "DROP TABLE t").unwrap();
+    assert_eq!(
+        refused(&s, "SELECT * FROM t"),
+        ErrorClass::TableOrViewNotFound
+    );
+}
+
+#[test]
+fn a_column_list_must_be_the_connectors_schema() {
+    let s = session(true);
+    for (columns, class) in [
+        (
+            "(id BIGINT)",
+            ErrorClass::IncompatibleDataForTableCannotFindData,
+        ),
+        (
+            "(twice BIGINT, id BIGINT)",
+            ErrorClass::IncompatibleDataForTableCannotFindData,
+        ),
+        (
+            "(id BIGINT, twice STRING)",
+            ErrorClass::IncompatibleDataForTableCannotSafelyCast,
+        ),
+    ] {
+        let sql = format!("CREATE TABLE t {columns} USING range OPTIONS (n '2')");
+        assert_eq!(refused(&s, &sql), class, "{columns}");
+    }
+}
+
+#[test]
+fn statements_a_connector_table_refuses() {
+    let s = session(true);
+    for sql in [
+        "CREATE TABLE t USING range OPTIONS (n '2') AS SELECT 1",
+        "CREATE OR REPLACE TABLE t USING range OPTIONS (n '2')",
+        "CREATE TABLE t USING range OPTIONS (n '2') LOCATION '/tmp/x'",
+        "CREATE TABLE t (id BIGINT, twice BIGINT) USING range PARTITIONED BY (id)",
+        "CREATE TABLE t (id BIGINT, twice BIGINT) USING range CLUSTERED BY (id) INTO 2 BUCKETS",
+    ] {
+        assert_eq!(
+            refused(&s, sql),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{sql}"
+        );
+    }
+    let err = run(
+        &s,
+        "CREATE TABLE t USING range OPTIONS (n '2', password 'hunter2')",
+    )
+    .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(err.to_string().contains("password") && !err.to_string().contains("hunter2"));
+    assert_eq!(
+        refused(&s, "CREATE TABLE t USING nobody"),
+        ErrorClass::DataSourceNotFound
+    );
+}
+
+#[test]
+fn file_statements_on_a_connector_table_are_refused() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
+    for sql in [
+        "INSERT INTO t VALUES (1, 2)",
+        "INSERT OVERWRITE t VALUES (1, 2)",
+        "TRUNCATE TABLE t",
+        "ANALYZE TABLE t COMPUTE STATISTICS",
+        "DELETE FROM t",
+        "UPDATE t SET id = 1",
+        "MSCK REPAIR TABLE t",
+    ] {
+        assert!(run(&s, sql).is_err(), "{sql}");
+    }
+    assert_eq!(scalar(&s, "SELECT count(*) FROM t"), 2);
+}
+
+#[test]
+fn the_key_gates_using_a_connector() {
+    let s = session(false);
+    assert_eq!(
+        refused(&s, "CREATE TABLE t USING range OPTIONS (n '2')"),
+        ErrorClass::KrishivExperimentalFeatureDisabled
+    );
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
+    s.conf().set(KEY, "false").unwrap();
+    assert_eq!(
+        refused(&s, "SELECT * FROM t"),
+        ErrorClass::KrishivExperimentalFeatureDisabled
+    );
+}
