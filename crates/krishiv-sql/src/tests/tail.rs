@@ -1389,6 +1389,41 @@ fn nesting_bound_counts_brackets_cases_angles_and_arrows() {
     assert_eq!(bound("x -> (x)"), 2);
     // a lambda ends with its bracket, so lambdas side by side do not add up
     assert_eq!(bound("f(x -> x) + f(x -> x) + f(x -> x)"), 2);
+    // or at a comma
+    assert_eq!(bound("SELECT x -> x, y -> y, z -> z"), 1);
+    assert_eq!(bound("f(x -> y -> (x), z -> z)"), 4);
+    assert_eq!(bound("f(x -> x::MAP<INT, INT>, z -> z)"), 3);
+}
+
+/// A chain of set operations is a deep tree; a level stands for eight of them, those around a place added up.
+#[test]
+fn nesting_bound_counts_set_operations() {
+    let bound = |sql: &str| crate::parser::nesting_bound(sql, &crate::lexer::tokenize(sql));
+    let chain = |n: usize| format!("SELECT 1{}", " UNION SELECT 1".repeat(n));
+    assert_eq!(bound(&chain(7)), 0);
+    assert_eq!(bound(&chain(8)), 1);
+    assert_eq!(bound(&chain(1000)), 125);
+    for op in ["EXCEPT", "INTERSECT", "MINUS", "union"] {
+        let sql = format!("SELECT 1{}", format!(" {op} SELECT 1").repeat(16));
+        assert_eq!(bound(&sql), 2, "{op}");
+    }
+    assert_eq!(bound(&format!("({})", chain(16))), 3);
+    assert_eq!(bound(&format!("{} UNION ({})", chain(7), chain(8))), 3);
+    // side by side they do not add up
+    let sql = format!("SELECT ({}), ({})", chain(16), chain(16));
+    assert_eq!(bound(&sql), 3);
+    let sql = format!("BEGIN {}; {}; END", chain(16), chain(16));
+    assert_eq!(bound(&sql), 2);
+    // prefix operators are no levels
+    assert_eq!(bound(&format!("SELECT {}a", "NOT ".repeat(900))), 0);
+}
+
+/// Brackets that close nothing are not looked up among the open levels: this takes minutes when they are.
+#[test]
+fn nesting_bound_is_linear_in_unmatched_brackets() {
+    let bound = |sql: &str| crate::parser::nesting_bound(sql, &crate::lexer::tokenize(sql));
+    let sql = "CASE ".repeat(500_000) + &")".repeat(500_000);
+    assert_eq!(bound(&sql), 500_000);
 }
 
 /// `end` is a name too: it closes a `CASE` only after an operand, so the bound is never below the real nesting.
@@ -1398,6 +1433,8 @@ fn nesting_bound_takes_end_for_a_name_where_an_operand_starts() {
     assert_eq!(bound(&"(end + ".repeat(20)), 20);
     assert_eq!(bound(&"CASE WHEN end THEN ".repeat(20)), 20);
     assert_eq!(bound(&"CASE WHEN a REGEXP end THEN ".repeat(20)), 20);
+    assert_eq!(bound(&"CASE WHEN a RLIKE end THEN ".repeat(20)), 20);
+    assert_eq!(bound(&"CASE WHEN a RLIKE 'b' THEN 1 END + ".repeat(20)), 1);
     assert_eq!(bound(&"CASE WHEN t.end THEN ".repeat(20)), 20);
     assert_eq!(bound(") ) ((1))"), 2, "a bracket too many closes nothing");
     // a real `END` closes its `CASE`, whatever operand it follows
@@ -1415,7 +1452,8 @@ fn nesting_bound_takes_end_for_a_name_where_an_operand_starts() {
         "INTERVAL '1' day",
     ] {
         let sql = format!("CASE WHEN a THEN 1 ELSE {last} END + ").repeat(20);
-        assert!(bound(&sql) <= 2, "{last}: {}", bound(&sql));
+        let depth = if last.ends_with([')', ']']) { 2 } else { 1 };
+        assert_eq!(bound(&sql), depth, "{last}");
     }
     // the `CASE` statements of a script
     let sql = "CASE WHEN a THEN SELECT 1; END CASE; ".repeat(20);

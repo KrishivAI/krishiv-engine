@@ -93,6 +93,12 @@ fn made_up() -> Vec<String> {
             "(SELECT ".repeat(depth),
             ")".repeat(depth)
         ));
+        for chain in [" UNION SELECT 1", " EXCEPT SELECT 1", " AND true"] {
+            texts.push(format!("SELECT 1{}", chain.repeat(depth)));
+        }
+        for prefix in ["NOT ", "- ", "~ "] {
+            texts.push(format!("SELECT {}1", prefix.repeat(depth)));
+        }
         // `end` is a name here and closes nothing.
         texts.push(format!(
             "SELECT {}1{}",

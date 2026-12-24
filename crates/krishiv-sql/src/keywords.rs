@@ -729,9 +729,9 @@ pub(crate) fn keyword_ends_operand(word: &str) -> bool {
     let Some(up) = upper(word, &mut buf) else {
         return true;
     };
-    // `REGEXP` is an operator that `sql_keywords()` does not list.
+    // `REGEXP` and `RLIKE` are operators that `sql_keywords()` does not list.
     OPERAND_KEYWORDS.binary_search(&up).is_ok()
-        || !(up == "REGEXP"
+        || !(matches!(up, "REGEXP" | "RLIKE")
             || SQL_KEYWORDS.binary_search_by(|(k, _)| k.cmp(&up)).is_ok()
             || SQL_KEYWORDS_4_3.iter().any(|(k, _)| *k == up))
 }

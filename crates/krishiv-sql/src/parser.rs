@@ -12,7 +12,7 @@
 //! build left-deep trees (operator chains, set operations, postfix chains)
 //! account for the height they add with [`Parser::measured`] and
 //! [`Parser::grow`], so no tree nests deeper than [`MAX_DEPTH`]. A statement
-//! nested deeper than [`INLINE_NESTING`] brackets parses on a thread whose
+//! nested deeper than [`INLINE_NESTING`] levels parses on a thread whose
 //! stack fits that depth.
 
 mod access;
@@ -625,8 +625,8 @@ fn statement_span(src: &str, toks: &[Token]) -> Span {
     }
 }
 
-/// Bracket nesting (`(`, `[`, `CASE`, `<` of a complex type) parsed on the
-/// caller's stack; each level takes a few recursion levels.
+/// Nesting (by [`nesting_bound`]) parsed on the caller's stack; each level takes a few
+/// recursion levels.
 const INLINE_NESTING: usize = 16;
 
 /// What a token closes, in [`nesting_bound`].
@@ -638,46 +638,74 @@ enum Nest {
     Angle,
     /// `CASE`.
     Case,
-    /// A lambda's `->`: its body ends with the bracket around it.
+    /// A lambda's `->`: its body ends at a comma or with the bracket around it.
     Arrow,
 }
 
+/// Set operations that use at most the stack of one bracket level: a chain of them is a tree as
+/// deep as the chain, whose nodes are small. Measured in a Chromium worker with the module of
+/// `krishiv-sql-wasm`: below 240 nested scalar subqueries 495 fit and 600 do not.
+const SET_OPERATIONS_PER_LEVEL: usize = 8;
+
 /// An upper bound of the nesting of `toks`: brackets, `CASE`, the `<` of complex types and
-/// lambda bodies; every deep recursion of the parser is inside one of them. `case` and `end` are
-/// names too, so an `END` closes a `CASE` only where an operand ended: counting a level too many
-/// is harmless, one too few runs a deep statement on a small stack.
+/// lambda bodies, and a level for every [`SET_OPERATIONS_PER_LEVEL`] set operations around the
+/// same place. Other chains (`NOT NOT a`, `- - a`, `a AND b AND c`) are not counted: up to
+/// [`MAX_DEPTH`] they fit below the deepest brackets. `case` and `end` are names too, so an `END`
+/// closes a `CASE` only where an operand ended: counting a level too many is harmless, one too few
+/// runs a deep statement on a small stack.
 pub(crate) fn nesting_bound(src: &str, toks: &[Token]) -> usize {
-    let mut open: Vec<Nest> = Vec::new();
+    // Each open level with the set operations before it.
+    let mut open: Vec<(Nest, usize)> = Vec::new();
+    // Where the brackets are in `open`, so that a bracket too many costs nothing.
+    let mut brackets: Vec<usize> = Vec::new();
+    // The set operations of the open levels, and of the statement itself.
+    let mut sets = 0;
     let mut max = 0;
     let mut prev: Option<&Token> = None;
     for t in toks.iter().filter(|t| !t.kind.is_trivia()) {
         let is = |t: &Token, kw: &str| t.kind == TokenKind::Word && is_kw(t.span.text(src), kw);
         let after = |kw: &str| prev.is_some_and(|p| is(p, kw));
         match t.kind {
-            TokenKind::Sym(Sym::LParen | Sym::LBracket) => open.push(Nest::Bracket),
-            TokenKind::Sym(Sym::Lt) if after("ARRAY") || after("MAP") || after("STRUCT") => {
-                open.push(Nest::Angle);
+            TokenKind::Sym(Sym::LParen | Sym::LBracket) => {
+                brackets.push(open.len());
+                open.push((Nest::Bracket, sets));
             }
-            TokenKind::Sym(Sym::Arrow) => open.push(Nest::Arrow),
+            TokenKind::Sym(Sym::Lt) if after("ARRAY") || after("MAP") || after("STRUCT") => {
+                open.push((Nest::Angle, sets));
+            }
+            TokenKind::Sym(Sym::Arrow) => open.push((Nest::Arrow, sets)),
             TokenKind::Sym(Sym::RParen | Sym::RBracket) => {
-                if let Some(at) = open.iter().rposition(|n| *n == Nest::Bracket) {
+                if let Some(at) = brackets.pop() {
+                    sets = open.get(at).map_or(sets, |(_, before)| *before);
                     open.truncate(at);
                 }
             }
-            TokenKind::Sym(Sym::Gt) if open.last() == Some(&Nest::Angle) => {
-                open.pop();
+            TokenKind::Sym(Sym::Comma) => {
+                while let Some((_, before)) = open.pop_if(|(n, _)| *n == Nest::Arrow) {
+                    sets = before;
+                }
+            }
+            // The next statement of a script.
+            TokenKind::Sym(Sym::Semi) => sets = open.last().map_or(0, |(_, before)| *before),
+            TokenKind::Sym(Sym::Gt) => {
+                open.pop_if(|(n, _)| *n == Nest::Angle);
             }
             // `END CASE` closes a script's `CASE` statement.
-            _ if is(t, "CASE") && !after("END") => open.push(Nest::Case),
-            _ if is(t, "END")
-                && open.last() == Some(&Nest::Case)
-                && prev.is_some_and(|p| ends_operand(src, p)) =>
+            _ if is(t, "CASE") && !after("END") => open.push((Nest::Case, sets)),
+            _ if is(t, "END") && prev.is_some_and(|p| ends_operand(src, p)) => {
+                if let Some((_, before)) = open.pop_if(|(n, _)| *n == Nest::Case) {
+                    sets = before;
+                }
+            }
+            _ if ["UNION", "EXCEPT", "INTERSECT", "MINUS"]
+                .iter()
+                .any(|kw| is(t, kw)) =>
             {
-                open.pop();
+                sets += 1;
             }
             _ => {}
         }
-        max = max.max(open.len());
+        max = max.max(open.len() + sets / SET_OPERATIONS_PER_LEVEL);
         prev = Some(t);
     }
     max
@@ -685,7 +713,7 @@ pub(crate) fn nesting_bound(src: &str, toks: &[Token]) -> usize {
 
 /// Whether an `END` after `t` closes a `CASE`: `t` ends an operand, or a statement of a script.
 /// When it is not certain, no.
-fn ends_operand(src: &str, t: &Token) -> bool {
+pub(crate) fn ends_operand(src: &str, t: &Token) -> bool {
     match t.kind {
         TokenKind::Sym(Sym::RParen | Sym::RBracket | Sym::Question | Sym::Semi)
         | TokenKind::QuotedIdent

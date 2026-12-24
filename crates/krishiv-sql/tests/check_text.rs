@@ -56,6 +56,11 @@ fn a_script_is_one_statement() {
         "BEGIN SELECT 1 end; END",
         "BEGIN IF true THEN SELECT 1 end; END IF; END",
         "BEGIN DROP TABLE IF EXISTS t; END",
+        "BEGIN SELECT t.case FROM t; END",
+        "BEGIN SELECT case FROM t; END",
+        "BEGIN SELECT handler, begin FROM t; END",
+        "BEGIN IF true THEN SELECT CASE WHEN end IS NULL THEN 0 ELSE end END FROM t; END IF; END",
+        "BEGIN IF CASE WHEN true THEN t.case END THEN IF true THEN SELECT 1; END IF; END IF; END",
     ];
     for script in scripts {
         parse_statement(script, &ParserOptions::default())
@@ -133,7 +138,10 @@ fn the_deepest_statement_counts() {
 /// A secret is not echoed, as in `parse_statement`.
 #[test]
 fn a_secret_is_not_in_the_message() {
-    for e in check("SELECT 1; CREATE CONNECTION c OPTIONS (password 'hunter2' 'hunter3' x)") {
-        assert!(!e.message.contains("hunter"), "{e:?}");
-    }
+    let create = "CREATE CONNECTION c OPTIONS (password 'hunter2' 'hunter3' x)";
+    let alone = parse_statement(create, &ParserOptions::default()).unwrap_err();
+    let errors = check(&format!("SELECT 1; {create}"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].error_class, alone.error.error_class().name());
+    assert!(!errors[0].message.contains("hunter"), "{errors:?}");
 }

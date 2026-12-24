@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::keywords::is_kw;
 use crate::lexer::{Sym, Token, TokenKind, tokenize};
-use crate::parser::nesting_bound;
+use crate::parser::{ends_operand, nesting_bound};
 use crate::{ParserOptions, parse_statement};
 
 /// The error of one statement of a text, with its place in the whole text.
@@ -110,8 +110,10 @@ pub fn statement_ranges(sql: &str) -> Vec<Range<usize>> {
 }
 
 /// The nesting of the deepest statement of `sql`, counted from its tokens before anything is
-/// parsed: brackets, `CASE`, the `<` of complex types and lambda bodies. It may be too high, not
-/// too low, so a caller with a small stack can refuse a text by it.
+/// parsed: brackets, `CASE`, the `<` of complex types, lambda bodies, and long chains of set
+/// operations (eight count as a level). It may be too high, so a caller with a small stack can
+/// refuse a text by it. Chains of other operators (`NOT NOT a`) are not counted: they take little
+/// stack, and the parser limits them itself.
 ///
 /// ```
 /// assert_eq!(krishiv_sql::deepest_nesting("SELECT (1); SELECT ((1)), (2)"), 2);
@@ -218,16 +220,28 @@ impl<'a> Script<'a> {
             .is_some_and(|t| t.kind == TokenKind::Sym(sym))
     }
 
+    /// Whether an operand ends before the token at `i`.
+    fn operand_before(&self, i: usize) -> bool {
+        let qualified = i > 1 && self.sym(i - 2, Sym::Dot);
+        qualified
+            || i.checked_sub(1)
+                .and_then(|p| self.toks.get(p))
+                .is_some_and(|t| ends_operand(self.sql, t))
+    }
+
     /// Reads the token at `i` and returns the index of the next one to read.
     fn step(&mut self, i: usize) -> usize {
         let fresh = std::mem::replace(&mut self.fresh, false);
         if self.sym(i, Sym::Semi) {
             self.fresh = true;
             self.handler = false;
+            // An expression ends here at the latest: `SELECT case FROM t;` opened none.
+            while self.open.pop_if(|o| *o == Open::CaseExpression).is_some() {}
             return i + 1;
         }
-        // `t.end` and `AS end` are names.
-        if i > 0 && (self.sym(i - 1, Sym::Dot) || self.word(i - 1, "AS")) && !self.word(i, "CASE") {
+        // `t.end`, `t.case` and `AS end` are names; `AS CASE` may start an expression.
+        if i > 0 && (self.sym(i - 1, Sym::Dot) || (self.word(i - 1, "AS") && !self.word(i, "CASE")))
+        {
             return i + 1;
         }
         if fresh {
@@ -236,6 +250,8 @@ impl<'a> Script<'a> {
                 self.fresh = true;
                 return i + 2;
             }
+            // `DECLARE EXIT HANDLER`; elsewhere `handler` is a name.
+            self.handler = self.word(i, "DECLARE") && self.word(i + 2, "HANDLER");
             for block in ["IF", "CASE", "WHILE", "REPEAT", "LOOP", "FOR"] {
                 if self.word(i, block) {
                     self.open.push(Open::Block(block));
@@ -254,8 +270,6 @@ impl<'a> Script<'a> {
         }
         if self.word(i, "CASE") {
             self.open.push(Open::CaseExpression);
-        } else if self.word(i, "HANDLER") {
-            self.handler = true;
         } else if self.word(i, "END") {
             // The statements of a block end with `;`, so its `END` starts a statement; any other
             // `end` is a name (`AS t(end)`), except in `END IF` and the like, and in a `CASE`.
@@ -264,8 +278,11 @@ impl<'a> Script<'a> {
                     self.open.pop();
                     return i + 2;
                 }
+                // After `WHEN` or `ELSE` it is a name.
                 Some(Open::CaseExpression) => {
-                    self.open.pop();
+                    if self.operand_before(i) {
+                        self.open.pop();
+                    }
                 }
                 Some(_) if fresh => {
                     self.open.pop();

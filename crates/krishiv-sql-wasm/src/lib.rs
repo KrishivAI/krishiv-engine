@@ -15,7 +15,7 @@ pub const RELEASES: [u8; 5] = [35, 40, 41, 42, 43];
 /// The deepest statement the module checks, by [`deepest_nesting`]. A server takes up to 1,000
 /// levels, but in a page each level uses the JavaScript engine's own call stack, which the module
 /// cannot enlarge. The smallest measured is that of a worker in Chromium 153, which fits 304 nested
-/// scalar subqueries, the shape that takes the most.
+/// scalar subqueries, the shape that takes the most. Chains of `UNION` add to it, so they count too.
 pub const MAX_NESTING: usize = 250;
 
 /// Checks `sql` for the Spark release `release` (43 is 4.3) and returns JSON:
@@ -92,10 +92,13 @@ fn options(conf: &str, release: u32) -> Result<ParserOptions, String> {
         texts.push((key, text));
     }
     let get = |key: &str| {
-        texts
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
+        let set = texts.iter().find(|(k, _)| k == key);
+        match set {
+            Some((_, v)) => Some(v.as_str()),
+            // On by default since Spark 4.0.
+            None if key == "spark.sql.ansi.enabled" && release < 40 => Some("false"),
+            None => None,
+        }
     };
     Ok(ParserOptions::from_conf(get).for_release(release))
 }
