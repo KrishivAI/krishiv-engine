@@ -405,6 +405,16 @@ fn function_never_raises(id: &FunctionId, args: &[std::sync::Arc<Expr>], ansi: b
         FunctionId::Registry { name, .. } => match name.as_str() {
             "coalesce" | "startswith" | "endswith" | "contains" | "substring" | "substr" => true,
             "try_add" | "try_subtract" | "try_multiply" | "try_divide" | "try_mod" => numeric(),
+            // Every INT is a day number and a second within a TIMESTAMP's
+            // range; a BIGINT of seconds can overflow its microseconds
+            // (Spark's `long overflow`: spark-golden `timestamp.sql`,
+            // `TIMESTAMP_SECONDS(1230219000123123)`, with and without ANSI).
+            "date_from_unix_date" | "timestamp_seconds" => args.iter().all(|a| {
+                matches!(
+                    type_of(a),
+                    Some(DataType::Byte | DataType::Short | DataType::Integer | DataType::Null)
+                )
+            }),
             _ => false,
         },
         // User code may raise (or fail its contract): never assumed pure.
@@ -593,6 +603,35 @@ mod tests {
 
     fn dec(p: u8, s: u8) -> DataType {
         DataType::Decimal(DecimalType::try_new(u32::from(p), u32::from(s)).unwrap())
+    }
+
+    /// Days and seconds of at most 32 bits always fit a DATE and a TIMESTAMP;
+    /// a BIGINT, a DECIMAL or a DOUBLE of seconds can overflow or be NaN.
+    #[test]
+    fn epoch_conversions_of_narrow_integers_never_raise() {
+        for ansi in [false, true] {
+            for t in [DataType::Byte, DataType::Short, DataType::Integer] {
+                let e = named("timestamp_seconds", vec![col("a", t)], DataType::Timestamp);
+                assert!(!may_raise(&e, ansi));
+            }
+            let days = vec![col("a", DataType::Integer)];
+            assert!(!may_raise(
+                &named("date_from_unix_date", days, DataType::Date),
+                ansi
+            ));
+            for t in [DataType::Long, DataType::Double, dec(10, 0)] {
+                let e = named("timestamp_seconds", vec![col("a", t)], DataType::Timestamp);
+                assert!(may_raise(&e, ansi));
+            }
+            // An argument that may raise still does.
+            let sum = cast(
+                col("s", DataType::String),
+                DataType::Integer,
+                CastMode::Ansi,
+            );
+            let e = named("timestamp_seconds", vec![sum], DataType::Timestamp);
+            assert!(may_raise(&e, ansi));
+        }
     }
 
     /// TPC-DS q04's argument: an exact decimal sum divided by `2` (cast to
