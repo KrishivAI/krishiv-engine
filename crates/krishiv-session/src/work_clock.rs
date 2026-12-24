@@ -11,12 +11,17 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use krishiv_exec::WorkloadClass;
+
 #[derive(Debug)]
 struct State {
     active: usize,
     changed_ms: i64,
     /// The queries waiting for admission, by session number.
     queued: HashMap<u64, usize>,
+    /// The admitted queries that have not ended, by class. Counted whatever
+    /// `krishiv.metrics.enabled` says, unlike the gauge `krishiv.query.active`.
+    running: HashMap<WorkloadClass, usize>,
 }
 
 /// The work of one runtime.
@@ -33,6 +38,7 @@ impl Default for WorkClock {
                 active: 0,
                 changed_ms: crate::system::now_ms(),
                 queued: HashMap::new(),
+                running: HashMap::new(),
             }),
         }
     }
@@ -71,6 +77,20 @@ impl WorkClock {
     /// The queries of session `session` waiting for admission.
     pub(crate) fn queued_in(&self, session: u64) -> usize {
         self.lock().queued.get(&session).copied().unwrap_or(0)
+    }
+
+    /// Counts one admitted query of `class` until the guard drops.
+    pub(crate) fn run(self: &Arc<Self>, class: WorkloadClass) -> RunningGuard {
+        *self.lock().running.entry(class).or_default() += 1;
+        RunningGuard {
+            clock: Arc::clone(self),
+            class,
+        }
+    }
+
+    /// The admitted queries of `class` that have not ended.
+    pub(crate) fn running_in(&self, class: WorkloadClass) -> usize {
+        self.lock().running.get(&class).copied().unwrap_or(0)
     }
 
     /// Since when there is no work (Unix milliseconds); `None` while there is some.
@@ -115,9 +135,37 @@ impl Drop for QueuedGuard {
     }
 }
 
+/// One admitted query that has not ended.
+#[derive(Debug)]
+pub(crate) struct RunningGuard {
+    clock: Arc<WorkClock>,
+    class: WorkloadClass,
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        if let Some(n) = self.clock.lock().running.get_mut(&self.class) {
+            *n = n.saturating_sub(1);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_queries_are_counted_by_class() {
+        let clock = Arc::new(WorkClock::default());
+        let a = clock.run(WorkloadClass::Interactive);
+        let b = clock.run(WorkloadClass::Batch);
+        assert_eq!(clock.running_in(WorkloadClass::Interactive), 1);
+        drop(a);
+        assert_eq!(clock.running_in(WorkloadClass::Interactive), 0);
+        assert_eq!(clock.running_in(WorkloadClass::Batch), 1);
+        drop(b);
+        assert_eq!(clock.running_in(WorkloadClass::Batch), 0);
+    }
 
     #[test]
     fn work_unsets_the_idle_time_and_its_end_sets_it() {

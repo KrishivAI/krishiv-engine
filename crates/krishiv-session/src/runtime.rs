@@ -984,6 +984,13 @@ impl EngineRuntime {
         self.work.idle_since_ms()
     }
 
+    /// The admitted queries of `class` that have not ended, of every session, whether or not
+    /// `krishiv.metrics.enabled` is set.
+    #[must_use]
+    pub fn running_queries(&self, class: WorkloadClass) -> usize {
+        self.work.running_in(class)
+    }
+
     /// The queries waiting for admission, of every session.
     #[must_use]
     pub fn queued_queries(&self) -> usize {

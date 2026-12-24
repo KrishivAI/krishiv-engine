@@ -98,15 +98,7 @@ impl SessionAdmin {
                     .map(|m| m.get(name).copied().unwrap_or((0, 0)));
                 ClassLoad {
                     workload_class: name.to_owned(),
-                    running: metrics
-                        .gauges
-                        .iter()
-                        .filter(|g| {
-                            g.name == "krishiv.query.active"
-                                && g.labels.iter().any(|(_, value)| value == name)
-                        })
-                        .map(|g| whole(g.value))
-                        .sum(),
+                    running: count(runtime.running_queries(class)),
                     queued: admitted.map(|a| a.0),
                     memory_reserved_bytes: admitted.map(|a| a.1),
                     queue_wait: Some(queue_wait(&metrics, name)),

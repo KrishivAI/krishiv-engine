@@ -491,7 +491,8 @@ pub struct ClassLoad {
     /// cancelled while it waited is not in it.
     #[prost(message, optional, tag = "5")]
     pub queue_wait: ::core::option::Option<LoadHistogram>,
-    /// Compute time of finished queries since start, in seconds.
+    /// Compute time of finished queries since start, in seconds. Like the spill and cache totals, it
+    /// counts only queries that ran with `krishiv.metrics.enabled` set.
     #[prost(double, tag = "6")]
     pub cpu_seconds: f64,
 }
@@ -505,7 +506,8 @@ pub struct CacheLoad {
     pub hits: i64,
 }
 /// Totals since start restart from 0 with the process, and a query adds to them when it finishes, so
-/// a long query shows late.
+/// a long query shows late. Spill, cache hits and `cpu_seconds` count only queries that ran with
+/// `krishiv.metrics.enabled` set; the other numbers do not depend on it.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetLoadResponse {
     /// Every class, busy or not.

@@ -426,7 +426,8 @@ message ClassLoad {
   // How long admitted queries waited for a slot, since start; one that ran at once counts as 0, one
   // cancelled while it waited is not in it.
   LoadHistogram queue_wait = 5;
-  // Compute time of finished queries since start, in seconds.
+  // Compute time of finished queries since start, in seconds. Like the spill and cache totals, it
+  // counts only queries that ran with `krishiv.metrics.enabled` set.
   double cpu_seconds = 6;
 }
 
@@ -438,7 +439,8 @@ message CacheLoad {
 }
 
 // Totals since start restart from 0 with the process, and a query adds to them when it finishes, so
-// a long query shows late.
+// a long query shows late. Spill, cache hits and `cpu_seconds` count only queries that ran with
+// `krishiv.metrics.enabled` set; the other numbers do not depend on it.
 message GetLoadResponse {
   // Every class, busy or not.
   repeated ClassLoad classes = 1;
