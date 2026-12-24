@@ -51,6 +51,8 @@ pub enum Decoder {
     Int8,
     /// `oid`.
     Oid,
+    /// `oid` as an array's element, which is a BIGINT.
+    ElementOid,
     /// `float4`.
     Float4,
     /// `float8`.
@@ -123,6 +125,7 @@ impl Decoder {
             oid::INT2 => Self::Int2,
             oid::INT4 => Self::Int4,
             oid::INT8 => Self::Int8,
+            oid::OID if in_array => Self::ElementOid,
             oid::OID => Self::Oid,
             oid::FLOAT4 => Self::Float4,
             oid::FLOAT8 => Self::Float8,
@@ -155,7 +158,7 @@ impl Decoder {
             Self::Bool | Self::OneBit => DataType::Boolean,
             Self::Int2 => DataType::Int16,
             Self::Int4 => DataType::Int32,
-            Self::Int8 => DataType::Int64,
+            Self::Int8 | Self::ElementOid => DataType::Int64,
             Self::Oid => DataType::Decimal128(20, 0),
             Self::Float4 => DataType::Float32,
             Self::Float8 => DataType::Float64,

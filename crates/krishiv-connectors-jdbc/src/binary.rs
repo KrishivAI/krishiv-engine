@@ -11,6 +11,9 @@ pub enum ValueError {
     /// A `numeric` that is `NaN`, infinite, or too large for the column's decimal type.
     #[error("a numeric value does not fit the column's decimal type")]
     OutOfRange,
+    /// An array with other dimensions or elements than its column can hold.
+    #[error("an array does not match the element type of its column")]
+    Mismatch,
 }
 
 const POSITIVE: u16 = 0;
