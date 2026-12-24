@@ -95,9 +95,10 @@ file](#share-a-sqlite-catalog-with-pyiceberg)), in every wheel, release binary a
 with the `catalog-iceberg-rest` feature has both). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
 in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
 and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` to use the session's own credentials
-for the prefixes you list instead. A maintenance procedure (`CALL lake.system.rewrite_data_files(...)`)
-asks the catalog for credentials that write, so it fails before it reads a file when the caller may not write the
-table. A catalog that answers with remote signing instead of credentials is refused
+for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writer's append) and a
+maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
+the table they change, and only for that table: a statement the caller may not write fails before it reads or writes a file,
+and the other tables it reads keep read credentials. A catalog that answers with remote signing instead of credentials is refused
 with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
 (its file is local), so `storage = vended` on it is refused.
 
@@ -170,6 +171,7 @@ with `storage = allowed-prefixes`, as in the [declaration above](#declare-a-cata
 default for `iceberg-rest`): the engine then asks the catalog for credentials that write, before it reads a file. A
 table that asks for remote signing is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
 
+<!-- no-run: needs a configured Iceberg REST catalog named lake -->
 ```sql
 CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);
 CALL lake.system.rewrite_data_files(table => 'sales.orders');

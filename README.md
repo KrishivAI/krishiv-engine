@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://krishiv.ai">
-    <img src="docs/assets/krishiv-banner.svg" alt="Krishiv: One Engine. Every Workload. Batch, streaming, incremental, SQL, Rust-native" width="100%">
+    <img src="docs/assets/krishiv-banner.svg" alt="Krishiv: One Engine. Every Workload." width="100%">
   </a>
 </p>
 

@@ -8,7 +8,7 @@ A dbt project can run its models on `krishiv server` in two ways.
 
 | | `dbt-krishiv` | dbt-spark's `session` method |
 |---|---|---|
-| Status | In development: not on a package index. Tested with dbt-spark's functional tests | Works with the released dbt-spark; its two faults below are not ours to fix |
+| Status | Alpha: not on a package index. Tested with dbt-spark's functional tests | Works with the released dbt-spark; its two faults below are not ours to fix |
 | Connection | Arrow Flight SQL (ADBC) | Spark Connect |
 | Needs where dbt runs | `dbt-krishiv`; no Java | `dbt-spark[session]` and `pyspark[connect]`; no Java |
 | dbt | Core 1.12 | tried with Core 1.12 and dbt-spark 1.11 |
