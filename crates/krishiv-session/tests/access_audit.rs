@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
-use krishiv_session::{DenyAll, Principal, PrincipalKind, Session};
+use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
+use krishiv_session::{AccessPolicy, DenyAll, EngineRuntime, Principal, PrincipalKind, Session};
 use tracing::field::{Field as TraceField, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -411,6 +412,73 @@ fn a_refusal_inside_explain_on_a_read_only_copy_leaves_one_audit_record() {
         let allowed = block_on(async { copy.sql("EXPLAIN SELECT 1 AS a").await?.collect().await });
         allowed.unwrap();
         assert!(take().is_empty(), "{name}: an allowed explain leaves none");
+    }
+}
+
+/// `EXPLAIN` of a definer view whose definer lost its grant leaves the record the `SELECT` leaves, with
+/// the definer and the table; the reader is shown neither.
+#[test]
+fn explain_of_a_definer_view_on_a_read_only_copy_leaves_the_whole_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let grants = Grants::new(Arc::new(MemoryGrantStore::new()));
+    let session = |name: &str, admin: bool| {
+        let inner: Arc<dyn AccessPolicy> = Arc::new(krishiv_session::AllowAll);
+        let policy = Arc::new(GrantsPolicy::new(Arc::clone(&grants), inner, admin));
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+            .grants(policy)
+            .build()
+            .unwrap()
+    };
+    let run = |s: &Session, sql: &str| block_on(async { s.sql(sql).await?.collect().await });
+    let (root, omar, lena) = (
+        session("root", true),
+        session("omar", false),
+        session("lena", false),
+    );
+    for (s, sql) in [
+        (&root, "CREATE NAMESPACE d"),
+        (&root, "CREATE TABLE d.hidden (a INT) USING parquet"),
+        (&root, "GRANT CREATE ON SCHEMA d TO user:omar"),
+        (&root, "GRANT SELECT ON TABLE d.hidden TO user:omar"),
+        (&root, "GRANT BROWSE ON TABLE d.hidden TO user:omar"),
+        (&root, "GRANT SELECT ON TABLE d.hidden TO user:lena"),
+        (
+            &omar,
+            "CREATE VIEW d.dv SQL SECURITY DEFINER AS SELECT a FROM d.hidden",
+        ),
+        (&omar, "GRANT SELECT ON VIEW d.dv TO user:lena"),
+        (&root, "REVOKE SELECT ON TABLE d.hidden FROM user:omar"),
+    ] {
+        run(s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let copy = lena.clone_read_only().unwrap();
+    let records = |sql: &str| {
+        let shown = match run(&copy, sql) {
+            Ok(out) => format!("{out:?}"),
+            Err(e) => e.to_string(),
+        };
+        assert!(!shown.contains("omar"), "{sql}: {shown}");
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition::<Vec<String>, _>(|r| r.contains("principal=lena "));
+        *all = rest;
+        own
+    };
+    let select = records("SELECT a FROM d.dv");
+    assert_eq!(select.len(), 1, "{select:?}");
+    assert!(select[0].contains("hidden"), "{select:?}");
+    for explain in ["EXPLAIN", "EXPLAIN EXTENDED", "EXPLAIN FORMAT JSON"] {
+        let sql = format!("{explain} SELECT a FROM d.dv");
+        assert_eq!(records(&sql), select, "{sql}");
     }
 }
 
