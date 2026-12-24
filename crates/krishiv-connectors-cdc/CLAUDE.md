@@ -8,6 +8,8 @@ Change data capture source connectors. Today: the PostgreSQL source (feature `po
 reach it yet, so no artifact links the crate.
 
 ## Layout
+- `src/position.rs` (tests in `position_tests.rs`): the position a stream leaves in its target's commits, for every kind
+  of source, and what a start makes of the target's history. It knows no table format; `History` reads one.
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
   byte stream the caller opened.
 - `src/postgres/copy.rs` (tests in `copy_tests.rs`): the first copy of a table: adding it to the publication, the
@@ -50,6 +52,8 @@ reach it yet, so no artifact links the crate.
 - Resume from `Commit::end`, never from `Begin::commit` or `Commit::commit`.
 - `standby_status(durable)` lets the server drop its log: pass only a position whose commit is durable in every
   attached table. `Slot::advance` is the only place that works it out.
+- A target's history decides where a stream goes on, never a hint from outside. A position that cannot be read stops the
+  start; passing it over would load rows twice.
 - Only `create.rs` makes the pipeline's own slot and publication, and only as `Permission` allows. A provided publication
   is never changed. Nothing drops a slot to free the server's disk: that loses changes, so it is a warning.
 - A change of the slot's tables counts only after its file is written; a damaged newest file is an error, never a
