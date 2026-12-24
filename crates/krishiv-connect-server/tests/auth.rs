@@ -1188,7 +1188,7 @@ async fn ml_clean_cache_succeeds_for_a_viewer() {
     let responses = execute(&run.channel, clean, Some(VIEWER))
         .await
         .expect("nothing to clean, for any role");
-    assert!(responses.is_empty(), "{} responses", responses.len());
+    assert_eq!(responses.len(), 1, "only the ml_command_result");
     assert!(denied(&run).is_empty(), "{:?}", denied(&run));
 }
 
