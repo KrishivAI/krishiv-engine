@@ -25,6 +25,8 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod views;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -43,10 +45,12 @@ use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
-    BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
-    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, TableChange,
-    TableIdent, TableInfo, TableMeta,
+    BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogViews, CatalogWrite,
+    CreateMode, DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable,
+    TableChange, TableIdent, TableInfo, TableMeta,
 };
+
+pub use views::CallerViews;
 
 use crate::auth::{InboundCredential, Method};
 use crate::catalog_decl::{
@@ -397,6 +401,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         None
     }
 
+    /// The metric views, when the catalog keeps them. The default keeps none.
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        None
+    }
+
     /// As `Catalog::epoch`.
     fn epoch(&self) -> u64 {
         0
@@ -587,6 +596,10 @@ impl CallerCatalog for ServerIdentity {
         self.0
             .as_soft_delete()
             .map(|_| self as &dyn CallerSoftDelete)
+    }
+
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        self.0.as_views().map(|_| self as &dyn CallerViews)
     }
 
     fn load_table<'a>(
@@ -1045,6 +1058,10 @@ impl Catalog for DeclaredCatalog {
     fn as_soft_delete(&self) -> Option<&dyn CatalogSoftDelete> {
         // Whether the built catalog keeps dropped objects is known once it is built, which a
         // lookup must not do: the calls below refuse when it does not.
+        Some(self)
+    }
+
+    fn as_views(&self) -> Option<&dyn CatalogViews> {
         Some(self)
     }
 }

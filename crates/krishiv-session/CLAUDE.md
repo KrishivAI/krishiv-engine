@@ -63,6 +63,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/intersection.rs` `IntersectionPolicy`
 - `src/metric_view.rs` `parse_metric_view_yaml`
 - `src/table_commands/metric_view.rs` `exec_create_metric_view`
+- `src/table_commands/declared_views.rs` metric view create, drop and refusals on a declared catalog; `src/catalog_registry/views.rs` `CallerViews`
 - `src/partition_keys.rs` the partition columns of `key=value` directories, for a `CREATE TABLE... LOCATION` without columns
 - `src/partitions.rs` partitioned and bucketed tables
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
@@ -138,6 +139,9 @@ the kind; every other `.view` read treats it as a view. Branches (4.2.1/4.3.0 go
 | `table_commands.rs` `altered_table` | Partition actions `EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE`; others `USE_ALTER_VIEW` with a bare `ALTER TABLE`. |
 | `table_commands/writes.rs` `stored_table_for` | INSERT `UNSUPPORTED_INSERT.RDD_BASED`, ANALYZE `UNSUPPORTED_FEATURE.ANALYZE_VIEW`, TRUNCATE etc. `NO_ALTERNATIVE`. |
 | `spark_catalog.rs` `table_of` | Table type `METRIC_VIEW`. |
+
+A metric view of a declared catalog is not a `ViewDef`: the catalog keeps it (`CallerViews`), and
+`table_commands/declared_views.rs` writes Spark's v2 answers (`tests/declared_metric_views.rs`).
 
 Unchanged, as a view: `access.rs`/`grants/` (`Securable::View`), `result_cache.rs`, `session/definer.rs`,
 `store_catalog.rs` (v2 `TableKind::View`), `view_schema.rs` (never reached: the read is refused first),

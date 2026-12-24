@@ -77,6 +77,7 @@ mod bind;
 mod builtins;
 mod catalog;
 mod catalog_soft_delete;
+mod catalog_views;
 mod catalog_write;
 mod char_varchar;
 mod coerce;
@@ -187,6 +188,10 @@ pub use catalog::{
     TableMeta,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
+pub use catalog_views::{
+    CatalogViews, CreateMetricViewOutcome, CreateMetricViewRequest, ExistingKind, LoadedMetricView,
+    MetricField, MetricFieldKind, MetricViewContent, ResolvedIn,
+};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
 pub use coerce::{cast_always_refused, cast_may_yield_null};

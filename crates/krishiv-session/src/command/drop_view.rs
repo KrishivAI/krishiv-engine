@@ -32,10 +32,19 @@ impl Session {
         // `DROP VIEW <current namespace>.<name>`, which `statement_targets` cannot give a
         // statement that may name a temporary view. The name is placed first, so a current
         // namespace that holds no stored views (`system`) keeps its `SCHEMA_NOT_FOUND`.
-        self.stored_namespace_in(env)?;
+        // A declared current catalog keeps its views itself.
+        let declared = self.declared_parts(vec![v.name.value.clone()], env);
+        if declared.is_none() {
+            self.stored_namespace_in(env)?;
+        }
         self.authorize_statement(&stored, StatementClass::Ddl, env)
             .await?;
-        let drop = async { self.drop_bare_stored_view(&v.name.value, v.if_exists, env) };
+        let drop = async {
+            match &declared {
+                Some(name) => self.drop_declared_view(name, v.if_exists, env).await,
+                None => self.drop_bare_stored_view(&v.name.value, v.if_exists, env),
+            }
+        };
         match self.owner_change(&stored, env) {
             Some(change) => self.with_owner_change(change, env, drop).await?,
             None => drop.await?,
@@ -55,7 +64,10 @@ impl Session {
     ) -> StatementClass {
         if let Statement::DropView(v) = statement
             && self.stored_drop_view(v, env).is_some()
-            && self.stored_namespace_in(env).is_ok()
+            && (self
+                .declared_parts(vec![v.name.value.clone()], env)
+                .is_some()
+                || self.stored_namespace_in(env).is_ok())
         {
             return StatementClass::Ddl;
         }
