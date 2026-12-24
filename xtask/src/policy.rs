@@ -94,6 +94,15 @@ impl DiffArgs {
         String::from_utf8(out.stdout).map_err(|_| format!("{path} is not valid UTF-8"))
     }
 
+    /// The text of `path` where the range starts (the merge base, as the `...` diffs use).
+    ///
+    /// # Errors
+    /// Returns the git failure message.
+    pub fn git_show_base(&self, path: &str) -> Result<String, String> {
+        let start = self.git(&["merge-base", &self.base, &self.head])?;
+        self.git(&["show", &format!("{}:{path}", start.trim())])
+    }
+
     /// `git diff -U0` of the range, for line-level reports.
     ///
     /// # Errors

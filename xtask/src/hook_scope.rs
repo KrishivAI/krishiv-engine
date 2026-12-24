@@ -2,7 +2,8 @@
 //! What the pre-push hook checks and tests for a push (`cargo xtask hook-scope`): the crates the
 //! push changes, without their dependents (those run in CI and the merge queue; pr-flow "Merge
 //! speed" 4). Documentation, scripts and workflows run no Rust tests, and a lock file or
-//! `deny.toml` change is built and checked with `cargo deny`. CI runs more (its own scope is
+//! `deny.toml` change is built and checked with `cargo deny`; so is a root `Cargo.toml` change
+//! that only touches `[workspace.dependencies]`. CI runs more (its own scope is
 //! [`crate::coverage::test_scope`]).
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
@@ -16,16 +17,17 @@ use crate::precheck::Pkg;
 pub enum HookScope {
     /// No Rust input changed.
     None,
-    /// Only `Cargo.lock` or `deny.toml`: build the workspace and run `cargo deny check`.
+    /// Only `Cargo.lock`, `deny.toml` or `[workspace.dependencies]`: build the workspace and run
+    /// `cargo deny check`.
     Lock,
     /// A change that can affect every crate.
     Workspace,
-    /// Check and test these packages: the changed ones only. `lock` is set when `Cargo.lock` or
-    /// `deny.toml` changed too, so the lock checks run as well.
+    /// Check and test these packages: the changed ones only. `lock` is set when a file of
+    /// [`HookScope::Lock`] changed too, so the lock checks run as well.
     Packages {
         /// The changed packages, sorted.
         names: Vec<String>,
-        /// Whether `Cargo.lock` or `deny.toml` changed too.
+        /// Whether the lock checks run too.
         lock: bool,
     },
 }
@@ -39,12 +41,35 @@ fn affects_every_crate(path: &str) -> bool {
         || path.starts_with("proto/")
 }
 
-/// Decides the scope from the changed `paths` and the workspace `pkgs`.
+/// Whether two versions of the root `Cargo.toml` differ in `[workspace.dependencies]` only (or not
+/// at all). A manifest that does not parse counts as a different one.
 #[must_use]
-pub fn hook_scope(paths: &[String], pkgs: &[Pkg]) -> HookScope {
+pub fn only_workspace_dependencies_differ(before: &str, after: &str) -> bool {
+    let without_dependencies = |text: &str| {
+        let mut manifest: toml::Table = text.parse().ok()?;
+        if let Some(workspace) = manifest.get_mut("workspace") {
+            workspace.as_table_mut()?.remove("dependencies");
+        }
+        Some(manifest)
+    };
+    match (without_dependencies(before), without_dependencies(after)) {
+        (Some(before), Some(after)) => before == after,
+        _ => false,
+    }
+}
+
+/// Decides the scope from the changed `paths` and the workspace `pkgs`. `manifest_like_lock`: the
+/// root `Cargo.toml` changed in `[workspace.dependencies]` only, so it counts as a `Cargo.lock`
+/// change.
+#[must_use]
+pub fn hook_scope(paths: &[String], pkgs: &[Pkg], manifest_like_lock: bool) -> HookScope {
     let mut touched = BTreeSet::new();
     let mut lock = false;
     for path in paths.iter().map(String::as_str) {
+        if path == "Cargo.toml" && manifest_like_lock {
+            lock = true;
+            continue;
+        }
         if affects_every_crate(path) {
             return HookScope::Workspace;
         }
@@ -108,7 +133,18 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| format!("cannot resolve --repo {}: {e}", args.repo().display()))?;
     let pkgs = crate::precheck::workspace_packages(&repo)?;
-    println!("{}", render(&hook_scope(&args.changed_paths()?, &pkgs)));
+    let paths = args.changed_paths()?;
+    let manifest_like_lock = paths.iter().any(|p| p == "Cargo.toml") && {
+        // A side that cannot be read (a new or deleted manifest) keeps the workspace scope.
+        match (
+            args.git_show_base("Cargo.toml"),
+            args.git_show_head("Cargo.toml"),
+        ) {
+            (Ok(before), Ok(after)) => only_workspace_dependencies_differ(&before, &after),
+            _ => false,
+        }
+    };
+    println!("{}", render(&hook_scope(&paths, &pkgs, manifest_like_lock)));
     Ok(())
 }
 
@@ -129,6 +165,10 @@ mod tests {
     }
 
     fn line(paths: &[&str]) -> String {
+        line_with(paths, false)
+    }
+
+    fn line_with(paths: &[&str], manifest_like_lock: bool) -> String {
         let pkgs = [
             pkg("low", &[]),
             pkg("mid", &["low"]),
@@ -136,7 +176,7 @@ mod tests {
             pkg("xtask", &[]),
         ];
         let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
-        render(&hook_scope(&paths, &pkgs))
+        render(&hook_scope(&paths, &pkgs, manifest_like_lock))
     }
 
     #[test]
@@ -199,6 +239,47 @@ mod tests {
                 "workspace",
                 "{path}"
             );
+        }
+    }
+
+    #[test]
+    fn a_shared_dependency_change_is_a_lock_change() {
+        assert_eq!(line_with(&["Cargo.toml", "Cargo.lock"], true), "lock");
+        assert_eq!(
+            line_with(&["Cargo.toml", "crates/top/src/lib.rs"], true),
+            "lock packages -p top"
+        );
+        // The other files that affect every crate still do.
+        assert_eq!(
+            line_with(&["Cargo.toml", "rust-toolchain.toml"], true),
+            "workspace"
+        );
+    }
+
+    #[test]
+    fn only_the_workspace_dependencies_table_is_ignored() {
+        let base = "[workspace]\nmembers = [\"a\"]\n[workspace.dependencies]\nx = \"1\"\n\
+                    [profile.dev]\ndebug = 0\n";
+        let same = only_workspace_dependencies_differ;
+        assert!(same(base, base));
+        assert!(same(
+            base,
+            &base.replace("x = \"1\"", "x = \"2\"\ny = \"1\"")
+        ));
+        assert!(same(
+            base,
+            &base.replace("[workspace.dependencies]\nx = \"1\"\n", "")
+        ));
+        for (from, to) in [
+            ("[\"a\"]", "[\"a\", \"b\"]"),
+            ("debug = 0", "debug = 1"),
+            (
+                "[profile.dev]",
+                "[patch.crates-io]\nx = \"3\"\n[profile.dev]",
+            ),
+            ("[profile.dev]", "[profile.dev"),
+        ] {
+            assert!(!same(base, &base.replace(from, to)), "{from} -> {to}");
         }
     }
 }
