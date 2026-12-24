@@ -16,12 +16,13 @@ const BASES = ["x", "y", "z"] as const;
 function lambda(f: (...args: Column[]) => Column, what: string, arity?: number, most = 3): Column {
   if (typeof f !== "function") throw new TypeError(`${what}: expected a function, got ${typeof f}`);
   // A function that fixes its arity (map_filter takes two) builds that many parameters whatever `f.length` says, so
-  // `k => k` still gives Spark the two it requires; transform and filter take one or two, so `f.length` decides
+  // `k => k` still gives Spark the two it requires (unlike PySpark, which would fail analysis); transform and filter take one or two, so `f.length` decides
   // (a default-valued parameter does not count in `length`: write `(x, i) => ...`).
   const n = arity ?? f.length;
   if (n < 1 || n > most || (arity !== undefined && f.length > arity)) {
+    const [wanted, got] = arity === undefined ? [`between 1 and ${most} arguments`, n] : [`${arity} argument${arity === 1 ? "" : "s"}`, f.length];
     throw new TypeError(
-      `[WRONG_NUM_ARGS_FOR_HIGHER_ORDER_FUNCTION] ${what}: the function should take between 1 and ${most} arguments, but takes ${arity !== undefined ? f.length : n}.`,
+      `[WRONG_NUM_ARGS_FOR_HIGHER_ORDER_FUNCTION] ${what}: the function should take ${wanted}, but takes ${got}.`,
     );
   }
   // Fresh names, so a lambda inside a lambda never captures its parent's variable.
@@ -76,16 +77,14 @@ export function aggregate(
   return s.call("aggregate", args);
 }
 
-/** Spark's `reduce`, an alias of `aggregate`. */
+/** Spark's `reduce`, an alias of `aggregate` (and rendered as it, as Python's is). */
 export function reduce(
   column: ColumnOrName,
   initialValue: ColumnOrName,
   merge: (acc: Column, x: Column) => Column,
   finish?: (acc: Column) => Column,
 ): Column {
-  const args = [s.name(column), s.name(initialValue), lambda(merge, "reduce", 2)];
-  if (finish !== undefined) args.push(lambda(finish, "reduce", 1));
-  return s.call("reduce", args);
+  return aggregate(column, initialValue, merge, finish);
 }
 
 /** Spark's `zip_with`: the arrays merged element by element with `f(left, right)`. */

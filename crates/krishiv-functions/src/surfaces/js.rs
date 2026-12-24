@@ -78,7 +78,7 @@ const HAND_WRITTEN: &[&str] = &["avg", "count", "max", "min", "sum"];
 /// Registry functions `js/src/functions/lambda.ts` writes by hand: the higher-order functions take an
 /// arrow function, which the generator has no parameter kind for, and `stack`, `log` and
 /// `unix_timestamp` have forms a signature row cannot say (the same cases Python writes by hand).
-const HAND_WRITTEN_REGISTRY: &[&str] = &[
+pub(super) const HAND_WRITTEN_REGISTRY: &[&str] = &[
     "aggregate",
     "array_sort",
     "exists",

@@ -2518,7 +2518,7 @@ rank(): Column
 
 ### `reduce`
 
-Spark's `reduce`, an alias of `aggregate`.
+Spark's `reduce`, an alias of `aggregate` (and rendered as it, as Python's is).
 
 ```ts
 reduce(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column

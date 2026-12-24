@@ -28,7 +28,7 @@ describe("higher-order builders render SQL lambdas", () => {
       () => f.aggregate("a", "z", (acc, x) => acc.plus(x), (acc) => acc.times(2)),
       "aggregate(`a`, `z`, (L0x, L0y) -> (L0x + L0y), L1x -> (L1x * 2))",
     ],
-    ["reduce", () => f.reduce("a", "z", (acc, x) => acc.plus(x)), "reduce(`a`, `z`, (L0x, L0y) -> (L0x + L0y))"],
+    ["reduce", () => f.reduce("a", "z", (acc, x) => acc.plus(x)), "aggregate(`a`, `z`, (L0x, L0y) -> (L0x + L0y))"],
     ["zipWith", () => f.zipWith("a", "b", (l, r) => l.plus(r)), "zip_with(`a`, `b`, (L0x, L0y) -> (L0x + L0y))"],
     ["mapFilter", () => f.mapFilter("m", (k, v) => v.gt(k)), "map_filter(`m`, (L0x, L0y) -> (L0y > L0x))"],
     [
@@ -50,7 +50,7 @@ describe("higher-order builders render SQL lambdas", () => {
   });
 
   it("reads a user column called x_0 as the column", () => {
-    expect(norm(f.transform("a", (x) => x.plus(col("x_0"))))).toContain("`x_0`");
+    expect(norm(f.transform("a", (x) => x.plus(col("x_0"))))).toBe("transform(`a`, L0x -> (L0x + `x_0`))");
   });
 
   it("refuses a function of no or four parameters, a non-function and a non-Column body", () => {
@@ -60,6 +60,15 @@ describe("higher-order builders render SQL lambdas", () => {
     );
     expect(() => f.transform("a", 1 as never)).toThrow(TypeError);
     expect(() => f.transform("a", ((x: Column) => 1) as never)).toThrow(/HIGHER_ORDER_FUNCTION_SHOULD_RETURN_COLUMN/);
+  });
+});
+
+describe("arity errors", () => {
+  it("name the counts the function accepts", () => {
+    const three = ((x: unknown, i: unknown, more: unknown) => x) as never;
+    expect(() => f.transform("a", three)).toThrow(/between 1 and 2 arguments, but takes 3/);
+    expect(() => f.filter("a", three)).toThrow(/between 1 and 2 arguments, but takes 3/);
+    expect(() => f.exists("a", ((x: Column, y: Column) => x) as never)).toThrow(/take 1 argument, but takes 2/);
   });
 });
 
@@ -108,14 +117,32 @@ describe.skipIf(!real)("on the engine (real addon)", () => {
       expect(await one(f.exists("a", (x) => x.gt(2)))).toBe(true);
       expect(await one(f.forall("a", (x) => x.gt(2)))).toBe(false);
       expect(Array.from((await one(f.filter("a", (x) => x.gt(1)))) as Iterable<number>)).toEqual([2, 3]);
+      // One run of each other builder: what matters here is that the engine parses and binds its text.
+      const a = "array(1, 2, 3)";
+      const m = "map('k', 1)";
+      const rows = async (c: Column) =>
+        (await s.sql(`SELECT ${c.sql} FROM (SELECT ${a} AS a, ${m} AS m) t`).toArrow()).numRows;
+      for (const c of [
+        f.transform("a", (x, i) => x.plus(i)),
+        f.transform("a", (x) => f.exists("a", (y) => y.eq(x))),
+        f.reduce("a", lit(0), (acc, x) => acc.plus(x), (acc) => acc.times(2)),
+        f.zipWith("a", "a", (l, r) => l.plus(r)),
+        f.mapFilter("m", (k, v) => v.gt(0)),
+        f.mapZipWith("m", "m", (k, x, y) => x.plus(y)),
+        f.transformKeys("m", (k) => k),
+        f.transformValues("m", (k, v) => v),
+        f.arraySort("a"),
+        f.arraySort("a", (l, r) => l.minus(r)),
+        f.log(10),
+        f.log(2, lit(8)),
+        f.unixTimestamp(),
+        f.unixTimestamp(lit("2026-01-01 00:00:00")),
+      ]) {
+        expect(await rows(c), c.sql).toBe(1);
+      }
+      expect((await s.sql(`SELECT ${f.stack(2, lit(1), lit(2)).sql}`).toArrow()).numRows).toBe(2);
     } finally {
       await s.close();
     }
   });
-});
-
-it("transform and filter refuse a function of three parameters", () => {
-  const three = ((x: unknown, i: unknown, more: unknown) => x) as never;
-  expect(() => f.transform("a", three)).toThrow(/between 1 and 2 arguments, but takes 3/);
-  expect(() => f.filter("a", three)).toThrow(/between 1 and 2 arguments, but takes 3/);
 });

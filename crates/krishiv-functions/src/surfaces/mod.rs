@@ -67,6 +67,12 @@ impl Surfaces {
         rust: true,
         js: true,
     };
+    /// Python and Rust, not JS.
+    pub(crate) const PYTHON_RUST: Self = Self {
+        python: true,
+        rust: true,
+        js: false,
+    };
     /// Python only.
     pub(crate) const PYTHON: Self = Self {
         python: true,
@@ -120,7 +126,7 @@ impl Exclusion {
     pub(crate) const fn python_rust(name: &'static str, reason: &'static str) -> Self {
         Self {
             name,
-            surfaces: Surfaces::ALL,
+            surfaces: Surfaces::PYTHON_RUST,
             reason,
         }
     }

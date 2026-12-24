@@ -135,7 +135,7 @@ export declare function forall(column: ColumnOrName, f: (x: Column) => Column): 
 export declare function filter(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column;
 /** Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given. */
 export declare function aggregate(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column;
-/** Spark's `reduce`, an alias of `aggregate`. */
+/** Spark's `reduce`, an alias of `aggregate` (and rendered as it, as Python's is). */
 export declare function reduce(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column;
 /** Spark's `zip_with`: the arrays merged element by element with `f(left, right)`. */
 export declare function zipWith(left: ColumnOrName, right: ColumnOrName, f: (l: Column, r: Column) => Column): Column;
