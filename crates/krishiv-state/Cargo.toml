@@ -44,3 +44,13 @@ harness = false
 # Not under CodSpeed (it skips targets with required features): SlateDB reads run background tasks that an
 # instruction count does not measure well. Numbers come from a quiet box, `cargo bench -p krishiv-state`.
 required-features = ["slatedb"]
+
+[[bench]]
+name = "state_soak"
+harness = false
+# The DS-3 soak (P4-E05-01 step B): hours long, run by hand with `--out`.
+required-features = ["slatedb"]
+
+[[test]]
+name = "soak_support"
+required-features = ["slatedb"]
