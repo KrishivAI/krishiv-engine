@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ALTER TABLE` on columns and properties: resolves the changes against the loaded metadata and commits them.
+//! `ALTER TABLE` on columns, properties, partition fields, the write order and identifier fields: resolves the changes
+//! against the loaded metadata and commits them.
 //!
 //! The statement arrives as the plan's [`TableChange`]s through the internal procedure `__alter_table`. They are
 //! resolved again after every conflict, so a concurrent change gives Spark's error instead of being overwritten. A
@@ -7,6 +8,9 @@
 
 mod columns;
 mod mapping;
+mod order;
+mod partition;
+mod terms;
 
 use std::collections::HashMap;
 
@@ -118,8 +122,24 @@ pub(crate) fn resolve(
         format: None,
         edited: false,
     };
+    let mut spec = None;
+    let mut order = None;
     for change in changes {
         match change {
+            TableChange::AddPartitionField { .. }
+            | TableChange::DropPartitionField { .. }
+            | TableChange::ReplacePartitionField { .. } => {
+                if spec.is_some() {
+                    let message = "more than one change of the partition fields in one statement";
+                    return Err(unsupported_change(table, message));
+                }
+                spec = Some(partition::change(table, meta, change)?);
+            }
+            TableChange::WriteOrder {
+                fields,
+                case_sensitive,
+                ..
+            } => order = Some(order::change(table, meta, fields, *case_sensitive)?),
             TableChange::SetProperty { key, value } => properties.set(key, value)?,
             TableChange::RemoveProperty { key } => properties.remove(key),
             other => columns.apply(other)?,
@@ -169,6 +189,19 @@ pub(crate) fn resolve(
                 .insert(mapping::NAME_MAPPING.to_owned(), text);
         }
         move_column_properties(&mut properties.values, &columns);
+    }
+
+    for (needed, wanted) in [spec, order].into_iter().flatten().flatten() {
+        // Both name their columns by the ids of the schema read here.
+        let schema = TableRequirement::CurrentSchemaIdMatch {
+            current_schema_id: meta.current_schema_id(),
+        };
+        for requirement in std::iter::once(schema).chain(needed) {
+            if !requirements.contains(&requirement) {
+                requirements.push(requirement);
+            }
+        }
+        updates.extend(wanted);
     }
 
     let before = meta.properties();

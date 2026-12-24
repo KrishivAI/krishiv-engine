@@ -287,18 +287,18 @@ pub(crate) fn invalid_time_zone_displacement(span: Span) -> ParseError {
 }
 
 /// `_LEGACY_ERROR_TEMP_0034`: `operation` is not supported in the Hive-style `command`; `hint`
-/// names what to run instead.
+/// names what to run instead, if anything does.
 pub(crate) fn legacy_error_temp_0034(
     operation: &str,
     command: &str,
-    hint: &str,
+    hint: Option<&str>,
     span: Span,
 ) -> ParseError {
     at(
         LegacyErrorTemp0034 {
             operation: operation.to_owned(),
             command: command.to_owned(),
-            msg: format!(", {hint}"),
+            msg: hint.map(|h| format!(", {h}")).unwrap_or_default(),
         },
         span,
     )

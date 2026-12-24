@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ALTER TABLE` columns and properties, and `COMMENT ON TABLE`, on a table of a declared Iceberg catalog: the
-//! statement becomes the plan's table changes, which the catalog's internal procedure `__alter_table` checks against
-//! the table's current metadata and commits. Nothing about the schema is resolved here.
+//! `ALTER TABLE` columns, properties, partition fields, write order and identifier fields, and `COMMENT ON TABLE`, on
+//! a table of a declared Iceberg catalog: the statement becomes the plan's table changes, which the catalog's internal
+//! procedure `__alter_table` checks against the table's current metadata and commits. Nothing about the schema is
+//! resolved here.
 
 use krishiv_common::error::{ErrorClass, KrishivError, TableOrViewNotFound};
 use krishiv_plan::analyzer::{ColumnPosition, TableChange};
@@ -10,6 +11,8 @@ use krishiv_sql::ast::{
     AlterColumnAction, AlterTable, AlterTableAction, ChangeColumnAction, ColumnDef, ColumnName,
     Expr,
 };
+
+mod fields;
 
 use super::options::options_of;
 use super::unsupported;
@@ -38,7 +41,15 @@ impl Session {
         };
         let not_found = || -> KrishivError {
             TableOrViewNotFound {
-                relation_name: crate::call::quote_all(parts),
+                // Iceberg's own statements name the table without its catalog and without quotes.
+                relation_name: match a.action {
+                    AlterTableAction::PartitionField(_)
+                    | AlterTableAction::WriteOrder(_)
+                    | AlterTableAction::IdentifierFields(_) => {
+                        parts.get(1..).unwrap_or_default().join(".")
+                    }
+                    _ => crate::call::quote_all(parts),
+                },
                 search_path: self.search_path(),
             }
             .into()
@@ -47,12 +58,18 @@ impl Session {
             // No namespace: with two parts, `table_ident` would read the catalog's name as one.
             return Err(not_found());
         }
-        let changes = changes_of(&a.action, original, catalog)?;
-        let changes =
-            krishiv_plan::analyzer::table_changes_to_json(&changes).ok_or_else(refused)?;
         // The full name: `table_ident` drops a first part that is the catalog's name, so a namespace of that name
         // would be lost without the catalog before it.
         let shown = crate::call::quote_all(parts);
+        let statement = Statement {
+            original,
+            catalog,
+            table: &shown,
+            case_sensitive: self.query_env().analysis.conf.case_sensitive,
+        };
+        let changes = changes_of(&a.action, &statement)?;
+        let changes =
+            krishiv_plan::analyzer::table_changes_to_json(&changes).ok_or_else(refused)?;
         let args = vec![
             ProcedureValue::String(shown.clone()),
             ProcedureValue::String(changes),
@@ -100,12 +117,22 @@ impl Session {
     }
 }
 
+/// What the mapping of one statement needs besides its action.
+struct Statement<'a> {
+    /// The text of the statement.
+    original: &'a str,
+    catalog: &'a str,
+    /// The table's full name, quoted.
+    table: &'a str,
+    case_sensitive: bool,
+}
+
 /// The table changes `action` asks for, in statement order.
 fn changes_of(
     action: &AlterTableAction,
-    original: &str,
-    catalog: &str,
+    statement: &Statement<'_>,
 ) -> Result<Vec<TableChange>, KrishivError> {
+    let original = statement.original;
     Ok(match action {
         AlterTableAction::AddColumns(defs, positions) => defs
             .iter()
@@ -174,9 +201,20 @@ fn changes_of(
             key: "location".to_owned(),
             value: location.clone(),
         }],
+        AlterTableAction::ReplaceColumns(defs) => fields::replace_columns(defs, statement)?,
+        AlterTableAction::AlterColumns(actions) => fields::alter_columns(actions, statement)?,
+        AlterTableAction::PartitionField(change) => {
+            vec![fields::partition_field(change, original)?]
+        }
+        AlterTableAction::WriteOrder(spec) => fields::write_order(spec, statement)?,
+        AlterTableAction::IdentifierFields(f) => vec![fields::identifier_fields(f)?],
+        AlterTableAction::AddPartition { .. } | AlterTableAction::DropPartition { .. } => {
+            return Err(fields::partition_management(statement));
+        }
         _ => {
             return Err(unsupported(&format!(
-                "this ALTER TABLE statement on a table of the catalog `{catalog}`"
+                "this ALTER TABLE statement on a table of the catalog `{}`",
+                statement.catalog
             )));
         }
     })

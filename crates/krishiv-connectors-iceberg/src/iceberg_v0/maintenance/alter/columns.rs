@@ -204,6 +204,8 @@ pub(super) struct Columns<'a> {
     edits: MappingEdits,
     renamed: Vec<(String, String)>,
     dropped: Vec<String>,
+    /// The ids of the identifier fields.
+    identifiers: HashSet<i32>,
 }
 
 impl<'a> Columns<'a> {
@@ -211,13 +213,7 @@ impl<'a> Columns<'a> {
         Self {
             table,
             base,
-            root: Node::Struct(
-                base.as_struct()
-                    .fields()
-                    .iter()
-                    .map(|f| Field::read(f))
-                    .collect(),
-            ),
+            root: root_of(base),
             last_id: last_column_id,
             new_ids: HashSet::new(),
             touched: false,
@@ -227,6 +223,7 @@ impl<'a> Columns<'a> {
             },
             renamed: Vec::new(),
             dropped: Vec::new(),
+            identifiers: base.identifier_field_ids().collect(),
         }
     }
 
@@ -255,12 +252,13 @@ impl<'a> Columns<'a> {
             return Ok(None);
         };
         let fields: Vec<_> = fields.iter().map(|f| f.build().into()).collect();
-        if fields == self.base.as_struct().fields() {
+        let identifiers: HashSet<i32> = self.base.identifier_field_ids().collect();
+        if fields == self.base.as_struct().fields() && identifiers == self.identifiers {
             return Ok(None);
         }
         Schema::builder()
             .with_schema_id(self.base.schema_id())
-            .with_identifier_field_ids(self.base.identifier_field_ids())
+            .with_identifier_field_ids(self.identifiers.iter().copied())
             .with_fields(fields)
             .build()
             .map(Some)
@@ -315,6 +313,13 @@ impl<'a> Columns<'a> {
                 ));
             }
             TableChange::DeleteColumn { path, if_exists } => return self.delete(path, *if_exists),
+            TableChange::DeleteAllColumns => {
+                for field in self.base.as_struct().fields() {
+                    self.delete(std::slice::from_ref(&field.name), false)?;
+                }
+            }
+            TableChange::SetIdentifierFields { columns } => self.identify(columns)?,
+            TableChange::DropIdentifierFields { columns } => self.unidentify(columns)?,
             _ => return Err(self.refused("not a change of an Iceberg table's columns")),
         }
         self.touched = true;
@@ -725,7 +730,7 @@ impl<'a> Columns<'a> {
             }
         };
         let field = self.field(&steps, path)?;
-        let mut identifiers: Vec<_> = self.base.identifier_field_ids().collect();
+        let mut identifiers: Vec<_> = self.identifiers.iter().copied().collect();
         identifiers.sort_unstable();
         if identifiers.contains(&field.id) {
             return Err(self.refused(&format!(
@@ -753,6 +758,123 @@ impl<'a> Columns<'a> {
         self.touched = true;
         Ok(())
     }
+
+    /// Makes `names` the identifier fields (Java's `SchemaUpdate.setIdentifierFields`): every name is looked up before
+    /// any field is checked.
+    fn identify(&mut self, names: &[String]) -> Result<(), KrishivError> {
+        let refuse = |name: &str, reason: &str| {
+            unsupported(
+                self.table,
+                format!("Cannot add field {name} as an identifier field: {reason}"),
+            )
+        };
+        let chains = names
+            .iter()
+            .map(|name| {
+                chain(&self.root, name)
+                    .ok_or_else(|| refuse(name, "not found in current schema or added columns"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut identifiers = HashSet::with_capacity(chains.len());
+        for fields in &chains {
+            let Some((field, parents)) = fields.split_last() else {
+                continue;
+            };
+            let refuse = |reason: &str| Err(refuse(&field.name, reason));
+            let Node::Primitive(ty) = &field.node else {
+                return refuse("not a primitive type field");
+            };
+            if !field.required {
+                return refuse("not a required field");
+            }
+            if matches!(ty, PrimitiveType::Float | PrimitiveType::Double) {
+                return refuse("must not be float or double field");
+            }
+            for parent in parents {
+                let text = field_text(parent);
+                if !matches!(parent.node, Node::Struct(_)) {
+                    return refuse(&format!("must not be nested in {text}"));
+                }
+                if !parent.required {
+                    return refuse(&format!("must not be nested in an optional field {text}"));
+                }
+            }
+            identifiers.insert(field.id);
+        }
+        self.identifiers = identifiers;
+        Ok(())
+    }
+
+    /// Takes `names` out of the identifier fields (Iceberg's `DropIdentifierFieldsExec`).
+    fn unidentify(&mut self, names: &[String]) -> Result<(), KrishivError> {
+        for name in names {
+            let id = chain(&self.root, name).and_then(|fields| fields.last().map(|f| f.id));
+            let reason = match id {
+                Some(id) if self.identifiers.remove(&id) => continue,
+                Some(_) => format!("{name} is not an identifier field"),
+                None => format!("field {name} not found"),
+            };
+            return Err(unsupported(
+                self.table,
+                format!("Cannot complete drop identifier fields operation: {reason}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The field with the full name `name`, case-sensitive, after the fields it is in, outermost first. As in Java's name
+/// index, `element` and `value` may be left out before a field of a struct.
+fn chain<'a>(node: &'a Node, name: &str) -> Option<Vec<&'a Field>> {
+    let (children, short): (Vec<&Field>, Option<&Field>) = match node {
+        Node::Primitive(_) | Node::Variant => return None,
+        Node::Struct(fields) => (fields.iter().collect(), None),
+        Node::List(element) => (vec![element], Some(element)),
+        Node::Map(key, value) => (vec![key, value], Some(value)),
+    };
+    for field in children {
+        let Some(rest) = name.strip_prefix(field.name.as_str()) else {
+            continue;
+        };
+        if rest.is_empty() {
+            return Some(vec![field]);
+        }
+        let below = rest.strip_prefix('.');
+        if let Some(mut fields) = below.and_then(|rest| chain(&field.node, rest)) {
+            fields.insert(0, field);
+            return Some(fields);
+        }
+    }
+    let within = short.filter(|f| matches!(f.node, Node::Struct(_)))?;
+    let mut fields = chain(&within.node, name)?;
+    fields.insert(0, within);
+    Some(fields)
+}
+
+/// The innermost list or map around the field with the full name `name`, as Java prints its type.
+pub(super) fn collection_around(schema: &Schema, name: &str) -> Option<String> {
+    let root = root_of(schema);
+    let fields = chain(&root, name)?;
+    let (_, parents) = fields.split_last()?;
+    let mut parents = parents.iter().rev();
+    parents
+        .find(|f| !matches!(f.node, Node::Struct(_)))
+        .map(|f| node_text(&f.node))
+}
+
+/// A type as Java prints it.
+pub(super) fn type_text(ty: &Type) -> String {
+    node_text(&Node::read(ty))
+}
+
+/// A schema's columns as Java prints them in a struct.
+pub(super) fn struct_text(schema: &Schema) -> String {
+    node_text(&root_of(schema))
+}
+
+fn root_of(schema: &Schema) -> Node {
+    let fields = schema.as_struct().fields();
+    Node::Struct(fields.iter().map(|f| Field::read(f)).collect())
 }
 
 /// Refuses a column metrics mode for a column the schema does not have.

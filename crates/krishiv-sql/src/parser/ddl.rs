@@ -332,6 +332,9 @@ impl<'s> Parser<'s> {
     /// bare `CHANGE`).
     fn alter_table_action(&mut self, statement_start: usize) -> PR<AlterTableAction> {
         let start = self.start();
+        if let Some(action) = self.alter_fields_action(start, statement_start)? {
+            return Ok(action);
+        }
         if self.eat_kw("ADD") {
             // `ADD [COLUMN|COLUMNS] ...` or `ADD [IF NOT EXISTS]
             // PARTITION ...`.
@@ -465,6 +468,9 @@ impl<'s> Parser<'s> {
             if self.kw_at(0, "CHANGE") {
                 return self.partition_change_column(statement_start);
             }
+            if self.kw_at(0, "REPLACE") && self.kw_at(1, "COLUMNS") {
+                return self.partition_replace_columns(statement_start);
+            }
             if !self.eat_kw("SET") {
                 return self.fail();
             }
@@ -593,7 +599,7 @@ impl<'s> Parser<'s> {
 
     /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
     /// (a repeat is flagged on the column, which the validator reports as Spark does in its analysis).
-    fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
+    pub(super) fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
         let start = self.start();
         let mut position = None;
         let mut def = self.table_column_at(Some(&mut position))?;

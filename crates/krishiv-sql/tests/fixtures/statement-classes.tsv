@@ -84,6 +84,11 @@ AlterTable::SetPartitionLocation	DDL	ALTER TABLE t PARTITION (p = 1) SET LOCATIO
 AlterTable::RecoverPartitions	DDL	ALTER TABLE t RECOVER PARTITIONS
 AlterTable::CreateRef	DDL	ALTER TABLE t CREATE BRANCH b
 AlterTable::DropRef	DDL	ALTER TABLE t DROP TAG x
+AlterTable::ReplaceColumns	DDL	ALTER TABLE t REPLACE COLUMNS (b INT)
+AlterTable::AlterColumns	DDL	ALTER TABLE t ALTER COLUMN a TYPE BIGINT, b COMMENT 'x'
+AlterTable::PartitionField	DDL	ALTER TABLE t ADD PARTITION FIELD days(ts)
+AlterTable::WriteOrder	DDL	ALTER TABLE t WRITE ORDERED BY a
+AlterTable::IdentifierFields	DDL	ALTER TABLE t SET IDENTIFIER FIELDS a
 AlterView::SetQuery	DDL	ALTER VIEW v AS SELECT 1
 AlterView::SetSchemaBinding	DDL	ALTER VIEW v WITH SCHEMA BINDING
 AlterView::SetTblProperties	DDL	ALTER VIEW v SET TBLPROPERTIES ('k' = 'v')

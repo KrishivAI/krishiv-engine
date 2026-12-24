@@ -131,17 +131,3 @@ fn alter_column_refusals() {
     let e = parse_statement(sql, &sensitive).unwrap_err();
     assert_eq!(e.error.error_class(), ErrorClass::LegacyErrorTemp0034);
 }
-
-/// Spark 4.0's list of columns in one `ALTER COLUMN` is not read yet: it is an error, never a change of the first
-/// column alone (docs/connectors/iceberg.md says so).
-#[test]
-fn alter_column_of_several_columns_is_a_syntax_error() {
-    for sql in [
-        "ALTER TABLE t ALTER COLUMN a TYPE BIGINT, b COMMENT 'x'",
-        "ALTER TABLE t ALTER COLUMN a COMMENT 'x', b DROP NOT NULL",
-        "ALTER TABLE t ALTER COLUMN a FIRST, b AFTER c",
-    ] {
-        let e = err(sql);
-        assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError, "{sql}");
-    }
-}

@@ -6,7 +6,8 @@
 use krishiv_types::DataType;
 use serde_json::{Map, Value, json};
 
-use super::{ColumnPosition, TableChange};
+use super::{ColumnPosition, FieldTransform, TableChange, TransformArg, WriteOrderField};
+use crate::expr::{NullOrdering, SortDirection};
 
 /// The JSON text of `changes`, or `None` when one of them has no JSON form (clustering, constraints).
 #[must_use]
@@ -71,6 +72,30 @@ fn encode(change: &TableChange) -> Option<Value> {
         TableChange::DeleteColumn { path, if_exists } => {
             json!({"change": "delete-column", "path": path, "if-exists": if_exists})
         }
+        TableChange::DeleteAllColumns => json!({"change": "delete-all-columns"}),
+        TableChange::AddPartitionField { transform, name } => json!({
+            "change": "add-partition-field", "transform": encode_transform(transform), "name": name,
+        }),
+        TableChange::DropPartitionField { transform } => {
+            json!({"change": "drop-partition-field", "transform": encode_transform(transform)})
+        }
+        TableChange::ReplacePartitionField { from, to, name } => json!({
+            "change": "replace-partition-field", "from": encode_transform(from),
+            "transform": encode_transform(to), "name": name,
+        }),
+        TableChange::WriteOrder {
+            fields,
+            case_sensitive,
+        } => {
+            let fields: Vec<Value> = fields.iter().map(encode_order).collect();
+            json!({"change": "write-order", "fields": fields, "case-sensitive": case_sensitive})
+        }
+        TableChange::SetIdentifierFields { columns } => {
+            json!({"change": "set-identifier-fields", "columns": columns})
+        }
+        TableChange::DropIdentifierFields { columns } => {
+            json!({"change": "drop-identifier-fields", "columns": columns})
+        }
         TableChange::ClusterBy { .. }
         | TableChange::AddConstraint { .. }
         | TableChange::DropConstraint { .. } => return None,
@@ -82,6 +107,27 @@ fn encode_position(position: &ColumnPosition) -> Value {
         ColumnPosition::First => json!("first"),
         ColumnPosition::After(name) => json!({"after": name}),
     }
+}
+
+fn encode_transform(transform: &FieldTransform) -> Value {
+    let args: Vec<Value> = transform
+        .args
+        .iter()
+        .map(|arg| match arg {
+            TransformArg::Column(path) => json!({"column": path}),
+            TransformArg::Integer(n) => json!({"integer": n}),
+            TransformArg::Other(text) => json!({"other": text}),
+        })
+        .collect();
+    json!({"name": transform.name, "args": args})
+}
+
+fn encode_order(field: &WriteOrderField) -> Value {
+    json!({
+        "transform": encode_transform(&field.transform),
+        "descending": field.direction == SortDirection::Descending,
+        "nulls-first": field.nulls == NullOrdering::NullsFirst,
+    })
 }
 
 /// The fields of one change; each is taken once, and [`Fields::end`] refuses what is left.
@@ -123,10 +169,7 @@ impl Fields {
     }
 
     fn path(&mut self) -> Result<Vec<String>, String> {
-        self.required("path", |v| match v {
-            Value::Array(parts) if !parts.is_empty() => parts.into_iter().map(string).collect(),
-            _ => None,
-        })
+        self.required("path", column_path)
     }
 
     fn data_type(&mut self) -> Result<DataType, String> {
@@ -164,6 +207,69 @@ fn position(value: Value) -> Option<ColumnPosition> {
             .remove("after")
             .and_then(string)
             .map(ColumnPosition::After),
+        _ => None,
+    }
+}
+
+/// A path has at least one part.
+fn column_path(value: Value) -> Option<Vec<String>> {
+    list(value, string).filter(|parts| !parts.is_empty())
+}
+
+fn list<T>(value: Value, read: impl Fn(Value) -> Option<T>) -> Option<Vec<T>> {
+    match value {
+        Value::Array(items) => items.into_iter().map(read).collect(),
+        _ => None,
+    }
+}
+
+fn strings(value: Value) -> Option<Vec<String>> {
+    list(value, string)
+}
+
+fn argument(value: Value) -> Option<TransformArg> {
+    let mut f = object(value)?;
+    let arg = if let Some(path) = f.optional("column", column_path).ok()? {
+        TransformArg::Column(path)
+    } else if let Some(n) = f.optional("integer", |v| v.as_i64()).ok()? {
+        TransformArg::Integer(n)
+    } else {
+        TransformArg::Other(f.required("other", string).ok()?)
+    };
+    f.end().ok()?;
+    Some(arg)
+}
+
+fn transform(value: Value) -> Option<FieldTransform> {
+    let mut f = object(value)?;
+    let name = f.required("name", string).ok()?;
+    let args = f.required("args", |v| list(v, argument)).ok()?;
+    f.end().ok()?;
+    Some(FieldTransform::new(name, args))
+}
+
+fn order_field(value: Value) -> Option<WriteOrderField> {
+    let mut f = object(value)?;
+    let field = WriteOrderField::new(
+        f.required("transform", transform).ok()?,
+        if f.required("descending", boolean).ok()? {
+            SortDirection::Descending
+        } else {
+            SortDirection::Ascending
+        },
+        if f.required("nulls-first", boolean).ok()? {
+            NullOrdering::NullsFirst
+        } else {
+            NullOrdering::NullsLast
+        },
+    );
+    f.end().ok()?;
+    Some(field)
+}
+
+fn object(value: Value) -> Option<Fields> {
+    match value {
+        Value::Object(fields) => Some(Fields(fields)),
         _ => None,
     }
 }
@@ -220,6 +326,29 @@ fn decode(value: Value) -> Result<TableChange, String> {
             path: f.path()?,
             if_exists: f.required("if-exists", boolean)?,
         },
+        "delete-all-columns" => TableChange::DeleteAllColumns,
+        "add-partition-field" => TableChange::AddPartitionField {
+            transform: f.required("transform", transform)?,
+            name: f.optional("name", string)?,
+        },
+        "drop-partition-field" => TableChange::DropPartitionField {
+            transform: f.required("transform", transform)?,
+        },
+        "replace-partition-field" => TableChange::ReplacePartitionField {
+            from: f.required("from", transform)?,
+            to: f.required("transform", transform)?,
+            name: f.optional("name", string)?,
+        },
+        "write-order" => TableChange::WriteOrder {
+            fields: f.required("fields", |v| list(v, order_field))?,
+            case_sensitive: f.required("case-sensitive", boolean)?,
+        },
+        "set-identifier-fields" => TableChange::SetIdentifierFields {
+            columns: f.required("columns", strings)?,
+        },
+        "drop-identifier-fields" => TableChange::DropIdentifierFields {
+            columns: f.required("columns", strings)?,
+        },
         other => return Err(format!("unknown change `{other}`")),
     };
     f.end()?;
@@ -232,6 +361,17 @@ mod tests {
 
     fn path(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    fn bucket() -> FieldTransform {
+        FieldTransform::new(
+            "bucket",
+            vec![
+                TransformArg::Integer(-16),
+                TransformArg::Column(path(&["id"])),
+                TransformArg::Other("'x'".into()),
+            ],
+        )
     }
 
     #[test]
@@ -286,6 +426,40 @@ mod tests {
             TableChange::DeleteColumn {
                 path: path(&["a"]),
                 if_exists: true,
+            },
+            TableChange::DeleteAllColumns,
+            TableChange::AddPartitionField {
+                transform: bucket(),
+                name: Some("shard".into()),
+            },
+            TableChange::DropPartitionField {
+                transform: FieldTransform::identity(path(&["p", "x"])),
+            },
+            TableChange::ReplacePartitionField {
+                from: FieldTransform::identity(path(&["a"])),
+                to: bucket(),
+                name: None,
+            },
+            TableChange::WriteOrder {
+                fields: vec![
+                    WriteOrderField::new(
+                        bucket(),
+                        SortDirection::Ascending,
+                        NullOrdering::NullsLast,
+                    ),
+                    WriteOrderField::new(
+                        FieldTransform::identity(path(&["a"])),
+                        SortDirection::Descending,
+                        NullOrdering::NullsFirst,
+                    ),
+                ],
+                case_sensitive: true,
+            },
+            TableChange::SetIdentifierFields {
+                columns: path(&["a", "p.x"]),
+            },
+            TableChange::DropIdentifierFields {
+                columns: path(&["a"]),
             },
         ];
         let text = table_changes_to_json(&changes).unwrap();
@@ -347,6 +521,18 @@ mod tests {
             (
                 r#"[{"change":"column-position","path":["a"],"position":"last"}]"#,
                 "the field `position` has the wrong type",
+            ),
+            (
+                r#"[{"change":"drop-partition-field","transform":{"name":"x","args":[{}]}}]"#,
+                "the field `transform` has the wrong type",
+            ),
+            (
+                r#"[{"change":"drop-partition-field","transform":{"name":"x","args":[],"n":1}}]"#,
+                "the field `transform` has the wrong type",
+            ),
+            (
+                r#"[{"change":"write-order","fields":[1],"case-sensitive":true}]"#,
+                "the field `fields` has the wrong type",
             ),
         ] {
             let got = table_changes_from_json(text).unwrap_err();

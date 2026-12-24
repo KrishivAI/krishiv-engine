@@ -38,6 +38,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/reads.rs` `column_reads`: the columns each table read reads, walked over the final resolved plan per scan appearance
 - `src/analyzer/access_control.rs` the IR of `GRANT` / `REVOKE` / `SHOW GRANTS` / role statements
 - `src/analyzer/table_change.rs` `CatalogCapabilities`, `TableChange` / `NamespaceChange`, and `apply_changes`
+- `src/analyzer/field_transform.rs` `FieldTransform`, `TransformArg`, `WriteOrderField`: the transforms of partition field and write order changes
 - `src/analyzer/table_change_json.rs` the JSON form of `TableChange`s for a connector's internal `ALTER TABLE` procedure
 - `src/analyzer/catalog_write.rs` `CatalogWrite`, `TableInfo`, `NamespaceInfo`, `CreateMode`
 - `src/analyzer/contract.rs` the tests every catalog shares

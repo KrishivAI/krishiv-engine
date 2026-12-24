@@ -10,6 +10,7 @@ use super::*;
 use krishiv_common::error::ErrorClass;
 
 mod alter_errors;
+mod alter_fields;
 mod alter_paths;
 mod analyze;
 mod namespace_and_row_format;

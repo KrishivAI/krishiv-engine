@@ -19,12 +19,12 @@ impl Parser<'_> {
     ) -> PR<AlterTableAction> {
         self.eat_kw("COLUMN");
         let name = self.column_path()?;
-        if self.at_statement_end() {
+        if self.at_change_end() {
             return self.column_change_missing("CHANGE", statement_start);
         }
         let after_name = self.pos;
         let action = match self.change_action() {
-            Ok(Some(action)) if self.at_statement_end() => action,
+            Ok(Some(action)) if self.at_change_end() => action,
             Err(Fail::Fatal(e)) => return Err(Fail::Fatal(e)),
             tried => {
                 if matches!(tried, Ok(Some(_))) {
@@ -32,14 +32,20 @@ impl Parser<'_> {
                     let _: PR<()> = self.fail();
                 }
                 self.pos = after_name;
-                self.hive_change(&name, statement_start)?
+                let action = self.hive_change(&name, statement_start)?;
+                return Ok(AlterTableAction::ChangeColumn {
+                    name,
+                    action,
+                    span: self.span_from(start),
+                });
             }
         };
-        Ok(AlterTableAction::ChangeColumn {
+        let first = AlterTableAction::ChangeColumn {
             name,
             action,
             span: self.span_from(start),
-        })
+        };
+        self.more_columns(first, "CHANGE", statement_start)
     }
 
     /// The rest of `ALTER [COLUMN] name ...`, after `ALTER`. `start` is where the action starts.
@@ -49,9 +55,49 @@ impl Parser<'_> {
         statement_start: usize,
     ) -> PR<AlterTableAction> {
         self.eat_kw("COLUMN");
+        let first = self.one_column_change(start, "ALTER", statement_start)?;
+        self.more_columns(first, "ALTER", statement_start)
+    }
+
+    /// The changes of further columns after `first`, separated by commas (from Spark 4.0).
+    fn more_columns(
+        &mut self,
+        first: AlterTableAction,
+        verb: &str,
+        statement_start: usize,
+    ) -> PR<AlterTableAction> {
+        if !self.at_next_column() {
+            return Ok(first);
+        }
+        let mut actions = vec![first];
+        while self.at_next_column() {
+            self.pos += 1;
+            let start = self.start();
+            actions.push(self.one_column_change(start, verb, statement_start)?);
+        }
+        Ok(AlterTableAction::AlterColumns(actions))
+    }
+
+    /// Whether the change of another column follows.
+    fn at_next_column(&self) -> bool {
+        !self.opts.spark_3_5_grammar && self.sym_at(0, Sym::Comma)
+    }
+
+    /// Whether the change of one column ends here.
+    fn at_change_end(&self) -> bool {
+        self.at_statement_end() || self.at_next_column()
+    }
+
+    /// `name change`: one column of `ALTER COLUMN`.
+    fn one_column_change(
+        &mut self,
+        start: usize,
+        verb: &str,
+        statement_start: usize,
+    ) -> PR<AlterTableAction> {
         let name = self.column_path()?;
-        if self.at_statement_end() {
-            return self.column_change_missing("ALTER", statement_start);
+        if self.at_change_end() {
+            return self.column_change_missing(verb, statement_start);
         }
         if let Some(action) = self.type_or_position()? {
             return Ok(AlterTableAction::ChangeColumn {
@@ -151,7 +197,7 @@ impl Parser<'_> {
             return Self::fatal(error::legacy_error_temp_0034(
                 "Renaming column",
                 "ALTER COLUMN",
-                "please run RENAME COLUMN instead",
+                Some("please run RENAME COLUMN instead"),
                 span,
             ));
         }
@@ -159,7 +205,7 @@ impl Parser<'_> {
             return Self::fatal(error::legacy_error_temp_0034(
                 "NOT NULL",
                 "ALTER COLUMN",
-                "please run ALTER COLUMN ... SET/DROP NOT NULL instead",
+                Some("please run ALTER COLUMN ... SET/DROP NOT NULL instead"),
                 span,
             ));
         }

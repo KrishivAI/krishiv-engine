@@ -15,7 +15,7 @@ use krishiv_common::error::{
 };
 use krishiv_types::DataType;
 
-use super::{TableColumn, TableIdent};
+use super::{FieldTransform, TableColumn, TableIdent, WriteOrderField};
 
 /// What a catalog supports; the analyzer and the DDL commands check it before
 /// calling a method, so the refusal is uniform. Every field starts `false`.
@@ -194,6 +194,46 @@ pub enum TableChange {
         name: String,
         /// No error when it is missing.
         if_exists: bool,
+    },
+    /// `REPLACE COLUMNS`: every column the table has goes; the columns added after this change take their place.
+    DeleteAllColumns,
+    /// Iceberg's `ADD PARTITION FIELD`.
+    AddPartitionField {
+        /// What the field is made of.
+        transform: FieldTransform,
+        /// Its name (`AS name`); without one the format names it.
+        name: Option<String>,
+    },
+    /// Iceberg's `DROP PARTITION FIELD`.
+    DropPartitionField {
+        /// The field's transform, or its name written as a column.
+        transform: FieldTransform,
+    },
+    /// Iceberg's `REPLACE PARTITION FIELD`.
+    ReplacePartitionField {
+        /// The field that goes, as for a drop.
+        from: FieldTransform,
+        /// The field that takes its place.
+        to: FieldTransform,
+        /// The new field's name.
+        name: Option<String>,
+    },
+    /// Iceberg's `WRITE ORDERED BY`: replaces the table's sort order.
+    WriteOrder {
+        /// The sort fields; none leaves the table unordered.
+        fields: Vec<WriteOrderField>,
+        /// Column names match as written; otherwise case-insensitively.
+        case_sensitive: bool,
+    },
+    /// Iceberg's `SET IDENTIFIER FIELDS`: replaces the whole set.
+    SetIdentifierFields {
+        /// The columns, nested ones joined by dots.
+        columns: Vec<String>,
+    },
+    /// Iceberg's `DROP IDENTIFIER FIELDS`.
+    DropIdentifierFields {
+        /// The columns, nested ones joined by dots.
+        columns: Vec<String>,
     },
 }
 
@@ -549,6 +589,20 @@ impl Alter<'_> {
             TableChange::ClusterBy { .. } => return Err(self.catalog_operation("CLUSTER BY")),
             TableChange::AddConstraint { .. } | TableChange::DropConstraint { .. } => {
                 return Err(self.catalog_operation("table constraints"));
+            }
+            TableChange::DeleteAllColumns => {
+                return Err(self.catalog_operation("REPLACE COLUMNS"));
+            }
+            TableChange::AddPartitionField { .. }
+            | TableChange::DropPartitionField { .. }
+            | TableChange::ReplacePartitionField { .. } => {
+                return Err(self.catalog_operation("partition fields"));
+            }
+            TableChange::WriteOrder { .. } => {
+                return Err(self.catalog_operation("a write order"));
+            }
+            TableChange::SetIdentifierFields { .. } | TableChange::DropIdentifierFields { .. } => {
+                return Err(self.catalog_operation("identifier fields"));
             }
             TableChange::AddColumn { .. } => self.add_column(change)?,
             TableChange::RenameColumn { path, new_name } => self.rename(path, new_name)?,
@@ -1128,7 +1182,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_paths_constraints_and_clustering_are_unsupported_catalog_operations() {
+    fn changes_of_other_formats_are_unsupported_catalog_operations() {
         let nested = TableChange::UpdateColumnNullability {
             path: vec!["a".into(), "x".into()],
             nullable: false,
@@ -1145,6 +1199,17 @@ mod tests {
             TableChange::DropConstraint {
                 name: "k".into(),
                 if_exists: true,
+            },
+            TableChange::DeleteAllColumns,
+            TableChange::DropPartitionField {
+                transform: FieldTransform::identity(path("a")),
+            },
+            TableChange::WriteOrder {
+                fields: vec![],
+                case_sensitive: false,
+            },
+            TableChange::SetIdentifierFields {
+                columns: vec!["a".into()],
             },
         ] {
             let (class, state) = fails(&[change], full());

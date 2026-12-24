@@ -9,14 +9,25 @@ use super::keys::reserved_table_properties;
 use super::types::data_type;
 use super::{Checker, R, at};
 use crate::ast::{
-    AlterColumnAction, AlterTable, AlterTableAction, AlterView, AlterViewAction, ChangeColumnAction,
+    AlterColumnAction, AlterTable, AlterTableAction, AlterView, AlterViewAction,
+    ChangeColumnAction, PartitionFieldChange, PartitionTransform, WriteOrdering,
 };
 
 impl Checker<'_> {
+    /// The arguments of a partition or sort transform.
+    fn field_transform(&self, transform: &PartitionTransform) -> R {
+        transform.args.iter().try_for_each(|e| self.expr(e))
+    }
+
     /// An `ALTER TABLE`: its name, then its action's expressions.
     pub(super) fn alter_table(&self, a: &AlterTable) -> R {
         self.ddl_name(&a.table)?;
-        match &a.action {
+        self.alter_table_action(a, &a.action)
+    }
+
+    /// The expressions of one action of `a`.
+    fn alter_table_action(&self, a: &AlterTable, action: &AlterTableAction) -> R {
+        match action {
             AlterTableAction::AddColumns(columns, _) => columns.iter().try_for_each(|c| {
                 // A repeated `FIRST`/`AFTER` is the only descriptor `ADD COLUMNS` can repeat; Spark reports it
                 // at the column, with its own class.
@@ -121,6 +132,29 @@ impl Checker<'_> {
             | AlterTableAction::RecoverPartitions
             | AlterTableAction::CreateRef(_)
             | AlterTableAction::DropRef { .. } => Ok(()),
+            AlterTableAction::ReplaceColumns(columns) => {
+                columns.iter().try_for_each(|c| self.column_def(c, a.span))
+            }
+            AlterTableAction::AlterColumns(actions) => actions
+                .iter()
+                .try_for_each(|action| self.alter_table_action(a, action)),
+            AlterTableAction::PartitionField(change) => match change {
+                PartitionFieldChange::Add { field, .. }
+                | PartitionFieldChange::Drop { field, .. } => self.field_transform(field),
+                PartitionFieldChange::Replace { from, to, .. } => {
+                    self.field_transform(from)?;
+                    self.field_transform(to)
+                }
+            },
+            AlterTableAction::WriteOrder(spec) => match &spec.ordering {
+                Some(WriteOrdering::Ordered { fields, .. }) => fields
+                    .iter()
+                    .try_for_each(|f| self.field_transform(&f.transform)),
+                _ => Ok(()),
+            },
+            AlterTableAction::IdentifierFields(fields) => {
+                fields.columns.iter().try_for_each(|c| self.column_name(c))
+            }
         }
     }
 

@@ -7,7 +7,7 @@
 //! loop: a change resolved again after a conflict, the retry budget, an unknown answer and a
 //! replaced table.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64};
@@ -32,6 +32,8 @@ use serde_json::{Value, json};
 use super::commit::{CommitContext, CommitOutcome, CommitTable};
 use super::commit_tests::TestClock;
 use super::maintenance::alter::alter_table;
+
+mod fields;
 
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
@@ -80,11 +82,79 @@ impl Memory {
 }
 
 fn updated(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
+    let odd = two_times_of_a_column(
+        &meta
+            .default_partition_spec()
+            .as_ref()
+            .clone()
+            .into_unbound(),
+    ) || updates
+        .iter()
+        .any(|u| matches!(u, TableUpdate::AddSpec { spec } if two_times_of_a_column(spec)));
+    if odd {
+        return updated_past_the_builder(meta, updates);
+    }
     let mut b = TableMetadataBuilder::new_from_metadata(meta.clone(), None);
     for u in updates {
         b = u.apply(b).unwrap();
     }
     b.build().unwrap().metadata
+}
+
+/// Whether iceberg-rust's builder refuses the spec as redundant; Java's catalogs take it.
+fn two_times_of_a_column(spec: &UnboundPartitionSpec) -> bool {
+    let mut seen = HashSet::new();
+    let time = |t: Transform| {
+        matches!(
+            t,
+            Transform::Year | Transform::Month | Transform::Day | Transform::Hour
+        )
+    };
+    spec.fields()
+        .iter()
+        .any(|f| time(f.transform) && !seen.insert(f.source_id))
+}
+
+/// `updated` for a table that has, or gets, a spec with two time transforms of one column. The builder checks the
+/// default spec whenever it builds, so it works on an unpartitioned stand-in, and the specs are written into the JSON
+/// form of its result.
+fn updated_past_the_builder(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
+    const STAND_IN: i32 = -5;
+    let mut default = meta.default_partition_spec_id();
+    let mut last = meta.last_partition_id();
+    let mut added: Vec<UnboundPartitionSpec> = Vec::new();
+    let mut json = serde_json::to_value(meta).unwrap();
+    let specs = json["partition-specs"].as_array_mut().unwrap();
+    specs.push(json!({ "spec-id": STAND_IN, "fields": [] }));
+    json["default-spec-id"] = json!(STAND_IN);
+    let stand_in = serde_json::from_value(json).unwrap();
+    let mut b = TableMetadataBuilder::new_from_metadata(stand_in, None);
+    for u in updates {
+        match u {
+            TableUpdate::AddSpec { spec } => added.push(spec),
+            TableUpdate::SetDefaultSpec { spec_id: -1 } => {
+                default = added.last().unwrap().spec_id().unwrap();
+            }
+            TableUpdate::SetDefaultSpec { spec_id } => default = spec_id,
+            u => b = u.apply(b).unwrap(),
+        }
+    }
+    let mut json = serde_json::to_value(b.build().unwrap().metadata).unwrap();
+    let specs = json["partition-specs"].as_array_mut().unwrap();
+    specs.retain(|s| s["spec-id"] != STAND_IN);
+    for spec in &added {
+        last = last.max(
+            spec.fields()
+                .iter()
+                .filter_map(|f| f.field_id)
+                .max()
+                .unwrap_or(0),
+        );
+        specs.push(serde_json::to_value(spec).unwrap());
+    }
+    json["default-spec-id"] = json!(default);
+    json["last-partition-id"] = json!(last);
+    serde_json::from_value(json).unwrap()
 }
 
 #[async_trait]
@@ -248,6 +318,10 @@ fn changes_of(sql: &str) -> Option<Vec<TableChange>> {
     let Statement::AlterTable(alter) = krishiv_sql::parse_statement(sql, &options).ok()? else {
         return None;
     };
+    changes_of_action(&alter.action, sql)
+}
+
+fn changes_of_action(action: &AlterTableAction, sql: &str) -> Option<Vec<TableChange>> {
     let nullability = |path, nullable| TableChange::UpdateColumnNullability { path, nullable };
     let comment_on = |path, comment: &String| TableChange::UpdateColumnComment {
         path,
@@ -257,7 +331,7 @@ fn changes_of(sql: &str) -> Option<Vec<TableChange>> {
         let parts: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
         parts.join(".")
     };
-    Some(match &alter.action {
+    Some(match action {
         AlterTableAction::AddColumns(defs, positions) => defs
             .iter()
             .zip(positions)
@@ -348,6 +422,17 @@ fn changes_of(sql: &str) -> Option<Vec<TableChange>> {
         AlterTableAction::SetComment(comment) => {
             vec![set("comment", comment.as_deref().unwrap_or_default())]
         }
+        AlterTableAction::AlterColumns(actions) => {
+            let changes: Option<Vec<_>> =
+                actions.iter().map(|a| changes_of_action(a, sql)).collect();
+            changes?.concat()
+        }
+        AlterTableAction::ReplaceColumns(defs) => std::iter::once(TableChange::DeleteAllColumns)
+            .chain(defs.iter().map(|def| add(def, None, sql)))
+            .collect(),
+        AlterTableAction::PartitionField(change) => vec![fields::partition_field(change, sql)],
+        AlterTableAction::WriteOrder(spec) => fields::write_order(spec, sql),
+        AlterTableAction::IdentifierFields(f) => vec![fields::identifier_fields(f)],
         _ => return None,
     })
 }
@@ -372,17 +457,6 @@ fn unparsed(sql: &str) -> Option<Vec<TableChange>> {
         "DROP COLUMN l.element.a" => vec![drop("l.element.a", false)],
         "RENAME COLUMN p.x TO xx" => vec![rename("p.x", "xx")],
         "RENAME COLUMN p.x TO w" => vec![rename("p.x", "w")],
-        "ALTER COLUMN n TYPE bigint, data COMMENT 'x'" => vec![
-            TableChange::UpdateColumnType {
-                path: path("n"),
-                data_type: DataType::Long,
-                declared: None,
-            },
-            TableChange::UpdateColumnComment {
-                path: path("data"),
-                comment: Some("x".to_owned()),
-            },
-        ],
         _ => return None,
     })
 }
@@ -390,14 +464,9 @@ fn unparsed(sql: &str) -> Option<Vec<TableChange>> {
 /// Golden cases that are not the connector's to answer, each with the reason.
 fn left_out(profile: &str, id: &str) -> Option<&'static str> {
     Some(match id {
-        "replace.columns" => "the statement does not parse yet (PR B)",
         "alter.several" if profile == "3.5.9" => "Spark 3.5's parser refuses the statement",
-        _ if ["part.", "order.", "ident."]
-            .iter()
-            .any(|p| id.starts_with(p)) =>
-        {
-            "Iceberg's own statements (PR B)"
-        }
+        "part.void" => "the session refuses ADD and DROP PARTITION",
+        "part.v1-drop" => "iceberg-rust refuses a void field named as its source column",
         "comment.on-column" | "props.spark-reserved" => "Spark's parser refuses the statement",
         "missing.table" => "the session finds no table",
         "location.set" => "the refusal of a Hadoop catalog only",
