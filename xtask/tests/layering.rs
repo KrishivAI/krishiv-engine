@@ -136,3 +136,35 @@ fn forbidden_rule_for_a_non_member_fails() {
         "{errs:?}"
     );
 }
+
+/// `krishiv-common` depending on the hack crate with `dep`, next to the hack crate itself.
+fn hack_fixture(dep: &str) -> String {
+    format!(
+        r#"{{"workspace_members":["a","h","p"],"packages":[
+      {{"id":"a","name":"krishiv-common","dependencies":[{dep}]}},
+      {{"id":"p","name":"krishiv-python","dependencies":[]}},
+      {{"id":"h","name":"krishiv-workspace-hack","dependencies":[]}}]}}"#
+    )
+}
+
+#[test]
+fn the_hack_crate_is_a_dev_dependency_of_every_member() {
+    let map = parse_map(MAP).unwrap();
+    let dep = |kind: &str| format!(r#"{{"name":"krishiv-workspace-hack","kind":{kind}}}"#);
+
+    let ok = check(&hack_fixture(&dep(r#""dev""#)), &map).unwrap();
+    assert!(ok.is_empty(), "{ok:?}");
+
+    let missing = check(&hack_fixture(""), &map).unwrap();
+    assert_eq!(missing.len(), 1, "krishiv-python is exempt: {missing:?}");
+    assert!(missing[0].contains("`krishiv-common` needs"), "{missing:?}");
+
+    for kind in ["null", r#""build""#] {
+        let shipped = check(&hack_fixture(&dep(kind)), &map).unwrap();
+        assert_eq!(shipped.len(), 1, "{shipped:?}");
+        assert!(
+            shipped[0].contains("only under [dev-dependencies]"),
+            "{shipped:?}"
+        );
+    }
+}

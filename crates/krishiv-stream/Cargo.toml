@@ -35,6 +35,7 @@ thiserror.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-array.workspace = true
 async-trait.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

@@ -29,3 +29,6 @@ rustix = { workspace = true, features = ["mm"] }
 [features]
 # Live-heap counting for memory measurements (`krishiv_alloc::heap`).
 heap-stats = []
+
+[dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }

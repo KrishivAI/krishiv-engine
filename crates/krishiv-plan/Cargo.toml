@@ -39,6 +39,7 @@ testing = []
 collations-icu = ["krishiv-kernels/collations-icu"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 insta.workspace = true
 proptest = { workspace = true, features = ["std"] }

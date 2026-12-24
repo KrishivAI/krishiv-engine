@@ -32,6 +32,7 @@ tokio = { workspace = true, optional = true, features = ["rt"] }
 uuid = { workspace = true, optional = true, features = ["v4"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 async-trait.workspace = true
 criterion.workspace = true
 futures = { workspace = true, features = ["executor"] }

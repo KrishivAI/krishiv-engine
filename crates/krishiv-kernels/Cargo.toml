@@ -41,6 +41,7 @@ icu_casemap = { workspace = true, optional = true }
 collations-icu = ["dep:icu_collator", "dep:icu_locale_core", "dep:icu_casemap", "icu_collator/compiled_data", "icu_casemap/compiled_data"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 # Benchmarks run under the shipped allocator (design note: relative, mimalloc).
 mimalloc.workspace = true

@@ -26,6 +26,7 @@ tokio = { workspace = true, features = ["io-util", "rt"] }
 turmoil.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-optimizer = { path = "../krishiv-optimizer" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }

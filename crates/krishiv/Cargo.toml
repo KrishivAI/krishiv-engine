@@ -30,6 +30,7 @@ krishiv-session = { path = "../krishiv-session", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 futures = { workspace = true, features = ["alloc", "executor"] }
 
 [features]

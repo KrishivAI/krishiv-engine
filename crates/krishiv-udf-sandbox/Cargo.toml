@@ -24,4 +24,5 @@ rustix = { workspace = true, features = ["thread"] }
 seccompiler.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 tempfile.workspace = true

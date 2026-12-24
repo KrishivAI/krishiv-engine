@@ -48,6 +48,7 @@ console-subscriber = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 insta.workspace = true
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 krishiv-sql = { path = "../krishiv-sql" }

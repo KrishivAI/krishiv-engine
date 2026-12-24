@@ -19,6 +19,7 @@ thiserror.workspace = true
 tracing = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 

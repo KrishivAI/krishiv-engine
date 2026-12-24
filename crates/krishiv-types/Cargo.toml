@@ -23,6 +23,7 @@ krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 serde_json = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 proptest = { workspace = true, features = ["std"] }
 

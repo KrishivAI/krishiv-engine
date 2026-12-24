@@ -22,6 +22,7 @@ krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 thiserror.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 insta = { workspace = true }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }

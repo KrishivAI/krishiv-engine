@@ -563,6 +563,7 @@ fn missing_tools_are_reported_never_silent() {
         ("zizmor", "zizmor"),
         ("deny", "cargo-deny"),
         ("machete", "cargo-machete"),
+        ("workspace-hack", "cargo-hakari"),
         ("nextest", "cargo-nextest"),
         ("python-quality", "uv"),
         ("python-tests", "uv"),
