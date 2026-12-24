@@ -14,7 +14,7 @@ fn mismatches(version: &str, options: &ParserOptions) -> Vec<String> {
     let fixture: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
-    assert!(cases.len() >= 55, "{} cases", cases.len());
+    assert!(cases.len() >= 66, "{} cases", cases.len());
     let mut wrong = Vec::new();
     for case in cases {
         let sql = case["sql"].as_str().unwrap();
@@ -84,6 +84,104 @@ fn spark_4_3_reads_insert_aliases() {
     };
     let wrong = mismatches("4.3.0", &options);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a statement Spark reads means: the condition, both aliases, and the rows. A name before the
+/// parentheses of the rows ends the condition; it is not a call.
+#[test]
+fn accepted_inserts_keep_every_part() {
+    struct Case {
+        sql: &'static str,
+        on: Option<&'static str>,
+        target_alias: Option<&'static str>,
+        query_alias: Option<(&'static str, &'static [&'static str])>,
+        rows: &'static str,
+    }
+    let cases = [
+        Case {
+            sql: "INSERT INTO t REPLACE ON a = 1 SELECT 1 AS a",
+            on: Some("a = 1"),
+            target_alias: None,
+            query_alias: None,
+            rows: "SELECT 1 AS a",
+        },
+        Case {
+            sql: "INSERT INTO t AS x REPLACE ON x.a = s.a (SELECT 1 AS a) AS s",
+            on: Some("x.a = s.a"),
+            target_alias: Some("x"),
+            query_alias: Some(("s", &[])),
+            rows: "(SELECT 1 AS a)",
+        },
+        Case {
+            sql: "INSERT INTO t x REPLACE ON x.a = 1 SELECT 1 AS a",
+            on: Some("x.a = 1"),
+            target_alias: Some("x"),
+            query_alias: None,
+            rows: "SELECT 1 AS a",
+        },
+        Case {
+            sql: "INSERT INTO t REPLACE ON t.a = s.a (SELECT a, b FROM src) s",
+            on: Some("t.a = s.a"),
+            target_alias: None,
+            query_alias: Some(("s", &[])),
+            rows: "(SELECT a, b FROM src)",
+        },
+        Case {
+            sql: "INSERT INTO t REPLACE ON t.a = 1 AND s.a (SELECT 1 AS a) AS s",
+            on: Some("t.a = 1 AND s.a"),
+            target_alias: None,
+            query_alias: Some(("s", &[])),
+            rows: "(SELECT 1 AS a)",
+        },
+        Case {
+            sql: "INSERT INTO t (SELECT 1 AS a) AS s(b)",
+            on: None,
+            target_alias: None,
+            query_alias: Some(("s", &["b"])),
+            rows: "(SELECT 1 AS a)",
+        },
+        Case {
+            sql: "INSERT INTO t VALUES (1)",
+            on: None,
+            target_alias: None,
+            query_alias: None,
+            rows: "VALUES (1)",
+        },
+    ];
+    let options = ParserOptions::default();
+    for case in cases {
+        let sql = case.sql;
+        let Statement::Insert(insert) = parse_statement(sql, &options).unwrap() else {
+            panic!("{sql}: not an insert")
+        };
+        let [clause] = insert.clauses.as_slice() else {
+            panic!("{sql}: {} clauses", insert.clauses.len())
+        };
+        // Trees compare without their spans, so each part equals the same text read alone.
+        let on = case
+            .on
+            .map(|text| parse_named_expression(text, &options).unwrap().expr);
+        assert_eq!(clause.replace_on, on, "{sql}");
+        assert_eq!(*clause.query, ok(case.rows), "{sql}");
+        assert_eq!(clause.query.span.text(sql), case.rows, "{sql}");
+        let alias = |alias: &Option<ast::TableAlias>| {
+            alias.as_ref().map(|alias| {
+                let columns: Vec<String> = alias.columns.iter().map(|c| c.value.clone()).collect();
+                (alias.name.as_ref().unwrap().value.clone(), columns)
+            })
+        };
+        let target = case.target_alias.map(|name| (name.to_owned(), Vec::new()));
+        assert_eq!(alias(&clause.target_alias), target, "{sql}");
+        let rows = case.query_alias.map(|(name, columns)| {
+            let columns = columns.iter().map(|&c| c.to_owned()).collect();
+            (name.to_owned(), columns)
+        });
+        assert_eq!(alias(&clause.query_alias), rows, "{sql}");
+        assert!(
+            clause.replace_where.is_none() && clause.replace_using.is_none(),
+            "{sql}"
+        );
+    }
 }
 
 /// `REPLACE ON` takes no column names in the alias of the target or of the rows.

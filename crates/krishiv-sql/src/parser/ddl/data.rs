@@ -552,7 +552,11 @@ impl Parser<'_> {
         let columns = if self.sym_at(0, Sym::LParen) && !self.query_follows(1) {
             match self.ident_list() {
                 Ok(columns) => columns,
-                Err(Fail::Syntax) if !explicit => Vec::new(),
+                // Not an alias (`VALUES (1)`), or a broken column list: Spark reports where that broke.
+                Err(Fail::Syntax) if !explicit => {
+                    self.restore_keeping_far(checkpoint);
+                    return Ok(None);
+                }
                 Err(fail) => return Err(fail),
             }
         } else {

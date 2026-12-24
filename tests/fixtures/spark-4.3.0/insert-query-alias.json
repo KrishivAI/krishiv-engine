@@ -315,6 +315,125 @@
    }
   },
   {
+   "name": "where_target_columns_unclosed",
+   "sql": "insert into insert_alias_missing x(a replace where true select 1",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'replace'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_target_columns_unclosed",
+   "sql": "insert into insert_alias_missing x(a replace on x.a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'replace'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_as_target_columns_unclosed",
+   "sql": "insert into insert_alias_missing as x(a replace on x.a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'replace'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_target_columns_literal",
+   "sql": "insert into insert_alias_missing x(1) replace where true select 1",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'1'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_target_columns_empty",
+   "sql": "insert into insert_alias_missing x() replace where true select 1",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "')'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_bare_target_alias_columns",
+   "sql": "insert into insert_alias_missing x(b) replace on x.b = 1 select 1 as a",
+   "error": {
+    "class": "COLUMN_ALIASES_NOT_ALLOWED",
+    "sql_state": "42601",
+    "parameters": {
+     "op": "INSERT REPLACE ON"
+    }
+   }
+  },
+  {
+   "name": "on_bare_target_alias",
+   "sql": "insert into insert_alias_missing x replace on x.a = 1 select 1 as a",
+   "error": {
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "sql_state": "42P01"
+   }
+  },
+  {
+   "name": "into_values",
+   "sql": "insert into insert_alias_missing values (1)",
+   "error": {
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "sql_state": "42P01"
+   }
+  },
+  {
+   "name": "into_values_two_rows",
+   "sql": "insert into insert_alias_missing values (1), (2)",
+   "error": {
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "sql_state": "42P01"
+   }
+  },
+  {
+   "name": "into_values_unclosed",
+   "sql": "insert into insert_alias_missing values (1",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "end of input",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "into_values_then_word",
+   "sql": "insert into insert_alias_missing values (1) replace where true",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'where'",
+     "hint": ""
+    }
+   }
+  },
+  {
    "name": "using_plain",
    "sql": "insert into insert_alias_missing replace using (a) select 1 as a",
    "error": {
