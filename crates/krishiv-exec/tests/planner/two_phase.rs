@@ -13,7 +13,15 @@ use super::{Env, Runnable, cell, env, exchanges::env as exchanges_env};
 /// The rows of `plan` run under `root`, sorted, and the number of aggregate
 /// sinks and spill files the query had.
 fn rows_of(plan: &Runnable, root: &TreePool) -> (Vec<String>, usize, u64) {
-    let (out, query) = super::run_in(plan, root);
+    rows_from(plan, root, super::run_in(plan, root))
+}
+
+/// [`rows_of`] for a run already made.
+fn rows_from(
+    plan: &Runnable,
+    root: &TreePool,
+    (out, query): super::Ran,
+) -> (Vec<String>, usize, u64) {
     let batches = out.unwrap_or_else(|e| panic!("{plan}: {e}"));
     let mut rows = Vec::new();
     for b in &batches {
@@ -157,14 +165,19 @@ fn fused_and_written_agree_when_they_spill() {
             ..MemoryConfig::default()
         })
     };
-    let plan = env.plan(sql).unwrap();
-    let fused = rows_of(&env.plan(sql).unwrap().with_spill(scope()), &small());
-    let written = rows_of(
-        &plan
-            .with_spill(scope())
-            .with_worker(|w| w.with_fused_aggregates(false)),
-        &small(),
-    );
+    // Four compute threads, as `run_spilling`: with one per core the fixed 8 MiB is split so many
+    // ways on a big host that the query fails before it spills.
+    let run = |plan: Runnable| {
+        let root = small();
+        let ran = super::run_on(&plan, &root, &super::split_order::four_threads());
+        rows_from(&plan, &root, ran)
+    };
+    let fused = run(env.plan(sql).unwrap().with_spill(scope()));
+    let written = run(env
+        .plan(sql)
+        .unwrap()
+        .with_spill(scope())
+        .with_worker(|w| w.with_fused_aggregates(false)));
     assert_eq!(fused.0.len(), 200_003);
     assert_eq!(fused.0, written.0);
     assert!(fused.2 > 0 && written.2 > 0, "{} {}", fused.2, written.2);
