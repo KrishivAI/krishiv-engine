@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Reloads the server's TLS certificate and key when their files change (feature `server`).
+//! Reloads the server's TLS certificate, key and client CA when their files change (feature `server`).
 //!
 //! Every [`CHECK_EVERY`] the files are looked at, not read: the file a path leads to (symbolic links
 //! followed, so the `..data` swap of a mounted Kubernetes Secret is seen), its size and its times.
-//! A difference from the last good load loads the pair again. A pair that does not load, such as a new
-//! certificate beside a key not written yet, leaves the old one serving and is tried again at the next
+//! A difference from the last good load loads them all again. Files that do not load, such as a new
+//! certificate beside a key not written yet, leave the old ones serving and are tried again at the next
 //! check; the same failure of the same files is reported once.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use krishiv_session::auth::{ServerTls, TlsConfig};
+use krishiv_session::auth::{MtlsConfig, ServerTls, TlsConfig};
 
 /// How often the files are looked at. The kubelet updates a mounted Secret about once a minute.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
@@ -63,10 +63,11 @@ pub(crate) struct TlsWatch {
 }
 
 impl TlsWatch {
-    /// The files of `tls` as they are now. Call it before they are first loaded, so a change during
-    /// that load is seen.
-    pub(crate) fn before_load(tls: &TlsConfig) -> Self {
-        Self::of(tls.cert_file.iter().chain(&tls.key_file).cloned().collect())
+    /// The files of `tls`, and the client CA of `mtls`, as they are now. Call it before they are first
+    /// loaded, so a change during that load is seen.
+    pub(crate) fn before_load(tls: &TlsConfig, mtls: &MtlsConfig) -> Self {
+        let files = tls.cert_file.iter().chain(&tls.key_file);
+        Self::of(files.chain(&mtls.client_ca).cloned().collect())
     }
 
     fn of(files: Vec<PathBuf>) -> Self {
@@ -128,10 +129,10 @@ impl TlsWatch {
             match found {
                 Check::Quiet => {}
                 Check::Reloaded => {
-                    eprintln!("krishiv server: the TLS files changed, certificate reloaded");
+                    eprintln!("krishiv server: the TLS files changed and were reloaded");
                 }
                 Check::Failed(e) => eprintln!(
-                    "krishiv server: the TLS files changed but do not load, the old certificate serves on: {e}"
+                    "krishiv server: the TLS files changed but do not load, the old files stay in use: {e}"
                 ),
             }
         }
@@ -193,6 +194,24 @@ mod tests {
         std::fs::write(&cert, "longer").unwrap();
         let during = || std::fs::write(&key, "longer");
         assert_eq!(watch.check(during), Check::Reloaded);
+        assert_eq!(watch.check(ok), Check::Reloaded);
+    }
+
+    /// `ServerTls::reload` also reads the client CA, so a rotated CA must be seen.
+    #[test]
+    fn a_new_client_ca_is_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key, _) = pair(dir.path());
+        let ca = dir.path().join("ca.crt");
+        std::fs::write(&ca, "c").unwrap();
+        let mut tls = TlsConfig::default();
+        tls.cert_file = Some(cert);
+        tls.key_file = Some(key);
+        let mut mtls = MtlsConfig::default();
+        mtls.client_ca = Some(ca.clone());
+        let mut watch = TlsWatch::before_load(&tls, &mtls);
+        assert_eq!(watch.check(not_called), Check::Quiet);
+        std::fs::write(&ca, "longer").unwrap();
         assert_eq!(watch.check(ok), Check::Reloaded);
     }
 
