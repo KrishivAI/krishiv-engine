@@ -14,6 +14,7 @@ ADR 0068 (krishiv-internal).
 - `dial.rs`: connects, asking the caller's rule about each address right before it is dialled (design 6.5).
 - `limits.rs`: bounds the size of each server message and reserves memory for it before the driver buffers it (design 1.2).
 - `tls.rs`: the request that asks the server to switch to TLS, and the handshake with each level of certificate check.
+- `sql.rs`: the SQL text of the schema probe and of the `COPY` (design 3, 3.1).
 - `types.rs`: which Spark type a built-in scalar Postgres type reads as, and its decoder (design 4.1).
 - `url.rs`: a `jdbc:postgresql:` URL and the driver options to connection properties, as pgjdbc (design 4.4).
 - `options.rs`: Spark's jdbc options.
@@ -22,5 +23,6 @@ ADR 0068 (krishiv-internal).
 
 ## Rules
 - The driver answers any sign-in request, so it never reads the server's first message before `signin.rs` passed it.
+- Text the caller wrote goes only through the extended protocol, and is parsed alone before the `COPY` that holds it.
 - A refusal writes no byte, and no error or log holds the password or the URL's parameters.
 - Driver, decoders and SQL text take plain data and Arrow; only one module may name engine types.

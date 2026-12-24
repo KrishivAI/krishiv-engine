@@ -19,6 +19,7 @@ pub mod limits;
 pub mod options;
 pub mod partition;
 pub mod signin;
+pub mod sql;
 pub mod tls;
 pub mod types;
 pub mod url;

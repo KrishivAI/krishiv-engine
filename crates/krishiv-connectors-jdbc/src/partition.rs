@@ -11,6 +11,7 @@ use krishiv_kernels::text::{
 use crate::decimal::Decimal;
 use crate::java;
 use crate::options::{PartitionColumn, Release};
+use crate::sql::quote;
 
 /// Spark's `spark.sql.debug.maxToStringFields`, for the schema an error prints.
 const MAX_FIELDS: usize = 25;
@@ -215,11 +216,6 @@ fn equals_ignore_case(a: &str, b: &str) -> bool {
         upper.to_lowercase().next().unwrap_or(upper)
     };
     a.chars().map(fold).eq(b.chars().map(fold))
-}
-
-/// The Postgres dialect's `quoteIdentifier`.
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 /// `StructType.simpleString`, cut as Spark cuts a wide one.
