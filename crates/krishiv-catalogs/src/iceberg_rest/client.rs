@@ -552,6 +552,14 @@ impl RestClient {
             .clone())
     }
 
+    /// The catalog's own configuration as `caller` gets it, so that an `actAsUser` catalog can answer it too.
+    pub(crate) fn catalog_config_as(
+        &self,
+        caller: &RestCaller,
+    ) -> Result<CatalogConfig, KrishivError> {
+        Ok(self.server(caller, self.deadline())?.config.clone())
+    }
+
     fn url(&self, server: &Server, tail: &[&str]) -> Result<Url, RestError> {
         let mut segments = vec!["v1"];
         if let Some(p) = &server.prefix {

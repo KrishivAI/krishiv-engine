@@ -86,8 +86,8 @@ local-file warehouse, only S3, ADLS and GCS). Lakekeeper is on the host network 
 the test process. Warehouse `kwh` has STS on (MinIO's), so PyIceberg and Krishiv get vended credentials; warehouse `swh`
 has remote signing, which Krishiv refuses on read (`KRISHIV_UNSUPPORTED_FEATURE`). Findings:
 
-- Krishiv ignores the `s3.endpoint` a catalog vends by design (`declared/table.rs`); with `storage = vended` a MinIO or
-  other non-AWS store also needs the session's `fs.s3a.endpoint` (and `fs.s3a.path.style.access`), or reads go to
-  `s3.us-east-1.amazonaws.com`. `allowConfigKeys = s3.endpoint` does not apply
-  the vended endpoint either: the declaration accepts the key and nothing reads it.
+- Krishiv ignores the `s3.endpoint` a catalog vends unless the declaration allows it. With `storage = vended`, a MinIO or
+  other non-AWS store needs either `allowConfigKeys = s3.endpoint,s3.path-style-access,client.region` or the session's
+  `fs.s3a.endpoint` (and `fs.s3a.path.style.access`); with neither, reads go to `s3.us-east-1.amazonaws.com`. The suite
+  covers both ways.
 - Same `string_view` limit as above: appends are integer columns only.

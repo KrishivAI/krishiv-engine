@@ -19,7 +19,7 @@
 //! krishiv.catalog.<name>.actorToken      = client-credentials | none             (exchange; default client-credentials)
 //! krishiv.catalog.<name>.storage         = vended | allowed-prefixes
 //! krishiv.catalog.<name>.tenants         = acme, globex                         (absent: every tenant)
-//! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
+//! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint, s3.path-style-access, client.region (iceberg-rest, vended)
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 //! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
@@ -366,7 +366,8 @@ pub struct CatalogDecl {
     pub storage: CatalogStorage,
     /// `tenants`: `None` means every tenant (and principals without one).
     pub tenants: Option<BTreeSet<String>>,
-    /// `allowConfigKeys`.
+    /// `allowConfigKeys`: the store options the catalog may set for its tables (`s3.endpoint`, `s3.path-style-access`,
+    /// `client.region`), checked by the catalog's factory. Empty unless the catalog is `iceberg-rest` with vended storage.
     pub allow_config_keys: BTreeSet<String>,
     /// `allowInsecure`.
     pub allow_insecure: bool,
@@ -1201,6 +1202,28 @@ fn decl(
             Some(set)
         }
     };
+    let allow_config_keys = match get("allowConfigKeys") {
+        None => BTreeSet::new(),
+        Some((k, v)) => {
+            let set = list(v);
+            if set.is_empty() {
+                return Err(invalid(
+                    k,
+                    v,
+                    "an empty key list; remove the key to allow none",
+                ));
+            }
+            // With other storage the server's own credentials would sign requests to an endpoint the catalog chose.
+            if kind != CatalogType::IcebergRest || storage != CatalogStorage::Vended {
+                return Err(invalid(
+                    k,
+                    v,
+                    "only an iceberg-rest catalog with storage = vended takes store options from the catalog",
+                ));
+            }
+            set
+        }
+    };
     Ok(CatalogDecl {
         name: name.to_owned(),
         kind,
@@ -1209,9 +1232,7 @@ fn decl(
         auth,
         storage,
         tenants,
-        allow_config_keys: get("allowConfigKeys")
-            .map(|(_, v)| list(v))
-            .unwrap_or_default(),
+        allow_config_keys,
         allow_insecure,
         options,
     })

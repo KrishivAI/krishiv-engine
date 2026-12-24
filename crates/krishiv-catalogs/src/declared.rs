@@ -179,6 +179,7 @@ impl IcebergRestFactory {
     ) -> Result<RestConfig, KrishivError> {
         writes(decl)?;
         let act_as_user = acts_as_user(decl)?;
+        store_options::check_allowed(decl)?;
         if decl.options.contains_key("prefix") {
             // The client takes the prefix from the catalog's `/v1/config` only.
             return Err(unsupported(format!(
@@ -350,6 +351,7 @@ mod hive_write_tests;
 mod metastore;
 #[cfg(feature = "sqlite")]
 mod sql;
+mod store_options;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -392,6 +394,8 @@ mod rewrite_sort_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
+#[cfg(test)]
+mod store_options_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "unity-session"))]

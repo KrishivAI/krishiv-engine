@@ -29,6 +29,8 @@
 //!   the table location. [`VendedPaths`] refuses any location outside those scopes
 //!   (`KRISHIV_CATALOG_LOCATION_REFUSED`, before any request), so no file of the table is read with the server's own
 //!   or ambient credentials. A vended prefix opens nothing to path reads: only this table's scans use these stores.
+//! - **Store options.** A location opens with the options the catalog names for it, of the keys `allowConfigKeys` lists
+//!   (`store_options.rs`); an option of the read itself wins.
 //! - **Block-cache scope (§4.4).** `Principal` of the length-prefixed (catalog, principal id, tenant) on a `delegated`
 //!   catalog, of the catalog alone otherwise; `delegated_by` is left out.
 
@@ -53,6 +55,8 @@ use crate::iceberg_rest::vended::{
 };
 use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient};
 use crate::location::{LocationRule, refused};
+
+use super::store_options::StoreOptions;
 
 /// What a vended credential is asked for: part of the cache key, so an answer for a read never serves a write (design
 /// 0.4-unity §4.2). An Iceberg REST catalog is asked for [`VendedOp::ReadWrite`] by `loadCredentials` with
@@ -855,12 +859,13 @@ impl VendedRead {
     /// The path locator of a vended read of `relation` (module docs): `own` is the answer the table load gave, if
     /// any (Iceberg's `loadTable`, for a write only the bearer of the first request: module docs; Unity has none, so its first answer is fetched here, at the first open, never at
     /// a load or `DESCRIBE`). `None` when the answer holds no credential and names no object store (Unity's `file:`
-    /// answer); the caller decides what that means.
+    /// answer); the caller decides what that means. Every file opens with the catalog's store `options` for it.
     pub(crate) async fn paths(
         &self,
         inputs: &ScanInputs,
         own: Option<Arc<VendedAnswer>>,
         metadata_location: &str,
+        options: StoreOptions,
         relation: &str,
     ) -> Result<Option<Arc<dyn PathLocator>>, KrishivError> {
         use krishiv_common::config::{
@@ -923,6 +928,7 @@ impl VendedRead {
         Ok(Some(Arc::new(VendedPaths {
             inner,
             prefixes,
+            options,
             catalog: table.refetch.catalog().to_owned(),
             relation: relation.to_owned(),
         })))
@@ -934,6 +940,8 @@ impl VendedRead {
 pub(crate) struct VendedPaths {
     pub(crate) inner: Arc<dyn PathLocator>,
     pub(crate) prefixes: Vec<VendedPrefix>,
+    /// The store options the catalog names.
+    pub(crate) options: StoreOptions,
     pub(crate) catalog: String,
     pub(crate) relation: String,
 }
@@ -955,10 +963,18 @@ impl VendedPaths {
     }
 }
 
+/// The options of a read that names none.
+static NO_OPTIONS: BTreeMap<String, krishiv_common::secret::OptionValue> = BTreeMap::new();
+
 impl PathLocator for VendedPaths {
     fn locate(&self, path: &str) -> Result<LocatedPath, KrishivError> {
         self.check(path)?;
-        self.inner.locate(path)
+        let options = self.options.over(path, &NO_OPTIONS);
+        if options.is_empty() {
+            self.inner.locate(path)
+        } else {
+            self.inner.locate_with_options(path, &options)
+        }
     }
 
     fn locate_with_options(
@@ -967,7 +983,8 @@ impl PathLocator for VendedPaths {
         options: &BTreeMap<String, krishiv_common::secret::OptionValue>,
     ) -> Result<LocatedPath, KrishivError> {
         self.check(path)?;
-        self.inner.locate_with_options(path, options)
+        self.inner
+            .locate_with_options(path, &self.options.over(path, options))
     }
 
     fn qualified_display(&self, path: &str) -> Result<String, KrishivError> {

@@ -1304,7 +1304,7 @@ krishiv.catalog.<name>.delegation      = exchange | forward                    (
 krishiv.catalog.<name>.actorToken      = client-credentials | none             (exchange; default client-credentials)
 krishiv.catalog.<name>.storage         = vended | allowed-prefixes
 krishiv.catalog.<name>.tenants         = acme, globex                         (absent: every tenant)
-krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
+krishiv.catalog.<name>.allowConfigKeys = s3.endpoint, s3.path-style-access, client.region (iceberg-rest, vended)
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
@@ -2200,7 +2200,7 @@ pub struct CatalogDecl {
 | `auth` | `CatalogAuth` | `auth` with its credentials. |
 | `storage` | `CatalogStorage` | `storage`. |
 | `tenants` | `Option<std::collections::BTreeSet<String>>` | `tenants`: `None` means every tenant (and principals without one). |
-| `allow_config_keys` | `std::collections::BTreeSet<String>` | `allowConfigKeys`. |
+| `allow_config_keys` | `std::collections::BTreeSet<String>` | `allowConfigKeys`: the store options the catalog may set for its tables (`s3.endpoint`, `s3.path-style-access`,<br>`client.region`), checked by the catalog's factory. Empty unless the catalog is `iceberg-rest` with vended storage. |
 | `allow_insecure` | `bool` | `allowInsecure`. |
 | `options` | `std::collections::BTreeMap<String, String>` | `option.<key>` values. |
 

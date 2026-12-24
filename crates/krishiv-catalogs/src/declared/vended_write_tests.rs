@@ -63,7 +63,13 @@ impl State {
 }
 
 /// A catalog with `db.t` on `s3` whose `loadTable` config is `config`; it commits as an Iceberg REST server does.
-fn catalog(s3: &S3Server, table: &WrittenTable, grants: Grants, config: &'static str) -> Server {
+fn catalog(
+    s3: &S3Server,
+    table: &WrittenTable,
+    grants: Grants,
+    config: impl Into<String>,
+) -> Server {
+    let config = config.into();
     let state = Mutex::new(State {
         metadata: table.metadata.clone(),
         location: table.metadata_location.clone(),
@@ -97,7 +103,7 @@ fn catalog(s3: &S3Server, table: &WrittenTable, grants: Grants, config: &'static
                 let config = if grants == Grants::NoRouteThenSigning && st.loads > 1 {
                     r#"{"s3.remote-signing-enabled": "true"}"#
                 } else {
-                    config
+                    config.as_str()
                 };
                 let key = if no_route && st.loads > 1 {
                     "AKIARELOADKEY"
@@ -154,20 +160,38 @@ fn session(server: &Server, s3: &S3Server) -> Session {
 
 /// As [`session`], with each of `catalogs` declared under its name.
 fn session_with(catalogs: &[(&str, &Server)], s3: &S3Server) -> Session {
+    let settings = [
+        ("fs.s3a.endpoint", s3.endpoint.as_str()),
+        ("fs.s3a.region", "us-east-1"),
+    ];
+    session_of(catalogs, None, &settings)
+}
+
+/// A session with each of `catalogs` declared, their `allowConfigKeys`, and the server's own `settings`.
+fn session_of(
+    catalogs: &[(&str, &Server)],
+    allowed: Option<&str>,
+    settings: &[(&str, &str)],
+) -> Session {
     let cache = Arc::new(VendedCache::with_clock(Arc::new(VendedClock::default())));
     let setup = CatalogSetup::new(DeclMode::Embedded).factory(Arc::new(ClockedFactory(cache)));
     let setup = catalogs.iter().fold(setup, |setup, (name, server)| {
         let key = |k: &str| format!("krishiv.catalog.{name}.{k}");
-        setup
+        let setup = setup
             .setting(key("type"), "iceberg-rest")
             .setting(key("uri"), server.base.as_str())
             .setting(key("storage"), "vended")
-            .setting(key("option.write"), "true")
+            .setting(key("option.write"), "true");
+        match allowed {
+            Some(keys) => setup.setting(key("allowConfigKeys"), keys),
+            None => setup,
+        }
     });
-    let runtime = EngineRuntime::builder()
-        .catalogs(setup)
-        .config("fs.s3a.endpoint", s3.endpoint.as_str())
-        .config("fs.s3a.region", "us-east-1")
+    let runtime = settings
+        .iter()
+        .fold(EngineRuntime::builder().catalogs(setup), |b, (k, v)| {
+            b.config(*k, *v)
+        })
         .build()
         .unwrap();
     Session::builder().runtime(runtime).build().unwrap()
@@ -415,4 +439,26 @@ fn the_retry_after_a_refused_table_token_still_asks_to_write() {
         asked.iter().all(|(a, _)| a.as_deref() == Some("write")),
         "{asked:?}"
     );
+}
+
+/// With `allowConfigKeys` and no `fs.s3a.*` setting, a procedure reads and writes at the endpoint the table's answer
+/// names, and a scan after the commit still reads there.
+#[test]
+fn a_procedure_writes_to_the_allowed_endpoint_of_the_table_answer() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let config = format!(
+        r#"{{"s3.endpoint": "{}", "s3.path-style-access": "true", "client.region": "us-east-1"}}"#,
+        s3.endpoint
+    );
+    let server = catalog(&s3, &table, Grants::Write, config);
+    let keys = "s3.endpoint, s3.path-style-access, client.region";
+    let s = session_of(&[("lake", &server)], Some(keys), &[]);
+    s3.deny(WRITER);
+    s3.clear_seen();
+    let row = result_row(&s, REWRITE);
+    assert_eq!((row[0].1, row[1].1), (2, 1), "{row:?}");
+    assert_eq!(s3.key_ids(), signed_with(&["AKIAWRITE1"]));
+    assert!(s3.seen().iter().any(|r| r.method == "PUT"));
+    assert_eq!(ids(&s), vec![1, 2, 3]);
 }
