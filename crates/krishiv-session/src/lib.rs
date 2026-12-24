@@ -152,7 +152,7 @@ pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use config_defaults::{ConfigListing, ConfigSource};
 pub use sessions::Transport;
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
-pub use system::{capabilities, register_build_features, register_surface};
+pub use system::{capabilities, register_build_features, register_format, register_surface};
 
 pub mod agent;
 
