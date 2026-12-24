@@ -34,16 +34,19 @@
 //! first-seen order:
 //! - once for a window, where Spark fills one table (a running frame does it
 //!   as its rows come, [`Leader`]);
-//! - [`PHASES`] times for an aggregation ([`ModeAcc::in_phases`]). Spark's
+//! - once too for an aggregation that Spark 4.3 runs in one phase
+//!   (`one_phase.rs`);
+//! - [`PHASES`] times for any other ([`ModeAcc::in_phases`]). Spark's
 //!   partial phase writes its table out in slot order, the final phase reads
 //!   that into a second table and merges the second into a third, and keys
 //!   that collide or cross a doubling change places each time.
 //!
 //! An aggregation's pick can still differ from Spark's:
 //! - over several input partitions Spark's depends on which arrives first;
-//! - over a single one Spark 4.3 drops the partial phase where the plan needs
-//!   no exchange (`CombineAdjacentAggregation`) and picks as a window does;
-//!   the plan here does not know Spark's partitions;
+//! - Spark 4.3 also runs one phase over several partitions that a shuffle
+//!   already split by the grouping keys (a join on them, say), and over a
+//!   single one that the pipeline doesn't report
+//!   ([`Source::single_partition`](crate::operator::Source::single_partition));
 //! - a Spark task whose map reaches 128 groups with input left falls back to
 //!   sorting (`ObjectHashAggregateExec`) and merges its buffers into new
 //!   ones, two more tables in that phase. Which groups that hits depends on

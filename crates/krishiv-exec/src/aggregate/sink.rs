@@ -1507,6 +1507,10 @@ impl Sink for HashAggregate {
         "HashAggregate"
     }
 
+    fn expect_single_partition(&self, single: bool) {
+        self.core.one_phase.set(single);
+    }
+
     /// `first`, `last` and the collected lists show the order of the input
     /// rows, which Spark takes partition by partition.
     fn keeps_source_order(&self) -> bool {

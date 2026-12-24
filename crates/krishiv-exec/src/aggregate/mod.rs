@@ -83,6 +83,7 @@ mod mode;
 mod moments;
 mod node;
 mod observe;
+mod one_phase;
 mod output_filter;
 mod partial;
 mod quantile;

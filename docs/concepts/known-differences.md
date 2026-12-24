@@ -1449,11 +1449,13 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   retained row.
 - **`mode(col)` when several values are equally frequent.** For numbers (decimals included), strings, booleans,
   dates, timestamps, structs and arrays Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer
-  than 128 groups that Spark runs in two phases over one input partition. The pick can differ from Spark's in these
-  cases:
+  than 128 groups over one input partition (on the Spark 4.3 profile in one phase, as Spark 4.3 does). The pick can
+  differ from Spark's in these cases:
   - the input has several partitions: Spark's own pick depends on which partition arrives first;
-  - the input has one partition and the profile is Spark 4.3, which then aggregates in one phase if the plan needs no
-    shuffle;
+  - the profile is Spark 4.3 and the input needs no shuffle for another reason than a one-slice `range` or a global
+    aggregate below: it is already split by the grouping keys (a join on them, for example), or it is a `LIMIT`
+    over several partitions or a `coalesce(1)`. By its planner's rules Spark then aggregates in one phase (read in
+    its source, not run); Krishiv uses two;
   - a Spark task aggregates 128 groups or more (`spark.sql.objectHashAggregate.sortBased.fallbackThreshold`): Spark
     then falls back to sorting, and the picks of some groups change with the order of the input;
   - the values are structs or arrays that an expression in the call makes with something else than `struct`,

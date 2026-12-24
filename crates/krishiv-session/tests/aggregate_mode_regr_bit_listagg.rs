@@ -51,6 +51,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 use serde_json::Value;
 
@@ -1054,4 +1055,99 @@ fn postgres_bit_aggregates_match_spark() -> R {
         }
     }
     check_count(&bad, claimed, 7)
+}
+
+/// Ties of `mode` over one input partition, as Spark 4.2.0 and 4.3.0 pick
+/// them: 4.3 runs the partial and the final phase as one when the plan needs
+/// no exchange between them. Each row: the value, the rows, then the picks
+/// over the whole input, over `GROUP BY id % 2` and over a constant key, whose
+/// phases 4.3 keeps apart.
+#[test]
+fn mode_ties_over_one_partition_match_spark() -> R {
+    const ID: &str = "id";
+    const DBL: &str = "cast((id * 160) % 1009 AS double) / 8";
+    const STR: &str = "concat('k', id * 7919)";
+    type Picks = (
+        &'static str,
+        u32,
+        &'static str,
+        [&'static str; 2],
+        &'static str,
+    );
+    let v4_2: [Picks; 9] = [
+        (ID, 30, "13", ["4", "13"], "13"),
+        (ID, 44, "10", ["34", "13"], "10"),
+        (ID, 200, "147", ["34", "19"], "147"),
+        (ID, 400, "365", ["386", "147"], "365"),
+        (DBL, 30, "67.75", ["33.875", "7.75"], "67.75"),
+        (DBL, 89, "26.5", ["27.75", "47.75"], "26.5"),
+        (DBL, 100, "109.375", ["68.125", "44.875"], "109.375"),
+        (DBL, 400, "67.75", ["95.875", "95.0"], "67.75"),
+        (STR, 400, "k2541999", ["k791900", "k2541999"], "k2541999"),
+    ];
+    let v4_3: [Picks; 9] = [
+        (ID, 30, "13", ["4", "13"], "13"),
+        (ID, 44, "43", ["34", "13"], "10"),
+        (ID, 200, "147", ["34", "19"], "147"),
+        (ID, 400, "315", ["384", "147"], "365"),
+        (DBL, 30, "47.75", ["33.875", "7.75"], "67.75"),
+        (DBL, 89, "40.0", ["27.75", "44.875"], "26.5"),
+        (DBL, 100, "67.75", ["68.125", "48.125"], "109.375"),
+        (DBL, 400, "95.875", ["95.875", "95.0"], "67.75"),
+        (STR, 400, "k2541999", ["k791900", "k2541999"], "k2541999"),
+    ];
+    let mut bad = Vec::new();
+    for (profile, picks) in [(SparkProfile::V4_2, v4_2), (SparkProfile::V4_3, v4_3)] {
+        let s = Session::builder().profile(profile).build()?;
+        for (v, n, global, two, constant) in picks {
+            let from = format!("(SELECT id, {v} v FROM range(0, {n}, 1, 1))");
+            let queries = [
+                (
+                    format!("SELECT mode(v) FROM {from}"),
+                    vec![global.to_owned()],
+                ),
+                (
+                    format!(
+                        "SELECT k, mode(v) FROM (SELECT id % 2 k, v FROM {from}) GROUP BY k ORDER BY k"
+                    ),
+                    vec![format!("0\t{}", two[0]), format!("1\t{}", two[1])],
+                ),
+                (
+                    format!("SELECT mode(v) FROM (SELECT 1 k, v FROM {from}) GROUP BY k"),
+                    vec![constant.to_owned()],
+                ),
+            ];
+            for (query, want) in queries {
+                let (_, got) = run(&s, &query)?;
+                if got != want {
+                    bad.push(format!("{profile:?} {query}: {got:?}, Spark {want:?}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    Ok(())
+}
+
+/// Two phases stay on the 4.3 profile over a table of rows, whose partitions
+/// the pipeline doesn't report (the pick is this engine's, not a Spark run's),
+/// and beside a `count(DISTINCT)` over a constant key (Spark 4.3.0's picks).
+#[test]
+fn mode_ties_in_two_phases_on_spark_4_3() -> R {
+    let s = Session::builder().profile(SparkProfile::V4_3).build()?;
+    register(
+        &s,
+        "ids",
+        vec![Field::new("v", DataType::Int64, false)],
+        vec![Arc::new(Int64Array::from_iter_values(0..400))],
+    )?;
+    assert_eq!(run(&s, "SELECT mode(v) FROM ids")?.1, ["365"]);
+    for (n, want) in [(44, "67.75"), (89, "26.5"), (400, "67.75")] {
+        let query = format!(
+            "SELECT mode(v), count(DISTINCT id) FROM (SELECT 1 k, id, \
+             cast((id * 160) % 1009 AS double) / 8 v FROM range(0, {n}, 1, 1)) GROUP BY k"
+        );
+        assert_eq!(run(&s, &query)?.1, [format!("{want}\t{n}")], "{query}");
+    }
+    Ok(())
 }
