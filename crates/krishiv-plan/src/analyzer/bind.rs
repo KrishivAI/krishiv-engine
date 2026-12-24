@@ -1369,7 +1369,10 @@ async fn load(
         let read = match (&selected, version) {
             (Selected::Spec(spec), _) => TableRead::Spec(spec.clone()),
             (_, Some(pin)) => TableRead::Pinned(pin),
-            _ => TableRead::Current,
+            _ => match &ctx.wap_branch {
+                Some(branch) if !scan => TableRead::SessionBranch(Arc::clone(branch)),
+                _ => TableRead::Current,
+            },
         };
         if !scan && b.tables.get(name, &selected).is_some()
             || scan

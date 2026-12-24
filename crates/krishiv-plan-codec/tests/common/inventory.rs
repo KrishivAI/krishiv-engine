@@ -2261,6 +2261,26 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_write_branch",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: {
+                    let mut t = table_scan().scan;
+                    t.source = t
+                        .source
+                        .with_time_travel(krishiv_plan::TimeTravel::Resolved(
+                            krishiv_plan::Canonical::Branch("dev".to_owned()),
+                        ));
+                    t
+                },
+                request: TableWriteRequest::Write(WriteRequest::new(
+                    WriteMode::Append,
+                    "`t`",
+                    written_schema(),
+                )),
+            },
+        ),
+        (
             // Variant extractions pushed into the scan (design 0.4-VS1 §3):
             // a value field and its 4.3 cast-error companion.
             "variant_scan_request",

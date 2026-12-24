@@ -503,6 +503,7 @@ impl DeclaredTable for SqlTable {
                 namespace: self.namespace.clone(),
                 name: self.name.clone(),
                 spec: self.spec.clone(),
+                branch: None,
                 committer: None,
             };
             let (provider, registration) = open_iceberg(

@@ -252,6 +252,10 @@ message TableRef {
   // As `ScanNode.schema_id`.
   // feature: pinned_schema
   optional sint32 schema_id = 4;
+  // The branch the write commits to. Absent: the table's main branch.
+  // Field 5 is kept for the table identity.
+  // feature: table_write_branch
+  optional string branch = 6;
 }
 
 // feature: table_write

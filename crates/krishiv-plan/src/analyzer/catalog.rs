@@ -19,6 +19,7 @@ use krishiv_types::DataType;
 use super::{AnalysisError, SparkProfile, SqlFunction};
 use crate::{
     Canonical, Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableRead, TableVersion,
+    WriteBranchRequest,
 };
 
 /// How a relation name was written, for the catalog that loads it.
@@ -175,7 +176,8 @@ pub struct PinKey {
 /// The pin `read` asks of the table `id` in a catalog without time travel.
 ///
 /// # Errors
-/// `UNSUPPORTED_FEATURE.TIME_TRAVEL` naming the table when `read` selects a version.
+/// `UNSUPPORTED_FEATURE.TIME_TRAVEL` naming the table when `read` selects a version;
+/// `KRISHIV_UNSUPPORTED_FEATURE` when a write option names a branch.
 pub fn pin_without_time_travel(
     id: &TableIdent,
     read: &TableRead,
@@ -183,6 +185,15 @@ pub fn pin_without_time_travel(
     match read {
         TableRead::Spec(_) => Err(UnsupportedFeatureTimeTravel {
             relation_id: id.to_string(),
+        }
+        .into()),
+        TableRead::WriteBranch(WriteBranchRequest {
+            option: Some(branch),
+            ..
+        }) => Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "writing to the branch `{branch}` of the table {id}, whose catalog has no branches"
+            ),
         }
         .into()),
         read => Ok(read.pin()),

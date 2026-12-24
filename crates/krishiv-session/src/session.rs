@@ -1376,6 +1376,7 @@ impl Session {
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
             variables: Arc::clone(&variables),
+            wap_branch: crate::table_commands::wap_branch(&config),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.
             mode: krishiv_plan::analyzer::AnalysisMode::Execute,

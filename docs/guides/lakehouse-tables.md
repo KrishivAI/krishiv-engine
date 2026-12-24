@@ -71,7 +71,7 @@ spark.read.option("branch", "audit").table("lake.sales.orders")
 - **Iceberg's options** `snapshot-id`, `as-of-timestamp` and `tag` work with the Spark 3.5 and 4.0 profiles. From 4.1 on
   they are refused, as Iceberg does there: use `versionAsOf` or `timestampAsOf`.
 - **Not found.** A snapshot or branch that does not exist is `KRISHIV_TIME_TRAVEL_NOT_FOUND`.
-- These are reads: writing to a branch is not available yet.
+- **Writes.** See [Writing to a branch](#writing-to-a-branch-of-an-iceberg-table). A tag and a snapshot are read-only.
 
 ### A schema on a Delta read
 
@@ -94,9 +94,46 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 `saveAsTable` write through the catalog, and `DELETE` and `UPDATE` rewrite the data files they touch (copy-on-write).
 A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
-yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, `CREATE
-TABLE ... USING iceberg`, a writer's create, replace or overwrite, and `MERGE INTO` an Iceberg table (refused with
-`KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
+yet available: a multi-table insert, `CREATE TABLE ... USING iceberg`, a writer's create or replace, and `MERGE INTO` an
+Iceberg table (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
+
+### Writing to a branch of an Iceberg table
+
+```sql
+INSERT INTO lake.sales.orders.branch_audit VALUES (9, 'new');
+UPDATE lake.sales.orders.branch_audit SET name = 'z' WHERE id = 1;
+DELETE FROM lake.sales.orders.branch_audit WHERE id = 1;
+```
+
+```python
+df.writeTo("lake.sales.orders").option("branch", "audit").append()
+```
+
+- `main` and the other branches do not change. A branch in the name must exist; the `branch` option makes a missing one
+  from the head of `main`.
+- In a statement on a branch, qualify a column with the branch name (`branch_audit.id`), not with the table's
+  (`orders.id`).
+- On a table with `write.wap.enabled`, `SET spark.wap.branch=audit` sends `INSERT` to that branch, and reads that name no
+  version follow it once it exists. `DELETE` and `UPDATE` without a branch in the name are refused while it is set.
+- `MERGE INTO` a branch, and any write to a tag or a snapshot, is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
+
+### Overwriting part of an Iceberg table
+
+What an overwrite replaces is what Spark with Iceberg replaces:
+
+| Write | Replaces |
+|---|---|
+| `INSERT OVERWRITE t ...` | the whole table; with `spark.sql.sources.partitionOverwriteMode=dynamic`, the partitions the new rows reach |
+| `INSERT OVERWRITE t PARTITION (day = '2026-12-01') ...` | the rows with that value; in dynamic mode, the partitions the new rows reach |
+| `INSERT INTO t REPLACE WHERE cond ...`, `df.writeTo("t").overwrite(cond)` | the rows that satisfy `cond`, in both modes |
+| `df.writeTo("t").overwritePartitions()` | the partitions the new rows reach, in both modes |
+
+A dynamic overwrite of an unpartitioned table replaces the whole table, and one without rows changes nothing.
+A static overwrite without rows empties what it names. The columns of a `PARTITION` clause must be identity partition columns of the
+table (`NON_PARTITION_COLUMN` otherwise, for example for a `bucket` or `truncate` column), and `IF NOT EXISTS` is refused
+as in Spark. A condition must match whole data files: when some rows of a file match and others do not, the write
+fails with `KRISHIV_ICEBERG_OVERWRITE_PARTIAL_FILE` and changes nothing. Use `DELETE` and then `INSERT` for such a
+condition.
 
 ## Declare a catalog
 

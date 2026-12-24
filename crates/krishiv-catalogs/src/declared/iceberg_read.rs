@@ -11,11 +11,11 @@ use krishiv_common::error::{KrishivCatalogTableUnsupported, KrishivError};
 use krishiv_connectors_iceberg::plan::{
     ReadDialect, ReadRequest, RefOptions, Selector, VersionSpec,
 };
-use krishiv_connectors_iceberg::{IcebergMetadata, pinned_version};
+use krishiv_connectors_iceberg::{IcebergMetadata, IcebergRead, WriteBranch, pinned_version};
 use krishiv_plan::analyzer::{
     FileMetadata, SparkProfile, TableColumn, TableIdent, TableKind, TableMeta,
 };
-use krishiv_plan::{TableRead, TableVersionSpec};
+use krishiv_plan::{Canonical, TableRead, TableVersionSpec, WriteBranchRequest};
 
 use super::table::is_metadata_table;
 use super::{quoted, unsupported};
@@ -82,17 +82,52 @@ pub(super) fn metadata_table_refused(
     .into()
 }
 
-/// Whether a read with this selector is of the table as it is now, the only one a write may start from.
-pub(super) fn is_current(selector: Option<&Selector>, read: &TableRead) -> bool {
-    selector.is_none() && matches!(read, TableRead::Current)
+/// Whether a write can start from the state `meta` was loaded in through `read`: the table as it is now or the head
+/// of a branch, asked for without a time-travel clause or a pin.
+pub(super) fn is_writable(meta: &TableMeta, read: &TableRead) -> bool {
+    matches!(read, TableRead::Current | TableRead::WriteBranch(_))
+        && matches!(meta.canonical, Canonical::Current | Canonical::Branch(_))
+}
+
+/// The branch a write to the table loaded as `meta` through `read` commits to: `None` for the table itself and for a
+/// state no write can start from. A branch named by an option or a setting may be new; one in the name exists.
+pub(super) fn write_branch(meta: &TableMeta, read: &TableRead) -> Option<WriteBranch> {
+    match (&meta.canonical, read) {
+        (Canonical::Branch(name), TableRead::WriteBranch(_)) => {
+            Some(WriteBranch::OrNew(name.clone()))
+        }
+        (Canonical::Branch(name), TableRead::Current) => Some(WriteBranch::Existing(name.clone())),
+        _ => None,
+    }
 }
 
 /// The rules of the Spark version the caller's session follows.
-fn dialect(profile: SparkProfile) -> ReadDialect {
+pub(super) fn dialect(profile: SparkProfile) -> ReadDialect {
     if profile < SparkProfile::V4_1 {
         ReadDialect::Legacy
     } else {
         ReadDialect::Current
+    }
+}
+
+/// The state a write to `named_read` starts from, that being what the table's name alone says (`named`: it has a
+/// selector) and `request` the option and settings that may name a branch.
+fn write_read(
+    metadata: &IcebergMetadata,
+    dialect: ReadDialect,
+    named: bool,
+    named_read: IcebergRead,
+    request: &WriteBranchRequest,
+) -> Result<IcebergRead, KrishivError> {
+    let branch = match &named_read.canonical {
+        Canonical::Current => named.then_some("main"),
+        Canonical::Branch(name) => Some(name.as_str()),
+        // No write starts from a snapshot or a tag, whatever the request says: the caller refuses it.
+        _ => return Ok(named_read),
+    };
+    match metadata.write_branch(dialect, branch, request)? {
+        Some(target) if Some(target.as_str()) != branch => metadata.resolve_write_branch(&target),
+        _ => Ok(named_read),
     }
 }
 
@@ -111,7 +146,11 @@ pub(super) fn describe(
     read: &TableRead,
 ) -> Result<Option<(TableMeta, VersionSpec)>, KrishivError> {
     let (clause, options) = match read {
-        TableRead::Current | TableRead::Pinned(_) => (None, RefOptions::default()),
+        // The name alone chooses here; `write_read` weighs it against the request.
+        TableRead::Current
+        | TableRead::Pinned(_)
+        | TableRead::WriteBranch(_)
+        | TableRead::SessionBranch(_) => (None, RefOptions::default()),
         TableRead::Spec(TableVersionSpec::ReaderOptions { clause, options }) => {
             let option = |key: &str| options.get(key).cloned();
             let options = RefOptions {
@@ -129,10 +168,14 @@ pub(super) fn describe(
             )));
         }
     };
+    let named = selector.is_some();
     let version = match read.pin() {
         // The pin already says what the name and clause chose.
         Some(pin) => pinned_version(pin),
-        None if is_current(selector.as_ref(), read) => VersionSpec::Current,
+        None if !named && !matches!(read, TableRead::Spec(_)) => match read {
+            TableRead::SessionBranch(branch) => metadata.session_branch_version(branch)?,
+            _ => VersionSpec::Current,
+        },
         None => {
             let request = ReadRequest {
                 selector,
@@ -145,7 +188,13 @@ pub(super) fn describe(
             }
         }
     };
-    let read = metadata.resolve_read(&version)?;
+    let resolved = metadata.resolve_read(&version)?;
+    let read = match read {
+        TableRead::WriteBranch(request) => {
+            write_read(metadata, dialect(profile), named, resolved, request)?
+        }
+        _ => resolved,
+    };
     let mut columns = Vec::new();
     let mut column_comments = std::collections::BTreeMap::new();
     for f in read.snapshot.schema.fields() {
@@ -173,4 +222,57 @@ pub(super) fn describe(
         column_comments,
     };
     Ok(Some((meta, scan)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(canonical: Canonical) -> TableMeta {
+        TableMeta {
+            ident: TableIdent {
+                catalog: "lake".to_owned(),
+                namespace: vec!["db".to_owned()],
+                name: "t".to_owned(),
+            },
+            columns: Vec::new(),
+            pin: None,
+            canonical,
+            kind: TableKind::Table,
+            file_metadata: FileMetadata::None,
+            column_comments: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_write_starts_from_the_table_or_a_branch_only() {
+        let current = TableRead::Current;
+        let asked = TableRead::WriteBranch(WriteBranchRequest {
+            option: Some("b".to_owned()),
+            wap_branch: None,
+            wap_id: None,
+        });
+        let clause = TableRead::Spec(TableVersionSpec::Version("b".to_owned()));
+        let b = || Canonical::Branch("b".to_owned());
+        let named = Some(WriteBranch::Existing("b".to_owned()));
+        let new = Some(WriteBranch::OrNew("b".to_owned()));
+        for (canonical, read, writable, branch) in [
+            (Canonical::Current, &current, true, None),
+            (Canonical::Current, &asked, true, None),
+            (b(), &current, true, named),
+            (b(), &asked, true, new),
+            (b(), &clause, false, None),
+            (Canonical::Snapshot(7), &current, false, None),
+            (Canonical::Snapshot(7), &asked, false, None),
+        ] {
+            let m = meta(canonical);
+            assert_eq!(
+                is_writable(&m, read),
+                writable,
+                "{:?} {read:?}",
+                m.canonical
+            );
+            assert_eq!(write_branch(&m, read), branch, "{:?} {read:?}", m.canonical);
+        }
+    }
 }

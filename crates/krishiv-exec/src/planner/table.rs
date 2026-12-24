@@ -20,6 +20,14 @@ use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
 
+/// The partitioning of a table ([`TableProvider::partitioning`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TablePartitioning {
+    /// The columns the table is partitioned by as they are (identity), in the
+    /// order of the partitioning: those a static `PARTITION` clause may name.
+    pub identity: Vec<String>,
+}
+
 /// A table the executor can read: the scan factory the planner pushes
 /// projections and filters into, and the table's statistics.
 pub trait TableProvider: Send + Sync + fmt::Debug {
@@ -72,6 +80,13 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// none, so a read-only table is never offered one.
     fn capabilities(&self) -> TableCapabilities {
         TableCapabilities::default()
+    }
+
+    /// How the table is partitioned now, for the `PARTITION` clause and the
+    /// dynamic overwrite of an `INSERT`. The default, `None`, says it is not
+    /// known, and the session refuses both instead of guessing.
+    fn partitioning(&self) -> Option<TablePartitioning> {
+        None
     }
 
     /// The sink a write ends in. Every write commits atomically through the

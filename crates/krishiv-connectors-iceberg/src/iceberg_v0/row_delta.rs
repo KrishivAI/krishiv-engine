@@ -102,9 +102,6 @@ pub(crate) const UPDATE_MODE: &str = "write.update.mode";
 /// `write.merge.mode`.
 pub(crate) const MERGE_MODE: &str = "write.merge.mode";
 
-/// The branch a row delta commits to.
-const BRANCH: &str = "main";
-
 /// Bytes charged per deleted position (uncompressed).
 const POSITION_BYTES: usize = 8;
 
@@ -372,12 +369,9 @@ impl MergeOnReadWrite {
         // E34: the statement committed before (a retry opens the table anew): nothing is committed
         // and this attempt's files are orphans, deleted here (not left to `Written`'s best-effort drop).
         if let Some(key) = &self.idempotency_key
-            && base.snapshots().any(|s| {
-                s.summary()
-                    .additional_properties
-                    .get(super::append::IDEMPOTENCY_KEY_PROP)
-                    .is_some_and(|v| v == key)
-            })
+            && base
+                .snapshots()
+                .any(|s| super::append::carries_key(s, key, &t.branch))
         {
             written.delete().await;
             return Ok(base.clone());
@@ -466,7 +460,7 @@ impl MergeOnReadWrite {
         };
         let extra: Vec<(&str, String)> = mv.map_or_else(Vec::new, |m| m.extra.clone());
         let ids = WriteIds {
-            branch: mv.map_or(BRANCH, |m| m.branch.as_str()),
+            branch: mv.map_or(t.branch.as_str(), |m| m.branch.as_str()),
             write_id: &self.write_id,
             query_id: mv.map_or(query_id, |m| Some(m.query_id.as_str())),
             idempotency_key: self.idempotency_key.as_deref(),

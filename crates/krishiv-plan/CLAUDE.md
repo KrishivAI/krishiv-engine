@@ -19,7 +19,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/plan.rs` relation nodes; `src/expr.rs` expression nodes
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
-- `src/plan/pin.rs` `Canonical`, `Pin`, `TableRead`: what a query pins of a table and asks a catalog for
+- `src/plan/pin.rs` `Canonical`, `Pin`, `TableRead`, `WriteBranchRequest`: what a query pins of a table and asks a catalog for
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values
@@ -44,6 +44,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/input_file.rs` `input_file_name()` / `input_file_block_start()` / `input_file_block_length()`
 - `src/analyzer/metric_view.rs` `PlanNode::MetricViewRead` and Spark's `ResolveMetricView` as `Resolver::aggregate_node`
 - `src/analyzer/time_travel.rs` a read's `TimeTravel` at analysis
+- `src/analyzer/ops.rs` the operators of Resolve; `read_qualifier`, what qualifies a table read's columns
 - `src/analyzer/selected.rs` the tables Bind loaded, by name and selector
 - `src/ivm.rs`, `src/ivm/reason.rs` the refresh-level `RefreshReason`, `RefreshReasons`, `OperatorAnnotation`, `Retention`
 - `src/ivm/node.rs` `IvmPlan`, ΔQ as its own tree

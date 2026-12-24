@@ -31,7 +31,7 @@ use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
-use crate::encode_source::read_source;
+use crate::encode_source::{read_source, write_branch};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -870,6 +870,7 @@ impl Encoder {
                     .collect::<Result<_>>()?,
                 version: version.map(|p| p.version.0),
                 schema_id: version.and_then(|p| p.schema_id),
+                branch: write_branch(source)?,
             }),
             request: Some(request),
         })

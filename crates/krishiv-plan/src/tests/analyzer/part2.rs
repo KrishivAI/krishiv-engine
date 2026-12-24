@@ -107,6 +107,21 @@ fn variable_versions_change_the_fingerprint() {
     assert_ne!(key, digest(&changed));
 }
 
+/// `spark.wap.branch` changes what a read returns, so a plan is not reused after it changed.
+#[test]
+fn the_wap_branch_changes_the_fingerprint() {
+    use crate::analyzer::fingerprint;
+    use std::collections::BTreeMap;
+    let digest = |branch: Option<&str>| {
+        let mut c = ctx();
+        c.wap_branch = branch.map(Into::into);
+        fingerprint(&c, BTreeMap::new()).digest()
+    };
+    assert_ne!(digest(None), digest(Some("a")));
+    assert_ne!(digest(None), digest(Some("")));
+    assert_ne!(digest(Some("a")), digest(Some("b")));
+}
+
 /// A subexpression shared through `Arc` inside a lateral alias item and a
 /// sort key over a dropped column is bound and walked once.
 #[test]

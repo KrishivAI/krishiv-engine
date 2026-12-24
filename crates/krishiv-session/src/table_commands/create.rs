@@ -1233,15 +1233,19 @@ impl Session {
         };
         if let Some(op) = op {
             let env = self.query_env();
+            let declared = self.declared_write_parts(table, &env)?;
             let target_columns = self
-                .target_columns(
-                    &name,
-                    &quoted,
-                    self.declared_write_parts(table, &env)?,
-                    &env,
-                )
+                .target_columns(&name, &quoted, declared.clone(), &env)
                 .await?;
-            let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
+            // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
+            let written = declared.filter(|_| alias.is_none());
+            let alias = alias.map_or_else(
+                || {
+                    let last = written.as_ref().and_then(|w| w.last());
+                    last.unwrap_or(&name.name).clone()
+                },
+                |a| a.value.clone(),
+            );
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
                 .iter()
@@ -1250,7 +1254,9 @@ impl Session {
                     // `SET t.c = ..`: the qualifier names the target (its alias or table name).
                     let mut parts: Vec<&str> =
                         target.parts.iter().map(|p| p.value.as_str()).collect();
-                    if parts.len() > 1
+                    if let Some(written) = &written {
+                        parts = super::declared_writes::unqualified(&parts, written).to_vec();
+                    } else if parts.len() > 1
                         && (parts[0].eq_ignore_ascii_case(&alias)
                             || parts[0].eq_ignore_ascii_case(&name.name))
                     {
@@ -1320,13 +1326,14 @@ impl Session {
         // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
         // statement's own check asked `Modify` on it.
         if let Some(parts) = self.declared_write_parts(table, env)? {
-            let target = match self.load_declared_target(&parts, env).await {
+            let target = match self.declared_row_level_target(&parts, env).await {
                 Ok(target) => target,
                 Err(refusal) => return Ok(Err(refusal)),
             };
             // Asked before the statement reads anything, so a refused write reads no file.
             self.ensure_declared_writable(&target, env).await?;
-            return Ok(Ok((target.entry().0, target.quoted())));
+            let written = krishiv_common::names::quote_parts(&target.written);
+            return Ok(Ok((target.entry().0, written)));
         }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.

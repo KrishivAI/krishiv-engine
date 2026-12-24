@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use krishiv_common::error::ErrorClass;
-use krishiv_plan::TableVersionSpec;
+use krishiv_plan::{TableVersionSpec, WriteBranchRequest};
 use serde_json::Value;
 
 use super::snapshot::{MetadataView, RefInfo, RefKind, SnapshotInfo, VersionSpec, resolve};
-use super::version::{ReadDialect, ReadRequest, RefOptions, Selector, choose};
+use super::version::{ReadDialect, ReadRequest, RefOptions, Selector, choose, choose_write_branch};
 
 /// Cases another layer answers: the `refs` metadata table, queries over two reads of the table,
 /// and an option whose text is no timestamp (the session's cast).
@@ -315,4 +315,109 @@ fn main_of_a_table_without_snapshots_is_the_empty_table() {
             assert_eq!(resolve(&view, &version).unwrap().snapshot, None);
         }
     }
+}
+
+const DIALECTS: [ReadDialect; 2] = [ReadDialect::Legacy, ReadDialect::Current];
+
+fn write_request(
+    option: Option<&str>,
+    wap_branch: Option<&str>,
+    wap_id: Option<&str>,
+) -> WriteBranchRequest {
+    WriteBranchRequest {
+        option: option.map(str::to_owned),
+        wap_branch: wap_branch.map(str::to_owned),
+        wap_id: wap_id.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_write_goes_to_the_branch_its_name_or_option_gives() {
+    for dialect in DIALECTS {
+        for wap in [false, true] {
+            for (named, option, want) in [
+                (None, None, None),
+                (Some("b"), None, Some("b")),
+                (None, Some("b"), Some("b")),
+                (Some("b"), Some("b"), Some("b")),
+            ] {
+                let request = write_request(option, None, None);
+                let got = choose_write_branch(dialect, named, &request, wap).unwrap();
+                assert_eq!(
+                    got.as_deref(),
+                    want,
+                    "{dialect:?} {named:?} {option:?} {wap}"
+                );
+            }
+            let request = write_request(Some("o"), None, None);
+            let e = choose_write_branch(dialect, Some("n"), &request, wap).unwrap_err();
+            assert!(
+                e.to_string().contains(
+                    "Explicitly configured branch [n] and write option [o] are in conflict"
+                ),
+                "{e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wap_settings_count_only_for_a_table_that_enables_them() {
+    for dialect in DIALECTS {
+        let both = write_request(None, Some("w"), Some("id"));
+        assert_eq!(
+            choose_write_branch(dialect, None, &both, false).unwrap(),
+            None
+        );
+        let branch = write_request(None, Some("w"), None);
+        assert_eq!(
+            choose_write_branch(dialect, None, &branch, true).unwrap(),
+            Some("w".to_owned())
+        );
+    }
+}
+
+#[test]
+fn an_explicit_branch_and_a_wap_branch_conflict_only_before_spark_4_1() {
+    for (named, option) in [(Some("b"), None), (None, Some("b"))] {
+        let request = write_request(option, Some("w"), None);
+        let e = choose_write_branch(ReadDialect::Legacy, named, &request, true).unwrap_err();
+        assert!(
+            e.to_string().contains(
+                "Cannot write to both branch and WAP branch, but got branch [b] and WAP branch [w]"
+            ),
+            "{e}"
+        );
+        assert_eq!(
+            choose_write_branch(ReadDialect::Current, named, &request, true).unwrap(),
+            Some("b".to_owned())
+        );
+    }
+}
+
+#[test]
+fn a_staged_write_is_refused_and_never_committed() {
+    let text = "Cannot set both WAP ID and branch, but got ID [id] and branch [w]";
+    let both = write_request(None, Some("w"), Some("id"));
+    let staged = write_request(None, None, Some("id"));
+    for dialect in DIALECTS {
+        let e = choose_write_branch(dialect, None, &both, true).unwrap_err();
+        assert!(e.to_string().contains(text), "{e}");
+        for named in [None, Some("b")] {
+            let e = choose_write_branch(dialect, named, &staged, true).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivUnsupportedFeature,
+                "{e}"
+            );
+        }
+    }
+    let e = choose_write_branch(ReadDialect::Legacy, Some("b"), &both, true).unwrap_err();
+    assert!(e.to_string().contains(text), "{e}");
+    let e = choose_write_branch(ReadDialect::Current, Some("b"), &both, true).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
 }

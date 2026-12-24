@@ -3,6 +3,8 @@
 //! the version and schema it holds ([`Pin`]) and what the analyzer asks a catalog for
 //! ([`TableRead`]).
 
+use std::sync::Arc;
+
 use super::source::{TableVersion, TableVersionSpec, TimeTravel};
 
 /// A read's selector as the catalog resolved it: two spellings of one state are equal, so they
@@ -58,6 +60,30 @@ impl From<TableVersion> for Pin {
     }
 }
 
+/// Where a write says which branch it commits to, besides the table's name. Names are as written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct WriteBranchRequest {
+    /// The write option `branch`.
+    pub option: Option<String>,
+    /// The session setting `spark.wap.branch`: applies to tables with `write.wap.enabled` only.
+    pub wap_branch: Option<String>,
+    /// The session setting `spark.wap.id`: applies to tables with `write.wap.enabled` only.
+    pub wap_id: Option<String>,
+}
+
+impl WriteBranchRequest {
+    /// The read a write with this request asks of a catalog: [`TableRead::Current`] when nothing
+    /// is set.
+    #[must_use]
+    pub fn into_read(self) -> TableRead {
+        if self == Self::default() {
+            TableRead::Current
+        } else {
+            TableRead::WriteBranch(self)
+        }
+    }
+}
+
 /// The state of a table a catalog is asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
@@ -68,6 +94,15 @@ pub enum TableRead {
     /// The version a time-travel clause or reader option selects. A catalog without time travel
     /// refuses it with `UNSUPPORTED_FEATURE.TIME_TRAVEL`.
     Spec(TableVersionSpec),
+    /// The state a write starts from when an option or a session setting may name the branch it
+    /// commits to; the catalog decides which one applies. A table without that branch answers with
+    /// its current version, where the write starts the branch. A catalog without branches refuses
+    /// an option and ignores the settings.
+    WriteBranch(WriteBranchRequest),
+    /// The current version, unless the table publishes audited writes and has the branch the session
+    /// setting `spark.wap.branch` names: then that branch. Only for a read that selects no version;
+    /// a catalog without branches answers with the current version.
+    SessionBranch(Arc<str>),
     /// The state this query already holds.
     Pinned(Pin),
 }
@@ -78,7 +113,7 @@ impl TableRead {
     pub fn pin(&self) -> Option<Pin> {
         match self {
             Self::Pinned(pin) => Some(*pin),
-            Self::Current | Self::Spec(_) => None,
+            Self::Current | Self::Spec(_) | Self::WriteBranch(_) | Self::SessionBranch(_) => None,
         }
     }
 

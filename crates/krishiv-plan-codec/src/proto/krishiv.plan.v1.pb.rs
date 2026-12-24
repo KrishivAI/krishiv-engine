@@ -330,6 +330,11 @@ pub struct TableRef {
     /// feature: pinned_schema
     #[prost(sint32, optional, tag = "4")]
     pub schema_id: ::core::option::Option<i32>,
+    /// The branch the write commits to. Absent: the table's main branch.
+    /// Field 5 is kept for the table identity.
+    /// feature: table_write_branch
+    #[prost(string, optional, tag = "6")]
+    pub branch: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// feature: table_write
 /// A write: the table's writer for `mode`.

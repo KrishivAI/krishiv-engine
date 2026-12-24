@@ -4,12 +4,43 @@
 use std::cell::Cell;
 
 use krishiv_common::secret::OptionValue;
-use krishiv_plan::{ReadSource, TimeTravel};
+use krishiv_plan::{Canonical, ReadSource, TimeTravel};
 use krishiv_types::DataType;
 
 use crate::encode::{flagged_schema_bytes, option, spark_type};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
+
+/// Whether a written table names a branch other than main.
+pub(crate) fn names_branch(source: &ReadSource) -> bool {
+    matches!(
+        source,
+        ReadSource::Table {
+            time_travel: Some(TimeTravel::Resolved(Canonical::Branch(_))),
+            ..
+        }
+    )
+}
+
+/// The branch a write commits to; `None` is the table's main branch. Unlike a read, a write does not say its
+/// branch through the pin: the commit moves the ref, so the plan has to name it.
+pub(crate) fn write_branch(source: &ReadSource) -> Result<Option<String>> {
+    match source {
+        ReadSource::Table {
+            time_travel: Some(TimeTravel::Resolved(target)),
+            ..
+        } => match target {
+            Canonical::Current => Ok(None),
+            Canonical::Branch(name) => Ok(Some(name.clone())),
+            // A fixed version, or a target this encoder does not know:
+            // dropping it here would commit to main.
+            _ => Err(CodecError::Unsupported(
+                "a write to a table at a fixed version".to_owned(),
+            )),
+        },
+        _ => Ok(None),
+    }
+}
 
 pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;

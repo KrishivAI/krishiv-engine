@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use krishiv_common::error::{KrishivError, KrishivTimeTravelNotFound};
+use krishiv_common::error::{ErrorClass, KrishivError, KrishivTimeTravelNotFound};
 use krishiv_types::DataType;
 
 use super::analyzer::run;
@@ -16,11 +16,12 @@ use crate::analyzer::testing::context;
 use crate::analyzer::{
     AccessDecision, AccessPolicy, AnalysisContext, AnalysisError, AnalyzedPlan, BoxFuture, Catalog,
     CatalogResolver, MemoryCatalog, NameForm, PolicyVersion, Principal, Privilege, ResolutionConf,
-    Securable, SessionZone, TableColumn, TableIdent, TableMeta, timestamp_micros,
+    Securable, SessionZone, TableColumn, TableIdent, TableMeta, pin_without_time_travel,
+    timestamp_micros,
 };
 use crate::{
     Canonical, Expr, JoinCondition, JoinKind, Literal, LogicalPlan, Pin, PlanNode, ReadSource,
-    TableRead, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
+    TableRead, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption, WriteBranchRequest,
 };
 
 /// 2024-01-01 00:00:00 UTC.
@@ -117,7 +118,9 @@ impl Catalog for Travelling {
             });
         }
         let (canonical, pin) = match read {
-            TableRead::Current => (Canonical::Current, pin(7, 2)),
+            TableRead::Current | TableRead::WriteBranch(_) | TableRead::SessionBranch(_) => {
+                (Canonical::Current, pin(7, 2))
+            }
             // The selector behind a pin is not known here.
             TableRead::Pinned(pin) => (Canonical::Current, pin),
             TableRead::Spec(TableVersionSpec::TimestampMicros(_)) => {
@@ -202,6 +205,63 @@ fn pins(a: &AnalyzedPlan) -> Vec<(Canonical, Pin)> {
         .iter()
         .map(|(k, p)| (k.canonical.clone(), *p))
         .collect()
+}
+
+/// `spark.wap.branch` reaches the catalog with a read that selects no version, and only with it.
+#[test]
+fn the_session_branch_is_asked_for_only_without_a_version() {
+    let asked = |travel| {
+        let catalog = Travelling::new();
+        let mut ctx = travelling(&catalog, ResolutionConf::default());
+        ctx.wap_branch = Some("b".into());
+        run(read(travel), &ctx).unwrap();
+        catalog.asked()
+    };
+    assert_eq!(asked(None), [TableRead::SessionBranch("b".into())]);
+    assert!(matches!(
+        asked(version("1")).as_slice(),
+        [TableRead::Spec(_)]
+    ));
+}
+
+/// A branch is known by its name as written: `t.branch_b.a` and `branch_b.a` resolve, `t.a` does
+/// not. A table of its own, or a version clause, keeps the table's name.
+#[test]
+fn a_selector_in_the_name_qualifies_the_columns() {
+    let select = |name: &[&str], travel, column| {
+        let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+            time_travel: travel,
+            name: name.iter().map(|&p| p.to_owned()).collect(),
+            options: BTreeMap::new(),
+        }));
+        let ctx = travelling(&Travelling::new(), ResolutionConf::default());
+        run(plan.project(vec![c(column)]), &ctx).map_err(|e| e.error.error_class().name())
+    };
+    let unresolved = "UNRESOLVED_COLUMN.WITH_SUGGESTION";
+    for name in [
+        &["default", "t", "branch_b"][..],
+        &["spark_catalog", "default", "t", "branch_b"],
+    ] {
+        for column in [
+            "a",
+            "branch_b.a",
+            "t.branch_b.a",
+            "default.t.branch_b.a",
+            "spark_catalog.default.t.branch_b.a",
+        ] {
+            assert!(select(name, None, column).is_ok(), "{name:?} {column}");
+        }
+        for column in ["t.a", "default.t.a", "spark_catalog.default.t.a"] {
+            let class = select(name, None, column).err();
+            assert_eq!(class, Some(unresolved), "{name:?} {column}");
+        }
+    }
+    let real = ["default", "t", "branch_real"];
+    assert!(select(&real, None, "t.branch_real.a").is_ok());
+    assert_eq!(select(&real, None, "t.a").err(), Some(unresolved));
+    assert!(select(&["t"], version("b"), "t.a").is_ok());
+    let class = select(&["t"], version("b"), "branch_b.a").err();
+    assert_eq!(class, Some(unresolved));
 }
 
 /// The spec the catalog was asked for by a read with `travel`, `None` when the clause was refused.
@@ -311,6 +371,29 @@ fn a_catalog_without_time_travel_names_the_table() {
         assert_time_travel_refused(&e);
         assert!(e.to_string().contains("`t`"), "{e}");
     }
+}
+
+#[test]
+fn a_catalog_without_branches_refuses_only_a_branch_the_writer_names() {
+    let id = TableIdent {
+        catalog: "c".into(),
+        namespace: vec!["s".into()],
+        name: "t".into(),
+    };
+    let ask = |option: Option<&str>, wap: Option<&str>| {
+        let request = WriteBranchRequest {
+            option: option.map(str::to_owned),
+            wap_branch: wap.map(str::to_owned),
+            wap_id: None,
+        };
+        pin_without_time_travel(&id, &request.into_read())
+    };
+    let e = ask(Some("dev"), None).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(e.to_string().contains("branch `dev`"), "{e}");
+    // The session setting counts only for a table that enables it, which this catalog's never do.
+    assert_eq!(ask(None, Some("audit")).unwrap(), None);
+    assert_eq!(ask(None, None).unwrap(), None);
 }
 
 #[test]

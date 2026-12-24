@@ -957,6 +957,11 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
             "pinned_schema_write",
             vec!["pinned_schema".to_owned(), "table_write".to_owned()],
         ),
+        // A reader that dropped the branch would commit to main.
+        (
+            "table_write_branch",
+            vec!["table_write".to_owned(), "table_write_branch".to_owned()],
+        ),
     ] {
         let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
         let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();

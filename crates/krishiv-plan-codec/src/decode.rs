@@ -829,7 +829,7 @@ impl Decoder {
         Ok(PhysNode::TableWrite {
             input: self.boxed(t.input)?,
             table: Scan {
-                source: read_source(required(&table.source, "a written table's source")?)?,
+                source: crate::decode_scan::write_source(table)?,
                 output: table
                     .output
                     .iter()

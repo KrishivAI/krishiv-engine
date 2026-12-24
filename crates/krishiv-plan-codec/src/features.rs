@@ -198,6 +198,7 @@ registry! {
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
     (table_write_base, TableWriteBase, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` request's pinned table state and read context (`WriteRequest`/`RowLevelWrite` `base` and `read`, design 0.4-commit-protocol §4): the version, ids and isolation level the write was planned against, and what the statement read of its own target, for the commit's conflict check. A reader without it would commit against the table's head with no validation; a sink must read them in the same step that has the session pin a base."),
+    (table_write_branch, TableWriteBranch, POST_MIGRATION_READER_VERSION, Semantic, "The branch a `TableWrite` commits to (`TableRef.branch`, design 0.4-iceberg-branches-tags §2.4), where it is not the table's main branch. A reader without it would commit the rows to main."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
     (theta_sketch_aggregates, ThetaSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Theta aggregates (`theta_sketch_agg` and `theta_union_agg` with their folded lgNomEntries, `theta_intersection_agg`): a sketch per group."),
     (time_precision_nanos, TimePrecisionNanos, POST_MIGRATION_READER_VERSION, Semantic, "A `TIME(p)` type with p in 7..9 (Spark 4.3's nanosecond `TIME`), alone or inside an array, map, struct or user-defined type: a reader that knows only `time_type` (p <= 6) would refuse it as corrupt. Such a type contributes this feature alone, not `time_type`; a `TIME(p <= 6)` elsewhere in the plan still adds `time_type` beside it."),
@@ -306,6 +307,8 @@ pub enum Construct<'a> {
     TableDeleteWhere,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
+    /// The branch a table write commits to, other than main.
+    TableWriteBranch,
     /// A scan of a local relation (`ReadSource::Local`).
     LocalRelationSource,
     /// A declared schema's struct type, written as one nested type (so
@@ -710,6 +713,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
+        Construct::TableWriteBranch => Some(Feature::TableWriteBranch),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
@@ -993,6 +997,9 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         PhysNode::TableWrite { request, table, .. } => {
             visit_read_source(&table.source, f);
             visit_pin(table, f);
+            if crate::encode_source::names_branch(&table.source) {
+                f(Construct::TableWriteBranch);
+            }
             if request.read().is_some() || *request.base() != TableBase::new(TableVersion::Absent) {
                 f(Construct::TableWriteBase);
             }

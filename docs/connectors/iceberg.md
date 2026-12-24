@@ -20,8 +20,10 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | Position deletes, deletion vectors, equality deletes | read |
 | Schema evolution by field id, name mapping for files without ids | yes |
 | `INSERT INTO`, `INSERT OVERWRITE` (whole table), `insertInto`, `writeTo(...).append()`, append-mode `saveAsTable` | yes, on a catalog declared with `option.write = true`; without it every table is read-only and a write is refused with `UNSUPPORTED_FEATURE.TABLE_OPERATION` (the log names the option) |
-| `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
-| `CREATE TABLE ... USING iceberg`, `REPLACE`, a writer's create, replace or overwrite | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, `writeTo(...).overwritePartitions()` and `.overwrite(condition)` | yes, with `option.write = true`; see [Overwriting part of an Iceberg table](../guides/lakehouse-tables.md#overwriting-part-of-an-iceberg-table) |
+| `INSERT`, `UPDATE`, `DELETE` and `writeTo(...).append()` on a branch | yes, with `option.write = true`; see [Writing to a branch](../guides/lakehouse-tables.md#writing-to-a-branch-of-an-iceberg-table) |
+| A multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `CREATE TABLE ... USING iceberg`, `REPLACE`, a writer's create or replace | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write; a `DELETE` whose condition selects whole data files removes them without rewriting; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
 | `MERGE INTO` | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
@@ -33,4 +35,4 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
 returns (`storage = vended`).
 
-**Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.
+**Limits.** For what the table above refuses, use Spark, or write Delta or Parquet from Krishiv.

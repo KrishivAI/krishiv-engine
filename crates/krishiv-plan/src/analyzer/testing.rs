@@ -54,6 +54,7 @@ pub fn context(catalog: MemoryCatalog, conf: ResolutionConf) -> AnalysisContext 
         sql: None,
         files: None,
         variables: Arc::new(VariableSnapshot::default()),
+        wap_branch: None,
         mode: AnalysisMode::Execute,
         definer_texts: super::views::DefinerTexts::default(),
         stored_view_texts: super::views::DefinerTexts::default(),

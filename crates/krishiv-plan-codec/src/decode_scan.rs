@@ -5,7 +5,7 @@
 use krishiv_exec::RowStageSettings;
 use krishiv_exec::physical::{ScanFilter, ScanId, ScanNode, ScanRuntimeFilter};
 use krishiv_io::{ColumnPath, FilterId};
-use krishiv_plan::{Pin, Scan, TableVersion};
+use krishiv_plan::{Canonical, Pin, ReadSource, Scan, TableVersion, TimeTravel};
 
 use crate::arrow::type_from;
 use crate::decode::{Decoder, bound_column, layout, read_source, required};
@@ -23,6 +23,20 @@ pub(crate) fn pin(version: Option<i64>, schema_id: Option<i32>) -> Result<Option
             version: TableVersion(v),
             schema_id,
         })),
+    }
+}
+
+/// The source of a written table, with the branch it commits to (feature `table_write_branch`).
+pub(crate) fn write_source(table: &pb::TableRef) -> Result<ReadSource> {
+    let source = read_source(required(&table.source, "a written table's source")?)?;
+    match (&table.branch, &source) {
+        (None, _) => Ok(source),
+        (Some(name), ReadSource::Table { .. }) if !name.is_empty() => {
+            Ok(source.with_time_travel(TimeTravel::Resolved(Canonical::Branch(name.clone()))))
+        }
+        (Some(_), _) => Err(CodecError::Corrupt(
+            "a write branch without its name or its table".to_owned(),
+        )),
     }
 }
 

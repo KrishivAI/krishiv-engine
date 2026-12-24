@@ -9,7 +9,7 @@
 //! unsupported, never guessed.
 
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_plan::TableVersionSpec;
+use krishiv_plan::{TableVersionSpec, WriteBranchRequest};
 
 use super::snapshot::{MetadataView, VersionSpec, resolve, time_travel_error};
 
@@ -244,6 +244,53 @@ fn choose_legacy(
             "this combination of the Iceberg read options `snapshot-id`, `as-of-timestamp`, \
              `branch` and `tag`",
         )),
+    }
+}
+
+/// The branch a write commits to: `named` is the branch in the table's name, `wap_enabled` the table's
+/// `write.wap.enabled`. `None` is the table itself. The rules are `SparkTableUtil.determineWriteBranch`
+/// (4.1) and `SparkWriteConf.branch` (3.5, 4.0). The older modules know no write option `branch` outside
+/// `DataFrameWriter`'s format path, where it stands for a branch in the name; it does so here on every path,
+/// so that no such write lands in `main`.
+///
+/// # Errors
+/// Iceberg's message for places that contradict each other; `KRISHIV_UNSUPPORTED_FEATURE` for a
+/// staged write (`spark.wap.id`), which must not be committed.
+pub(crate) fn choose_write_branch(
+    dialect: ReadDialect,
+    named: Option<&str>,
+    request: &WriteBranchRequest,
+    wap_enabled: bool,
+) -> Result<Option<String>, KrishivError> {
+    let option = request.option.as_deref();
+    if let (Some(n), Some(o)) = (named, option)
+        && n != o
+    {
+        return Err(time_travel_error(format!(
+            "Explicitly configured branch [{n}] and write option [{o}] are in conflict"
+        )));
+    }
+    let explicit = option.or(named);
+    if !wap_enabled {
+        return Ok(explicit.map(str::to_owned));
+    }
+    let wap = request.wap_branch.as_deref();
+    let wap_applies = explicit.is_none() || dialect == ReadDialect::Legacy;
+    if let (true, Some(id), Some(branch)) = (wap_applies, request.wap_id.as_deref(), wap) {
+        return Err(time_travel_error(format!(
+            "Cannot set both WAP ID and branch, but got ID [{id}] and branch [{branch}]"
+        )));
+    }
+    if request.wap_id.is_some() {
+        return Err(unsupported(
+            "a staged write (`spark.wap.id`) to an Iceberg table with `write.wap.enabled`",
+        ));
+    }
+    match (explicit, wap) {
+        (Some(e), Some(w)) if dialect == ReadDialect::Legacy => Err(time_travel_error(format!(
+            "Cannot write to both branch and WAP branch, but got branch [{e}] and WAP branch [{w}]"
+        ))),
+        (explicit, wap) => Ok(explicit.or(wap).map(str::to_owned)),
     }
 }
 

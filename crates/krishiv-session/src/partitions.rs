@@ -46,6 +46,8 @@ use crate::store::{
 };
 use crate::table_commands::TableName;
 
+mod declared;
+
 fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
@@ -141,7 +143,7 @@ fn partition_name(spec: &[(String, String)]) -> String {
         .join("/")
 }
 
-fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
+pub(crate) fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         a == b
     } else {

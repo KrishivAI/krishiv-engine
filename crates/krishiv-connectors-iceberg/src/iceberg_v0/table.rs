@@ -12,7 +12,7 @@ use iceberg::TableIdent;
 use iceberg::spec::{SnapshotReference, TableMetadata};
 use iceberg::table::Table;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_plan::{Canonical, Pin, TableVersion};
+use krishiv_plan::{Canonical, Pin, TableVersion, WriteBranchRequest};
 use krishiv_types::StructType;
 
 use super::commit::{CommitClock, CommitTable};
@@ -24,7 +24,7 @@ use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
     ManifestFilter, PruneOptions, ReadDialect, ReadRequest, ScanPlan, TableSnapshot, VersionSpec,
-    WriterMetrics,
+    WriterMetrics, choose_write_branch,
 };
 use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
@@ -189,6 +189,55 @@ impl IcebergMetadata {
         })
     }
 
+    /// The snapshot a write to the branch `name` starts from: the branch's head, or the current
+    /// snapshot when the table has no such branch, which the write then makes. Its canonical name
+    /// is the branch either way (`main` is the table itself).
+    ///
+    /// # Errors
+    /// Iceberg's message when `name` is a tag; otherwise as [`IcebergTable::snapshot`].
+    pub fn resolve_write_branch(&self, name: &str) -> Result<IcebergRead, KrishivError> {
+        if name == super::append::MAIN_BRANCH {
+            return self.resolve_read(&VersionSpec::Current);
+        }
+        match scan::snapshot_refs(&self.0)?.get(name) {
+            Some(r) if r.is_branch() => self.resolve_read(&VersionSpec::Branch(name.to_owned())),
+            Some(_) => Err(super::append::tag_target(name)),
+            None => Ok(IcebergRead {
+                canonical: Canonical::Branch(name.to_owned()),
+                ..self.resolve_read(&VersionSpec::Current)?
+            }),
+        }
+    }
+
+    /// The branch a write commits to, `named` being the branch in the table's name; `None` is the
+    /// table itself.
+    ///
+    /// # Errors
+    /// Iceberg's message for places that contradict each other; `KRISHIV_UNSUPPORTED_FEATURE` for a
+    /// staged write (`spark.wap.id`).
+    pub fn write_branch(
+        &self,
+        dialect: ReadDialect,
+        named: Option<&str>,
+        request: &WriteBranchRequest,
+    ) -> Result<Option<String>, KrishivError> {
+        choose_write_branch(dialect, named, request, wap_enabled(&self.0))
+    }
+
+    /// The version a read that selects none uses when the session sets `spark.wap.branch` to
+    /// `name`: that reference when the table has `write.wap.enabled` and holds it (a tag counts, as
+    /// in Iceberg's `SparkReadConf.branch`), otherwise the current version.
+    ///
+    /// # Errors
+    /// When the table's references cannot be read.
+    pub fn session_branch_version(&self, name: &str) -> Result<VersionSpec, KrishivError> {
+        if follows_session_branch(&self.0, name)? {
+            Ok(VersionSpec::Branch(name.to_owned()))
+        } else {
+            Ok(VersionSpec::Current)
+        }
+    }
+
     /// Whether `name` is a branch of the table (and not a tag or nothing).
     fn is_branch(&self, name: &str) -> Result<bool, KrishivError> {
         Ok(scan::snapshot_refs(&self.0)?
@@ -243,7 +292,43 @@ pub(crate) type MaintenanceParts = (
     Arc<dyn CommitClock>,
 );
 
+/// Whether `spark.wap.*` applies to writes to the table (`write.wap.enabled`).
+fn wap_enabled(metadata: &TableMetadata) -> bool {
+    metadata
+        .properties()
+        .get("write.wap.enabled")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
+/// Whether a read that selects no version reads the reference `name`, the session's
+/// `spark.wap.branch`: the table has `write.wap.enabled` and holds it.
+fn follows_session_branch(metadata: &TableMetadata, name: &str) -> Result<bool, KrishivError> {
+    Ok(wap_enabled(metadata) && scan::snapshot_refs(metadata)?.contains_key(name))
+}
+
 impl IcebergTable {
+    /// Whether a read that selects no version reads `name`, the session's `spark.wap.branch`: see
+    /// [`IcebergMetadata::session_branch_version`].
+    ///
+    /// # Errors
+    /// As [`IcebergMetadata::session_branch_version`].
+    pub fn session_branch(&self, name: &str) -> Result<bool, KrishivError> {
+        follows_session_branch(self.table.metadata(), name)
+    }
+
+    /// The branch a write to the table, named without one, commits to: see
+    /// [`IcebergMetadata::write_branch`].
+    ///
+    /// # Errors
+    /// As [`IcebergMetadata::write_branch`].
+    pub fn write_branch(
+        &self,
+        dialect: ReadDialect,
+        request: &WriteBranchRequest,
+    ) -> Result<Option<String>, KrishivError> {
+        choose_write_branch(dialect, None, request, wap_enabled(self.table.metadata()))
+    }
+
     /// The table whose metadata file is `metadata_location`, named `namespace.name`.
     /// The file and every manifest read later go through `storage`. The
     /// default configuration's limits apply ([`Self::load_with_config`]).

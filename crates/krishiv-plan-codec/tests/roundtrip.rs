@@ -822,9 +822,10 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "local_relation_source"
             | "timestamp_nanos" => 6,
             // Before the `variant_` prefix: added after the migration.
-            "variant_scan_request" | "pinned_schema" | "pinned_schema_write" => {
-                POST_MIGRATION_READER_VERSION
-            }
+            "variant_scan_request"
+            | "pinned_schema"
+            | "pinned_schema_write"
+            | "table_write_branch" => POST_MIGRATION_READER_VERSION,
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")
@@ -1864,4 +1865,40 @@ fn every_table_write_mode_and_operation_round_trips() {
     for plan in plans {
         assert_eq!(format!("{:?}", round_trip(&plan)), format!("{plan:?}"));
     }
+}
+
+/// The case `table_write_branch` with the target `canonical` in place of its
+/// branch.
+fn write_to(canonical: Canonical) -> PhysicalPlan {
+    let mut root = cases()
+        .into_iter()
+        .find(|(name, _)| *name == "table_write_branch")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    if let PhysNode::TableWrite { table, .. } = &mut root {
+        table.source = table
+            .source
+            .clone()
+            .with_time_travel(TimeTravel::Resolved(canonical));
+    }
+    plan_of(root)
+}
+
+#[test]
+fn a_write_at_a_fixed_version_is_refused_and_never_sent_to_main() {
+    assert_eq!(
+        encode(&write_to(Canonical::Snapshot(7))).unwrap_err(),
+        CodecError::Unsupported("a write to a table at a fixed version".to_owned())
+    );
+}
+
+#[test]
+fn a_write_branch_without_a_name_is_corrupt() {
+    let bytes = encode(&write_to(Canonical::Branch(String::new()))).unwrap();
+    assert_eq!(
+        decode(&bytes).unwrap_err(),
+        CodecError::Corrupt("a write branch without its name or its table".to_owned())
+    );
 }

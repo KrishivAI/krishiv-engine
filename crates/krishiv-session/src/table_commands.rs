@@ -1816,6 +1816,10 @@ struct InsertTarget<'a> {
     listed: &'a [String],
     by_name: bool,
     overwrite: bool,
+    /// `overwritePartitions()`: a dynamic overwrite whatever the configuration (declared tables).
+    overwrite_partitions: bool,
+    /// The condition of `REPLACE WHERE` or `overwrite(..)`: the rows it selects are replaced (declared tables).
+    replace: Option<&'a str>,
     statics: &'a [(String, String)],
     /// Checked through to the rows it would write, not written.
     dry: bool,
@@ -1873,6 +1877,8 @@ pub(crate) struct V2WriteSpec {
     pub cluster_by: Vec<String>,
     /// `bucketBy` and `sortBy` (a `saveAsTable` only).
     pub bucket: Option<krishiv_sql::ast::BucketSpec>,
+    /// The SQL text of [`V2Mode::Overwrite`]'s condition.
+    pub condition: Option<String>,
 }
 
 /// What [`Session::exec_write_v2`] does with the table.
@@ -1886,6 +1892,10 @@ pub(crate) enum V2Mode {
     CreateOrReplace,
     /// Append the rows to the existing table.
     Append,
+    /// Overwrite the partitions the rows reach (a declared catalog's table only).
+    OverwritePartitions,
+    /// Replace the rows [`V2WriteSpec::condition`] selects (a declared catalog's table only).
+    Overwrite,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -1932,6 +1942,7 @@ mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
 mod declared_writes;
+pub(crate) use declared_writes::wap_branch;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod writes;

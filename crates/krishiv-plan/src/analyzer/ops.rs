@@ -90,6 +90,30 @@ fn one_argument_array_sort(e: &Expr) -> bool {
         if f.id.name() == "array_sort" && f.args.len() == 1)
 }
 
+/// The qualifier of the columns read from the table `ident` under `name`: the table's own name and,
+/// when the last part written selects a state of it (`t.branch_b`, `t.tag_x`), that part too. Spark
+/// names the relation as written, so `branch_b.id` and `t.branch_b.id` resolve and `t.id` does not
+/// (an Iceberg 1.12.0 run on Spark 4.1.0).
+fn read_qualifier(name: &[String], ident: &[String]) -> Vec<String> {
+    let ends_with = |suffix: &[String]| {
+        ident.len() >= suffix.len()
+            && ident[ident.len() - suffix.len()..]
+                .iter()
+                .zip(suffix)
+                .all(|(a, b)| same(a, b, false))
+    };
+    let written = crate::written_parts(name);
+    let mut qualifier = ident.to_vec();
+    if let Some((selector, table)) = written.split_last()
+        && !table.is_empty()
+        && !ends_with(written)
+        && ends_with(table)
+    {
+        qualifier.push(selector.clone());
+    }
+    qualifier
+}
+
 impl Resolver<'_> {
     /// A table, view or CTE by name: CTEs shadow tables, inner ones outer.
     pub(super) fn read(
@@ -160,7 +184,7 @@ impl Resolver<'_> {
         let qual: Arc<[String]> = if local {
             no_qual()
         } else {
-            Arc::from(parts.clone())
+            Arc::from(read_qualifier(name, &parts))
         };
         let mut out = Vec::new();
         for c in &meta.columns {

@@ -24,7 +24,7 @@
 //!   session in server mode). `storage = vended`: only the vended credentials, only under their prefixes
 //!   (`vended.rs`); no ambient fallback is tried.
 //! - **Writes (PR-36c part 2).** Only with `option.write = true` (default `false`: read-only, as
-//!   before): a table loaded at its current version opens with a committer, a [`RestCommitter`]
+//!   before): a table loaded at its current version or at the head of a branch opens with a committer, a [`RestCommitter`]
 //!   (the connector's `RestCommitTransport`) sending each commit through
 //!   [`RestClient::commit_table_as`] for the caller that loaded it, and probing with
 //!   `snapshots=all` straight from the catalog (never this cache). The provider then accepts
@@ -47,7 +47,7 @@ use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
     IcebergMetadata, IcebergTable, IcebergTableProvider, ProcedureTables, RestCommitTransport,
-    StorageRegistration, TransportFailure, TransportReply,
+    StorageRegistration, TransportFailure, TransportReply, WriteBranch,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableRead;
@@ -58,7 +58,9 @@ use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
 };
 
-use super::iceberg_read::{LastPart, base_table, describe, is_current, metadata_table_refused};
+use super::iceberg_read::{
+    LastPart, base_table, describe, is_writable, metadata_table_refused, write_branch,
+};
 use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity,
 };
@@ -133,7 +135,7 @@ pub(crate) struct RestCatalog {
     client: Arc<RestClient>,
     storage: CatalogStorage,
     delegated: bool,
-    /// `option.write = true`: tables loaded at their current version accept writes.
+    /// `option.write = true`: tables loaded at their current version or a branch's head accept writes.
     writes: bool,
     ttl: Duration,
     epoch: Arc<AtomicU64>,
@@ -212,7 +214,6 @@ impl RestCatalog {
         selector: Option<Selector>,
         read: &TableRead,
     ) -> Result<Option<LoadedDeclared>, KrishivError> {
-        let current = is_current(selector.as_ref(), read);
         let Some((meta, spec)) = describe(
             &self.name,
             namespace,
@@ -227,8 +228,9 @@ impl RestCatalog {
         };
         let relation = self.relation(namespace, name);
         let vended = self.vended_access(caller, namespace, name, &loaded, VendedOp::Read);
-        // Only the current version writes: its commits are based on this answer's metadata.
-        let committer = (self.writes && current).then(|| RestCommitter {
+        // Only the current version and the head of a branch write: their commits are based on this answer's metadata.
+        let branch = write_branch(&meta, read);
+        let committer = (self.writes && is_writable(&meta, read)).then(|| RestCommitter {
             client: Arc::clone(&self.client),
             caller: rest_caller(caller),
             namespace: namespace.to_vec(),
@@ -247,11 +249,12 @@ impl RestCatalog {
             namespace: namespace.to_vec(),
             name: name.to_owned(),
             loaded,
-            spec: if committer.is_some() {
+            spec: if committer.is_some() && branch.is_none() {
                 VersionSpec::Current
             } else {
                 spec
             },
+            branch,
             committer: committer.map(Arc::new),
             registrations: Mutex::new(Vec::new()),
         };
@@ -720,7 +723,9 @@ struct RestTable {
     name: String,
     loaded: Arc<Loaded>,
     spec: VersionSpec,
-    /// The commit endpoint, when the catalog writes and the table is at its current version.
+    /// The branch a write commits to; `None` for the table itself.
+    branch: Option<WriteBranch>,
+    /// The commit endpoint, when the catalog writes and the table is at its current version or a branch's head.
     committer: Option<Arc<RestCommitter>>,
     /// The storage registrations of the providers opened, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
@@ -822,6 +827,7 @@ impl RestTable {
                 namespace: self.namespace.clone(),
                 name: self.name.clone(),
                 spec: self.spec.clone(),
+                branch: self.branch.clone(),
                 committer: self
                     .committer
                     .as_ref()
@@ -849,6 +855,8 @@ pub(super) struct OpenTable {
     pub(super) name: String,
     /// The version read.
     pub(super) spec: VersionSpec,
+    /// The branch the table writes, with a commit endpoint; `None` for the table itself.
+    pub(super) branch: Option<WriteBranch>,
     /// The commit endpoint, when the table writes.
     pub(super) committer: Option<Arc<dyn RestCommitTransport>>,
 }
@@ -876,10 +884,16 @@ pub(super) async fn open_iceberg(
             &table.name,
             &config,
         )?;
+        let branch = table.branch.filter(|_| table.committer.is_some());
         if let Some(c) = table.committer {
             opened = opened.with_rest_commit(c);
         }
-        let open = IcebergTableProvider::open(&opened, &table.spec, &config, slots);
+        let open = async {
+            match &branch {
+                Some(b) => IcebergTableProvider::open_branch(&opened, b, &config, slots).await,
+                None => IcebergTableProvider::open(&opened, &table.spec, &config, slots).await,
+            }
+        };
         let provider = match handle {
             Some(h) => h.block_on(open),
             None => tokio::runtime::Builder::new_current_thread()

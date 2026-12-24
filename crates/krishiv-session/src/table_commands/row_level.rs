@@ -683,7 +683,7 @@ fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> 
 /// of the binding query. `None` for any other plan (a join, a second filter): a predicate found
 /// elsewhere is not the statement's condition, and a metadata-only `DELETE` by it removes rows
 /// the statement keeps.
-fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
+pub(super) fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
     use krishiv_plan::PlanNode;
     fn is_target(plan: &krishiv_plan::LogicalPlan) -> bool {
         match &plan.node {
@@ -986,7 +986,7 @@ fn read_filter(
 }
 
 /// Whether `e` holds a subquery anywhere.
-fn has_subquery(e: &krishiv_plan::Expr) -> bool {
+pub(super) fn has_subquery(e: &krishiv_plan::Expr) -> bool {
     let mut stack: Vec<&krishiv_plan::Expr> = vec![e];
     while let Some(x) = stack.pop() {
         if matches!(x.node, krishiv_plan::ExprNode::Subquery { .. }) {
