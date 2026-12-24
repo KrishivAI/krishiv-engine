@@ -1538,17 +1538,17 @@ Krishiv evaluates the short circuit lazily and answers the rows. The nightly exp
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
 
-## Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 do not
+## Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse
 
-The 3.5 and 4.0 profiles accept some features from later Spark versions. Choose a profile with `--spark-profile`
+The 3.5 and 4.0 profiles accept some features that Spark 3.5 or 4.0 refuse, mostly ones from later Spark versions. Choose a profile with `--spark-profile`
 (`krishiv server`), `krishiv.connect.sparkProfile`, or `SessionBuilder::profile` in an embedded session; the default
 for Spark Connect clients is `auto`. A query that runs here under those profiles may fail on Spark 3.5.9 or 4.0.0.
-Of the 234 checks in the compatibility matrix, 26 work under profile 3.5 where Spark 3.5.9 fails, and 11 work under
+Of the 234 checks in Krishiv's Spark compatibility tests, 26 work under profile 3.5 where Spark 3.5.9 fails, and 11 work under
 profile 4.0 where Spark 4.0.0 fails. Those counts cover all areas of the matrix, not only SQL syntax. The SQL syntax
 includes recursive CTEs, pipe syntax (`|>`), `QUALIFY`, `SELECT * EXCEPT`, scripting, session variables and SQL user-defined
 functions (`CREATE FUNCTION`). Other areas include `toArrow`, `lateralJoin`, `asTable`, `arrow_udf`, `applyInArrow`,
 XML round trips and store assignment with STRICT and CHECK on Parquet (3.5), and VARIANT, store assignment, CHECK
-and `arrow_udf` (4.0). `from_avro` is counted on every profile because Spark needs the Avro package for it. Test a
+and `arrow_udf` (4.0). `from_avro` is counted on 4.0 and later only, because Spark 3.5 refuses it without the Avro package. Test a
 query under the profile of the Spark version it will run on before you rely on it.
 
 ## Plain Python UDFs with a loose return type
@@ -1571,5 +1571,4 @@ what Spark 3.5.9, 4.0.0 and 4.1.0 return:
 | `string`, `{"a": 1}` | `{a=1}` | `{'a': 1}` |
 
 Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
-result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in every case tested except one, where both
-fail with different error messages. Declare the return type that the function really returns.
+result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.
