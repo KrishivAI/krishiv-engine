@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The columns of `OPTIMIZE .. ZORDER BY`: resolved against the table and checked as
-//! delta-spark's `validateZorderByColumns` does (4.4.1).
+//! delta-spark's `validateZorderByColumns` does (4.4.1). Also the liquid clustering columns of a table, which
+//! `CLUSTER BY` has checked.
 
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use krishiv_common::error::{
 };
 
 use crate::alter::names_match;
+use crate::clustering::ClusteringColumn;
 use crate::engine::schema::to_arrow_schema;
 use crate::error::from_kernel;
 use crate::table::DeltaTable;
@@ -33,6 +35,20 @@ pub(super) struct OrderColumns {
 }
 
 impl OrderColumns {
+    /// The liquid clustering `columns` of `table`.
+    pub(super) fn clustering(
+        table: &DeltaTable,
+        columns: &[ClusteringColumn],
+    ) -> Result<Self, KrishivError> {
+        let schema = to_arrow_schema(&table.snapshot().schema())
+            .map_err(|e| from_kernel(&e, table.name()))?;
+        Ok(Self {
+            schema: Arc::new(schema),
+            paths: columns.iter().map(|c| c.logical.clone()).collect(),
+            unorderable: None,
+        })
+    }
+
     /// Resolves `names` (their parts as written) in `table`; `check_stats` asks for
     /// statistics on each.
     pub(super) async fn resolve(
@@ -125,14 +141,17 @@ impl OrderColumns {
     }
 }
 
-struct Column {
-    logical: Vec<String>,
-    physical: Vec<String>,
-    data_type: DataType,
+/// A column found in a schema.
+pub(crate) struct Column {
+    /// Its path by the schema's names.
+    pub(crate) logical: Vec<String>,
+    /// Its path by the names in the files.
+    pub(crate) physical: Vec<String>,
+    pub(crate) data_type: DataType,
 }
 
 /// The column `parts` name, through structs only.
-fn find(
+pub(crate) fn find(
     schema: &StructType,
     parts: &[String],
     case_sensitive: bool,
@@ -164,7 +183,7 @@ fn find(
 }
 
 /// The statistics a write to the table collects.
-async fn stats_schema(table: &DeltaTable) -> Result<Arc<StructType>, KrishivError> {
+pub(crate) async fn stats_schema(table: &DeltaTable) -> Result<Arc<StructType>, KrishivError> {
     let snapshot = Arc::clone(table.snapshot());
     let name = table.name().to_owned();
     let partitions = table.partition_columns();
@@ -178,7 +197,7 @@ async fn stats_schema(table: &DeltaTable) -> Result<Arc<StructType>, KrishivErro
 }
 
 /// Whether the column at `path` (physical names) has a null count in the statistics.
-fn has_stats(stats: &StructType, path: &[String]) -> bool {
+pub(crate) fn has_stats(stats: &StructType, path: &[String]) -> bool {
     let counts = ["nullCount".to_owned()];
     let path: Vec<String> = counts.iter().chain(path).cloned().collect();
     find(stats, &path, false, |f| f.name().clone()).is_some()
@@ -195,7 +214,7 @@ fn orderable(data_type: &DataType) -> bool {
 }
 
 /// The type as Spark's `simpleString` spells it.
-fn simple_string(data_type: &DataType) -> String {
+pub(crate) fn simple_string(data_type: &DataType) -> String {
     match data_type {
         DataType::Primitive(p) => match p.to_string().as_str() {
             "long" => "bigint".to_owned(),

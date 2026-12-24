@@ -727,6 +727,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 }
                 AlterTableAction::AddColumns(..)
                 | AlterTableAction::DropColumns(_)
+| AlterTableAction::ClusterBy(_)
                 | AlterTableAction::RenameColumn { .. }
                 | AlterTableAction::ChangeColumn { .. }
                 | AlterTableAction::AlterColumn { .. }

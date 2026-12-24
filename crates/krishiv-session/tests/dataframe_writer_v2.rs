@@ -357,5 +357,8 @@ fn the_bridge_call_runs_every_mode() {
         None,
     ))
     .unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::SpecifyClusterByWithPartitionedByIsNotAllowed
+    );
 }

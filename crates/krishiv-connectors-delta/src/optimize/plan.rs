@@ -81,10 +81,6 @@ pub(crate) enum Mode {
     /// `ZORDER BY`: every file of a partition, in one bin.
     ZOrder,
     /// Liquid clustering: files outside large cubes.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "liquid clustered tables are refused for now")
-    )]
     Clustering {
         /// The table's clustering columns, by logical name.
         columns: Vec<String>,

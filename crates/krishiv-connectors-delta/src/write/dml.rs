@@ -94,9 +94,10 @@ use krishiv_exec::planner::{
 use krishiv_exec::{ScanPushdown, Sink};
 use krishiv_plan::{Expr, ExprNode};
 
+use super::exact::ExactCheck;
 use super::files::Written;
 use super::filter::{partition_conjuncts, partition_predicate};
-use super::sink::{ExactCheck, Failure, append_only_refusal, for_each_scan_batch, row_level_sink};
+use super::sink::{Failure, append_only_refusal, for_each_scan_batch, row_level_sink};
 use crate::commit::winner::FileAction;
 use crate::commit::{CommitOperation, ReadSet, StagedCommit, StagedRemoves};
 use crate::engine::DeltaEngine;

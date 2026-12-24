@@ -1,5 +1,5 @@
 ---
-description: "UPDATE, DELETE, MERGE INTO and OPTIMIZE on Delta tables: how to run them, what they cost, and what is refused."
+description: "UPDATE, DELETE, MERGE INTO, OPTIMIZE and liquid clustering on Delta tables: how to run them, what they cost, and what is refused."
 ---
 
 # Changing rows in a Delta table
@@ -107,7 +107,36 @@ A partition column cannot be named (`DELTA_ZORDERING_ON_PARTITION_COLUMN`), nor 
 (`DELTA_ZORDERING_ON_COLUMN_WITHOUT_STATS`) while `spark.databricks.delta.optimize.zorder.checkStatsCollection.enabled`
 is on, the default. It helps only when the data fills several files: one file per `maxFileSize` of input.
 
-`OPTIMIZE ... FULL` and tables with liquid clustering or row tracking are refused.
+Tables with row tracking are refused.
+
+## Liquid clustering
+
+A clustered table names up to four columns to keep near values together. Unlike `ZORDER BY`, the columns belong to the
+table, and `OPTIMIZE` clusters only the files that need it.
+
+<!-- no-run: writes a table outside the example's folder -->
+```sql
+CREATE TABLE rides (rider BIGINT, day DATE, fare DOUBLE) USING delta CLUSTER BY (rider, day);
+OPTIMIZE rides;                              -- cluster the new files
+ALTER TABLE rides CLUSTER BY (day);          -- other columns, for files clustered from now on
+OPTIMIZE rides FULL;                         -- rewrite the older files with them too
+ALTER TABLE rides CLUSTER BY NONE;           -- stop clustering
+```
+
+`INSERT` does not cluster: the rows are clustered by the next `OPTIMIZE`. `CREATE TABLE ... AS SELECT` and
+`CREATE OR REPLACE TABLE` take `CLUSTER BY` too; a replace without it gives a table that is not clustered.
+
+- A table is partitioned or clustered, not both.
+- Each column needs file statistics (`DELTA_CLUSTERING_COLUMN_MISSING_STATS`) and a type that has them
+  (`DELTA_CLUSTERING_COLUMNS_DATATYPE_NOT_SUPPORTED`). A field of a struct can be named, such as `address.city`.
+- `CREATE TABLE` matches the column names case-sensitively, as Delta Lake does.
+- `ZORDER BY` and `WHERE` are refused on a clustered table (`DELTA_CLUSTERING_WITH_ZORDER_BY`,
+  `DELTA_CLUSTERING_WITH_PARTITION_PREDICATE`), and `FULL` on a table that is not
+  (`DELTA_OPTIMIZE_FULL_NOT_SUPPORTED`).
+
+Two more settings, in bytes, start with `spark.databricks.delta.optimize.clustering.mergeStrategy.minCubeSize`:
+`.threshold` (100 GiB; a group of files clustered together is left alone once it is this large) and `.targetCubeSize`
+(150 GiB; the input gathered into one group).
 
 ## What is refused
 

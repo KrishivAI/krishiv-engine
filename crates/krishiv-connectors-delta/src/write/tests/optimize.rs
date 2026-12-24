@@ -3,8 +3,7 @@
 //! `tests/fixtures/delta-4.4.1/OPTIMIZE.json`, each with delta-spark's winner committed between the
 //! copy and the commit, and what an unfinished or given up batch leaves.
 //!
-//! Not replayed: the races of a clustered table, which is not supported yet, and
-//! `dv_delete_during_reorg`, which conflicts in the same code as `dv_delete_on_input`.
+//! Not replayed: `dv_delete_during_reorg`, which conflicts in the same code as `dv_delete_on_input`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -43,9 +42,18 @@ fn write_log(env: &Env, version: u64, actions: &[Value]) {
 
 /// The races' table at version 3: two files with `p = 'a'`, one with `p = 'b'`.
 fn race_table(partitions: &[&str]) -> Env {
+    race_table_of(partitions, &[])
+}
+
+/// [`race_table`] clustered by `cluster_by`.
+fn race_table_of(partitions: &[&str], cluster_by: &[&str]) -> Env {
     let env = Env::new();
     let first = ids(0, 40, "a");
-    let table = new_table(&env, &first.schema(), partitions);
+    let mut table = new_table(&env, &first.schema(), partitions);
+    if !cluster_by.is_empty() {
+        let columns: Vec<_> = cluster_by.iter().map(|c| vec![(*c).to_owned()]).collect();
+        table = table.with_clustering(&columns).unwrap();
+    }
     env.write(&table, WriteMode::Append, vec![first], &[])
         .unwrap();
     // Krishiv creates the table with its first rows, the oracle in a commit of its own.
@@ -221,27 +229,24 @@ fn summary(actions: &[Value]) -> Value {
 /// Each race ends as delta-spark's: the same conflict, or the same commit after the winner's.
 #[test]
 fn a_race_ends_as_delta_sparks() {
-    const NOT_SUPPORTED: [&str; 4] = [
-        "append_during_clustering",
-        "dv_delete_during_clustering",
-        "alter_clustering",
-        "dv_delete_during_reorg",
-    ];
+    const NOT_REPLAYED: &str = "dv_delete_during_reorg";
     let golden = expected("OPTIMIZE.json");
     let mut replayed = 0;
     let mut wrong = Vec::new();
     for race in golden["races"].as_array().unwrap() {
         let name = race["case"].as_str().unwrap();
-        if NOT_SUPPORTED.contains(&name) {
+        if name == NOT_REPLAYED {
             continue;
         }
         replayed += 1;
         assert_eq!(race["base_version"], 3, "{name}");
-        let env = race_table(if name.ends_with("_unpartitioned") {
-            &[]
+        let env = if name.ends_with("_clustering") {
+            race_table_of(&[], &["id"])
+        } else if name.ends_with("_unpartitioned") {
+            race_table(&[])
         } else {
-            &["p"]
-        });
+            race_table(&["p"])
+        };
         let commits = race["commits"].as_array().unwrap();
         let winner = translated(&env, commits[0]["actions"].as_array().unwrap());
         let mut spec = OptimizeSpec::default();
@@ -285,7 +290,7 @@ fn a_race_ends_as_delta_sparks() {
             wrong.push(format!("{name}: the last version is {}", env.latest()));
         }
     }
-    assert_eq!(replayed, 17);
+    assert_eq!(replayed, 20);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

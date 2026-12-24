@@ -809,6 +809,8 @@ pub enum AlterTableAction {
     AddColumns(Vec<ColumnDef>, Vec<Option<ChangeColumnAction>>),
     /// `DROP [COLUMN|COLUMNS] ...`.
     DropColumns(Vec<ColumnName>),
+    /// `CLUSTER BY (column, ...)`, or `CLUSTER BY NONE` (no columns).
+    ClusterBy(Vec<ColumnName>),
     /// `RENAME [COLUMN] from TO to`.
     RenameColumn {
         /// The column to rename.

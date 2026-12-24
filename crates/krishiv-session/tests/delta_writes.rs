@@ -1435,3 +1435,165 @@ fn write_to_replaces_a_delta_table_in_place() {
         "{e}"
     );
 }
+
+/// `CLUSTER BY` in `CREATE TABLE` and CTAS: Spark's analyzer matches the names, case-sensitively
+/// whatever `spark.sql.caseSensitive` says (probed on Spark 4.2.0 + delta-spark 4.4.1).
+#[test]
+fn create_cluster_by_checks_its_columns() {
+    let s = Session::new().unwrap();
+    for sql in [
+        "CREATE TABLE c (x INT, y INT) USING delta CLUSTER BY (x, x)",
+        "CREATE TABLE c USING delta CLUSTER BY (x, x) AS SELECT 1 AS x",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "DELTA_DUPLICATE_COLUMNS_FOUND.CLUSTER_BY",
+            "{sql}: {e}"
+        );
+        assert!(e.to_string().contains("`x`"), "{sql}: {e}");
+    }
+    for (sql, column) in [
+        (
+            "CREATE TABLE c (x INT, y INT) USING delta CLUSTER BY (X)",
+            "`X`",
+        ),
+        (
+            "CREATE TABLE c (Xy INT) USING delta CLUSTER BY (xy)",
+            "`xy`",
+        ),
+        (
+            "CREATE TABLE c USING delta CLUSTER BY (ID) AS SELECT 1 AS id",
+            "`ID`",
+        ),
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "UNSUPPORTED_FEATURE.PARTITION_WITH_NESTED_COLUMN_IS_UNSUPPORTED",
+            "{sql}: {e}"
+        );
+        assert_eq!(params(&e)["cols"], column, "{sql}");
+    }
+    run(&s, "CREATE TABLE c (Xy INT) USING delta CLUSTER BY (Xy)").unwrap();
+}
+
+/// The clustering columns the last commit under `dir` stores.
+fn clustering_domain(dir: &Path) -> Value {
+    let actions = last_commit(dir);
+    let domain = actions
+        .iter()
+        .find_map(|a| a.get("domainMetadata"))
+        .unwrap();
+    assert_eq!(domain["domain"], "delta.clustering");
+    serde_json::from_str::<Value>(domain["configuration"].as_str().unwrap()).unwrap()
+        ["clusteringColumns"]
+        .clone()
+}
+
+/// `ALTER TABLE .. CLUSTER BY` resolves its names with the session's case rule and stores the
+/// schema's spelling.
+#[test]
+fn alter_cluster_by_stores_the_schema_spelling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE c (x INT, y INT) USING delta CLUSTER BY (x) LOCATION '{path}'"),
+    )
+    .unwrap();
+    assert_eq!(clustering_domain(&dir), serde_json::json!([["x"]]));
+    run(&s, "ALTER TABLE c CLUSTER BY (Y)").unwrap();
+    assert_eq!(clustering_domain(&dir), serde_json::json!([["y"]]));
+    let e = run(&s, "ALTER TABLE c CLUSTER BY (y, Y)").unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "DELTA_DUPLICATE_COLUMNS_FOUND.CLUSTER_BY",
+        "{e}"
+    );
+    assert_eq!(versions(&dir), 2);
+}
+
+/// `CREATE TABLE .. LOCATION` over a clustered table: with a schema the clustering must match.
+#[test]
+fn create_over_a_clustered_table_compares_the_clustering() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    let create = |name: &str, middle: &str| {
+        run(
+            &s,
+            &format!("CREATE TABLE {name} {middle} LOCATION '{path}'"),
+        )
+    };
+    create("first", "(x INT, y INT) USING delta CLUSTER BY (x)").unwrap();
+    create("same", "(x INT, y INT) USING delta CLUSTER BY (x)").unwrap();
+    create("bare", "USING delta").unwrap();
+    for (name, middle, specified) in [
+        ("other", "(x INT, y INT) USING delta CLUSTER BY (y)", "y"),
+        ("none", "(x INT, y INT) USING delta", ""),
+    ] {
+        let e = create(name, middle).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "DELTA_CREATE_TABLE_WITH_DIFFERENT_CLUSTERING",
+            "{middle}: {e}"
+        );
+        assert_eq!(params(&e)["specifiedColumns"], specified, "{middle}");
+        assert_eq!(params(&e)["existingColumns"], "x", "{middle}");
+    }
+    // Krishiv's own refusal: not probed against delta-spark.
+    let e = create("late", "USING delta CLUSTER BY (x)").unwrap_err();
+    assert!(e.to_string().contains("CLUSTER BY without columns"), "{e}");
+    assert_eq!(versions(&dir), 1);
+}
+
+/// `CREATE TABLE delta.`path`` keeps its clustering too.
+#[test]
+fn a_path_table_is_created_clustered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE delta.`{}` (x INT, y INT) USING delta CLUSTER BY (y, x)",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(clustering_domain(&dir), serde_json::json!([["y"], ["x"]]));
+}
+
+/// `writeTo(..).clusterBy(..)` on Delta is refused, as delta-spark refuses it.
+#[test]
+fn writer_v2_cluster_by_is_refused_on_delta() {
+    let s = Session::new().unwrap();
+    let frame = || block_on(s.sql("SELECT 1 AS id, 2 AS p")).unwrap();
+    let e = block_on(
+        frame()
+            .write_to_table("u")
+            .using("delta")
+            .cluster_by(["id"])
+            .create(),
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DeltaOperationNotAllowed, "{e}");
+    run(&s, "CREATE TABLE u (id INT, p INT) USING delta").unwrap();
+    let e = block_on(
+        frame()
+            .write_to_table("u")
+            .partitioned_by(["p"])
+            .cluster_by(["id"])
+            .append(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::SpecifyClusterByWithPartitionedByIsNotAllowed,
+        "{e}"
+    );
+}

@@ -1709,6 +1709,7 @@ Krishiv raises.
 | [`DELTA_CONCURRENT_TRANSACTION`](delta.md#delta_concurrent_transaction) | `2D521` |
 | [`DELTA_CONFLICT_SET_COLUMN`](delta.md#delta_conflict_set_column) | `42701` |
 | [`DELTA_CREATE_TABLE_SCHEME_MISMATCH`](delta.md#delta_create_table_scheme_mismatch) | `42KD7` |
+| [`DELTA_CREATE_TABLE_WITH_DIFFERENT_CLUSTERING`](delta.md#delta_create_table_with_different_clustering) | `42KD7` |
 | [`DELTA_CREATE_TABLE_WITH_DIFFERENT_PARTITIONING`](delta.md#delta_create_table_with_different_partitioning) | `42KD7` |
 | [`DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION`](delta.md#delta_create_table_with_non_empty_location) | `42601` |
 | [`DELTA_DUPLICATE_COLUMNS_FOUND`](delta.md#delta_duplicate_columns_found) | `42711` |

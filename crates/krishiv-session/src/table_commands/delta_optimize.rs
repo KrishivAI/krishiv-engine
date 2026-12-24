@@ -7,7 +7,7 @@
 //! curve, and the copy holds all of its files open. The oracle is
 //! `tests/fixtures/delta-4.4.1/OPTIMIZE.json`.
 //!
-//! Not here yet: liquid clustered tables (refused).
+//! A liquid clustered table is clustered by its own columns, `FULL` rewriting every file.
 
 use arrow_array::RecordBatch;
 use futures::future::BoxFuture;

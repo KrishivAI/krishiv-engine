@@ -24,7 +24,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
-use arrow_array::{Array, ArrayRef, Int32Array, RecordBatch, StringArray, StructArray};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Int32Array, RecordBatch, StringArray, StructArray,
+};
 use arrow_schema::{DataType as ArrowType, Field, Fields};
 use bytes::Bytes;
 use delta_kernel::committer::{CommitMetadata, CommitResponse, Committer, PublishMetadata};
@@ -35,6 +37,7 @@ use delta_kernel::{
 };
 use url::Url;
 
+use crate::clustering;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 
 /// An Arrow error as the kernel's.
@@ -298,6 +301,32 @@ impl Committer for DescribedCommitter {
     }
 }
 
+/// The one-row `domainMetadata` action of a table that is no longer clustered.
+fn unclustered() -> KernelResult<RecordBatch> {
+    let configuration = clustering::configuration(std::iter::empty());
+    let fields = Fields::from(vec![
+        Field::new("domain", ArrowType::Utf8, false),
+        Field::new("configuration", ArrowType::Utf8, false),
+        Field::new("removed", ArrowType::Boolean, false),
+    ]);
+    let action = StructArray::try_new(
+        fields.clone(),
+        vec![
+            Arc::new(StringArray::from(vec![clustering::DOMAIN])) as ArrayRef,
+            Arc::new(StringArray::from(vec![configuration])),
+            Arc::new(BooleanArray::from(vec![false])),
+        ],
+        None,
+    )
+    .map_err(arrow)?;
+    let field = Field::new("domainMetadata", ArrowType::Struct(fields), false);
+    RecordBatch::try_new(
+        Arc::new(arrow_schema::Schema::new(vec![field])),
+        vec![Arc::new(action)],
+    )
+    .map_err(arrow)
+}
+
 /// The state [`ReplaceCommitter`] shares with the write that built it.
 #[derive(Debug)]
 pub(crate) struct ReplaceState {
@@ -309,13 +338,17 @@ pub(crate) struct ReplaceState {
     stored: BTreeMap<String, String>,
     /// The new table supports `allowColumnDefaults` (the kernel's create cannot say so).
     column_defaults: bool,
+    /// The old table is liquid clustered and the new one is not: the commit empties the
+    /// `delta.clustering` domain.
+    unclusters: bool,
     parts: Mutex<Option<ReplaceParts>>,
     landed: AtomicBool,
 }
 
 impl ReplaceState {
     /// The state of a replace of the table at `root` read at `read_version` with
-    /// `read_protocol`; with `column_defaults` the new table supports `allowColumnDefaults`.
+    /// `read_protocol`; with `column_defaults` the new table supports `allowColumnDefaults`,
+    /// with `unclusters` the commit empties the old table's clustering domain.
     pub(crate) fn new(
         root: Url,
         read_version: u64,
@@ -323,6 +356,7 @@ impl ReplaceState {
         description: Option<String>,
         stored: BTreeMap<String, String>,
         column_defaults: bool,
+        unclusters: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
             root,
@@ -331,6 +365,7 @@ impl ReplaceState {
             description,
             stored,
             column_defaults,
+            unclusters,
             parts: Mutex::new(None),
             landed: AtomicBool::new(false),
         })
@@ -455,6 +490,11 @@ impl Committer for ReplaceCommitter {
                 )?),
                 _ => out.push(data),
             }
+        }
+        if state.unclusters {
+            out.push(FilteredEngineData::with_all_rows_selected(Box::new(
+                KrishivEngineData::new(unclustered()?),
+            )));
         }
         out.extend(parts.removes);
         let path = commit_url(&state.root, state.version())?;

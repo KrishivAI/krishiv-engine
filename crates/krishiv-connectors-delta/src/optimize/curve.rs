@@ -20,20 +20,12 @@ pub(crate) enum Curve {
     /// Bits of the ids interleaved.
     ZOrder,
     /// A Hilbert curve.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "liquid clustered tables are refused for now")
-    )]
     Hilbert(Hilbert),
 }
 
 impl Curve {
     /// The curve liquid clustering uses for `columns` columns of ids below `ranges`: z-order for
     /// one column, Hilbert above; `None` for more columns than Hilbert takes.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "liquid clustered tables are refused for now")
-    )]
     pub(crate) fn clustering(columns: usize, ranges: u32) -> Option<Self> {
         match columns {
             0 | 1 => Some(Self::ZOrder),

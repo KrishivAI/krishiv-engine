@@ -256,7 +256,7 @@ impl DriverWriter {
             let batch = conform(batch, &plan.logical)?;
             let batch = null_empty_partition_values(batch, &plan.partition_columns)?;
             if let Some((pred, text, schema)) = &plan.check {
-                super::sink::check_filter(
+                super::exact::check_filter(
                     &self.engine,
                     schema,
                     &plan.partition_columns,

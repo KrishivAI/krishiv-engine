@@ -3,7 +3,7 @@
 //! and a sink, and commits what the sinks wrote.
 //!
 //! The crate runs no queries: the caller copies each [`BinWrite`]'s scan into its sink, with one
-//! writer (so a bin becomes one file, or with `ZORDER BY` the files its rows are split over, after
+//! writer (so a bin becomes one file, or with `ZORDER BY` and liquid clustering the files its rows are split over, after
 //! a pass that feeds [`BinWrite::sampler`]), then gives the batch back to [`Optimize::commit`].
 //!
 //! Every batch commits on the version the statement read, so an earlier batch of the same
@@ -27,6 +27,7 @@ use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use krishiv_common::config::{Config, parse_byte_size};
 use krishiv_common::error::{
+    DeltaClusteringWithPartitionPredicate, DeltaClusteringWithZorderBy,
     DeltaNonPartitionColumnReference, DeltaOptimizeFullNotSupported, ErrorClass, InternalError,
     InvalidConfValueRequirement, InvalidConfValueTypeMismatch, KrishivError,
     KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
@@ -38,8 +39,9 @@ use super::columns::{CHECK_STATS, OrderColumns};
 use super::curve::Curve;
 use super::files::candidates;
 use super::metrics::{self, DvCounts, Totals};
-use super::plan::{Bin, Mode, batches, plan};
+use super::plan::{Bin, Cube, Mode, batches, plan};
 use super::zorder::{ZOrder, ZOrderConf, ZSampler};
+use crate::clustering::{self, ClusteringColumn};
 use crate::commit::actions::TableActions;
 use crate::commit::winner::FileAction;
 use crate::commit::{CommitOperation, ReadSet, StagedCommit, StagedRemoves, commit};
@@ -48,9 +50,10 @@ use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_write};
 use crate::table::{DeltaTable, OpenOptions, ScanUnit, hadoop_path};
 use crate::write::dml::{partition_values_of, paths_of};
+use crate::write::exact::ExactCheck;
 use crate::write::files::{FileLimits, Written, delete_files, file_uuid};
 use crate::write::filter::{FilterRefusal, partition_predicate};
-use crate::write::sink::{ExactCheck, Staged, checkpoint_if_due, for_each_scan_batch, stage_sink};
+use crate::write::sink::{Staged, checkpoint_if_due, for_each_scan_batch, stage_sink};
 
 /// `delta.dataSkippingNumIndexedCols` of a table that does not set it.
 const DEFAULT_INDEXED_COLUMNS: u64 = 32;
@@ -97,10 +100,12 @@ pub struct BinWrite {
     staged: Staged,
     files: Vec<usize>,
     order: Option<(Arc<ZOrder>, SchemaRef)>,
+    /// The id of the cube the bin's files make, on a clustered table.
+    cube: Option<String>,
 }
 
 impl BinWrite {
-    /// The sample `ZORDER BY` takes of the bin before it is copied; `None` when the copy needs
+    /// The sample `ZORDER BY` and liquid clustering take of the bin before it is copied; `None` when the copy needs
     /// none (another statement, or a bin that stays one file).
     #[must_use]
     pub fn sampler(&self) -> Option<BinSampler> {
@@ -165,8 +170,9 @@ pub struct OptimizeBatch {
 }
 
 impl OptimizeBatch {
-    /// What the sinks have written so far.
-    fn written(&self) -> (Written, usize) {
+    /// What the sinks have written so far, how many have, and the cube of each of its `adds`.
+    fn written(&self) -> (Written, usize, Vec<Option<String>>) {
+        let mut cubes = Vec::new();
         let mut all = Written::default();
         let mut finished = 0;
         for bin in &self.bins {
@@ -178,9 +184,10 @@ impl OptimizeBatch {
             if let Some(written) = staged {
                 finished += 1;
                 all.merge(written);
+                cubes.resize(all.adds.len(), bin.cube.clone());
             }
         }
-        (all, finished)
+        (all, finished, cubes)
     }
 }
 
@@ -194,6 +201,8 @@ pub struct Optimize {
     totals: Totals,
     confs: Confs,
     order: Option<OrderColumns>,
+    /// The table's clustering columns; none for a table without them, and for `PURGE`.
+    clustering: Vec<ClusteringColumn>,
 }
 
 impl Optimize {
@@ -202,6 +211,8 @@ impl Optimize {
     /// # Errors
     /// `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` for a table Krishiv does not write,
     /// `DELTA_OPTIMIZE_FULL_NOT_SUPPORTED` for `FULL` on an unclustered table,
+    /// `DELTA_CLUSTERING_WITH_ZORDER_BY` and `DELTA_CLUSTERING_WITH_PARTITION_PREDICATE` for
+    /// `ZORDER BY` and `WHERE` on a clustered one,
     /// `DELTA_ZORDERING_*` for a `ZORDER BY` column that does not exist, is a partition column or
     /// has no statistics, `DATATYPE_MISMATCH` for one that has no order,
     /// `DELTA_NON_PARTITION_COLUMN_REFERENCE` when the condition names another column,
@@ -212,11 +223,29 @@ impl Optimize {
         spec: OptimizeSpec,
         config: &Config,
     ) -> Result<Self, KrishivError> {
-        // Before any file is written; a liquid clustered table is refused here (its `clustering`
-        // feature is not writable), so every table past this point is unclustered.
+        // Before any file is written.
         check_write(table.name(), &WriteProtocol::of(table.snapshot()))?;
-        if spec.full {
+        let clustering = if spec.purge {
+            Vec::new()
+        } else {
+            table.clustering().await?.unwrap_or_default()
+        };
+        let clustered = !clustering.is_empty();
+        if spec.full && !clustered {
             return Err(DeltaOptimizeFullNotSupported {}.into());
+        }
+        if clustered && !spec.z_order.is_empty() {
+            let names: Vec<String> = spec.z_order.iter().map(|c| c.join(".")).collect();
+            return Err(DeltaClusteringWithZorderBy {
+                z_order_by: names.join(", "),
+            }
+            .into());
+        }
+        if clustered && spec.predicate.is_some() {
+            return Err(DeltaClusteringWithPartitionPredicate {
+                predicates: spec.predicate_text.clone().unwrap_or_default(),
+            }
+            .into());
         }
         let start_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -224,7 +253,9 @@ impl Optimize {
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0);
         let confs = Confs::read(config)?;
-        let order = if spec.z_order.is_empty() {
+        let order = if clustered {
+            Some(OrderColumns::clustering(&table, &clustering)?)
+        } else if spec.z_order.is_empty() {
             None
         } else {
             let check = confs.check_stats.then(|| format!("{CONF}{CHECK_STATS}"));
@@ -239,6 +270,13 @@ impl Optimize {
         let mode = if spec.purge {
             Mode::Purge {
                 extra_columns: units_with_extra_columns(&table, &keep).await?,
+            }
+        } else if clustered {
+            Mode::Clustering {
+                columns: clustering::names(&clustering),
+                full: spec.full,
+                min_cube_size: confs.min_cube_size,
+                target_cube_size: confs.target_cube_size,
             }
         } else if order.is_some() {
             Mode::ZOrder
@@ -257,7 +295,7 @@ impl Optimize {
                     &inner.snapshot,
                     &inner.partitions,
                     &inner.units,
-                    false,
+                    clustered,
                     keep,
                 )
             })
@@ -289,7 +327,8 @@ impl Optimize {
             start_ms,
             table_columns,
             columns_with_stats: indexed.min(table_columns),
-            z_order: order.is_some(),
+            z_order: order.is_some() && !clustered,
+            cubes: planned.cubes,
             ..Totals::default()
         };
         Ok(Self {
@@ -300,6 +339,7 @@ impl Optimize {
             totals,
             confs,
             order,
+            clustering,
         })
     }
 
@@ -333,8 +373,15 @@ impl Optimize {
             None => None,
             Some(columns) => {
                 let files = bin.bytes() / self.confs.max_file_size.max(1);
+                let curve = if self.clustering.is_empty() {
+                    Curve::ZOrder
+                } else {
+                    let ranges = u32::try_from(self.confs.ranges).unwrap_or(u32::MAX);
+                    Curve::clustering(columns.paths.len(), ranges)
+                        .ok_or_else(|| internal("too many clustering columns for a curve"))?
+                };
                 let conf = ZOrderConf {
-                    curve: Curve::ZOrder,
+                    curve,
                     ranges: self.confs.ranges,
                     files: usize::try_from(files).unwrap_or(usize::MAX).max(1),
                     noise: self.confs.noise,
@@ -356,6 +403,7 @@ impl Optimize {
             staged,
             files,
             order,
+            cube: (!self.clustering.is_empty()).then(file_uuid),
         })
     }
 
@@ -365,7 +413,7 @@ impl Optimize {
     /// The conflict with a concurrent commit, or a failed read or write. The files written stay
     /// where they are (`VACUUM` removes them): the commit may have landed.
     pub async fn commit(&mut self, batch: OptimizeBatch) -> Result<(), KrishivError> {
-        let (written, finished) = batch.written();
+        let (written, finished, ids) = batch.written();
         if finished != batch.bins.len() {
             delete_files(self.table.engine(), &written.paths).await;
             return Err(internal(
@@ -390,6 +438,17 @@ impl Optimize {
             dvs.rows += rows.unwrap_or(0);
         }
         let added = sizes_of(&written.adds)?;
+        // By the path the `add` logs, which is what the committer looks up.
+        let mut cubes: HashMap<String, Cube> = HashMap::new();
+        for (adds, id) in written.adds.iter().zip(ids) {
+            let Some(id) = id else { continue };
+            let cube = Cube {
+                id,
+                columns: clustering::names(&self.clustering),
+            };
+            let paths = paths_of(adds)?.into_iter().flatten();
+            cubes.extend(paths.map(|p| (p, cube.clone())));
+        }
         let removed: Vec<u64> = inputs.iter().map(|u| u.size).collect();
 
         let write_id = file_uuid();
@@ -417,7 +476,10 @@ impl Optimize {
                 },
                 user_metadata: self.spec.user_metadata.clone(),
                 sink: None,
-                actions: TableActions::default(),
+                actions: TableActions {
+                    cubes: cubes.clone(),
+                    ..TableActions::default()
+                },
             };
             let snapshot = Arc::clone(table.snapshot());
             match commit(table.engine(), snapshot, staged, table.retry_limits()).await {
@@ -436,6 +498,12 @@ impl Optimize {
                     if latest.version() <= table.version() || !still_live(&latest, &inputs) {
                         return Err(e);
                     }
+                    // The files were laid out by columns the table is no longer clustered by.
+                    if !self.spec.purge
+                        && latest.clustering().await?.unwrap_or_default() != self.clustering
+                    {
+                        return Err(e);
+                    }
                     table = latest;
                 }
                 Err(e) => return Err(e),
@@ -450,7 +518,7 @@ impl Optimize {
 
     /// Deletes what the sinks of a batch that will not be committed wrote.
     pub async fn abort(&self, batch: OptimizeBatch) {
-        let (written, _) = batch.written();
+        let (written, ..) = batch.written();
         delete_files(self.table.engine(), &written.paths).await;
     }
 
@@ -473,16 +541,22 @@ impl Optimize {
         let predicate = serde_json::Value::from(predicate).to_string();
         let z_order: Vec<String> = self.spec.z_order.iter().map(|c| c.join(".")).collect();
         let z_order = serde_json::Value::from(z_order).to_string();
-        let entries = if self.spec.purge {
+        let mut entries = if self.spec.purge {
             vec![("predicate", predicate), ("applyPurge", "true".to_owned())]
         } else {
             vec![
                 ("predicate", predicate),
                 ("zOrderBy", z_order),
-                ("clusterBy", "[]".to_owned()),
+                (
+                    "clusterBy",
+                    clustering::cluster_by(&clustering::names(&self.clustering)),
+                ),
                 ("auto", "false".to_owned()),
             ]
         };
+        if !self.clustering.is_empty() {
+            entries.push(("isFull", self.spec.full.to_string()));
+        }
         entries
             .into_iter()
             .map(|(k, v)| (k.to_owned(), Some(v)))
@@ -709,6 +783,10 @@ async fn file_schema(engine: &DeltaEngine, unit: &ScanUnit) -> Result<Arc<Schema
 struct Confs {
     min_file_size: u64,
     max_file_size: u64,
+    /// `clustering.mergeStrategy.minCubeSize.threshold`.
+    min_cube_size: u64,
+    /// `clustering.mergeStrategy.minCubeSize.targetCubeSize`.
+    target_cube_size: u64,
     max_deleted_ratio: f64,
     batch_size: Option<u64>,
     /// `zorder.checkStatsCollection.enabled`.
@@ -722,17 +800,18 @@ struct Confs {
 impl Confs {
     fn read(config: &Config) -> Result<Self, KrishivError> {
         const GIB: u64 = 1 << 30;
-        let size = |name: &str| -> Result<u64, KrishivError> {
+        let size_or = |name: &str, default: u64, rule: &str| -> Result<u64, KrishivError> {
             let Some((key, raw)) = conf(config, name) else {
-                return Ok(GIB);
+                return Ok(default);
             };
             let value = raw
                 .trim()
                 .parse::<i64>()
                 .map_err(|_| wrong_type(&key, raw, "long"))?;
-            u64::try_from(value)
-                .map_err(|_| refused(key, raw.trim(), &format!("{name} has to be positive")))
+            u64::try_from(value).map_err(|_| refused(key, raw.trim(), rule))
         };
+        let size =
+            |name: &str, default| size_or(name, default, &format!("{name} has to be positive"));
         let max_deleted_ratio = match conf(config, "maxDeletedRowsRatio") {
             None => 0.05,
             Some((key, raw)) => {
@@ -794,8 +873,19 @@ impl Confs {
             check_stats: flag(config, &format!("{CONF}{CHECK_STATS}"), true)?,
             ranges,
             noise: flag(config, &format!("{MDC}addNoise"), true)?,
-            min_file_size: size("minFileSize")?,
-            max_file_size: size("maxFileSize")?,
+            min_file_size: size("minFileSize", GIB)?,
+            max_file_size: size("maxFileSize", GIB)?,
+            // delta-spark derives both from the default of `maxFileSize`, not from its value.
+            min_cube_size: size_or(
+                "clustering.mergeStrategy.minCubeSize.threshold",
+                100 * GIB,
+                "the threshold must be >= 0",
+            )?,
+            target_cube_size: size_or(
+                "clustering.mergeStrategy.minCubeSize.targetCubeSize",
+                150 * GIB,
+                "the target must be >= 0",
+            )?,
             max_deleted_ratio,
             batch_size,
         })

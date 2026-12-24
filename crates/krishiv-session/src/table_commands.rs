@@ -1849,10 +1849,16 @@ fn from_source(source: &krishiv_sql::ast::FromClause, c: &InsertClause) -> Inser
     }
 }
 
-/// The `PARTITIONED BY` column names and `CLUSTERED BY` of a new table.
+/// The `PARTITIONED BY` column names, `CLUSTERED BY` and `CLUSTER BY` of a new table.
 struct LayoutRequest<'a> {
     partition_by: &'a [String],
     bucket: Option<&'a krishiv_sql::ast::BucketSpec>,
+    /// The `CLUSTER BY` columns (name parts), Delta tables only.
+    #[cfg_attr(
+        not(feature = "delta"),
+        expect(dead_code, reason = "read by the Delta write path only")
+    )]
+    cluster_by: &'a [Vec<String>],
 }
 
 /// What [`Session::exec_write_v2`] writes: the table name as written and

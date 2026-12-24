@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `OPTIMIZE [ZORDER BY]` and `REORG TABLE … APPLY (PURGE)` on Delta tables (feature `delta`, ice-d3) against
+//! `OPTIMIZE [ZORDER BY]`, `REORG TABLE … APPLY (PURGE)` and liquid clustering (`CLUSTER BY`,
+//! `OPTIMIZE [FULL]`) on Delta tables (feature `delta`, ice-d3) against
 //! Spark 4.2.0 + delta-spark 4.4.1 (`tests/fixtures/delta-4.4.1/OPTIMIZE.json`, written by
 //! `tests/scripts/gen_delta_optimize_goldens.py`). Each case is replayed on a table Krishiv
 //! creates: every statement must fail with the oracle's condition, SQLSTATE and parameters, or
 //! return the oracle's metrics, write the oracle's commits (operation, parameters, metrics, added
 //! and removed files with their statistics) and leave the oracle's rows. What differs between the
-//! engines by nature is masked: file names, times and the bytes of a Parquet file
-//! ([`sizes_masked`]).
+//! engines by nature is masked: file names, times, the ids of ZCubes and the bytes of a Parquet
+//! file ([`sizes_masked`]). A `CLUSTER BY` statement must write the oracle's clustering columns,
+//! table features and operation ([`clustering`]).
 #![cfg(test)]
 
 use std::collections::BTreeMap;
@@ -32,7 +34,10 @@ const EXCLUDED: &[(&str, &str)] = &[
         "column_mapping",
         "ALTER TABLE .. RENAME COLUMN and DROP COLUMN on Delta tables are not supported yet",
     ),
-    ("cluster_", "liquid clustering is not supported yet"),
+    (
+        "cluster_column_mapping",
+        "ALTER TABLE .. RENAME COLUMN and DROP COLUMN on Delta tables are not supported yet",
+    ),
 ];
 
 fn oracle() -> Value {
@@ -131,6 +136,8 @@ fn sizes_masked(v: &Value) -> Value {
                     let zero = v.is_null() || v.as_f64() == Some(0.0) || v.as_str() == Some("0");
                     let v = if RUN.contains(&k.as_str()) {
                         json!("<run>")
+                    } else if k == "ZCUBE_ID" {
+                        json!("<cube>")
                     } else if SIZES.contains(&k.as_str()) && !zero {
                         json!("<size>")
                     } else {
@@ -192,6 +199,7 @@ fn commit(version: u64, actions: &[Value]) -> Value {
                     "partitionValues",
                     "extendedFileMetadata",
                     "tags",
+                    "clusteringProvider",
                 ] {
                     if let Some(v) = body.get(key).filter(|v| !v.is_null()) {
                         file.insert(key.to_owned(), v.clone());
@@ -210,6 +218,40 @@ fn commit(version: u64, actions: &[Value]) -> Value {
     }
     files.sort_by_key(ToString::to_string);
     sizes_masked(&json!({ "version": version, "info": info, "files": files }))
+}
+
+/// What a `CLUSTER BY` statement writes: its operation, the clustering columns, the features the
+/// table gets and whether its metadata changed. `CREATE` and `REPLACE` commits differ in the
+/// parameters they record whether or not the table is clustered, so only `ALTER`'s are compared.
+fn clustering(version: u64, actions: &[Value]) -> Value {
+    let mut out = json!({ "version": version });
+    for action in actions {
+        let (kind, body) = action.as_object().unwrap().iter().next().unwrap();
+        match kind.as_str() {
+            "commitInfo" if body["operation"] == "CLUSTER BY" => {
+                out["operation"] = body["operation"].clone();
+                out["operationParameters"] = body["operationParameters"].clone();
+            }
+            "protocol" => {
+                let mut protocol = body.clone();
+                for features in ["readerFeatures", "writerFeatures"] {
+                    if let Some(names) = protocol.get_mut(features).and_then(Value::as_array_mut) {
+                        names.sort_by_key(ToString::to_string);
+                    }
+                }
+                out["protocol"] = protocol;
+            }
+            "domainMetadata" => {
+                let mut domain = body.clone();
+                let configuration = domain["configuration"].as_str().unwrap();
+                domain["configuration"] = serde_json::from_str(configuration).unwrap();
+                out["domain"] = domain;
+            }
+            "metaData" => out["metadata"] = json!(true),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn sorted(rows: &[Value]) -> Vec<String> {
@@ -271,6 +313,7 @@ fn step(s: &Session, dir: &Path, table: &str, at: &str, step: &Value, report: &m
     let path = dir.display().to_string();
     let text = step["sql"].as_str().unwrap();
     let rewrite = text.starts_with("OPTIMIZE") || text.starts_with("REORG");
+    let clusters = text.contains("CLUSTER BY");
     let before = log(dir);
     let outcome = run(s, &scaled(text, dir).replace("<path>", &path));
     let error = &step["error"];
@@ -283,7 +326,7 @@ fn step(s: &Session, dir: &Path, table: &str, at: &str, step: &Value, report: &m
             report.0.push(format!("{at}: failed with {e}"));
             return;
         }
-        (Err(e), false) if rewrite => {
+        (Err(e), false) if rewrite || clusters => {
             let oracle = json!({
                 "condition": error["condition"],
                 "sqlstate": error["sqlstate"],
@@ -307,11 +350,12 @@ fn step(s: &Session, dir: &Path, table: &str, at: &str, step: &Value, report: &m
     let new = after.iter().filter(|(v, _)| !before.contains_key(*v));
     let oracle = step["commits"].as_array().cloned().unwrap_or_default();
     let version = |c: &Value| c["version"].as_u64().unwrap();
-    if rewrite {
-        let ours = new.map(|(v, actions)| commit(*v, actions)).collect();
+    if rewrite || clusters {
+        let compared = if rewrite { commit } else { clustering };
+        let ours = new.map(|(v, actions)| compared(*v, actions)).collect();
         let oracle = oracle
             .iter()
-            .map(|c| commit(version(c), c["actions"].as_array().unwrap()))
+            .map(|c| compared(version(c), c["actions"].as_array().unwrap()))
             .collect();
         report.same(at, "commits", &Value::Array(ours), &Value::Array(oracle));
     } else {
@@ -374,7 +418,7 @@ fn delta_optimize_matches_spark() {
         replayed += 1;
     }
     assert_eq!(used.len(), EXCLUDED.len(), "an exclusion matches no case");
-    assert_eq!(replayed, 29, "the cases replayed");
+    assert_eq!(replayed, 43, "the cases replayed");
     assert!(
         report.0.is_empty(),
         "{} differences from the oracle:\n{}",

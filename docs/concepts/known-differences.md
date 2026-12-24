@@ -1140,8 +1140,10 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
   `repartition.enabled` are not read: files are compacted on up to 15 tasks at once.
   `ZORDER BY` samples a group of files once, where delta-spark samples it for each column and again
   for the output files, so on large tables the rows can be divided between files differently.
-  `spark.databricks.io.skipping.mdc.sortWithinFiles = true`, `OPTIMIZE ... FULL` and tables with row
-  tracking are refused by name.
+  `spark.databricks.io.skipping.mdc.sortWithinFiles = true` and tables with row tracking are refused
+  by name.
+- **Liquid clustering** (`tests/fixtures/delta-4.4.1/OPTIMIZE.json`). `CREATE TABLE ... LOCATION` over
+  an existing table with `CLUSTER BY` and no column list is refused by name.
 - **Write options** (`tests/fixtures/delta-4.4.1/OPTIONS.json`). Values are checked as
   delta-spark checks them (`DELTA_ILLEGAL_OPTION`, `DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS`) and
   unknown names are accepted, as delta-spark only logs them; `userMetadata` and `mergeSchema`

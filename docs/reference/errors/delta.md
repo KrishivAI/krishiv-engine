@@ -235,6 +235,20 @@ schema from the create table command. Otherwise please ensure that
 the schema matches.
 ~~~
 
+## DELTA_CREATE_TABLE_WITH_DIFFERENT_CLUSTERING
+
+SQLSTATE `42KD7`.
+
+~~~text
+The specified clustering columns do not match the existing clustering columns at <path>.
+
+== Specified ==
+<specifiedColumns>
+
+== Existing ==
+<existingColumns>
+~~~
+
 ## DELTA_CREATE_TABLE_WITH_DIFFERENT_PARTITIONING
 
 SQLSTATE `42KD7`.

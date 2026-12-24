@@ -10,11 +10,13 @@
 //! name and `operationParameters` of `ALTER TABLE ... ADD COLUMNS` (`ADD COLUMNS`), of a column
 //! change (`CHANGE COLUMN`) and of the comment (`SET TBLPROPERTIES`, `UNSET TBLPROPERTIES`).
 //! The names a statement writes are resolved as Spark's analyzer resolves them, with its errors.
+//! `CLUSTER BY` is in `cluster.rs`.
 //!
 //! Not here: a column-mapped table's `ADD COLUMNS` (the new column needs a physical name and
 //! an id), a new column whose type needs a table feature the table does not have, in-commit
 //! timestamps, and every other `ALTER`: all refused by name.
 
+mod cluster;
 mod tree;
 
 #[cfg(test)]
@@ -198,8 +200,9 @@ impl DeltaTable {
                 table: table.to_owned(),
                 operation: plan.operation.to_owned(),
                 parameters: plan.parameters,
-                metadata,
+                metadata: Some(metadata),
                 protocol: plan.protocol,
+                domain: None,
                 user_metadata: request.user_metadata.clone(),
             },
             self.retry_limits(),

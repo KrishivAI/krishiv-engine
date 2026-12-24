@@ -2,7 +2,7 @@
 //! `OPTIMIZE`, `ZORDER BY`, liquid clustering and `REORG … APPLY (PURGE)`: the files a table's
 //! layout statements rewrite.
 
-mod columns;
+pub(crate) mod columns;
 mod curve;
 pub(crate) mod files;
 pub(crate) mod metrics;
