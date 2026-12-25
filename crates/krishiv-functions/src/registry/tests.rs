@@ -101,3 +101,67 @@ fn the_leakproof_declarations_are_sorted_registry_entries() {
     assert!(!def("upper").leakproof);
     assert!(!builtins().leakproof("no_such_function"));
 }
+
+#[test]
+fn every_function_has_one_decision_on_rerun_safety() {
+    use super::order;
+    let by_type: Vec<&str> = order::BY_TYPE.iter().map(|(n, _)| *n).collect();
+    let lists = [
+        order::ALWAYS,
+        by_type.as_slice(),
+        order::NEVER,
+        order::SIDE_EFFECTS,
+    ];
+    for names in lists {
+        assert!(names.windows(2).all(|w| w[0] < w[1]), "sorted, no repeats");
+    }
+    let registry: std::collections::BTreeSet<&str> =
+        builtins().functions().iter().map(|d| d.name).collect();
+    let decided: Vec<&str> = lists[..3].concat();
+    let undecided: Vec<&&str> = registry.iter().filter(|n| !decided.contains(n)).collect();
+    assert!(
+        undecided.is_empty(),
+        "no decision in registry/order.rs: {undecided:?}"
+    );
+    let unknown: Vec<&&str> = decided.iter().filter(|n| !registry.contains(*n)).collect();
+    assert!(unknown.is_empty(), "not in the registry: {unknown:?}");
+    assert_eq!(decided.len(), registry.len(), "a name is in two lists");
+}
+
+#[test]
+fn a_nondeterministic_function_is_order_sensitive() {
+    for def in builtins().functions() {
+        assert!(
+            def.deterministic || def.order == super::OrderRule::Never,
+            "{}",
+            def.name
+        );
+    }
+}
+
+#[test]
+fn sums_and_extremes_are_decided_by_type_and_ansi_mode() {
+    use krishiv_types::DataType as T;
+    let holds = |name: &str, t: T, ansi| builtins().order_insensitive(name, &[t], ansi);
+    // (type, ANSI sum, non-ANSI sum, min and max)
+    let cases = [
+        (T::Byte, true, true, true),
+        (T::Short, true, true, true),
+        (T::Integer, false, true, true),
+        (T::Long, false, true, true),
+        (T::Float, false, false, false),
+        (T::Double, false, false, false),
+        (T::String, false, false, true),
+    ];
+    for (t, ansi, legacy, extreme) in cases {
+        assert_eq!(holds("sum", t.clone(), true), ansi, "{t:?}");
+        assert_eq!(holds("sum", t.clone(), false), legacy, "{t:?}");
+        assert_eq!(holds("try_sum", t.clone(), false), ansi, "{t:?}");
+        assert_eq!(holds("min", t.clone(), true), extreme, "{t:?}");
+        assert_eq!(holds("max", t, false), extreme);
+    }
+    assert!(!builtins().order_insensitive("sum", &[], false));
+    assert!(!builtins().order_insensitive("no_such_function", &[], false));
+    assert!(builtins().side_effects("no_such_function"));
+    assert!(!builtins().side_effects("sum"));
+}
