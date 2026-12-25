@@ -29,3 +29,15 @@ step has the error. (Lance refused `name1` and `t17` but left a
 folder without a version for each; those are not copied.)
 
 The recorded messages contain `/out/wh`, so the script needs its output folder mounted at `/out`.
+
+`refs/`: one table (`id INT`), made by these statements, copied as written:
+
+| Version | Statement | Rows |
+|---|---|---|
+| 1 | `CREATE TABLE r (id INT) USING lance` | none |
+| 2 | `INSERT INTO r SELECT * FROM VALUES (1)` | 1 |
+| 3 | `INSERT INTO r VALUES (2)` | 1, 2 |
+| 4 | `DELETE FROM r WHERE id = 1` | 2 |
+
+Tags: `latest` (version 4), `123` (version 4), `copy` (version 2). Branches from version 4: `b1`, `b4`, `x/y`.
+Lance stores the table's original folder (`file:///out/wh/...`) in each branch, so a branch of this copy finds no data.

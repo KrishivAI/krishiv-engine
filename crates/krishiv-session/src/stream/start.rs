@@ -8,6 +8,10 @@ use std::sync::{Arc, OnceLock};
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
+#[cfg(feature = "lance")]
+use krishiv_connectors_lance::{LanceStreamSource, LanceWriteOptions};
+#[cfg(feature = "lance")]
+use krishiv_exec::physical::PhysNode;
 use krishiv_exec::physical::StreamSourcePlan;
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
@@ -31,6 +35,8 @@ use super::StreamingQuery;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use crate::streams::DeliveryGuarantee;
+#[cfg(feature = "lance")]
+use crate::table_commands::LanceStreamTarget;
 use crate::{DataFrame, Session};
 
 /// Where a query writes. Each of these takes a temporary checkpoint folder when the query names none.
@@ -41,8 +47,11 @@ pub(crate) enum Target {
     Noop,
     Foreach(ForeachFactory),
     ForeachBatch(BatchFunction),
-    /// `to_table`, refused before the start.
+    /// `to_table`: a catalog table. Only a Lance table can be written.
     Table(String),
+    /// `format("lance")`: the table in the folder the `path` option names.
+    #[cfg(feature = "lance")]
+    LancePath,
 }
 
 /// The caller's `foreach_batch` function.
@@ -59,6 +68,8 @@ impl Target {
             Self::Foreach(_) => "foreach",
             Self::ForeachBatch(_) => "foreachBatch",
             Self::Table(_) => "table",
+            #[cfg(feature = "lance")]
+            Self::LancePath => "lance",
         }
     }
 }
@@ -86,12 +97,25 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let reads: Arc<OnceLock<Vec<SecurableUse>>> = Arc::default();
     // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
     let rights = Rights::of(&session.state, recheck(&df, &reads));
+    #[cfg(feature = "lance")]
+    let (df, table) = match lance_table(&session, &df, &request).await? {
+        Some((rows, source, used)) => (rows, Some((source, used))),
+        None => (df, None),
+    };
     let analysis = df.analysis().await?;
     let mut uses = analysis.analyzed.securables.clone();
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
+    #[cfg(feature = "lance")]
+    let lance = lance_source(plan.root(), &analysis.env).await?;
     let mut facts = None;
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
+        #[cfg(feature = "lance")]
+        let (binding, found) = match lance {
+            Some(opened) => lance_binding(scan, opened)?,
+            None => source(&session, scan)?,
+        };
+        #[cfg(not(feature = "lance"))]
         let (binding, found) = source(&session, scan)?;
         facts = Some(found);
         Ok(binding)
@@ -114,9 +138,27 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         }
         None => Checkpoint::Temporary,
     };
+    #[cfg(feature = "lance")]
+    uses.extend(table.iter().map(|(_, used)| used.clone()));
     // Set once: `reads` was made above and nothing else fills it.
     let _ = reads.set(uses);
-    let sink = sink(&session, &request, &schema, restoring)?;
+    #[cfg(feature = "lance")]
+    let table = match table {
+        Some((source, _)) => Some(lance_sink(&session, &source, &request)?),
+        None => None,
+    };
+    #[cfg(not(feature = "lance"))]
+    let table: Option<SinkFactory> = None;
+    // A Lance sink commits each epoch once: it skips an epoch the table already has.
+    let guarantee = if table.is_some() {
+        DeliveryGuarantee::ExactlyOnce
+    } else {
+        DeliveryGuarantee::AtLeastOnce
+    };
+    let sink = match table {
+        Some(sink) => sink,
+        None => sink(&session, &request, &schema, restoring)?,
+    };
     let query = run::start(
         &session.state,
         Starting {
@@ -125,7 +167,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             source: facts,
             limit: ReadLimit::All,
             sink,
-            guarantee: DeliveryGuarantee::AtLeastOnce,
+            guarantee,
             trigger: request.trigger,
             plan: plan.to_string(),
             checkpoint,
@@ -212,6 +254,65 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
             Ok(())
         })
     })
+}
+
+/// The opened source of a plan over a Lance table; `None` for a plan over any other source.
+/// Opened before the plan is lowered, which cannot wait.
+#[cfg(feature = "lance")]
+async fn lance_source(
+    root: &PhysNode,
+    env: &crate::session::QueryEnv,
+) -> Result<Option<LanceStreamSource>, KrishivError> {
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        if let PhysNode::StreamSource(scan) = node
+            && crate::lance::is_lance(&scan.source)
+        {
+            let opened = env.catalog.lance();
+            return opened
+                .stream_source(SourceId(0), &scan.source)
+                .await
+                .map(Some);
+        }
+        nodes.extend(node.children());
+    }
+    Ok(None)
+}
+
+/// Binds the columns of `scan`, read when the frame was made, to those `source` has now.
+#[cfg(feature = "lance")]
+fn lance_binding(
+    scan: &StreamSourcePlan,
+    source: LanceStreamSource,
+) -> Result<(SourceBinding, SourceFacts), KrishivError> {
+    let now = crate::table_root::fields_columns(&source.schema())?;
+    let columns = scan
+        .output
+        .iter()
+        .map(|c| {
+            now.iter()
+                .position(|n| *n.name == *c.name && n.data_type == c.data_type)
+                .ok_or_else(|| {
+                    crate::table_root::unsupported(&format!(
+                        "a stream of a Lance table whose column `{}` changed after `load`; \
+                         load it again",
+                        c.name
+                    ))
+                })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((
+        SourceBinding {
+            source: Arc::new(source),
+            columns,
+        },
+        SourceFacts {
+            id: SourceId(0),
+            name: crate::lance::LANCE.to_owned(),
+            supports_available_now: false,
+            read_limit: None,
+        },
+    ))
 }
 
 /// The running source of a scan. A source this build cannot run is refused by its name.
@@ -316,12 +417,60 @@ fn sink(
                 Ok(Arc::new(ForeachBatchSink::new(id, function)) as Arc<dyn StreamSink>)
             })
         }
+        #[cfg(feature = "lance")]
+        Target::LancePath => {
+            return Err(crate::streaming::unsupported(
+                "running a streaming query into a Lance folder without its table".to_owned(),
+            ));
+        }
         Target::Table(name) => {
             return Err(crate::streaming::unsupported(format!(
                 "running a streaming query into the table `{name}`"
             )));
         }
     })
+}
+
+/// The Lance table `request` writes, when it writes one: see `Session::lance_stream_target`.
+#[cfg(feature = "lance")]
+async fn lance_table(
+    session: &Session,
+    df: &DataFrame,
+    request: &Request,
+) -> Result<Option<(DataFrame, ReadSource, SecurableUse)>, KrishivError> {
+    let target = match &request.target {
+        Target::Table(name) => LanceStreamTarget::Table(name),
+        Target::LancePath => {
+            let path = request.options.get("path").and_then(OptionValue::as_plain);
+            let path = path.ok_or_else(|| {
+                crate::streaming::unsupported("a Lance streaming sink without a path".to_owned())
+            })?;
+            LanceStreamTarget::Path(path, &request.options)
+        }
+        _ => return Ok(None),
+    };
+    session.lance_stream_target(df, target).await.map(Some)
+}
+
+/// The sink of the Lance table `source` names. A secret option reaches the table's location only.
+#[cfg(feature = "lance")]
+fn lance_sink(
+    session: &Session,
+    source: &ReadSource,
+    request: &Request,
+) -> Result<SinkFactory, KrishivError> {
+    let options = request
+        .options
+        .iter()
+        .filter_map(|(key, value)| Some((key.clone(), value.as_plain()?.to_owned())))
+        .collect();
+    let options = LanceWriteOptions::parse(&options)?;
+    let env = session.query_env();
+    let sink = env
+        .catalog
+        .lance()
+        .stream_sink(source, options, SinkId::default_single())?;
+    Ok(Box::new(move |_| Ok(Arc::new(sink) as Arc<dyn StreamSink>)))
 }
 
 /// Calls `function` with an epoch's rows as a batch frame of `session`. Holds the session weakly: a query that held

@@ -10,7 +10,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::OptionValue;
 use krishiv_types::DataType;
 
-use super::dsl::{c, f, s};
+use super::dsl::{c, f, s, star};
 use crate::analyzer::testing::{block_on, context};
 use crate::analyzer::{
     AnalysisError, AnalyzedPlan, Analyzer as _, BoxFuture, DefaultAnalyzer, FileMetadata,
@@ -429,4 +429,44 @@ fn a_user_schema_is_refused_by_a_resolver_without_one() {
         "{}",
         err.error
     );
+}
+
+/// A Lance table has lance-spark's hidden columns and no `_metadata`: `*` leaves them out.
+#[test]
+fn a_lance_table_has_its_own_hidden_columns() {
+    let lance = || {
+        LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+            time_travel: None,
+            format: "lance".to_owned(),
+            paths: vec![OptionValue::from_user("path", "/a")],
+            options: BTreeMap::new(),
+            schema: None,
+        }))
+    };
+    let output = |columns: Vec<Expr>| {
+        let plan = analyze(lance().project(columns)).unwrap().plan;
+        let output = plan.root().resolved_output().unwrap();
+        let column = |c: &crate::BoundColumn| (c.name.clone(), c.data_type.clone(), c.nullable);
+        output.iter().map(column).collect::<Vec<_>>()
+    };
+    let id = ("id".to_owned(), DataType::Integer, true);
+    assert_eq!(output(vec![star()]), [id]);
+
+    let hidden = [
+        ("_rowid", DataType::Long, false),
+        ("_rowaddr", DataType::Long, false),
+        ("_fragid", DataType::Integer, false),
+        ("_row_created_at_version", DataType::Long, true),
+        ("_row_last_updated_at_version", DataType::Long, true),
+    ];
+    assert_eq!(
+        output(hidden.iter().map(|(name, ..)| c(name)).collect()),
+        hidden.map(|(name, data_type, nullable)| (name.to_owned(), data_type, nullable))
+    );
+    assert_eq!(
+        class(lance().project(vec![c("_metadata")])),
+        Some(ErrorClass::UnresolvedColumnWithSuggestion)
+    );
+    // A file source has none of them.
+    assert!(class(read("/a").project(vec![c("_rowid")])).is_some());
 }

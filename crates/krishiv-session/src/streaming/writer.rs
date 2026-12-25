@@ -203,6 +203,10 @@ impl DataStreamWriter {
     /// [`Self::foreach_batch`], through projections and filters, with a temporary checkpoint; anything else is
     /// refused by its name.
     ///
+    /// With the `lance` feature, `lance` appends to an existing table at a path or in the catalog. An
+    /// epoch that writes rows does not commit yet: the local run cannot checkpoint a sink's staged
+    /// transaction, so the query fails and the table is unchanged.
+    ///
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
     /// let s = krishiv_session::Session::new()?;
@@ -242,8 +246,8 @@ impl DataStreamWriter {
         self.check(Some(path)).await
     }
 
-    /// Starts the query into the table `name` (PySpark's `toTable`). No table can be written by a stream yet: after
-    /// Spark's checks this is refused.
+    /// Starts the query into the table `name` (PySpark's `toTable`). Only an existing Lance table can be written
+    /// by a stream, appended to once per epoch (the `lance` feature): after Spark's checks any other is refused.
     ///
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -348,6 +352,7 @@ impl DataStreamWriter {
         };
         check_streaming(root, mode, rules)?;
         let target = match (self.function, sink.as_str()) {
+            #[cfg(not(feature = "lance"))]
             (Some(Target::Table(name)), _) => {
                 return Err(super::unsupported(format!(
                     "running a streaming query into the table `{name}`"
@@ -357,6 +362,8 @@ impl DataStreamWriter {
             (None, "memory") => Target::Memory,
             (None, "console") => Target::Console,
             (None, "noop") => Target::Noop,
+            #[cfg(feature = "lance")]
+            (None, "lance") => lance_path(&self.options, mode)?,
             _ => return Err(refused(&sink, partitioned)),
         };
         if partitioned {
@@ -374,6 +381,22 @@ impl DataStreamWriter {
         let df = self.df;
         session.on_executor(crate::stream::start(df, request)).await
     }
+}
+
+/// `format("lance")`: the folder the `path` option names, appended to.
+#[cfg(feature = "lance")]
+fn lance_path(options: &Options, mode: OutputMode) -> Result<Target, KrishivError> {
+    if option(options, "path").is_none() {
+        return Err(LegacyErrorTemp2047 {}.into());
+    }
+    if mode != OutputMode::Append {
+        return Err(StreamingOutputModeUnsupportedDatasource {
+            class_name: "lance".to_owned(),
+            output_mode: mode.name().to_owned(),
+        }
+        .into());
+    }
+    Ok(Target::LancePath)
 }
 
 fn refused(sink: &str, partitioned: bool) -> KrishivError {

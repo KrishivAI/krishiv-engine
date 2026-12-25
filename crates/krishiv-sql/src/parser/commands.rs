@@ -117,6 +117,9 @@ impl Parser<'_> {
         } else if explains.is_empty() && self.at_undrop() {
             // Databricks' soft-delete statements (a Krishiv extension): never explained.
             self.undrop_command()?
+        } else if explains.is_empty() && self.at_show_indexes() {
+            // The index statement of the Lance connector for Spark: never explained.
+            self.show_indexes_command()?
         } else if explains.is_empty() && self.at_access_control() {
             // Krishiv's access-control statements (P3-T062): never explained.
             self.access_control_command()?

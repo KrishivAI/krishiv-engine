@@ -66,6 +66,8 @@ rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "std", "t
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
+# Lance tables (`lance.rs`, feature `lance`).
+krishiv-connectors-lance = { path = "../krishiv-connectors-lance", version = "=0.3.0", optional = true }
 url = { workspace = true, optional = true }
 # Streaming queries (`stream/`, feature `streaming`).
 krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0", optional = true }
@@ -108,6 +110,8 @@ tls = ["dep:rustls"]
 oidc = ["dep:aws-lc-rs", "dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
+# Lance tables read and written by path (`format("lance")`); off by default everywhere (ADR 0028 update 2026-12-22).
+lance = ["dep:krishiv-connectors-lance", "dep:url"]
 # Structured Streaming: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070) and `Session::streams`, run in
 # this process (ADR 0016).
 streaming = ["dep:krishiv-stream", "dep:uuid"]
@@ -163,6 +167,27 @@ required-features = ["streaming"]
 [[test]]
 name = "delta_tables"
 required-features = ["delta"]
+
+[[test]]
+name = "lance_tables"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_types"
+required-features = ["lance"]
+
+[[test]]
+name = "lance_streams"
+required-features = ["lance", "streaming"]
+
+[[test]]
+name = "lance_writes"
+required-features = ["lance"]
+
+# The round trips need an emulator (`KRISHIV_TEST_S3_ENDPOINT`, `KRISHIV_TEST_AZURE_ENDPOINT`).
+[[test]]
+name = "lance_object_stores"
+required-features = ["cloud", "lance"]
 
 [[test]]
 name = "delta_writes"

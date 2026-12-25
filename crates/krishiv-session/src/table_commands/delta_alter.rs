@@ -13,6 +13,7 @@ use krishiv_connectors_delta::alter::{
 
 use krishiv_sql::ast::ColumnDef;
 
+use super::column_path::{one_part, path_of};
 use super::delta::log_field;
 use super::*;
 
@@ -352,28 +353,14 @@ impl Session {
             let position = match position {
                 None => None,
                 Some(ChangeColumnAction::First) => Some(Position::First),
-                Some(ChangeColumnAction::After(after)) => Some(Position::After(ident_of(after)?)),
+                Some(ChangeColumnAction::After(after)) => Some(Position::After(one_part(
+                    after,
+                    "a dotted name after AFTER",
+                )?)),
                 Some(_) => return Err(refused("ALTER TABLE ... ADD COLUMNS")),
             };
             added.push((path, column, position));
         }
         Ok(Ask::Add(added))
-    }
-}
-
-/// The name a statement writes for a column: one part, or the parts of a dotted path.
-fn path_of(column: &ColumnName) -> Result<Vec<String>, KrishivError> {
-    match column {
-        ColumnName::Ident(i) => Ok(vec![i.value.clone()]),
-        ColumnName::Path(parts) => Ok(parts.iter().map(|p| p.value.clone()).collect()),
-        _ => Err(unsupported("IDENTIFIER() column names")),
-    }
-}
-
-/// The name `AFTER` writes: a sibling, one part.
-fn ident_of(column: &ColumnName) -> Result<String, KrishivError> {
-    match path_of(column)?.as_slice() {
-        [one] => Ok(one.clone()),
-        _ => Err(unsupported("a dotted name after AFTER")),
     }
 }
