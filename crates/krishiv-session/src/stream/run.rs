@@ -53,13 +53,6 @@ pub(super) type SinkFactory =
 /// Where a query keeps its checkpoint.
 pub(super) enum Checkpoint {
     /// The location the user gave, already authorized.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "`start()` refuses a checkpoint location until DS-2c"
-        )
-    )]
     At(CheckpointRoot),
     /// A folder of the session's scratch space, for sinks that need no location.
     Temporary,

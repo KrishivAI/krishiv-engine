@@ -15,8 +15,8 @@ use krishiv_stream::sinks::foreach::ForeachWriter;
 use super::{Options, flag, is_file_format, is_known, one_path, option, set_option};
 use krishiv_stream::trigger::StreamTrigger as Trigger;
 
-use crate::DataFrame;
 use crate::stream::{Request, StreamingQuery, Target};
+use crate::{DataFrame, Session};
 
 const CHECKPOINT: &str = "spark.sql.streaming.checkpointLocation";
 
@@ -361,20 +361,14 @@ impl DataStreamWriter {
         if partitioned {
             return Err(refused(&sink, partitioned));
         }
-        // Never ignored: a query that seems to have a durable checkpoint and has none loses data.
-        if option(&self.options, "checkpointLocation").is_some()
-            || session.conf().get(CHECKPOINT).is_some()
-        {
-            return Err(super::unsupported(
-                "a streaming query with a checkpoint location".to_owned(),
-            ));
-        }
+        let checkpoint = checkpoint(&session, &self.options, self.query_name.as_deref())?;
         let request = Request {
             name: self.query_name,
             mode,
             target,
             options: self.options,
             trigger: self.trigger,
+            checkpoint,
         };
         let df = self.df;
         session.on_executor(crate::stream::start(df, request)).await
@@ -388,4 +382,25 @@ fn refused(sink: &str, partitioned: bool) -> KrishivError {
         ""
     };
     super::unsupported(format!("running a streaming query into `{sink}`{with}"))
+}
+
+/// The query's checkpoint folder: the option, or a folder of the query's name (a random one without a name) below
+/// the configured location, as Spark's `resolveCheckpointLocation`.
+fn checkpoint(
+    session: &Session,
+    options: &Options,
+    name: Option<&str>,
+) -> Result<Option<String>, KrishivError> {
+    if let Some(given) = option(options, "checkpointLocation") {
+        return match given.as_plain() {
+            Some(text) => Ok(Some(text.to_owned())),
+            None => Err(super::unsupported(
+                "a secret in the streaming option `checkpointLocation`".to_owned(),
+            )),
+        };
+    }
+    Ok(session.conf().get(CHECKPOINT).map(|root| {
+        let folder = name.map_or_else(|| uuid::Uuid::new_v4().to_string(), ToOwned::to_owned);
+        format!("{}/{folder}", root.trim_end_matches('/'))
+    }))
 }

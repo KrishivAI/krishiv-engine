@@ -34,7 +34,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/stream/mod.rs` (feature `streaming`) `StreamingQuery`, its status and progress, `Session::streams`
 - `src/stream/registry.rs` the process's active streaming queries: admission, the query's thread, how a run ends
 - `src/stream/manager.rs` `StreamingQueryManager`, the queries of one session
-- `src/stream/run.rs` `start`: one query from its lowered plan to its handle, with the temporary checkpoint
+- `src/stream/run.rs` `start`: one query from its lowered plan to its handle, with a temporary checkpoint or the user's folder
 - `src/stream/env.rs` the driver's `DriverEnv` over a query's handle
 - `src/stream/rights.rs` `Rights`, a running query's rights checked again between epochs
 - `src/information_schema.rs` `information_schema.catalogs|schemata|tables|columns|views|routines` of `spark_catalog`
