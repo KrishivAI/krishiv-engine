@@ -22,6 +22,7 @@ pub mod operator;
 pub mod plan_check;
 pub mod record;
 pub mod recovery;
+pub mod released;
 pub mod sink;
 pub mod sinks;
 pub mod source;
@@ -35,6 +36,7 @@ pub use checkpoint_log::CheckpointLog;
 pub use context::StreamTaskContext;
 pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
 pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
+pub use released::ReleasedThrough;
 pub use sink::{
     Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
     TxnPayload,

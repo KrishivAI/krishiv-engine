@@ -9,6 +9,8 @@ use std::sync::Arc;
 use krishiv_exec::TaskContext;
 use krishiv_types::stream::{QueryId, TaskId};
 
+use crate::released::ReleasedThrough;
+
 /// The context of one streaming task for one generation. Per-epoch values (batch timestamp,
 /// watermark view) arrive in band with `EpochStart` (S0 §2.1), not here.
 #[derive(Debug, Clone)]
@@ -24,6 +26,9 @@ pub struct StreamTaskContext {
     /// The key groups `[start, end)` the task owns (`key_group_range(p, n)`, S0 §4); stateful
     /// tasks open their state handles over them.
     pub key_groups: Range<u32>,
+    /// The epoch through which the query's checkpoints are gone: a stateful operator commits its
+    /// state through it ([`ReleasedThrough::commit`]).
+    pub released: ReleasedThrough,
     /// The batch engine's task context: the memory handle charged for buffers and state caches,
     /// spill files and the executor.
     pub exec: Arc<TaskContext>,

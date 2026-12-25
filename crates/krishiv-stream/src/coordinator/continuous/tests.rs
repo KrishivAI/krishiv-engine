@@ -485,6 +485,7 @@ fn config() -> LoopConfig {
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
         destructive_hold_back: false,
+        released: crate::ReleasedThrough::default(),
     }
 }
 

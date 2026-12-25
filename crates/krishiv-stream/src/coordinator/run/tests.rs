@@ -458,6 +458,7 @@ fn config(writer: WriterId) -> LoopConfig {
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
         destructive_hold_back: false,
+        released: crate::ReleasedThrough::default(),
     }
 }
 
@@ -1114,6 +1115,33 @@ async fn a_manifest_leaving_retention_is_deleted_then_released_to_every_task() {
     assert!(store.get(&record_path(EpochId(0))).is_some());
     assert!(store.get(&marker_path(EpochId(0))).is_some());
     assert_eq!(run.retention().oldest_retained(), Some(EpochId(1)));
+}
+
+/// 0.4 durable-state note, D3: the cell the stateful tasks read rises with each `Release`, and a
+/// run that found manifests starts it just before the oldest.
+#[tokio::test]
+async fn the_released_cell_rises_with_each_release_and_starts_before_the_oldest_manifest() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, []));
+    let released = run.core.config.released.clone();
+    next_epoch(&mut run, &io, 0).await;
+    next_epoch(&mut run, &io, 1).await;
+    assert_eq!(released.get(), None);
+    next_epoch(&mut run, &io, 2).await;
+    assert_eq!(released.get(), Some(EpochId(0)));
+    next_epoch(&mut run, &io, 3).await;
+    assert_eq!(released.get(), Some(EpochId(1)));
+
+    let found = [
+        (EpochId(7), ManifestState::Usable),
+        (EpochId(8), ManifestState::Usable),
+    ];
+    let run = new_loop(&io, &store).with_retention(Retention::new(2, found));
+    assert_eq!(run.core.config.released.get(), Some(EpochId(6)));
+    let run = new_loop(&io, &store)
+        .with_retention(Retention::new(2, [(EpochId(0), ManifestState::Usable)]));
+    assert_eq!(run.core.config.released.get(), None);
 }
 
 /// R16 (b): a failed delete releases nothing past it; it is tried again with the next durable

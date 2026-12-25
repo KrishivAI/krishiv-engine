@@ -57,7 +57,7 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
 }
 
 async fn open(be: &dyn StateBackend, groups: Range<u32>, from: Option<&StateSnapshot>) -> Handle {
-    be.open(&ns(), groups, from)
+    be.open(&ns(), 1, groups, from)
         .await
         .unwrap_or_else(|e| panic!("open: {e}"))
 }
@@ -222,11 +222,17 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
         let s = commit(&mut *h, 1).await;
         let mut bad = s.clone();
         bad.checksum ^= 1;
-        assert!(be.open(&ns(), 0..16, Some(&bad)).await.is_err(), "{name}");
+        assert!(
+            be.open(&ns(), 1, 0..16, Some(&bad)).await.is_err(),
+            "{name}"
+        );
         let mut wider = s.clone();
         wider.groups = 0..32;
-        assert!(be.open(&ns(), 0..32, Some(&wider)).await.is_err(), "{name}");
-        assert!(be.open(&ns(), 0..32, Some(&s)).await.is_err(), "{name}");
+        assert!(
+            be.open(&ns(), 1, 0..32, Some(&wider)).await.is_err(),
+            "{name}"
+        );
+        assert!(be.open(&ns(), 1, 0..32, Some(&s)).await.is_err(), "{name}");
     }
 }
 

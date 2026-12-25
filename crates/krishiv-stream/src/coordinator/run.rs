@@ -59,6 +59,7 @@ use crate::checkpoint_file::WriterId;
 use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{encode_record, record_path};
+use crate::released::ReleasedThrough;
 use crate::source::ReadLimit;
 use crate::task::{AckKind, SourceControl};
 
@@ -88,7 +89,7 @@ pub struct LoopConfig {
     pub tasks: Vec<TaskId>,
     /// The tasks past the sources (operators and sinks, R4): every epoch waits for their acks
     /// too, and the close waits for their `Closed` (R16 (a)). They get no control message: their
-    /// barriers come in band. `Release` to the tasks that hold state is DS-0's.
+    /// barriers come in band, and those that hold state read `released`.
     pub aligned_tasks: Vec<TaskId>,
     /// The sources' read limit (`maxOffsetsPerTrigger` and the like).
     pub limit: ReadLimit,
@@ -108,6 +109,8 @@ pub struct LoopConfig {
     /// committed call is destructive is then told the positions of the newest manifest below
     /// the committed epoch, not that epoch's own (S0 §5.4 step 3a (iv)).
     pub destructive_hold_back: bool,
+    /// The cell this query's stateful tasks read: raised where `Release` is sent (R16 (b)).
+    pub released: ReleasedThrough,
 }
 
 /// The generation before this one, as far as the close wait needs it (R16 (a)).
@@ -424,7 +427,7 @@ impl<'a> EpochBatchedLoop<'a> {
     /// knows none from before the run.
     #[must_use]
     pub fn with_retention(mut self, retention: Retention) -> Self {
-        self.core.retention = retention;
+        self.core.set_retention(retention);
         self
     }
 

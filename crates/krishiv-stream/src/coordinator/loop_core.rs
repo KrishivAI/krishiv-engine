@@ -293,6 +293,18 @@ impl<'a> LoopCore<'a> {
         }
     }
 
+    /// Takes the manifests the run found at its start. Epochs before the oldest one have no usable
+    /// manifest, so the stateful tasks may let go of them from their first commit.
+    pub(super) fn set_retention(&mut self, retention: Retention) {
+        if let Some(before) = retention
+            .oldest_retained()
+            .and_then(|oldest| oldest.0.checked_sub(1))
+        {
+            self.config.released.raise(EpochId(before));
+        }
+        self.retention = retention;
+    }
+
     /// R16 (b): `epoch`'s manifest is durable; deletes the manifests that left retention, oldest
     /// first, then releases the newest one deleted to every live source task. `None` on
     /// `Cancel` (read while a delete or a send runs, R12); a manifest whose delete was cut short
@@ -347,6 +359,7 @@ impl<'a> LoopCore<'a> {
         let Some(through) = released else {
             return Ok(Some(()));
         };
+        self.config.released.raise(through);
         let io = self.io;
         let tasks: Vec<TaskId> = self.assignment.tasks().collect();
         for task in tasks {

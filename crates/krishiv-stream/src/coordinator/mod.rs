@@ -3,7 +3,7 @@
 //! [`cadence`], the cadences and bounds (§4.3); [`continuous`], the continuous loop (§4.5); [`cut`], the cut decisions (R2, R3, R8-R10); [`drive`], the epoch-batched and triggered drivers (S4 §2, §3);
 //! [`epoch`], the epoch state machine (R11, R15); [`io`], what the loop talks to (§4.5); [`retention`], which manifests leave (R16 (b));
 //! [`run`], the epoch-batched loop (§4.5); [`store`], the checkpoint store it writes through
-//! (R13); [`watermark`], the watermark tracker (R6, R7); [`write`](mod@write), the one-in-flight write
+//! (R13); [`sweep`], the background removal of older generations' state (DS D3); [`watermark`], the watermark tracker (R6, R7); [`write`](mod@write), the one-in-flight write
 //! lane (R12).
 
 pub mod adapt;
@@ -19,5 +19,6 @@ pub mod retention;
 pub mod run;
 mod source_commit;
 pub mod store;
+pub mod sweep;
 pub mod watermark;
 pub mod write;
