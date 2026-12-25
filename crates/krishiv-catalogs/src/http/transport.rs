@@ -71,6 +71,12 @@ pub(crate) struct Response {
         )
     )]
     pub(crate) retry_after: Option<Duration>,
+    /// Whether `Cache-Control` says `private`.
+    #[cfg_attr(
+        not(feature = "iceberg-rest"),
+        expect(dead_code, reason = "only the remote signer reads it")
+    )]
+    pub(crate) cache_private: bool,
     pub(crate) body: Vec<u8>,
 }
 
@@ -239,6 +245,16 @@ fn transport_error(e: reqwest::Error) -> HttpError {
 }
 
 /// `Retry-After` as delta-seconds; an HTTP date (or anything else) is ignored.
+fn cache_private(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get_all(reqwest::header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|directive| directive.trim().eq_ignore_ascii_case("private"))
+}
+
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     response
         .headers()
@@ -316,6 +332,7 @@ async fn send(
         return Err(SendFailure::sent(HttpError::Redirect(status)));
     }
     let retry_after = retry_after(&response);
+    let cache_private = cache_private(&response);
     if let Some(encoding) = response.headers().get(CONTENT_ENCODING) {
         let identity = encoding
             .to_str()
@@ -347,6 +364,7 @@ async fn send(
     Ok(Response {
         status,
         retry_after,
+        cache_private,
         body,
     })
 }

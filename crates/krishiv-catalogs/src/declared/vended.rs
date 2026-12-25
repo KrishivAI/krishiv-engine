@@ -19,7 +19,7 @@
 //!   or answers it 404. A second fetch while the cache still holds the answer this source last served means the
 //!   store refused that credential (`CredentialCache::invalidate`), so it fetches a new answer instead of serving it
 //!   again (§4.3, the forced refresh after a 403).
-//!   Refresh endpoints and signer URLs a catalog sends are never followed (they are not even kept).
+//!   Refresh endpoints a catalog sends are never followed (they are not even kept).
 //! - **Writes.** [`VendedOp::ReadWrite`] asks for a write credential before the first file is opened, whatever the
 //!   `loadTable` answer vended (a Krishiv catalog vends a read one there), and every refresh asks for one again, so a
 //!   rewrite longer than a credential's life goes on. A catalog without `loadCredentials` answers with the table

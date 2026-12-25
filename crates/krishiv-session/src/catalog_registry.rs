@@ -237,11 +237,26 @@ impl ScopedStores {
             Arc<dyn krishiv_io::CredentialSource>,
         )>,
     ) -> Arc<dyn PathLocator> {
-        let mut registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
-            .with_cache_scope(cache_scope);
-        for (scope, source) in sources {
-            registry = registry.with_source(scope, source);
-        }
+        self.scoped_paths(cache_scope, |mut registry| {
+            for (scope, source) in sources {
+                registry = registry.with_source(scope, source);
+            }
+            registry
+        })
+    }
+
+    /// [`paths`](Self::paths) with the scopes `configure` registers, for one that does not sign
+    /// with a credential source.
+    #[must_use]
+    pub fn scoped_paths(
+        &self,
+        cache_scope: krishiv_io::CacheScope,
+        configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
+    ) -> Arc<dyn PathLocator> {
+        let registry = configure(
+            krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
+                .with_cache_scope(cache_scope),
+        );
         Arc::new(krishiv_exec::files::ObjectPaths::new(
             krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
             self.cwd.clone(),
