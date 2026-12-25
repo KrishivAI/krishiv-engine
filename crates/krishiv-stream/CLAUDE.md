@@ -42,6 +42,12 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing) and `open` -> `OpenState`; the checkpoint's partition count wins on a restart.
+  `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
+  is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
+  and writes their markers; at-least-once sinks left out; a damaged marker counts as absent and is not rewritten), the
+  first live `commit` runs `StreamSink::recover` (step 5: this generation's first manifest is durable by then);
+  `manifest_offsets` is `Resume.manifests` (manifests that cannot be read are left out). `Resume.committed` is the
+  restored epoch after `open`.
   `recovery/slate.rs` (feature `slatedb`): `FullCheckFiles` for `SlateDbBackend`.
 - Features: `slatedb` adds the durable backend (off: a stateful query with a checkpoint location is refused);
   `test-store` is for tests only.
@@ -88,7 +94,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
 - `coordinator/sweep.rs` (+ `sweep/tests.rs`; design D3): `Sweeper`, the pass over the state backend that removes instances
   of older generations no retained manifest names; the first pass waits for this generation's first manifest, then one
-  every `SWEEP_PERIOD`. An unreadable manifest stops the pass. Nothing spawns `run` yet (the run driver will).
+  every `SWEEP_PERIOD`. An unreadable manifest stops the pass. No product code spawns `run` yet (the run
+  driver will); krishiv-sim's kill test makes one pass per process.
 - `released.rs` (+ `released/tests.rs`): `ReleasedThrough`, the newest epoch the coordinator released, shared with the
   tasks; `commit` commits an epoch of a state handle, then releases its departed snapshots.
 - `marker.rs` (+ `marker/tests.rs`): the commit marker `commits/<c>` (`encode_marker` / `decode_marker`, S0 §5.2, §5.3 step 4; the body names its group).

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId};
 use tokio::sync::{Notify, mpsc};
 
@@ -18,6 +18,7 @@ use crate::coordinator::cadence::{Cadence, Profile};
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
+use crate::coordinator::retention::Retention;
 use crate::coordinator::run::{EpochOutcome, LoopConfig, Resume};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutOutcome};
 use crate::coordinator::watermark::WatermarkTracker;
@@ -254,9 +255,19 @@ struct FakeIo {
     initial_asked: AtomicUsize,
     /// Every `source_committed` call.
     told: Mutex<Vec<(EpochId, Offsets)>>,
+    /// What `source_committed` does from this epoch on.
+    told_ends: Mutex<Option<(EpochId, ToldEnd)>>,
     destructive: AtomicBool,
     writer: FakeWriter,
     hook: Option<NoHook>,
+}
+
+/// How a `source_committed` call ends the run.
+#[derive(Clone, Copy)]
+enum ToldEnd {
+    /// It queues a cancel and never returns.
+    Cancel,
+    Error,
 }
 
 impl FakeIo {
@@ -278,6 +289,7 @@ impl FakeIo {
             initial: Mutex::new(off(0)),
             initial_asked: AtomicUsize::new(0),
             told: Mutex::new(Vec::new()),
+            told_ends: Mutex::new(None),
             destructive: AtomicBool::new(false),
             writer: FakeWriter {
                 log: Arc::clone(log),
@@ -450,7 +462,18 @@ impl CoordinatorIo for FakeIo {
             if let Ok(mut told) = self.told.lock() {
                 told.push((epoch, offsets.clone()));
             }
-            Ok(())
+            let end = self.told_ends.lock().ok().and_then(|e| *e);
+            match end.filter(|(from, _)| epoch >= *from) {
+                Some((_, ToldEnd::Cancel)) => {
+                    let _sent = self.tx.send(CoordinatorEvent::Cancel);
+                    std::future::pending().await
+                }
+                Some((_, ToldEnd::Error)) => Err(InternalError {
+                    message: "cleanup failed".to_owned(),
+                }
+                .into()),
+                None => Ok(()),
+            }
         })
     }
 
@@ -1578,6 +1601,37 @@ async fn a_destructive_source_is_told_the_checkpoint_before() {
     let (own, held) = (&runs[0], &runs[1]);
     assert!(own.len() >= 2, "{own:?}");
     assert_eq!(held.as_slice(), &own[..own.len() - 1]);
+}
+
+/// A cancel or an error between the marker and the source's call: the checkpoint stays committed,
+/// and the one before it is not released, since the source was not told.
+#[tokio::test(start_paused = true)]
+async fn an_end_between_the_marker_and_the_source_call_keeps_the_marker_and_releases_nothing() {
+    for end in [ToldEnd::Cancel, ToldEnd::Error] {
+        let log = Log::default();
+        let io = FakeIo::new(&log);
+        let store = LogStore::new(Arc::clone(&log));
+        let cadence = cadence(Duration::from_secs(1), 1, 1);
+        let mut lp = new_loop(&io, &store, &cadence).with_retention(Retention::new(1, []));
+        let _start = started(&mut lp, &io).await;
+        // The first checkpoint epoch opens at 1 s and closes with the barrier at 2 s.
+        run_for(&mut lp, Duration::from_millis(3_500)).await;
+        let calls = told(&io);
+        let last = *calls.last().unwrap_or_else(|| panic!("no source call"));
+        if let Ok(mut ends) = io.told_ends.lock() {
+            *ends = Some((EpochId(last + 1), end));
+        }
+        let outcome = tokio::time::timeout(Duration::from_secs(10), lp.run()).await;
+        match (end, outcome) {
+            (ToldEnd::Cancel, Ok(Ok(EpochOutcome::Cancelled))) => {}
+            (ToldEnd::Error, Ok(Err(e))) => assert!(e.to_string().contains("cleanup failed")),
+            (_, other) => panic!("the run ended with {other:?}"),
+        }
+        let at = *told(&io).last().unwrap_or_else(|| panic!("no source call"));
+        assert!(at > last);
+        assert!(store.inner.get(&marker_path(EpochId(at))).is_some());
+        assert!(store.inner.get(&Manifest::path(EpochId(last))).is_some());
+    }
 }
 
 /// A restart repeats the newest committed checkpoint's call, before any later one.

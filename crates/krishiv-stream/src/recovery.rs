@@ -7,6 +7,7 @@ use krishiv_common::error::{KrishivError, KrishivStreamFailedStartsLimit};
 use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
+mod sinks;
 #[cfg(feature = "slatedb")]
 mod slate;
 mod start;
@@ -15,6 +16,7 @@ mod state;
 pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
 };
+pub use sinks::{PlanSinks, SinkLedger, manifest_offsets};
 pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
 };

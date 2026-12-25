@@ -15,7 +15,7 @@ use std::fmt;
 use std::future::{Future, poll_fn};
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -37,7 +37,24 @@ use object_store::{
 };
 use tokio::sync::Notify;
 
-const SEED: u64 = 0x5eed_0d51;
+/// The seed of a pull request's run; the nightly run gives its own in `STATE_CRASH_SEED`.
+const DEFAULT_SEED: u64 = 0x5eed_0d51;
+
+/// The seed of this run, printed once so that a failure's output holds the replay line.
+#[expect(clippy::print_stderr, reason = "the line that repeats a failing seed")]
+fn seed() -> u64 {
+    static SEED: OnceLock<u64> = OnceLock::new();
+    *SEED.get_or_init(|| {
+        let seed = match std::env::var("STATE_CRASH_SEED") {
+            Ok(text) => text
+                .parse()
+                .unwrap_or_else(|e| panic!("STATE_CRASH_SEED={text}: {e}")),
+            Err(_) => DEFAULT_SEED,
+        };
+        eprintln!("replay: STATE_CRASH_SEED={seed}");
+        seed
+    })
+}
 /// The key groups of the one state under test.
 const GROUPS: u32 = 8;
 const KEYS: u64 = 40;
@@ -318,7 +335,7 @@ fn writes(epoch: u64) -> Vec<Write> {
         all.push(Write::Clear(group_of(epoch)));
     }
     for i in 0..24 {
-        let r = mix(SEED ^ (epoch << 32) ^ i);
+        let r = mix(seed() ^ (epoch << 32) ^ i);
         let id = r % KEYS;
         let key = encode_key(group(group_of(id)), &id.to_be_bytes());
         all.push(if (r >> 32).is_multiple_of(4) {
@@ -373,12 +390,12 @@ fn backend(store: Arc<dyn ObjectStore>, generation: u32) -> SlateDbBackend {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: 8 << 20,
     };
-    let high = u128::from(mix(SEED ^ u64::from(generation))) << 64;
+    let high = u128::from(mix(seed() ^ u64::from(generation))) << 64;
     let next = AtomicU64::new(0);
     let start = Duration::from_secs(START_SECS + 3_600 * u64::from(generation));
     SlateDbBackend::new(StateStore::for_tests(store), Path::from("q"), &options)
         .with_instance_ids(move || high | u128::from(next.fetch_add(1, Ordering::Relaxed)))
-        .with_simulation(SEED ^ u64::from(generation), start)
+        .with_simulation(seed() ^ u64::from(generation), start)
 }
 
 /// Opens the state at the last published snapshot, checks it, and runs `epochs` from there.

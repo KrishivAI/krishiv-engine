@@ -9,11 +9,13 @@
 //! may be fallen back from, an intact newer one may not).
 
 use krishiv_common::error::KrishivError;
+use krishiv_types::stream::EpochId;
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId};
 use crate::checkpoint_root::CheckpointRoot;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
 use crate::manifest::Manifest;
+use crate::marker::{decode_marker, encode_marker, marker_path};
 
 /// A checkpoint root as one generation sees it: every file it creates carries `writer`.
 #[derive(Debug, Clone)]
@@ -207,6 +209,40 @@ impl CheckpointLog {
             .collect();
         epochs.sort_unstable();
         Ok(epochs)
+    }
+
+    /// Reads group `c`'s commit marker: `None` when absent, the decode error when it does not read.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn marker(
+        &self,
+        c: EpochId,
+    ) -> Result<Option<Result<EpochId, CheckpointFileError>>, KrishivError> {
+        let bytes = self.root.get(&marker_path(c)).await?;
+        Ok(bytes.map(|b| decode_marker(c, &b).map(|m| m.body)))
+    }
+
+    /// Creates group `c`'s commit marker (S0 §5.3 step 4), once every sink returned.
+    ///
+    /// # Errors
+    /// `CONCURRENT_STREAM_LOG_UPDATE` when another writer created it; the store's error.
+    pub async fn create_marker(&self, c: EpochId) -> Result<(), KrishivError> {
+        let bytes = encode_marker(c, self.writer)?;
+        self.root.create(&marker_path(c), bytes).await
+    }
+
+    /// Reads `generations/<g>.restore`: `None` when absent, the decode error when it does not
+    /// read.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn restore(
+        &self,
+        g: u32,
+    ) -> Result<Option<Result<GenerationRestore, CheckpointFileError>>, KrishivError> {
+        let bytes = self.root.get(&GenerationRestore::path(g)).await?;
+        Ok(bytes.map(|b| GenerationRestore::decode(&b)))
     }
 
     /// The highest generation that has a record of any of its three files, from the listing only.

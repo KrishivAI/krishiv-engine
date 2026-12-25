@@ -117,6 +117,8 @@ struct FakeIo {
     /// Every `source_committed` call.
     told: Mutex<Vec<(SourceId, EpochId, Offsets)>>,
     told_fails: AtomicBool,
+    /// `source_committed` queues a cancel and never returns.
+    told_cancels: AtomicBool,
     destructive: AtomicBool,
     writer: FakeWriter,
     hook: Option<FakeHook>,
@@ -235,6 +237,7 @@ impl FakeIo {
             sent: Mutex::new(Vec::new()),
             told: Mutex::new(Vec::new()),
             told_fails: AtomicBool::new(false),
+            told_cancels: AtomicBool::new(false),
             destructive: AtomicBool::new(false),
             writer: FakeWriter {
                 commits: AtomicUsize::new(0),
@@ -416,6 +419,10 @@ impl CoordinatorIo for FakeIo {
         Box::pin(async move {
             if let Ok(mut told) = self.told.lock() {
                 told.push((source, epoch, offsets.clone()));
+            }
+            if self.told_cancels.load(Ordering::SeqCst) {
+                let _sent = self.tx.send(CoordinatorEvent::Cancel);
+                std::future::pending::<()>().await;
             }
             if self.told_fails.load(Ordering::SeqCst) {
                 return Err(InternalError {
@@ -1764,6 +1771,26 @@ async fn the_marker_is_durable_when_a_source_is_told() {
     assert!(message(&e).contains("cleanup failed"));
     assert_eq!(told(&io).len(), 1);
     assert!(store.get(&marker_path(EpochId(0))).is_some());
+}
+
+/// The epoch stays committed, and nothing the source still needs is released: with one manifest
+/// kept, the call's return is what lets epoch 0 go. The restart repeats the call (below).
+#[tokio::test]
+async fn a_cancel_between_the_marker_and_the_source_call_keeps_the_marker_and_releases_nothing() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, []));
+    next_epoch(&mut run, &io, 0).await;
+    io.told_cancels.store(true, Ordering::SeqCst);
+    io.end.store(2, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(1, &[]).await.ok(),
+        Some(EpochOutcome::Cancelled)
+    );
+    assert_eq!(told(&io).len(), 2);
+    assert!(store.get(&marker_path(EpochId(1))).is_some());
+    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert!(io.releases().is_empty());
 }
 
 /// S0 §5.4 step 3a (iv): a destructive source stays one manifest behind, only when a restart may
