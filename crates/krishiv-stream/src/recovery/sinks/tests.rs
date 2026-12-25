@@ -566,7 +566,7 @@ async fn cleanup_gets_the_writers_that_started_in_this_root() {
 #[tokio::test]
 async fn the_start_report_has_a_flag_per_sink() {
     let sinks = |enforces: bool| -> PlanSinks {
-        let mut sink = Recorder::new(Delivery::AtLeastOnce);
+        let mut sink = Recorder::new(Delivery::AtLeastOnceRow);
         Arc::get_mut(&mut sink).unwrap().enforces = enforces;
         BTreeMap::from([(id(), sink as Arc<dyn StreamSink>)])
     };

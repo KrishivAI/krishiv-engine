@@ -571,7 +571,7 @@ async fn choose<C: StartChecks + Sync>(
         // damaged entry.
         let strict = expected.is_some() && header.rebuilt_slot.is_none_or(|r| newest > r);
         let bad_header = candidate.header.is_none();
-        let read = candidate.manifest.cloned().map_err(|e| e.clone());
+        let read = candidate.manifest.cloned().map_err(Clone::clone);
         let entry = entry_path(slot);
         let bad = match read {
             Ok(manifest) => {

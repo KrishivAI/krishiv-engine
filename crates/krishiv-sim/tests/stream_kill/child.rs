@@ -30,8 +30,8 @@ use krishiv_stream::manifest::ENGINE_VERSION;
 use krishiv_stream::plan_check::{LINEAGE_VERSION, Matching, StoredOperator};
 use krishiv_stream::record::decode_record;
 use krishiv_stream::recovery::{
-    OpenState, QueryState, SinkLedger, StartConfig, Started, StatePlan, StateStart, WriterClaim,
-    manifest_offsets, start,
+    FallBackFacts, OpenState, QueryState, SinkLedger, StartConfig, Started, StatePlan, StateStart,
+    WriterClaim, manifest_offsets, start,
 };
 use krishiv_stream::task::SourceControl;
 use krishiv_stream::{
@@ -333,7 +333,8 @@ async fn resume(
     let mut records = Vec::new();
     for &epoch in durable.iter().chain(&started.replay.chain) {
         let bytes = files.read(&format!("epochs/{}.json", epoch.0)).await;
-        let bytes = bytes.unwrap().expect("a replayed epoch has a record");
+        // A replayed epoch has a record.
+        let bytes = bytes.unwrap().unwrap();
         records.push(decode_record(epoch, &bytes).unwrap().body);
     }
     let manifests = match durable {
@@ -383,6 +384,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         matching: Matching::Ordinal,
         schema_check: true,
         partitions: PARTITIONS,
+        fall_back: FallBackFacts::default(),
     };
     let checks = StateStart::new(state.clone(), plan, InstanceBudget::new(1024), pool, None);
     let started = start(&log, &start_config(&state), &checks).await.unwrap();

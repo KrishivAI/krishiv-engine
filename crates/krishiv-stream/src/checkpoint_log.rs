@@ -320,7 +320,7 @@ impl CheckpointLog {
                 files
                     .positioned
                     .extend(splits.iter().map(|split| SourceSplit {
-                        source: source.clone(),
+                        source: *source,
                         split: split.clone(),
                     }));
             }

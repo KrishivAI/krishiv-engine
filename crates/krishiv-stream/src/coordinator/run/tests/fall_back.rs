@@ -75,7 +75,7 @@ async fn replays_the_skipped_epochs(first_new: u64, commit_every: u32) {
     let entry = store
         .get(&entry_path(7))
         .and_then(|bytes| decode_entry(&bytes).ok());
-    match entry.map(|entry| entry.body) {
+    match entry.and_then(|entry| entry.body.ok()) {
         Some(EntryBody::Checkpoint(manifest)) => assert_eq!(manifest.epoch, EpochId(first_new)),
         other => panic!("slot 7 holds {other:?}"),
     }

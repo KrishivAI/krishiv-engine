@@ -2,7 +2,7 @@
 //! What starts restore and replay after a rollback: a start that named its checkpoint, crashes
 //! around it, and an operator's fence that has to carry it over a damaged entry.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures::FutureExt as _;
 
@@ -256,22 +256,45 @@ async fn a_fence_after_the_first_calls_entry_keeps_the_pair() {
     assert_eq!(plan(&named(&log, 6, 2).await), (2, vec![], 4));
 }
 
-/// Checks during which an operator's fence with token 6 takes slot 3.
+/// Checks during which an operator's fence with token 6 takes a slot.
 struct FencedMeanwhile {
     inner: Fake,
     store: Arc<InMemory>,
-    done: AtomicBool,
+    /// The plan check in which the fence lands, counted from 0.
+    at: usize,
+    /// The fence's slot and the header of the entry below it.
+    above: (u64, EntryHeader),
+    calls: AtomicUsize,
+}
+
+impl FencedMeanwhile {
+    /// After `ran(&[1, 2])`: the fence lands before the start takes its slot.
+    fn before_the_start(store: Arc<InMemory>) -> Self {
+        Self {
+            inner: Fake::default(),
+            store,
+            at: 0,
+            above: (3, headers(&[1, 2]).pop().unwrap()),
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    /// Writes the fence at its slot.
+    fn land(&self) {
+        let (slot, below) = &self.above;
+        let header = EntryHeader::operator(Some(below), 6);
+        let body = EntryBody::Fence(OperatorBody { update_id: None });
+        let bytes = encode_entry(&header, &body, W).unwrap();
+        put_raw(&self.store, &entry_path(*slot), bytes)
+            .now_or_never()
+            .expect("the in-memory store never waits");
+    }
 }
 
 impl StartChecks for FencedMeanwhile {
     fn check_plan(&self, manifest: &Manifest) -> Result<(), KrishivError> {
-        if !self.done.swap(true, Ordering::Relaxed) {
-            let header = EntryHeader::operator(headers(&[1, 2]).last(), 6);
-            let body = EntryBody::Fence(OperatorBody { update_id: None });
-            let bytes = encode_entry(&header, &body, W).unwrap();
-            put_raw(&self.store, &entry_path(3), bytes)
-                .now_or_never()
-                .expect("the in-memory store never waits");
+        if self.calls.fetch_add(1, Ordering::Relaxed) == self.at {
+            self.land();
         }
         self.inner.check_plan(manifest)
     }
@@ -296,22 +319,37 @@ impl StartChecks for FencedMeanwhile {
 #[tokio::test]
 async fn a_fence_that_takes_a_paused_starts_slot_refuses_it() {
     let (store, log) = ran(&[1, 2]).await;
-    let checks = FencedMeanwhile {
-        inner: Fake::default(),
-        store,
-        done: AtomicBool::new(false),
-    };
+    let checks = FencedMeanwhile::before_the_start(store);
     let r = start(&log, &with_token(5), &checks).await;
-    assert!(checks.done.load(Ordering::Relaxed));
+    assert_eq!(checks.calls.load(Ordering::Relaxed), 1);
     refused_as(r, LOWER);
     wrote_nothing(&log, &[0, 1, 2, 3], 0).await;
     // A start with the fence's token looks again and takes the next slot.
     let (store, log) = ran(&[1, 2]).await;
-    let checks = FencedMeanwhile {
-        inner: Fake::default(),
-        store,
-        done: AtomicBool::new(false),
-    };
+    let checks = FencedMeanwhile::before_the_start(store);
     let s = start(&log, &with_token(6), &checks).await.unwrap();
     assert_eq!((s.start_slot, s.generation), (4, 1));
+}
+
+#[tokio::test]
+async fn a_fence_after_a_paused_starts_entry_ends_that_start() {
+    let (store, log) = ran(&[1, 2]).await;
+    let entry = EntryHeader::start(headers(&[1, 2]).last(), Some(5), 1);
+    let checks = FencedMeanwhile {
+        at: 1,
+        above: (4, entry),
+        ..FencedMeanwhile::before_the_start(store)
+    };
+    let r = start(&log, &with_token(5), &checks).await;
+    assert_eq!(checks.calls.load(Ordering::Relaxed), 2);
+    refused_as(r, "KRISHIV_STREAM_WRITER_FENCED.REPLACED");
+    // Its entry and generation stay, with an end that says it failed, and nothing follows them.
+    wrote_nothing(&log, &[0, 1, 2, 3, 4], 1).await;
+    let end = log.end(1).await.unwrap().unwrap().unwrap();
+    assert!(matches!(end.reason, EndReason::Failed { .. }), "{end:?}");
+    // The next start needs the fence's token and restores the same checkpoint.
+    refused_as(start(&log, &with_token(5), &Fake::default()).await, LOWER);
+    let s = start(&log, &with_token(6), &Fake::default()).await.unwrap();
+    assert_eq!((s.start_slot, s.generation), (5, 2));
+    assert_eq!(s.restored.map(|m| m.epoch.0), Some(2));
 }

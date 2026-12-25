@@ -3,7 +3,7 @@
 
 use krishiv_types::stream::SinkId;
 
-use super::token::{checkpoint_after, head_of, naming, refused_as, with_token};
+use super::token::{checkpoint_after, naming, refused_as, with_token};
 use super::*;
 use crate::log_entry::EntryKind;
 use crate::recovery::{

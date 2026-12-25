@@ -238,7 +238,6 @@ impl Cluster {
         let io = Io {
             cluster: self,
             generation: started.generation,
-            writer,
             kill,
             killed: Notify::new(),
             worker: tokio::sync::Mutex::new(Worker {
@@ -419,7 +418,6 @@ struct Worker {
 struct Io<'a> {
     cluster: &'a Cluster,
     generation: u32,
-    writer: WriterId,
     kill: Kill,
     killed: Notify,
     worker: tokio::sync::Mutex<Worker>,
