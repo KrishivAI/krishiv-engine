@@ -12,7 +12,10 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_session::{AllowAll, EngineRuntime, PathPrefixPolicy, Session};
+use krishiv_session::{
+    AccessDecision, AccessPolicy, AllowAll, BoxFuture, EngineRuntime, PathPrefixPolicy,
+    PolicyVersion, Principal, Privilege, Securable, Session,
+};
 
 const PACKAGE: &[u8] = include_bytes!("data/unsigned.kext");
 
@@ -180,4 +183,75 @@ fn a_package_outside_the_callers_paths_is_refused() {
         let sql = format!("INSTALL acme_geo FROM '{}'", setup.path("in/geo.kext"));
         run(s, &sql).unwrap();
     }
+}
+
+/// Allows everything but `MANAGE`.
+struct NoManage;
+
+impl AccessPolicy for NoManage {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        _: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let decision = if privilege == Privilege::Manage {
+            AccessDecision::Deny {
+                reason: "private".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+#[test]
+fn install_needs_manage_on_the_cluster() {
+    let setup = Setup::new();
+    let s = Session::builder()
+        .runtime(setup.runtime(&[UNSIGNED]))
+        .access_policy(Arc::new(NoManage))
+        .build()
+        .unwrap();
+    // Refused the same way whether or not the file exists.
+    for (force, file) in [("", "in/geo.kext"), ("FORCE ", "in/geo.kext"), ("", "none")] {
+        let sql = format!("{force}INSTALL acme_geo FROM '{}'", setup.path(file));
+        refused(&s, &sql, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    }
+    assert!(!Path::new(&setup.path("store")).exists());
+}
+
+/// A file of our release 0.3.2 with the attestation our release workflow made for it. Only a workflow run
+/// can sign, so there is no signed package here: this file is refused right after its signature.
+#[test]
+fn install_verifies_the_bundle_next_to_the_file() {
+    const FILE: &[u8] =
+        include_bytes!("../../krishiv-ext-package/tests/data/krishiv-0.3.2-SHA256SUMS");
+    const BUNDLE: &[u8] =
+        include_bytes!("../../krishiv-ext-package/tests/data/krishiv-0.3.2.sigstore.json");
+    const ALLOWED: &str = r#"[{ repository = "KrishivAI/krishiv-engine", repository_id = 1422194682, workflow = ".github/workflows/publish-release-assets.yml", ref = "refs/tags/v*", names = ["*"] }]"#;
+    let setup = Setup::new();
+    let s = setup.session(&[("krishiv.extensions.allowed", ALLOWED)]);
+    let sql = format!("INSTALL sums FROM '{}'", setup.path("in/sums.kext"));
+    let install = |file: &[u8]| {
+        fs::write(setup.path("in/sums.kext"), file).unwrap();
+        run(&s, &sql).unwrap_err().to_string()
+    };
+    let unsigned = install(FILE);
+    fs::write(setup.path("in/sums.kext.sigstore.json"), BUNDLE).unwrap();
+    let signed = install(FILE);
+    let changed = install(&[FILE, b"x"].concat());
+    for (error, part) in [
+        (&unsigned, "the package is not signed"),
+        (&signed, "the package file is not valid"),
+        (&changed, "the signature could not be verified"),
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+    assert!(!Path::new(&setup.path("store")).exists());
 }
