@@ -303,10 +303,11 @@ fn string_views_go_through_as_plain_strings() {
     assert_eq!(&block_on(udf.call(batch)).unwrap(), &text);
 }
 
-/// A pool of `limit` bytes and one reservation in it.
+/// A pool of `limit` bytes that reserves by the WebAssembly page, and one reservation in it.
 fn pool(limit: usize) -> (Arc<dyn MemoryPool>, Reservation) {
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
         limit: Some(limit),
+        quantum: 65_536,
         ..MemoryConfig::default()
     });
     let id = pool.register("udf", None);
