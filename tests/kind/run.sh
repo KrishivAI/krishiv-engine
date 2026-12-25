@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # The Kubernetes operator on a kind cluster: create, query, resize, upgrade, stop, start and delete one KrishivCluster,
-# with a change of operator, an operator killed while a query holds up an upgrade, and a version that does not start.
+# with a change of operator, an operator killed while a query holds up an upgrade, a version that does not start, and a
+# given certificate that is renewed.
 #
 #   tests/kind/run.sh KUBE_CONTEXT
 #
@@ -9,8 +10,8 @@
 # and openssl. It installs cluster-wide objects and never removes them, so it takes only the cluster CI makes for it:
 # `kind create cluster --name operator`, context `kind-operator`.
 #
-# Not covered here: the default image (`--image-repository` with `version`), a refused write, `status.endpoint`,
-# `trustSecret` and `memberTokenSecret`.
+# Not covered here: the default image (`--image-repository` with `version`), a refused write, `status.endpoint`, and
+# `trustSecret` without `authSecret` (client certificates as the only way to sign in).
 set -euo pipefail
 context=${1:-}
 [ "$context" = kind-operator ] || { echo "usage: $0 kind-operator (a kind cluster made for this test)" >&2; exit 2; }
@@ -134,6 +135,35 @@ replaced() {
     sleep 2
   done
   fail "the pod $1 was not replaced by version $2: the pod is '$now', the status '$got'"
+}
+
+# given NAME: writes the Secrets analytics-trust, with a new certificate, and analytics-member, with the token NAME. The
+# certificate and its key stay in the folder NAME.
+given() {
+  mkdir "$work/$1"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=$1" \
+    -addext subjectAltName=DNS:localhost -keyout "$work/$1/key.pem" -out "$work/$1/cert.pem" 2>"$work/err" \
+    || { cat "$work/err"; fail "openssl made no certificate"; }
+  k create secret generic analytics-trust --from-file="$work/$1" --dry-run=client -o yaml | k apply -f -
+  k create secret generic analytics-member --from-literal=token="$1" --dry-run=client -o yaml | k apply -f -
+}
+
+fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256; }
+
+# serves NAME: waits until the server has the certificate and the member token of `given NAME`. The kubelet renews a
+# mounted Secret about once a minute, and the server looks at its files every 10 seconds.
+serves() {
+  local want= got= member=
+  want=$(fingerprint "$work/$1/cert.pem")
+  for _ in $(seq 1 60); do
+    connect
+    disconnect
+    got=$(fingerprint "$work/cert.pem")
+    member=$(k exec analytics-0 -- cat /run/krishiv/member-token/token) || true
+    [ "$got" = "$want" ] && [ "$member" = "$1" ] && return 0
+    sleep 4
+  done
+  fail "the server has the certificate '$got', want '$want', and the member token '$member', want '$1'"
 }
 
 uv venv -q "$work/venv"
@@ -297,6 +327,22 @@ now=$(k get pod analytics-0 -o 'jsonpath={.metadata.uid}')
 [ "$now" != "$broken" ] || fail "the pod that did not start is still there"
 reason analytics Upgrading AsExpected
 query read
+
+echo "== a given certificate and member token, then renewed ones =="
+pod=$(uid)
+given first
+k patch krishivcluster analytics --type merge \
+  -p '{"spec":{"trustSecret":"analytics-trust","memberTokenSecret":"analytics-member"}}'
+replaced "$pod" kind-2
+pod=$(uid)
+serves first
+query read
+given second
+serves second
+query read
+[ "$(uid)" = "$pod" ] || fail "renewed Secrets replaced the pod"
+restarts=$(k get pod analytics-0 -o 'jsonpath={.status.containerStatuses[0].restartCount}')
+[ "$restarts" = 0 ] || fail "the server restarted '$restarts' times"
 
 echo "== delete =="
 k delete krishivcluster analytics --timeout=60s
