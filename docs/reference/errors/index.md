@@ -1883,6 +1883,7 @@ Krishiv raises.
 | [`KRISHIV_STATISTICS_REQUIREMENT`](krishiv.md#krishiv_statistics_requirement) | `22023` |
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
+| [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
 | [`KRISHIV_SUBSTITUTION_LIMIT`](krishiv.md#krishiv_substitution_limit) | `54000` |

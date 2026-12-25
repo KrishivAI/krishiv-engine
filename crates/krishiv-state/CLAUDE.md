@@ -61,6 +61,9 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   narrower restore, relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
   proptest against a `BTreeMap` model.
 
+- `benches/state_soak.rs` (P4-E05-01 step B; support in `benches/support/`, tested by `tests/soak_support.rs`): hours-long
+  open-loop q5/q8 soak of a backend, run by hand (`-- --out DIR`; no `--out` prints the flags).
+
 ## ADRs (in `../krishiv-internal/adr/`)
 0019, 0015, 0026
 

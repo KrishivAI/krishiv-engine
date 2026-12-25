@@ -187,7 +187,7 @@ async fn a_copied_roots_sweep_leaves_the_originals_pins() {
     drop(h2);
 
     let copy = SlateDbBackend::new(
-        Arc::clone(&b.store),
+        StateStore::for_tests(Arc::clone(&b.store)),
         Path::from("q2"),
         &SlateDbOptions::default(),
     );

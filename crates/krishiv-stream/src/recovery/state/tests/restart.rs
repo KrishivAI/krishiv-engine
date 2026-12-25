@@ -248,6 +248,7 @@ impl Cluster {
             previous: None,
             cancel_grace_period: Duration::from_secs(30),
             released: crate::ReleasedThrough::default(),
+            destructive_hold_back: false,
         };
         let mut epochs = EpochBatchedLoop::new(
             &io,
@@ -634,6 +635,20 @@ impl CoordinatorIo for Io<'_> {
                 split: SplitId::new("s0"),
             }])
         })
+    }
+
+    /// The source only counts rows, so there is nothing to release.
+    fn source_committed<'a>(
+        &'a self,
+        _source: SourceId,
+        _epoch: EpochId,
+        _offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn committed_is_destructive(&self, _source: SourceId) -> bool {
+        false
     }
 
     fn read_units<'a>(
