@@ -14,8 +14,8 @@ use super::oidc_tests::{
     Source, jwks, rs_header, rs256, rsa, rsa_jwk, rsa_other, token, wait_until,
 };
 use super::{
-    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Role, ServerAuth,
-    Surface,
+    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, PlatformTagRequest,
+    PlatformTags, Role, ServerAuth, Surface,
 };
 
 const ISSUER: &str = "https://portal.example.test/";
@@ -98,7 +98,13 @@ fn present_beside(
     assertion: &str,
     beside: &ActAsHint,
 ) -> Result<(ActAs, Authenticated), KrishivError> {
-    block_on(auth.impersonate_signed(caller, Surface::Connect, remote(), assertion, beside))
+    block_on(auth.impersonate_signed_untagged(
+        caller,
+        Surface::Connect,
+        remote(),
+        assertion,
+        beside,
+    ))
 }
 
 fn denied<T>(r: Result<T, KrishivError>) -> bool {
@@ -124,7 +130,7 @@ fn signed_assertion_acts_for_the_end_user_from_a_remote_peer() {
     // The end user's role, from the impersonation lists, not the caller's admin.
     assert_eq!(end.role, Some(Role::Operator));
     // The same request as plain act-as from that peer is refused (rule 5).
-    assert!(denied(auth.impersonate(
+    assert!(denied(auth.impersonate_untagged(
         &caller("portal"),
         Surface::Connect,
         remote(),
@@ -441,4 +447,70 @@ fn delegated_signed_assertion_is_subject_token() {
     let own = signed(&own);
     let (_, same) = present(&auth, &caller("portal"), &own).expect("itself");
     assert!(same.credential.is_none());
+}
+
+const TAGS: (&str, &str) = ("krishiv.auth.principals.portal.platformTags", "space_id");
+
+fn present_tagged(
+    auth: &ServerAuth,
+    claim: Option<&str>,
+    header: &PlatformTagRequest,
+) -> Result<(ActAs, Authenticated), KrishivError> {
+    let mut claims = claims("alice", &json!({"sub": "portal"}));
+    if let Some(id) = claim {
+        claims["space_id"] = json!(id);
+    }
+    block_on(auth.impersonate_signed(
+        &caller("portal"),
+        Surface::Connect,
+        remote(),
+        &signed(&claims),
+        &ActAsHint::new(),
+        header,
+    ))
+}
+
+fn tagging_server(extra: &[(&'static str, &'static str)]) -> ServerAuth {
+    let source = Source::new(vec![Ok(jwks(&[rsa_jwk(rsa(), "k1")]))]);
+    let auth = ServerAuth::with_assertion_source(&config(extra).expect("valid"), Box::new(source))
+        .expect("builds");
+    wait_until(|| auth.assertions().is_some_and(|a| a.jwks().key_count() == 1));
+    auth
+}
+
+#[test]
+fn a_signed_space_is_the_platform_tag() {
+    let auth = tagging_server(&[TAGS]);
+    let sp = PlatformTags::space("sp-1").expect("valid");
+    let (_, end) = present_tagged(&auth, Some("sp-1"), &PlatformTagRequest::None).expect("allowed");
+    assert_eq!(end.platform_tags, sp);
+    // The header may repeat the claim.
+    let same = PlatformTagRequest::Tag(sp.clone());
+    let (_, end) = present_tagged(&auth, Some("sp-1"), &same).expect("allowed");
+    assert_eq!(end.platform_tags, sp);
+    // And it may not contradict it.
+    let other = PlatformTagRequest::Tag(PlatformTags::space("sp-2").expect("valid"));
+    assert!(denied(present_tagged(&auth, Some("sp-1"), &other)));
+}
+
+/// A signature says who asks; the grant to tag stays the server's.
+#[test]
+fn a_signed_space_needs_the_grant_too() {
+    let auth = tagging_server(&[]);
+    assert!(denied(present_tagged(
+        &auth,
+        Some("sp-1"),
+        &PlatformTagRequest::None
+    )));
+    assert!(present_tagged(&auth, None, &PlatformTagRequest::None).is_ok());
+}
+
+#[test]
+fn a_malformed_signed_space_is_refused() {
+    let auth = tagging_server(&[TAGS]);
+    assert!(denied(present_tagged(
+        &auth,
+        Some(""),
+        &PlatformTagRequest::None
+    )));
 }

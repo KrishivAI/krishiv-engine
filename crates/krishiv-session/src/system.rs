@@ -241,6 +241,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
             ("hints", Hints, true),
             ("planning_ns", Long, true),
             ("actor", Text, true),
+            ("platform_tags", Labels, false),
         ],
         "partition_advice" => crate::partition_advice::layout(),
         "resource_groups" => crate::system_groups::layout(),
@@ -555,6 +556,13 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
             columns::hints_column(&rows.iter().map(|r| r.hints.as_deref()).collect::<Vec<_>>()),
             long(rows.iter().map(|r| r.planning_ns)),
             text(rows.iter().map(|r| r.actor.as_deref())),
+            {
+                let tags: Vec<Vec<(String, String)>> = rows
+                    .iter()
+                    .map(|r| r.platform_tags.to_map().into_iter().collect())
+                    .collect();
+                labels_column(&tags.iter().map(Vec::as_slice).collect::<Vec<_>>())
+            },
         ];
     }
     let rows = capability_rows();
@@ -650,6 +658,8 @@ pub(crate) struct QueryRow {
     /// [`crate::sessions::owner_key`] of the principal: what the own-rows filter compares.
     pub(crate) owner: String,
     pub(crate) tags: Vec<(String, String)>,
+    /// What the platform books the query under; set when the row is made and never changed.
+    pub(crate) platform_tags: crate::auth::PlatformTags,
     pub(crate) trace_id: Option<String>,
     /// `READ`, `WRITE`, `DDL`, `SESSION` or `ADMIN` (T137); `None` when the
     /// statement was refused before it was classified or came from no SQL.
@@ -981,6 +991,7 @@ impl QueryLog {
         ms: i64,
         text: Option<&str>,
         class: Option<&'static str>,
+        platform_tags: Option<&crate::auth::PlatformTags>,
     ) -> QueryRow {
         let (text, truncated) = match text {
             None => (None, false),
@@ -997,6 +1008,7 @@ impl QueryLog {
             actor: self.actor.clone(),
             owner: self.owner.clone(),
             tags: self.tags(),
+            platform_tags: platform_tags.cloned().unwrap_or_default(),
             trace_id: self.trace_id(),
             statement_class: class,
             state: "running",
@@ -1040,7 +1052,7 @@ impl QueryLog {
     /// A running row named `id` (tests of the history).
     #[cfg(test)]
     pub(crate) fn snapshot_row_for_tests(&self, id: &str) -> QueryRow {
-        self.row(TextPolicy::default(), id.to_owned(), 0, None, None)
+        self.row(TextPolicy::default(), id.to_owned(), 0, None, None, None)
     }
 
     /// The rows this session's queries `id` wrote ([`QueryHistory::rows_written`]).
@@ -1057,7 +1069,7 @@ impl QueryLog {
     /// Records a query that started now under a minted id and returns it.
     #[cfg(test)]
     pub(crate) fn begin(&self, text: Option<&str>, class: Option<&'static str>) -> String {
-        self.record(TextPolicy::default(), text, class, None)
+        self.record(TextPolicy::default(), text, class, Asked::default())
     }
 
     /// Records a query that started now, named `operation` when the caller
@@ -1072,14 +1084,20 @@ impl QueryLog {
         policy: TextPolicy,
         text: Option<&str>,
         class: Option<&'static str>,
-        operation: Option<&crate::QueryId>,
+        asked: Asked<'_>,
     ) -> Result<String, KrishivError> {
-        let Some(operation) = operation else {
-            return Ok(self.record(policy, text, class, None));
+        let Some(operation) = asked.operation else {
+            return Ok(self.record(policy, text, class, asked));
         };
         let id = operation.as_str().to_owned();
-        self.history
-            .push_given(self.row(policy, id.clone(), now_ms(), text, class))?;
+        self.history.push_given(self.row(
+            policy,
+            id.clone(),
+            now_ms(),
+            text,
+            class,
+            asked.platform_tags,
+        ))?;
         Ok(id)
     }
 
@@ -1090,12 +1108,14 @@ impl QueryLog {
         policy: TextPolicy,
         text: Option<&str>,
         class: Option<&'static str>,
-        operation: Option<&crate::QueryId>,
+        asked: Asked<'_>,
     ) -> String {
         let ms = now_ms();
-        let id = operation.map_or_else(|| self.history.mint(ms), |o| o.as_str().to_owned());
+        let id = asked
+            .operation
+            .map_or_else(|| self.history.mint(ms), |o| o.as_str().to_owned());
         self.history
-            .push(self.row(policy, id.clone(), ms, text, class));
+            .push(self.row(policy, id.clone(), ms, text, class, asked.platform_tags));
         id
     }
 
@@ -1201,10 +1221,10 @@ impl QueryLog {
         policy: TextPolicy,
         text: Option<&str>,
         class: Option<&'static str>,
-        operation: Option<&crate::QueryId>,
+        asked: Asked<'_>,
         used: crate::events::RowUses,
     ) -> String {
-        let id = self.record(policy, text, class, operation);
+        let id = self.record(policy, text, class, asked);
         self.set_used(&id, used);
         self.history
             .update(&self.session_id, &id, |row| row.result_cache_hit = true);
@@ -1233,9 +1253,9 @@ impl QueryLog {
         text: Option<&str>,
         class: Option<&'static str>,
         error: &KrishivError,
-        operation: Option<&crate::QueryId>,
+        asked: Asked<'_>,
     ) -> String {
-        let id = self.record(policy, text, class, operation);
+        let id = self.record(policy, text, class, asked);
         let class = error.error_class().name();
         let state = outcome_state(class);
         self.finish(
@@ -1508,6 +1528,11 @@ impl QueryRow {
                 .iter()
                 .map(|(k, v)| size_of::<(String, String)>() + k.len() + v.len())
                 .sum::<usize>()
+            + self
+                .platform_tags
+                .iter()
+                .map(|(_, v)| v.len())
+                .sum::<usize>()
             + opt(&self.trace_id)
             + opt(&self.text)
             + opt(&self.error_class)
@@ -1704,6 +1729,7 @@ pub(crate) use columns::HintRow;
 mod caches;
 mod capabilities;
 mod row_stamps;
+pub(crate) use row_stamps::Asked;
 mod text;
 pub(crate) use text::TextPolicy;
 #[cfg(test)]

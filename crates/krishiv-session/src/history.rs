@@ -133,6 +133,7 @@ pub struct QueryOptions {
     pub(crate) operation_id: Option<String>,
     pub(crate) deadline: Option<std::time::Duration>,
     pub(crate) request_tags: Vec<Arc<str>>,
+    pub(crate) platform_tags: crate::auth::PlatformTags,
     pub(crate) inbound_trace: Option<(Option<String>, Option<String>)>,
     pub(crate) inbound_credential:
         Option<(crate::auth::Method, Option<crate::auth::InboundCredential>)>,
@@ -223,6 +224,21 @@ impl QueryOptions {
     {
         self.request_tags = tags.into_iter().map(|t| Arc::from(t.as_ref())).collect();
         self
+    }
+
+    /// Books the statement's queries under `tags`, the platform tags the authentication layer
+    /// accepted for the request ([`crate::auth::Authenticated::platform_tags`]). They show in
+    /// `system.queries.platform_tags`, in the query events and in the usage record, never among the
+    /// session's or the request's tags. Queries the statement itself starts inherit them.
+    pub fn platform_tags(mut self, tags: crate::auth::PlatformTags) -> Self {
+        self.platform_tags = tags;
+        self
+    }
+
+    /// The platform tags set by [`Self::platform_tags`].
+    #[must_use]
+    pub fn accepted_platform_tags(&self) -> &crate::auth::PlatformTags {
+        &self.platform_tags
     }
 }
 

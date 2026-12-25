@@ -581,12 +581,15 @@ pub(crate) fn registered_default(key: &str) -> Option<String> {
 /// entry that is not a SQL one (`spark.executor.memory`): Spark refuses to change both at runtime
 /// (v4.3.0 `RuntimeConfig.requireNonStaticConf`). Set them when the session is built ([`crate::SessionBuilder::config`]).
 /// A change to a core key is still accepted in the cases Spark accepts one ([`RuntimeConf::core_change_allowed`]),
-/// while `isModifiable` answers false for it, as Spark's does.
+/// while `isModifiable` answers false for it, as Spark's does. A key under `krishiv.platform.` never can: those are the
+/// platform's (ADR 0075 C).
 pub(crate) fn is_modifiable(key: &str, profile: SparkProfile) -> bool {
     match lookup(key) {
         Some(entry) => entry.scope == Scope::Session && !SESSION_BUILD_TIME.contains(&entry.key),
         None => {
-            !krishiv_common::config::spark_default(profile.line(), key).is_some_and(|e| e.is_static)
+            !crate::auth::is_platform_reserved(key)
+                && !krishiv_common::config::spark_default(profile.line(), key)
+                    .is_some_and(|e| e.is_static)
                 && !krishiv_common::config::is_spark_core_key(key)
         }
     }

@@ -115,7 +115,13 @@ impl FlightSqlServer {
         let query_start = now_micros();
         let gate = entry.shared().await;
         let session = entry.session();
-        let options = || traced(QueryOptions::new().query_start(query_start), metadata);
+        let options = || {
+            traced(
+                QueryOptions::new().query_start(query_start),
+                metadata,
+                &call.platform_tags,
+            )
+        };
         let class = match session
             .sql_query_with(sql, options())
             .await

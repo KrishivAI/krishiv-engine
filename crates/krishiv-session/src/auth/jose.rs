@@ -346,6 +346,9 @@ pub(crate) struct Identity {
     pub(crate) claims: ExchangeClaims,
     /// `exp`, whole seconds since the Unix epoch.
     pub(crate) exp: u64,
+    /// The `space_id` claim as it stands. Read only for signed act-as assertions (ADR 0075
+    /// part C); on any other token it means nothing.
+    pub(crate) space_id: Option<Value>,
 }
 
 /// An RFC 8693 §4.1 `act` claim.
@@ -489,6 +492,7 @@ pub(crate) fn check_claims(
         act,
         claims: exchange,
         exp,
+        space_id: claims.0.get("space_id").cloned(),
     })
 }
 

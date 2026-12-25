@@ -13,7 +13,7 @@ keep using Spark Connect and Arrow Flight SQL. The surface is `preview`: it may 
 
 Every request carries the same bearer token a Spark Connect client sends (`Authorization: Bearer <token>`). A
 statement belongs to the caller that submitted it: anyone else, and any id the server does not know, gets the same
-`403`. Acting as another user (`x-krishiv-act-as-*`) is refused on this API (`403`). `x-krishiv-read-only: true` runs
+`403`. Acting as another user (`x-krishiv-act-as-*`) and platform tags (`x-krishiv-platform-tag`) are refused on this API (`403`). `x-krishiv-read-only: true` runs
 the statement in a read-only session, and the answer carries `x-krishiv-read-only: applied`, as on Spark Connect.
 
 ## Run a statement
@@ -131,7 +131,7 @@ Refusals answer `{"error": {"error_class", "sql_state", "message", "message_para
 | 400 | `KRISHIV_STATEMENT_INVALID_REQUEST` | bad JSON, an unknown field, a value out of range, a chunk out of range, an `x-krishiv-read-only` other than `true` |
 | 401 | `KRISHIV_STATEMENT_UNAUTHENTICATED` | no token or a token the server does not accept (`WWW-Authenticate: Bearer`) |
 | 403 | `KRISHIV_STATEMENT_ACCESS_DENIED` | another caller's statement, or an unknown id |
-| 403 | `KRISHIV_INSUFFICIENT_PERMISSIONS`, `KRISHIV_AUTH_IMPERSONATION_DENIED` | a caller with no role; an act-as header |
+| 403 | `KRISHIV_INSUFFICIENT_PERMISSIONS`, `KRISHIV_AUTH_IMPERSONATION_DENIED` | a caller with no role; an act-as or platform tag header |
 | 404 | `KRISHIV_STATEMENT_INVALID_REQUEST` | a path under `/api/sql/v1/` that is no resource |
 | 405 | `KRISHIV_STATEMENT_INVALID_REQUEST` | a method a resource does not take |
 | 406 | `KRISHIV_STATEMENT_UNSUPPORTED_FORMAT`, `KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON` | an `Accept` the API cannot serve; JSON over its limit |

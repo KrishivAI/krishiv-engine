@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connect_server::{SessionEntry, SessionOwner};
-use krishiv_session::auth::{Authenticated, Surface};
+use krishiv_session::auth::{Authenticated, PlatformTags, Surface};
 use krishiv_session::{QueryOptions, Transport};
 use tonic::metadata::MetadataMap;
 use tonic::{Response, Status};
@@ -38,6 +38,8 @@ pub(crate) struct CallSession {
     pub(crate) entry: Arc<SessionEntry>,
     /// The session id the response's `set-cookie` carries (a session this call created).
     pub(crate) set_cookie: Option<String>,
+    /// The platform tags accepted for this call, which the statements it runs are booked under.
+    pub(crate) platform_tags: PlatformTags,
     exit: Exit,
     /// Release the session this call created when the call ends, unless the answer carrying its
     /// cookie or ticket went out ([`Self::kept`]): the client never learned its id, whatever its
@@ -99,10 +101,16 @@ impl Drop for CallSession {
 
 /// `options` with the request's W3C trace headers (`traceparent`, `baggage`) as the inbound trace
 /// of the queries it starts (design P3-T068: per request, untrusted text the session validates;
-/// a non-ASCII value is no header at all).
-pub(crate) fn traced(options: QueryOptions, metadata: &MetadataMap) -> QueryOptions {
+/// a non-ASCII value is no header at all), booked under the platform `tags`.
+pub(crate) fn traced(
+    options: QueryOptions,
+    metadata: &MetadataMap,
+    tags: &PlatformTags,
+) -> QueryOptions {
     let text = |name: &str| metadata.get(name).and_then(|v| v.to_str().ok());
-    options.inbound_trace(text("traceparent"), text("baggage"))
+    options
+        .inbound_trace(text("traceparent"), text("baggage"))
+        .platform_tags(tags.clone())
 }
 
 /// The client's `user-agent`, shown as `system.sessions.client_type` (client-asserted).
@@ -166,6 +174,7 @@ impl FlightSqlServer {
                 id: id.to_owned(),
                 entry,
                 set_cookie: None,
+                platform_tags: caller.platform_tags.clone(),
                 exit: Exit::Call,
                 release_unless_kept: false,
             }),
@@ -221,6 +230,7 @@ impl FlightSqlServer {
             set_cookie: Some(id.clone()),
             id,
             entry,
+            platform_tags: caller.platform_tags.clone(),
             exit: Exit::Call,
             release_unless_kept: true,
         })

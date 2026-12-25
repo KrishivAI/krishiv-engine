@@ -390,7 +390,7 @@ pub(super) async fn run_kept(
     request: SubmitRequest,
 ) {
     let finisher = Finisher::new(&inner, &record);
-    match kept(&inner, &record, session, &request).await {
+    match Box::pin(kept(&inner, &record, session, &request)).await {
         Ok((manifest, bytes)) => finisher.finish(State::Succeeded, None, Some(manifest), bytes),
         Err(e) => {
             let (state, error) = failure(&record, &e);

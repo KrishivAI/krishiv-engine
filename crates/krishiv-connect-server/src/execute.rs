@@ -84,6 +84,7 @@ use krishiv_connect::translate::{
 };
 use krishiv_connect::wire;
 use krishiv_memory::ConsumerHandle;
+use krishiv_session::auth::{PlatformTags, Surface, refuse_other_tag};
 use krishiv_session::{DataFrame, QueryOptions, RecordBatchStream};
 use prost::Message;
 use tokio::sync::{Semaphore, TryAcquireError};
@@ -290,12 +291,9 @@ pub struct InboundTrace {
     pub traceparent: Option<String>,
     /// The `baggage` header value.
     pub baggage: Option<String>,
-    /// How the request authenticated and its user token, for the query's delegated catalogs
-    /// (P3-T067 §3.3).
-    pub credential: Option<(
-        krishiv_session::auth::Method,
-        Option<krishiv_session::auth::InboundCredential>,
-    )>,
+    /// Who sent the request: its method and user token go to the query's delegated catalogs
+    /// (P3-T067 §3.3), its platform tags to the query's records (ADR 0075 part C).
+    pub caller: Option<krishiv_session::auth::Authenticated>,
 }
 
 /// Starts `request` on the session `entry`; with the id of a live
@@ -327,8 +325,12 @@ pub async fn execute_plan(
         .tags(tags.iter())
         .inbound_trace(inbound.traceparent.as_deref(), inbound.baggage.as_deref());
     // This request's own token, not whatever a concurrent request of the session stored.
-    if let Some((method, credential)) = &inbound.credential {
-        base = base.inbound_credential(*method, credential.clone());
+    let mut platform_tags = PlatformTags::default();
+    if let Some(caller) = &inbound.caller {
+        platform_tags = caller.platform_tags.clone();
+        base = base
+            .inbound_credential(caller.method, caller.credential.clone())
+            .platform_tags(platform_tags.clone());
     }
     // The queries the host runs for a pivot's values are the request's too, but the operation id
     // names the request's own statement only (a second query under it would collide).
@@ -342,13 +344,19 @@ pub async fn execute_plan(
             tags,
             opts.reattachable,
         )
-        .with_retry_buffer(limits.retry_buffer_size),
+        .with_retry_buffer(limits.retry_buffer_size)
+        .with_platform_tags(platform_tags.clone()),
     );
     let operations = Arc::clone(entry.operations());
     if let Admitted::Existing(live) = operations.register(&op, limits.max_operations_per_session)? {
         // Spark's `reattachExecuteHolder(holder, observer, None)`.
         if !live.reattachable() {
             return Err(InvalidCursorNotReattachable {}.into());
+        }
+        if let Some(caller) = &inbound.caller
+            && !live.platform_tags().admits(&caller.platform_tags)
+        {
+            return Err(refuse_other_tag(caller, Surface::Connect));
         }
         let caps = SenderCaps::of(&live, limits);
         return Ok(sender::attach(
@@ -849,9 +857,11 @@ async fn execution_plan(
                 }
                 RunCommand::Checkpoint(spec) => {
                     // No operation id or tags on the source: the result is held by the session
-                    // for good, and its frame would hold them with it.
-                    let source =
-                        command_source(entry, input, udfs, &cached, QueryOptions::new()).await?;
+                    // for good, and its frame would hold them with it. The run is booked under
+                    // the request's platform tags, which the result does not keep.
+                    let options = QueryOptions::new()
+                        .platform_tags(query_options.accepted_platform_tags().clone());
+                    let source = command_source(entry, input, udfs, &cached, options).await?;
                     let id = cache_command::checkpoint(entry, &source, spec).await?;
                     return Ok(Executed::Checkpointed(id));
                 }

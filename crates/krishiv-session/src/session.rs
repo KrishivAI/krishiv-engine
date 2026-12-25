@@ -123,6 +123,8 @@ pub struct Session {
     pub(crate) write_open: bool,
     /// The statement's request tags ([`crate::QueryOptions::tags`]).
     pub(crate) request_tags: Arc<[Arc<str>]>,
+    /// What the statement is booked under ([`crate::QueryOptions::platform_tags`]).
+    pub(crate) platform_tags: crate::auth::PlatformTags,
     /// The trace of the request that started the statement ([`crate::QueryOptions::inbound_trace`]):
     /// `Some(None)` is a request without a valid one (no trace), `None` means the session's.
     pub(crate) inbound_trace: Option<Option<Arc<crate::trace_context::RemoteParent>>>,

@@ -558,6 +558,160 @@ async fn a_server_without_authentication_refuses_act_as() {
         .expect("the local user");
 }
 
+const PLATFORM_TAG: &str = krishiv_session::auth::PLATFORM_TAG_HEADER;
+
+/// [`start`] whose `portal` may also set the platform tag `space_id`.
+async fn start_tagging() -> Running {
+    start_configured(
+        true,
+        true,
+        SessionLimits::default(),
+        &[("krishiv.auth.principals.portal.platformTags", "space_id")],
+    )
+    .await
+}
+
+/// ADR 0075 part C: the tag is the request's own, and the statement's row holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_statement_is_booked_under_the_platform_tag_of_its_request() {
+    let run = start_tagging().await;
+    let act = (ACT_AS_USER, "alice");
+    for (query, tag) in [
+        ("SELECT 'a' AS booked_probe", Some("space_id=sp-1")),
+        ("SELECT 'b' AS booked_probe", None),
+        ("SELECT 'c' AS booked_probe", Some("space_id=sp%202")),
+    ] {
+        let metadata: Vec<_> = [act]
+            .into_iter()
+            .chain(tag.map(|t| (PLATFORM_TAG, t)))
+            .collect();
+        execute(&run, SESSION, sql(query), PORTAL, &metadata)
+            .await
+            .expect(query);
+    }
+    let rows = execute(
+        &run,
+        SESSION,
+        sql(
+            "SELECT coalesce(platform_tags['space_id'], '-') AS s, CAST(size(tags) AS STRING) AS n \
+             FROM system.queries WHERE text LIKE concat('%booked', '_probe') ORDER BY submitted_at",
+        ),
+        PORTAL,
+        &[act],
+    )
+    .await
+    .expect("own queries");
+    assert_eq!(rows, [["sp-1", "0"], ["-", "0"], ["sp 2", "0"]]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_platform_tag_is_refused_without_the_right_or_a_user_to_act_for() {
+    let act = (ACT_AS_USER, "alice");
+    let tag = (PLATFORM_TAG, "space_id=sp-1");
+    let run = start(true).await;
+    assert_impersonation_denied(
+        execute(&run, SESSION, sql("SELECT 'x'"), PORTAL, &[act, tag]).await,
+    );
+    let run = start_tagging().await;
+    for (token, metadata) in [
+        // No user to act for.
+        (PORTAL, vec![tag]),
+        // A user who may not act for anyone, for itself and for another.
+        (CAROL, vec![tag]),
+        (CAROL, vec![act, tag]),
+        // Malformed, repeated, and a key that is not the platform's.
+        (PORTAL, vec![act, (PLATFORM_TAG, "sp-1")]),
+        (PORTAL, vec![act, (PLATFORM_TAG, "space_id=")]),
+        (PORTAL, vec![act, tag, tag]),
+        (PORTAL, vec![act, (PLATFORM_TAG, "team=red")]),
+    ] {
+        let result = execute(&run, SESSION, sql("SELECT 'x'"), token, &metadata).await;
+        assert!(result.is_err(), "{metadata:?}");
+        assert_impersonation_denied(result);
+    }
+}
+
+/// A reattach reads the operation of the tag it started under, and no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reattach_with_another_platform_tag_is_refused() {
+    const OPERATION: &str = "7c1b7a52-0a4e-4c5b-9a43-0d1f3a5b6c7d";
+    let run = start_tagging().await;
+    let send = |tag: Option<&'static str>, reattach: bool| {
+        let channel = run.channel.clone();
+        async move {
+            let mut grpc = tonic::client::Grpc::new(channel);
+            grpc.ready().await.expect("ready");
+            let mut metadata = tonic::metadata::MetadataMap::new();
+            metadata.insert(
+                "authorization",
+                format!("Bearer {PORTAL}").parse().expect("ascii"),
+            );
+            metadata.insert(ACT_AS_USER, "alice".parse().expect("ascii"));
+            if let Some(tag) = tag {
+                metadata.insert(PLATFORM_TAG, tag.parse().expect("ascii"));
+            }
+            let answer = if reattach {
+                let mut request = tonic::Request::new(pb::ReattachExecuteRequest {
+                    session_id: SESSION.to_owned(),
+                    operation_id: OPERATION.to_owned(),
+                    ..Default::default()
+                });
+                *request.metadata_mut() = metadata;
+                grpc
+                    .server_streaming(
+                        request,
+                        "/spark.connect.SparkConnectService/ReattachExecute"
+                            .parse()
+                            .expect("path"),
+                        tonic_prost::ProstCodec::<
+                            pb::ReattachExecuteRequest,
+                            pb::ExecutePlanResponse,
+                        >::default(),
+                    )
+                    .await
+            } else {
+                let mut request = tonic::Request::new(pb::ExecutePlanRequest {
+                    session_id: SESSION.to_owned(),
+                    operation_id: Some(OPERATION.to_owned()),
+                    plan: Some(sql("SELECT 'r' AS r")),
+                    request_options: vec![pb::execute_plan_request::RequestOption {
+                        request_option: Some(
+                            pb::execute_plan_request::request_option::RequestOption::ReattachOptions(
+                                pb::ReattachOptions { reattachable: true },
+                            ),
+                        ),
+                    }],
+                    ..Default::default()
+                });
+                *request.metadata_mut() = metadata;
+                grpc.server_streaming(
+                    request,
+                    "/spark.connect.SparkConnectService/ExecutePlan"
+                        .parse()
+                        .expect("path"),
+                    tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
+                )
+                .await
+            }?;
+            let mut stream = answer.into_inner();
+            let mut responses = 0;
+            while stream.message().await?.is_some() {
+                responses += 1;
+            }
+            Ok::<usize, tonic::Status>(responses)
+        }
+    };
+    assert!(send(Some("space_id=sp-1"), false).await.expect("runs") > 0);
+    let refused = send(Some("space_id=sp-2"), true)
+        .await
+        .expect_err("another tag");
+    assert_eq!(refused.code(), Code::PermissionDenied, "{refused:?}");
+    assert_eq!(error_class(&refused), "KRISHIV_AUTH_IMPERSONATION_DENIED");
+    // The refusal left the operation as it was: its own tag, or none, reads it again.
+    assert!(send(Some("space_id=sp-1"), true).await.expect("same tag") > 0);
+    assert!(send(None, true).await.expect("no tag") > 0);
+}
+
 /// Review m4: the pinned groups are a set, so their order does not matter.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pinned_groups_are_a_set() {

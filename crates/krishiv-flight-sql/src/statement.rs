@@ -27,7 +27,7 @@ use krishiv_connect_server::execute::arrow::{empty_batch, spark_batch};
 use krishiv_connect_server::operation::{new_operation_id, plan_digest};
 use krishiv_connect_server::{Operation, SessionEntry, SessionOwner};
 use krishiv_memory::ConsumerHandle;
-use krishiv_session::auth::Authenticated;
+use krishiv_session::auth::{Authenticated, Surface, refuse_other_tag};
 use krishiv_session::{QueryOptions, Session, SqlOutcome, SqlQuery, StatementClass};
 use krishiv_sql::lexer::{TokenKind, is_keyword};
 use prost::Message;
@@ -434,6 +434,7 @@ impl FlightSqlServer {
             kind: Kind::Pending,
             live: Arc::default(),
             fetched: Arc::default(),
+            platform_tags: call.platform_tags.clone(),
         };
         // 1. The slot (count and text bytes, with eviction); a refusal here runs nothing.
         let inserted = inner
@@ -469,7 +470,12 @@ impl FlightSqlServer {
         let gate = entry.shared().await;
         let session = entry.session();
         let classified = session
-            .sql_query_with(&sql, QueryOptions::new().query_start(query_start))
+            .sql_query_with(
+                &sql,
+                QueryOptions::new()
+                    .query_start(query_start)
+                    .platform_tags(call.platform_tags.clone()),
+            )
             .await
             .map_err(|e| op_failed(&op, &e))?;
         let outcome = match classified {
@@ -485,6 +491,7 @@ impl FlightSqlServer {
                         .operation_id(op.id())
                         .query_start(query_start),
                     metadata,
+                    &call.platform_tags,
                 );
                 session
                     .sql_command_with(&sql, options)
@@ -621,6 +628,10 @@ impl FlightSqlServer {
         if payload.owner != owner || matches!(payload.kind, Kind::Pending | Kind::Prepared(_)) {
             return Err(flight_status(&not_found()));
         }
+        // The ticket is bound to its owner and keeps the tag of its `GetFlightInfo`.
+        if !payload.platform_tags.admits(&caller.platform_tags) {
+            return Err(flight_status(&refuse_other_tag(caller, Surface::FlightSql)));
+        }
         // The call is counted from before its analysis (admission waits count, §3.2).
         let cookie = session_cookie(metadata);
         let via_cookie = matches!(&cookie, SessionCookie::Present(c) if *c == sid);
@@ -677,6 +688,7 @@ impl FlightSqlServer {
                         // fetch is work the server accepted, which a drain lets finish (T066 §5.1).
                         .admitted_before_drain(),
                     metadata,
+                    &payload.platform_tags,
                 );
                 let df = session
                     .sql_query_with(&payload.sql, options)

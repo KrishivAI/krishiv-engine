@@ -35,6 +35,7 @@ use krishiv_common::error::{
     KrishivInvalidOperationTag, KrishivOperationLimit,
 };
 use krishiv_session::QueryId;
+use krishiv_session::auth::{PlatformTags, is_platform_reserved};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
@@ -171,7 +172,8 @@ pub const MAX_TAG_BYTES: usize = 1024;
 ///
 /// # Errors
 /// `KRISHIV_INVALID_OPERATION_TAG` for a tag containing `,`, an empty tag,
-/// more than [`MAX_TAGS`] tags or a tag over [`MAX_TAG_BYTES`].
+/// more than [`MAX_TAGS`] tags, a tag over [`MAX_TAG_BYTES`] or one of the reserved prefix
+/// `krishiv.platform.` ([`is_platform_reserved`]).
 pub fn validate_tags(tags: &[String]) -> Result<Arc<[Arc<str>]>, KrishivError> {
     let refuse = |reason: String| -> KrishivError { KrishivInvalidOperationTag { reason }.into() };
     if tags.len() > MAX_TAGS {
@@ -194,6 +196,12 @@ pub fn validate_tags(tags: &[String]) -> Result<Arc<[Arc<str>]>, KrishivError> {
             return Err(refuse(format!(
                 "Spark Connect tag cannot be longer than {MAX_TAG_BYTES} bytes."
             )));
+        }
+        if is_platform_reserved(tag) {
+            return Err(refuse(
+                "Spark Connect tag cannot start with the reserved prefix 'krishiv.platform.'."
+                    .to_owned(),
+            ));
         }
     }
     Ok(tags.iter().map(|t| Arc::from(t.as_str())).collect())
@@ -278,6 +286,8 @@ pub struct Operation {
     plan_digest: [u8; 32],
     tags: Arc<[Arc<str>]>,
     reattachable: bool,
+    /// What the platform books it under, fixed at its start.
+    platform_tags: PlatformTags,
     /// Its responses and attached senders (Spark's
     /// `ExecuteResponseObserver`).
     replay: Replay,
@@ -315,6 +325,7 @@ impl Operation {
             plan_digest,
             tags,
             reattachable,
+            platform_tags: PlatformTags::default(),
             replay: Replay::new(retry, reattachable),
             state: AtomicU8::new(RUNNING),
             ended: AtomicBool::new(false),
@@ -332,6 +343,19 @@ impl Operation {
             self.replay = Replay::new(bytes, true);
         }
         self
+    }
+
+    /// This operation booked under `tags`, the platform tags accepted for its request.
+    #[must_use]
+    pub fn with_platform_tags(mut self, tags: PlatformTags) -> Self {
+        self.platform_tags = tags;
+        self
+    }
+
+    /// The platform tags it started under: a reattach with others is refused.
+    #[must_use]
+    pub fn platform_tags(&self) -> &PlatformTags {
+        &self.platform_tags
     }
 
     /// The operation id (the engine query id of its queries).

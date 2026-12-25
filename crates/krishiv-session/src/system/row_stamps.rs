@@ -6,6 +6,16 @@ use std::sync::Arc;
 use super::QueryLog;
 use crate::table_commands::column_mapping::WriteLineage;
 
+/// What the request behind a statement gives its history row when the row is made: the `submitted`
+/// event goes out with the row, so neither can be stamped afterwards.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Asked<'a> {
+    /// The caller's operation id, the row's id when there is one.
+    pub(crate) operation: Option<&'a crate::QueryId>,
+    /// The platform tags the statement is booked under.
+    pub(crate) platform_tags: Option<&'a crate::auth::PlatformTags>,
+}
+
 impl QueryLog {
     /// The tags row `id` carries now: the snapshot taken when the statement started (the
     /// session's tags then, and the request tags), which later `set_tag` calls do not change.

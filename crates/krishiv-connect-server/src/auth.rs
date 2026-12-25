@@ -233,7 +233,7 @@ impl ConnectAuth {
     ) -> Result<Authenticated, Refusal> {
         let Some(authenticator) = &self.authenticator else {
             if act_as::asks(headers) {
-                return Err(self.no_impersonation(&self.local(), peer, surface));
+                return Err(self.no_impersonation(&self.local(), peer, surface, headers));
             }
             return Ok(self.local());
         };
@@ -284,7 +284,7 @@ impl ConnectAuth {
                 Some(server) => {
                     act_as::named(server, headers, peer, caller, surface).map_err(Refusal::Error)
                 }
-                None => Err(self.no_impersonation(&caller, Some(peer), surface)),
+                None => Err(self.no_impersonation(&caller, Some(peer), surface, headers)),
             };
         }
         if caller.role.is_none() {
@@ -321,7 +321,7 @@ impl ConnectAuth {
             .as_ref()
             .filter(|_| surface != Surface::Statement)
         else {
-            return Err(self.no_impersonation(&caller, Some(peer), surface));
+            return Err(self.no_impersonation(&caller, Some(peer), surface, headers));
         };
         act_as::resolve(server, headers, peer, caller, surface)
             .await
@@ -336,6 +336,7 @@ impl ConnectAuth {
         caller: &Authenticated,
         peer: Option<SocketAddr>,
         surface: Surface,
+        headers: &HeaderMap,
     ) -> Refusal {
         tracing::warn!(
             target: "krishiv::audit",
@@ -343,6 +344,7 @@ impl ConnectAuth {
             caller = %caller.principal.name,
             decision = "denied",
             reason_code = "no_impersonation",
+            platform_tag_key = act_as::platform_tag(headers).audit_key(),
             remote_addr = peer.map(tracing::field::display),
             "impersonation"
         );

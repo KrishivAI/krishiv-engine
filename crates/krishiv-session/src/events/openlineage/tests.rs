@@ -173,6 +173,7 @@ fn query(kind: QueryEventKind) -> QueryEvent {
             compute_id: "c".into(),
             trace_id: None,
             tags: Vec::new(),
+            platform_tags: Default::default(),
             stage_id: None,
             task_id: None,
             attempt: None,

@@ -167,7 +167,7 @@ impl Session {
                 Some(krishiv_sql::redact_sql(query).as_str()),
                 parsed.get().copied(),
                 error,
-                self.operation_id(),
+                self.asked(),
             );
             self.stamp_row(&id);
             // Ended by `cancel`/`interrupt_all` while it was analyzed (`action.rs`).
@@ -1065,7 +1065,7 @@ impl Session {
             crate::system::TextPolicy::from_config(&env.config),
             text,
             class,
-            self.operation_id(),
+            self.asked(),
         )?;
         crate::action::note_row(&log_id);
         // The request tags join the row's tags at once, so a queued query shows them too.

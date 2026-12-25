@@ -26,7 +26,7 @@ use futures::stream::{self, Peekable};
 use futures::{StreamExt, TryStreamExt};
 use krishiv_common::error::{KrishivError, KrishivFlightSqlInvalidParameters};
 use krishiv_connect_server::SessionOwner;
-use krishiv_session::auth::Authenticated;
+use krishiv_session::auth::{Authenticated, PlatformTags};
 use krishiv_session::parameter_types::BoundAs;
 use krishiv_session::{QueryOptions, Session, SqlQuery};
 use prost::Message;
@@ -138,12 +138,9 @@ async fn classify(
     text: &str,
     spans: &[std::ops::Range<usize>],
     bound: BoundAs,
-    query_start: i64,
+    options: QueryOptions,
 ) -> Result<Classified, KrishivError> {
-    match session
-        .sql_query_with(text, QueryOptions::new().query_start(query_start))
-        .await?
-    {
+    match session.sql_query_with(text, options).await? {
         SqlQuery::Query(df) => {
             let schema = df.schema().await?;
             let tz = time_zone(session);
@@ -308,14 +305,19 @@ impl FlightSqlServer {
         )
         .len();
         let query_start = now_micros();
+        let options = || {
+            QueryOptions::new()
+                .query_start(query_start)
+                .platform_tags(call.platform_tags.clone())
+        };
         let gate = entry.shared().await;
         let (query, schema, mut types) = if markers == 0 {
-            classify(session, &sql, &[], BoundAs::Null, query_start).await
+            classify(session, &sql, &[], BoundAs::Null, options()).await
         } else {
             let (text, spans) = session
                 .bind_parameters_spanned(&sql, &null_row(markers)?, 0)
                 .map_err(|e| flight_status(&e))?;
-            match classify(session, &text, &spans, BoundAs::Null, query_start).await {
+            match classify(session, &text, &spans, BoundAs::Null, options()).await {
                 Ok(c) => Ok(c),
                 // Only a query is analyzed, so only a query fails here: one a `NULL` cannot
                 // stand in (`LIMIT ?`) is tried with `1`; failing both, the `NULL` error stands.
@@ -324,7 +326,7 @@ impl FlightSqlServer {
                     let (text, spans) = session
                         .bind_parameters_spanned(&sql, &one_row(markers)?, 0)
                         .map_err(|e| flight_status(&e))?;
-                    classify(session, &text, &spans, BoundAs::One, query_start)
+                    classify(session, &text, &spans, BoundAs::One, options())
                         .await
                         .map(|(q, s, t)| {
                             let t = t
@@ -366,6 +368,7 @@ impl FlightSqlServer {
             live: Arc::default(),
             // A prepared handle is not a ticket: it never holds a drain open.
             fetched: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            platform_tags: PlatformTags::default(),
         };
         let cap = call.owner.cap_key();
         let inserted = inner
