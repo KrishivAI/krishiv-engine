@@ -166,6 +166,11 @@ required-features = ["lance"]
 name = "lance_writes"
 required-features = ["lance"]
 
+# The round trips need an emulator (`KRISHIV_TEST_S3_ENDPOINT`, `KRISHIV_TEST_AZURE_ENDPOINT`).
+[[test]]
+name = "lance_object_stores"
+required-features = ["cloud", "lance"]
+
 [[test]]
 name = "delta_writes"
 required-features = ["delta"]

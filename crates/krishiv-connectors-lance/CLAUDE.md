@@ -25,6 +25,8 @@ Lance tables on Lance's storage crates (`lance-table-runtime` and below), withou
   (`lance-index`) needs DataFusion, so `CREATE INDEX`, and `OPTIMIZE INDEX` with fragments to add, are refused.
 - `src/error.rs`: Lance's errors as ours.
 - `src/tests/scans.rs`: the engine reads what Lance wrote.
+- `src/tests/scans/writes/row_level/object_stores.rs` (feature `cloud`): the same on S3, GCS and Azure; the round trips
+  need an emulator (`tests/scripts/object_store_emulators.sh`), the refusals do not.
 - `src/tests.rs` (in the crate, because it needs the Lance session inside `LanceSession`) Lance writes and reads a table through the provider; schemes and folders we refuse stay refused.
 
 ## Rules

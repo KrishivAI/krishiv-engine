@@ -14,6 +14,11 @@ publish = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# S3, Google Cloud Storage and Azure stores.
+cloud = ["krishiv-exec/cloud", "krishiv-io/cloud"]
+
 [dependencies]
 arrow-array.workspace = true
 arrow-array-59.workspace = true
