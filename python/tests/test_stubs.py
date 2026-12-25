@@ -117,6 +117,7 @@ def test_native_stub_matches_runtime() -> None:
         "map_literal",
         "lambda_function",
         "expr",
+        "call_distinct_function",
         "call_function",
         "typed_literal",
         "count_star",
