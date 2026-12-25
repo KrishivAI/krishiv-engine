@@ -88,8 +88,8 @@ Paths are relative to this crate.
 tests/spark-golden/profiles/<tag>/known-failures.json`; a new failure needs a rule in that directory's categories first (`s43-other` and each older profile's `other-version` have cases but no rule, on purpose). `--ignored` fails locally until the tag is fetched.
 
 **Function values per Spark version (audit SC-07).** `tests/fn_matrix_replay.rs` (`#[ignore]`d; nightly `function-matrix-replay` job) runs every
-case of `tests/fixtures/spark-<version>/function-matrix/` under that version's profile and compares error class, types, rows, names and
-nullability. Known differences are listed in `tests/parity/function-matrix/<version>.json` as `<case id> <difference>`; a new one fails, a
+case of `tests/fixtures/spark-<version>/function-matrix/` under that version's profile and compares error class, types, rows (text, then
+typed cells: `src/fn_replay/typed.rs`), names and nullability. Known differences are listed in `tests/parity/function-matrix/<version>.json` as `<case id> <difference>`; a new one fails, a
 gone one is only reported. `KRISHIV_FN_REPLAY_OUT=<dir>` writes the lists a run found; review them before copying them over.
 
 ## Split modules (T193)

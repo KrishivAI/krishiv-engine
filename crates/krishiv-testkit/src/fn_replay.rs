@@ -4,8 +4,8 @@
 //! `tests/fixtures/spark-<version>/function-matrix/` holds what a real Spark answered for every function case.
 //! [`Replay`] runs the same statements under the same configuration and the version's own profile, reads the
 //! result as the recorder `tests/scripts/gen_function_matrix.py` did (each column as text, binary as hex, rows
-//! of an unordered result as a multiset), and [`compare`] names the first [`Difference`] in class, type, value,
-//! column name or nullability. The typed cells of the fixtures (exact float bits, epoch micros) are not compared.
+//! of an unordered result as a multiset) and as typed cells (exact float bits, epoch micros), and [`compare`]
+//! names the first [`Difference`] in class, type, value, column name or nullability.
 //!
 //! `tests/fn_matrix_replay.rs` holds each version to its list of known differences ([`known_path`]).
 
@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::{Executor, ExecutorConfig, TokioExecutor};
@@ -22,6 +23,8 @@ use krishiv_session::Session;
 use regex_lite::Regex;
 
 use crate::fn_matrix::{Expected, Field, MatrixCase};
+
+mod typed;
 
 /// The most rows the recorder kept of one result (`MAX_ROWS` in `gen_function_matrix.py`).
 pub const MAX_ROWS: usize = 1000;
@@ -47,6 +50,8 @@ pub enum Answer {
         schema: Vec<Field>,
         /// The first [`MAX_ROWS`] rows; empty for a case whose recorded result is nondeterministic.
         rows: Rows,
+        /// The rows as typed cells in one exact text form, when Spark's were recorded.
+        typed: Option<Vec<Vec<String>>>,
         /// The result had more rows.
         truncated: bool,
     },
@@ -73,6 +78,8 @@ pub enum Difference {
     FloatText,
     /// The rows differ.
     Value,
+    /// The rows print alike, but a typed cell differs: float bits, a decimal's scale, part of an instant.
+    Typed,
     /// A column has another name.
     Name,
     /// A column has another nullability.
@@ -91,6 +98,7 @@ impl Difference {
             Self::Type => "type",
             Self::FloatText => "float_text",
             Self::Value => "value",
+            Self::Typed => "typed",
             Self::Name => "name",
             Self::Nullable => "nullable",
         }
@@ -113,7 +121,7 @@ pub fn known_path(version: &str) -> PathBuf {
 /// The first way `got` differs from what Spark answered, `None` when they agree.
 #[must_use]
 pub fn compare(expected: &Expected, got: &Answer) -> Option<Difference> {
-    let (schema, rows, truncated) = match got {
+    let (schema, rows, typed, truncated) = match got {
         Answer::Timeout => return Some(Difference::Timeout),
         Answer::Error(class) => {
             return match expected {
@@ -129,8 +137,9 @@ pub fn compare(expected: &Expected, got: &Answer) -> Option<Difference> {
         Answer::Rows {
             schema,
             rows,
+            typed,
             truncated,
-        } => (schema, rows, *truncated),
+        } => (schema, rows, typed.as_ref(), *truncated),
     };
     let (want, recorded) = match expected {
         Expected::Error { .. } => return Some(Difference::Accepts),
@@ -139,28 +148,43 @@ pub fn compare(expected: &Expected, got: &Answer) -> Option<Difference> {
             rows,
             ordered,
             truncated,
+            typed_rows,
             ..
-        } => (schema, Some((rows, *ordered, *truncated))),
+        } => (
+            schema,
+            Some((rows, typed_rows.as_ref(), *ordered, *truncated)),
+        ),
         Expected::Nondeterministic { schema } => (schema, None),
     };
     if !same(want, schema, |f| &f.data_type) {
         return Some(Difference::Type);
     }
-    if let Some((want_rows, ordered, want_truncated)) = recorded {
+    if let Some((want_rows, want_typed, ordered, want_truncated)) = recorded {
         if want_truncated != truncated {
             return Some(Difference::Value);
         }
+        // Text and typed cells of a row stay together, so an unordered result pairs them as Spark did.
+        let (want_all, all) = match (want_typed, typed) {
+            (Some(w), Some(g)) => {
+                let w: Vec<Vec<String>> = w.iter().map(|r| typed_row(want, r)).collect();
+                (with_typed(want_rows, &w), with_typed(rows, g))
+            }
+            _ => (want_rows.clone(), rows.clone()),
+        };
         if !same_rows(want_rows, rows, ordered) {
             let number = |rows: &Rows| -> Rows {
                 rows.iter()
                     .map(|r| r.iter().map(|c| c.as_deref().map(read_floats)).collect())
                     .collect()
             };
-            return Some(if same_rows(&number(want_rows), &number(rows), ordered) {
+            return Some(if same_rows(&number(&want_all), &number(&all), ordered) {
                 Difference::FloatText
             } else {
                 Difference::Value
             });
+        }
+        if !same_rows(&want_all, &all, ordered) {
+            return Some(Difference::Typed);
         }
     }
     if !same(want, schema, |f| &f.name) {
@@ -170,6 +194,34 @@ pub fn compare(expected: &Expected, got: &Answer) -> Option<Difference> {
         return Some(Difference::Nullable);
     }
     None
+}
+
+/// A recorded row's typed cells in their text form, those of an incomparable column left empty.
+fn typed_row(schema: &[Field], cells: &[serde_json::Value]) -> Vec<String> {
+    cells
+        .iter()
+        .zip(schema)
+        .map(|(c, f)| {
+            if typed::comparable(&f.data_type) {
+                typed::recorded(c)
+            } else {
+                String::new()
+            }
+        })
+        .collect()
+}
+
+/// Every row followed by its typed cells.
+fn with_typed(rows: &Rows, typed: &[Vec<String>]) -> Rows {
+    rows.iter()
+        .zip(typed)
+        .map(|(r, t)| {
+            r.iter()
+                .cloned()
+                .chain(t.iter().cloned().map(Some))
+                .collect()
+        })
+        .collect()
 }
 
 fn same<T: PartialEq>(a: &[Field], b: &[Field], part: impl Fn(&Field) -> &T) -> bool {
@@ -282,16 +334,20 @@ impl Replay {
             // A value Spark took and Krishiv refuses is Krishiv's answer to the case.
             return Ok(Answer::Error(e.error_class().name().to_owned()));
         }
-        let values = matches!(
-            case.expected,
-            Expected::Rows { .. } | Expected::Error { .. }
-        );
-        let run = run(&self.session, &case.sql, values);
+        let read = match &case.expected {
+            Expected::Nondeterministic { .. } => Read::Schema,
+            Expected::Rows {
+                typed_rows: Some(_),
+                ..
+            } => Read::Typed,
+            Expected::Rows { .. } | Expected::Error { .. } => Read::Text,
+        };
+        let run = run(&self.session, &case.sql, read);
         let done = self
             .runtime
             .block_on(async { tokio::time::timeout(self.timeout, run).await });
         match done {
-            Ok(Ok((schema, columns))) => rows_of(schema, &columns),
+            Ok(Ok((schema, batches))) => rows_of(schema, &batches, read),
             Ok(Err(e)) => Ok(Answer::Error(e.error_class().name().to_owned())),
             Err(_) => {
                 // The abandoned query may still hold the compute thread.
@@ -339,15 +395,24 @@ fn open(profile: SparkProfile) -> Result<Session, KrishivError> {
         .build()
 }
 
-/// A column's cells, or `None` when the column is not binary.
-type Column = Option<Vec<Option<Vec<u8>>>>;
+/// How much of a result a case needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// The schema: the values are nondeterministic.
+    Schema,
+    /// The rows as text.
+    Text,
+    /// The rows as text and as typed cells.
+    Typed,
+}
 
-/// The schema of `sql` and, with `values`, its first rows as the recorder read them.
+/// The schema of `sql` and its first rows as the recorder read them: the text columns, then with
+/// [`Read::Typed`] the comparable columns themselves.
 async fn run(
     session: &Session,
     sql: &str,
-    values: bool,
-) -> Result<(Vec<Field>, Vec<Column>), KrishivError> {
+    read: Read,
+) -> Result<(Vec<Field>, Vec<RecordBatch>), KrishivError> {
     let df = session.sql(sql).await?;
     let analyzed = df.analyzed().await?;
     let schema: Vec<Field> = analyzed
@@ -363,46 +428,73 @@ async fn run(
             nullable: c.nullable,
         })
         .collect();
-    if !values {
+    if read == Read::Schema {
         return Ok((schema, Vec::new()));
     }
+    let text = schema
+        .iter()
+        .enumerate()
+        .map(|(i, f)| text_column(i, &f.data_type));
+    let raw = schema
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| read == Read::Typed && typed::comparable(&f.data_type))
+        .map(|(i, _)| format!("c{i} AS r{i}"));
     let batches = df
         .to_df((0..schema.len()).map(|i| format!("c{i}")))
         .limit(ROW_LIMIT)
-        .select_expr(
-            schema
-                .iter()
-                .enumerate()
-                .map(|(i, f)| text_column(i, &f.data_type)),
-        )?
+        .select_expr(text.chain(raw))?
         .collect_engine()
         .await?;
-    let columns = (0..schema.len())
-        .map(|i| {
-            let mut cells = Vec::new();
-            for b in &batches {
-                let column = b.column(i);
-                if let Some(a) = column.as_binary_view_opt() {
-                    cells.extend(a.iter().map(|v| v.map(<[u8]>::to_vec)));
-                } else {
-                    let a = column.as_binary_opt::<i32>()?;
-                    cells.extend(a.iter().map(|v| v.map(<[u8]>::to_vec)));
-                }
-            }
-            Some(cells)
-        })
-        .collect();
-    Ok((schema, columns))
+    Ok((schema, batches))
 }
 
-fn rows_of(schema: Vec<Field>, columns: &[Column]) -> Result<Answer, String> {
-    let mut rendered = Vec::with_capacity(columns.len());
-    for (i, c) in columns.iter().enumerate() {
-        let cells = c
-            .as_ref()
-            .ok_or_else(|| format!("column t{i} is not binary"))?;
-        rendered.push(render_column(cells));
+/// The cells of text column `i`.
+fn text_cells(batches: &[RecordBatch], i: usize) -> Result<Vec<Option<Vec<u8>>>, String> {
+    let mut cells = Vec::new();
+    for b in batches {
+        let column = b.column(i);
+        if let Some(a) = column.as_binary_view_opt() {
+            cells.extend(a.iter().map(|v| v.map(<[u8]>::to_vec)));
+        } else if let Some(a) = column.as_binary_opt::<i32>() {
+            cells.extend(a.iter().map(|v| v.map(<[u8]>::to_vec)));
+        } else {
+            return Err(format!("column t{i} is {}", column.data_type()));
+        }
     }
+    Ok(cells)
+}
+
+/// The first [`MAX_ROWS`] rows as typed cells, those of an incomparable column left empty.
+fn typed_cells(schema: &[Field], batches: &[RecordBatch]) -> Vec<Vec<String>> {
+    batches
+        .iter()
+        .flat_map(|b| (0..b.num_rows()).map(move |r| (b, r)))
+        .take(MAX_ROWS)
+        .map(|(b, r)| {
+            let mut raw = b.columns().iter().skip(schema.len());
+            schema
+                .iter()
+                .map(|f| {
+                    if typed::comparable(&f.data_type) {
+                        raw.next().map_or_else(String::new, |c| typed::cell(c, r))
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn rows_of(schema: Vec<Field>, batches: &[RecordBatch], read: Read) -> Result<Answer, String> {
+    let rendered = if read == Read::Schema {
+        Vec::new()
+    } else {
+        (0..schema.len())
+            .map(|i| Ok(render_column(&text_cells(batches, i)?)))
+            .collect::<Result<Vec<_>, String>>()?
+    };
     let count = rendered.first().map_or(0, Vec::len);
     let rows = (0..count.min(MAX_ROWS))
         .map(|r| {
@@ -412,15 +504,19 @@ fn rows_of(schema: Vec<Field>, columns: &[Column]) -> Result<Answer, String> {
                 .collect()
         })
         .collect();
+    let typed = (read == Read::Typed).then(|| typed_cells(&schema, batches));
     Ok(Answer::Rows {
         schema,
         rows,
+        typed,
         truncated: count > MAX_ROWS,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::fn_matrix::{Mode, SparkError};
 
@@ -454,6 +550,7 @@ mod tests {
         Answer::Rows {
             schema: vec![field],
             rows: cells(rows),
+            typed: None,
             truncated: false,
         }
     }
@@ -536,6 +633,39 @@ mod tests {
     }
 
     #[test]
+    fn rows_that_print_alike_are_told_apart_by_their_typed_cells() {
+        let f = || field("a", "double", false);
+        let mut want = spark(f(), &["0.1", "0.2"], false);
+        if let Expected::Rows { typed_rows, .. } = &mut want {
+            *typed_rows = Some(vec![
+                vec![json!({"f64": "3fb999999999999a", "repr": "0.1"})],
+                vec![json!({"f64": "3fc999999999999a", "repr": "0.2"})],
+            ]);
+        }
+        let got = |text: [&str; 2], bits: [&str; 2]| Answer::Rows {
+            schema: vec![f()],
+            rows: cells(&text),
+            typed: Some(bits.iter().map(|b| vec![format!("f64 {b}")]).collect()),
+            truncated: false,
+        };
+        let (tenth, fifth) = ("3fb999999999999a", "3fc999999999999a");
+        assert_eq!(compare(&want, &got(["0.2", "0.1"], [fifth, tenth])), None);
+        assert_eq!(
+            compare(&want, &got(["0.1", "0.2"], ["3fb999999999999b", fifth])),
+            Some(Difference::Typed)
+        );
+        // Written another way, a number is the same only with the same bits.
+        assert_eq!(
+            compare(&want, &got(["1.0E-1", "0.2"], [tenth, fifth])),
+            Some(Difference::FloatText)
+        );
+        assert_eq!(
+            compare(&want, &got(["1.0E-1", "0.2"], ["3fb999999999999b", fifth])),
+            Some(Difference::Value)
+        );
+    }
+
+    #[test]
     fn a_column_with_invalid_utf8_is_hex_throughout() {
         let some = |b: &[u8]| Some(b.to_vec());
         assert_eq!(
@@ -552,15 +682,28 @@ mod tests {
     fn a_session_answers_as_the_recorder_reads() -> R {
         let mut replay = Replay::new("4.3.0")?;
         let want = Expected::Rows {
-            schema: vec![field("a", "int", false), field("b", "binary", false)],
-            rows: vec![vec![Some("1".to_owned()), Some("FF".to_owned())]],
-            render: vec!["cast".to_owned(), "hex".to_owned()],
+            schema: vec![
+                field("a", "int", false),
+                field("i", "interval day", false),
+                field("b", "binary", false),
+            ],
+            rows: vec![vec![
+                Some("1".to_owned()),
+                Some("INTERVAL '1' DAY".to_owned()),
+                Some("FF".to_owned()),
+            ]],
+            render: ["cast", "cast", "hex"].map(str::to_owned).to_vec(),
             ordered: false,
             truncated: false,
-            typed_rows: None,
-            typed_unavailable: Some("test".to_owned()),
+            // The interval's cell is not compared and must not shift the next column's.
+            typed_rows: Some(vec![vec![
+                json!(1),
+                json!({"arrow": "duration[us]", "text": "1 day, 0:00:00"}),
+                json!({"hex": "FF"}),
+            ]]),
+            typed_unavailable: None,
         };
-        let c = case("SELECT 1 AS a, X'FF' AS b", want);
+        let c = case("SELECT 1 AS a, INTERVAL '1' DAY AS i, X'FF' AS b", want);
         assert_eq!(compare(&c.expected, &replay.answer(&c)?), None);
         let c = case("SELECT 1 / 0", spark_error("DIVIDE_BY_ZERO", true));
         assert_eq!(compare(&c.expected, &replay.answer(&c)?), None);
