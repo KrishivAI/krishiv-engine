@@ -3,7 +3,9 @@
 //! holds.
 #![cfg(test)]
 
-use krishiv_session::EngineRuntime;
+use std::sync::Arc;
+
+use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session};
 
 use crate::query_history::{run, session_of, strings, wait_for};
 
@@ -58,6 +60,36 @@ fn a_principal_sees_its_own_usage_and_a_monitor_all_of_it() {
             strings(s, "SELECT DISTINCT principal FROM system.usage"),
             [me]
         );
+    }
+}
+
+/// Both tables name the service and the agent that ran a statement for a user, as `system.queries` does.
+#[test]
+fn a_statement_run_for_a_user_names_the_service_and_the_agent() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    let via = Session::builder()
+        .runtime(Arc::clone(&rt))
+        .principal(
+            Principal::new("ana", PrincipalKind::User)
+                .with_delegator("gateway")
+                .with_actor("agent-7"),
+        )
+        .build()
+        .unwrap();
+    let own = session_of(&rt, "ana");
+    let admin = session_of(&rt, "admin");
+    run(&via, "SELECT 1").unwrap();
+    run(&own, "SELECT 1").unwrap();
+    for table in ["system.query_history", "system.usage"] {
+        let rows = wait_for(
+            &admin,
+            &format!(
+                "SELECT concat_ws('|', coalesce(delegated_by, '-'), coalesce(actor, '-')) FROM {table} \
+                 WHERE principal = 'ana' ORDER BY actor NULLS LAST"
+            ),
+            |rows| rows.len() == 2,
+        );
+        assert_eq!(rows, ["gateway|agent-7", "-|-"], "{table}");
     }
 }
 

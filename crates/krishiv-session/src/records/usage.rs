@@ -55,6 +55,7 @@ impl UsageRow {
             + opt(&r.record_id.worker_id)
             + r.principal.len()
             + opt(&r.delegated_by)
+            + opt(&r.actor)
             + r.session_id.len()
             + r.compute_id.len()
             + opt(&r.workload_class)
@@ -101,6 +102,7 @@ pub(crate) fn layout() -> Vec<(&'static str, Kind, bool)> {
         ("is_latest", Flag, false),
         ("principal", Text, false),
         ("delegated_by", Text, true),
+        ("actor", Text, true),
         ("tags", Labels, false),
         ("statement_class", Text, true),
         ("workload_class", Text, true),
@@ -145,6 +147,7 @@ pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
         Arc::new(BooleanArray::from(latest(&rows))),
         s(|r| Some(&r.record.principal)),
         s(|r| r.record.delegated_by.as_deref()),
+        s(|r| r.record.actor.as_deref()),
         labels_column(&rows.iter().map(|r| r.tags.as_slice()).collect::<Vec<_>>()),
         s(|r| r.record.statement_class.as_deref()),
         s(|r| r.record.workload_class.as_deref()),

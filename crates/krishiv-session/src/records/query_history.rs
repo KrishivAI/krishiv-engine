@@ -17,6 +17,7 @@ pub(crate) struct HistoryRow {
     pub(crate) query_id: String,
     pub(crate) principal: String,
     pub(crate) delegated_by: Option<String>,
+    pub(crate) actor: Option<String>,
     pub(crate) trace_id: Option<String>,
     pub(crate) tags: Vec<(String, String)>,
     pub(crate) statement_class: Option<String>,
@@ -76,6 +77,7 @@ impl HistoryRow {
             query_id: q.query_id.clone(),
             principal: q.principal.clone(),
             delegated_by: q.delegated_by.clone(),
+            actor: q.actor.clone(),
             trace_id: q.trace_id.clone(),
             tags: q.tags.clone(),
             statement_class: class,
@@ -126,6 +128,7 @@ impl HistoryRow {
             + self.principal.len()
             + self.outcome.len()
             + opt(&self.delegated_by)
+            + opt(&self.actor)
             + opt(&self.trace_id)
             + opt(&self.statement_class)
             + opt(&self.statement_text)
@@ -148,6 +151,7 @@ pub(crate) fn layout() -> Vec<(&'static str, Kind, bool)> {
         ("query_id", Text, false),
         ("principal", Text, false),
         ("delegated_by", Text, true),
+        ("actor", Text, true),
         ("trace_id", Text, true),
         ("tags", Labels, false),
         ("statement_class", Text, true),
@@ -185,6 +189,7 @@ pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
         s(|r| Some(&r.query_id)),
         s(|r| Some(&r.principal)),
         s(|r| r.delegated_by.as_deref()),
+        s(|r| r.actor.as_deref()),
         s(|r| r.trace_id.as_deref()),
         labels_column(&rows.iter().map(|r| r.tags.as_slice()).collect::<Vec<_>>()),
         s(|r| r.statement_class.as_deref()),

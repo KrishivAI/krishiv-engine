@@ -271,8 +271,8 @@ fn the_columns_of_query_history_are_pinned() {
     let names: Vec<_> = query_history::layout().iter().map(|c| c.0).collect();
     assert_eq!(
         names.join(" "),
-        "compute_id session_id query_id principal delegated_by trace_id tags statement_class statement_text outcome \
-         error_class cancel_reason submitted_at started_at ended_at queued_ns planning_ns wall_ns cpu_ns rows_read \
+        "compute_id session_id query_id principal delegated_by actor trace_id tags statement_class statement_text \
+         outcome error_class cancel_reason submitted_at started_at ended_at queued_ns planning_ns wall_ns cpu_ns rows_read \
          bytes_scanned rows_written bytes_written result_cache_hit reads writes"
     );
     for (name, kind, nullable) in query_history::layout() {
@@ -446,8 +446,8 @@ fn the_columns_of_usage_are_pinned() {
     let names: Vec<_> = usage::layout().iter().map(|c| c.0).collect();
     assert_eq!(
         names.join(" "),
-        "compute_id session_id query_id worker_id seq record_kind is_latest principal delegated_by tags \
-         statement_class workload_class resource_group window_start window_end wall_ns queued_ns planning_ns cpu_ns \
+        "compute_id session_id query_id worker_id seq record_kind is_latest principal delegated_by actor \
+         tags statement_class workload_class resource_group window_start window_end wall_ns queued_ns planning_ns cpu_ns \
          bytes_scanned rows_read files_read bytes_written rows_written files_written spill_bytes spill_files \
          peak_memory_bytes result_cache_hit fidelity"
     );
@@ -473,6 +473,7 @@ fn the_columns_of_usage_are_pinned() {
         let optional = [
             "worker_id",
             "delegated_by",
+            "actor",
             "statement_class",
             "workload_class",
             "resource_group",
