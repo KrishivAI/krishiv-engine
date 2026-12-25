@@ -23,6 +23,7 @@ use tokio::net::{TcpListener, TcpStream};
 fn full_registry() -> Arc<MetricsRegistry> {
     let registry = Arc::new(MetricsRegistry::new());
     registry.query_begin(WorkloadClass::Interactive);
+    registry.observe_queue_wait(WorkloadClass::Interactive, 0.01);
     registry.fold(&QueryOutcome {
         class: WorkloadClass::Interactive,
         status: Status::Succeeded,

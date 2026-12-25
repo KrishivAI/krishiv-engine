@@ -141,6 +141,7 @@ mod variables;
 mod view_schema;
 mod view_session_refs;
 mod window;
+mod work_clock;
 
 pub use access::{
     AnalysisStage, IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy,
@@ -205,3 +206,4 @@ pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;
 pub use window::WindowSpec;
+pub use work_clock::WorkGuard;

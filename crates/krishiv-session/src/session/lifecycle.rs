@@ -717,6 +717,12 @@ impl Session {
         self.state.runtime.running_in_session(self.state.number)
     }
 
+    /// The number of this session's queries that wait for admission.
+    #[must_use]
+    pub fn queued_queries(&self) -> usize {
+        self.state.runtime.work.queued_in(self.state.number)
+    }
+
     /// The error a closed session answers with.
     pub(crate) fn closed_error(&self) -> KrishivError {
         krishiv_common::error::InvalidHandleSessionClosed {

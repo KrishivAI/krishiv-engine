@@ -23,6 +23,8 @@ mod session_admin;
 #[cfg(feature = "session")]
 mod session_admin_config;
 #[cfg(feature = "session")]
+mod session_admin_load;
+#[cfg(feature = "session")]
 mod session_admin_revocations;
 #[cfg(feature = "session")]
 pub use session_admin::{DrainOps, SessionAdmin};
@@ -51,20 +53,21 @@ mod pb {
 
 pub use pb::admin_service_server::{AdminService, AdminServiceServer};
 pub use pb::{
-    CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse,
-    Capability, ConfigEntry, ConfigProblem, DrainRequest, DrainResponse, DrainStatus,
-    GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse,
-    GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest, GetReadinessResponse,
-    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
-    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
-    LiftRevocationResponse, ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest,
-    ListResourceGroupsResponse, ListRevocationsRequest, ListRevocationsResponse,
-    ListSessionsRequest, ListSessionsResponse, Query, ReadinessCheck,
-    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
-    ResumeServingRequest, ResumeServingResponse, Revocation, RevokeCredentialsRequest,
-    RevokeCredentialsResponse, Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
-    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    CacheLoad, CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest,
+    CancelQueryResponse, Capability, ClassLoad, ConfigEntry, ConfigProblem, DrainRequest,
+    DrainResponse, DrainStatus, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
+    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
+    GetLoadResponse, GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
+    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
+    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    LoadHistogram, Query, ReadinessCheck, ReloadResourceGroupConfigRequest,
+    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigResponse, ResourceGroup, ResumeServingRequest, ResumeServingResponse,
+    Revocation, RevokeCredentialsRequest, RevokeCredentialsResponse, Session,
+    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
+    ValidateResourceGroupConfigResponse,
 };
 
 #[cfg(test)]
@@ -439,6 +442,15 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: ListRevocationsRequest,
     ) -> BoxFuture<'_, AdminResult<ListRevocationsResponse>> {
         unsupported("ListRevocations")
+    }
+
+    /// `GetLoad` (`Monitor`).
+    fn get_load(
+        &self,
+        _call: &Call,
+        _request: GetLoadRequest,
+    ) -> BoxFuture<'_, AdminResult<GetLoadResponse>> {
+        unsupported("GetLoad")
     }
 }
 

@@ -89,6 +89,10 @@ service AdminService {
 
   // The revocation list: ids, names and times, never a token. Needs `Monitor`.
   rpc ListRevocations(ListRevocationsRequest) returns (ListRevocationsResponse);
+
+  // How busy this server is, for an autoscaler: work per class, totals since start, and since when
+  // nothing runs. Runs no query. Needs `Monitor`.
+  rpc GetLoad(GetLoadRequest) returns (GetLoadResponse);
 }
 
 message GetVersionRequest {}
@@ -458,4 +462,65 @@ message Revocation {
   google.protobuf.Timestamp revoked = 3;
   // When the entry ends; unset when it stays until it is lifted.
   google.protobuf.Timestamp until = 4;
+}
+
+message GetLoadRequest {}
+
+// A histogram whose counts only grow while the process lives.
+message LoadHistogram {
+  // The upper bounds in seconds, ascending; the last bucket has none and is `count`.
+  repeated double upper_bounds = 1;
+  // Per bound, how many observations were at or below it.
+  repeated int64 cumulative_counts = 2;
+  int64 count = 3;
+  // The sum of the observations, in seconds.
+  double sum = 4;
+}
+
+// The load of one workload class.
+message ClassLoad {
+  // `interactive`, `batch`, `background` or `agent`.
+  string workload_class = 1;
+  // Queries executing now.
+  int64 running = 2;
+  // Queries waiting for a slot now. Unset without resource groups.
+  optional int64 queued = 3;
+  // Memory admitted queries reserve now. Unset without resource groups.
+  optional int64 memory_reserved_bytes = 4;
+  // How long admitted queries waited for a slot, since start; one that ran at once counts as 0, one
+  // cancelled while it waited is not in it.
+  LoadHistogram queue_wait = 5;
+  // Compute time of finished queries since start, in seconds. Like the spill and cache totals, it
+  // counts only queries that ran with `krishiv.metrics.enabled` set.
+  double cpu_seconds = 6;
+}
+
+// The hits of one cache.
+message CacheLoad {
+  string cache = 1;
+  // Hits of finished queries since start.
+  int64 hits = 2;
+}
+
+// Totals since start restart from 0 with the process, and a query adds to them when it finishes, so
+// a long query shows late. Spill, cache hits and `cpu_seconds` count only queries that ran with
+// `krishiv.metrics.enabled` set; the other numbers do not depend on it.
+message GetLoadResponse {
+  // Every class, busy or not.
+  repeated ClassLoad classes = 1;
+  // Queries waiting for a slot, over all classes.
+  int64 queued = 2;
+  // Bytes and files finished queries spilled, since start.
+  int64 spill_bytes = 3;
+  int64 spill_files = 4;
+  repeated CacheLoad caches = 5;
+  // Work a drain would wait for: running and queued queries, running fetches, and tickets nobody
+  // fetched yet, until their handle expires. Unset on a server that cannot drain.
+  optional int64 held = 6;
+  // Streaming queries starting or running, as the runtime's stream registry knows them. No query
+  // registers there yet, so this stays 0 until they do.
+  int64 live_streams = 7;
+  // Since when the server has had no work at all; unset while it has any. Open sessions without
+  // work do not count as work. Any query does, a read of a `system` table too.
+  google.protobuf.Timestamp idle_since = 8;
 }

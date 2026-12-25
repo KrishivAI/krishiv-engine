@@ -1802,6 +1802,7 @@ impl Session {
                 start: QueryStart::capture(&self.state, &env.io, &env.planning),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
+                _running: self.state.runtime.work.run(query.class()),
                 log_id,
                 _permit: permit,
                 _operation: self.operation.clone(),

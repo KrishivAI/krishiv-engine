@@ -17,12 +17,12 @@ use super::{
     AdminError, AdminService, AdminServiceServer, Call, CancelQueriesByTagRequest,
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
     DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest,
-    GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
-    GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
-    LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest, ListQueriesResponse,
-    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
-    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
+    GetLoadResponse, GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
+    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
+    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
     ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
     ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
@@ -218,6 +218,13 @@ impl AdminService for Service {
         request: tonic::Request<ListRevocationsRequest>,
     ) -> Result<tonic::Response<ListRevocationsResponse>, Status> {
         self.run("ListRevocations", request).await
+    }
+
+    async fn get_load(
+        &self,
+        request: tonic::Request<GetLoadRequest>,
+    ) -> Result<tonic::Response<GetLoadResponse>, Status> {
+        self.run("GetLoad", request).await
     }
 }
 

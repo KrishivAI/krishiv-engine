@@ -1539,6 +1539,19 @@ impl Drainer {
         }
     }
 
+    /// The work a drain waits for and `GetLoad` reports: the sessions' running and queued queries
+    /// and operations, what `extra_held` counts and the running `/mcp` requests; never less than
+    /// the queries queued in the runtime, so one of a session outside these managers (a console
+    /// query) counts too.
+    fn held(&self) -> usize {
+        let queued = self.runtime.queued_queries();
+        [&self.extra_held, &self.mcp_running]
+            .into_iter()
+            .filter_map(|count| count.get())
+            .fold(self.manager.held(), |held, count| held + count())
+            .max(queued)
+    }
+
     fn load(&self) -> (i64, i64) {
         let queries = i64::try_from(self.manager.running_queries()).unwrap_or(i64::MAX);
         let sessions = i64::try_from(self.manager.counts().live).unwrap_or(i64::MAX);
@@ -1552,12 +1565,14 @@ impl Drainer {
         default_grace: Duration,
     ) -> krishiv_server::admin_v1::DrainOps {
         let (start, resume, load) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
+        let held = Arc::clone(self);
         krishiv_server::admin_v1::DrainOps {
             drain: Arc::clone(&self.drain),
             readiness,
             start: Box::new(move |grace, exit| start.start(grace, exit)),
             resume: Box::new(move || resume.resume()),
             load: Box::new(move || load.load()),
+            held: Box::new(move || held.held()),
             default_grace,
         }
     }
@@ -1571,10 +1586,7 @@ impl Drainer {
             .change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held = [&self.extra_held, &self.mcp_running]
-            .into_iter()
-            .filter_map(|count| count.get())
-            .fold(self.manager.busy(), |held, count| held + count());
+        let held = self.held();
         let step = self.drain.step(std::time::Instant::now(), held);
         match step {
             DrainStep::Wait => {
