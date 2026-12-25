@@ -73,6 +73,8 @@ mod dst_tests;
 #[cfg(test)]
 mod evolution_tests;
 #[cfg(test)]
+mod expire_marks_tests;
+#[cfg(test)]
 mod filter_tests;
 #[cfg(test)]
 mod lineage_tests;

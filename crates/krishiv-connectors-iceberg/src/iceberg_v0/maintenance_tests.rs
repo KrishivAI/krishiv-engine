@@ -23,7 +23,7 @@ use iceberg::spec::{
 
 const FAR: i64 = i64::MAX / 4;
 
-fn clock() -> TestClock {
+pub(super) fn clock() -> TestClock {
     TestClock {
         now: AtomicI64::new(FAR),
         waits: Mutex::new(Vec::new()),
@@ -33,7 +33,7 @@ fn clock() -> TestClock {
 
 /// A v2 table with four appends and a copy-on-write delete: five snapshots, the first data file
 /// replaced by the delete.
-fn five_snapshots(env: &Env) -> std::sync::Arc<Catalog> {
+pub(super) fn five_snapshots(env: &Env) -> std::sync::Arc<Catalog> {
     let t = create(env, 2, false, &[]);
     let catalog = Catalog::new(&t);
     for i in 0..4 {
@@ -46,7 +46,7 @@ fn five_snapshots(env: &Env) -> std::sync::Arc<Catalog> {
     catalog
 }
 
-fn args(retain_last: Option<i64>) -> ExpireArgs {
+pub(super) fn args(retain_last: Option<i64>) -> ExpireArgs {
     ExpireArgs {
         older_than_ms: Some(FAR),
         retain_last,
@@ -320,7 +320,7 @@ fn retain_last_two_keeps_two_snapshots() {
 }
 
 /// The snapshot ids from the current one back to the first, newest first.
-fn chain(meta: &TableMetadata) -> Vec<i64> {
+pub(super) fn chain(meta: &TableMetadata) -> Vec<i64> {
     let mut out = Vec::new();
     let mut at = meta.current_snapshot_id();
     while let Some(id) = at {
