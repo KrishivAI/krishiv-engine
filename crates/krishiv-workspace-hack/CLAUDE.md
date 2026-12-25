@@ -16,6 +16,16 @@ compiles those packages, and everything above them, once per feature set. This c
 - `.config/hakari.toml` holds the settings. pyo3 is left out, because it would link libpython into every test binary;
   `cargo hakari verify` reports that exclusion as an error, so CI does not run `verify`.
 
+- **Test builds see more features than the shipped build.** The list is the union over default features, all features
+  and dev-dependencies, so every `-p` test build also has, for example, tokio `test-util` and `tracing` (the latter only
+  from the `tokio-console` feature) and serde_json `float_roundtrip`. A passing test does not prove that the shipped
+  build has the feature it relies on. hakari can leave out a whole package, not one feature. When code relies on a
+  third-party feature, name it in that crate's own `[dependencies]`, and check what ships with
+  `cargo tree -e no-dev,features -p krishiv-cli`.
+- **Renovate PRs:** Renovate cannot run `cargo hakari generate` (its hosted app runs no custom commands), so the
+  `layering` job fails on a bump that changes this list. Whoever takes the PR runs it on the bot's branch and pushes the
+  result. `renovate.json` ignores this crate, so Renovate opens no PR for the generated lines.
+
 ## Key files
 - `Cargo.toml` the generated dependency lists
 - `src/lib.rs`, `build.rs` empty

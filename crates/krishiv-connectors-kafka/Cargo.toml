@@ -11,7 +11,5 @@ publish = false
 [lints]
 workspace = true
 
-[dependencies]
-
 [dev-dependencies]
 krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }

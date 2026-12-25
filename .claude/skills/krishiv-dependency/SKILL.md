@@ -30,6 +30,7 @@ pulls a banned crate, add `wrappers = ["<parent>"]` with a reason; do not remove
 ## Verify
 ```
 cargo update -p <crate>            # never a blanket `cargo update` in a feature PR
+cargo hakari generate              # refresh crates/krishiv-workspace-hack; commit the result
 cargo deny check                   # licenses, bans, advisories, multiple-versions (arrow/tokio/prost/pyo3)
 cargo machete                      # no unused deps
 cargo hack check --each-feature --workspace   # features stay additive
@@ -41,6 +42,8 @@ cargo clippy --workspace --all-targets -- -D warnings && cargo nextest run --wor
 
 ## Upgrades
 Renovate groups Arrow family, tonic+prost, OpenTelemetry weekly. Adopt each new **Arrow major within 2 weeks**.
+On a Renovate PR, run `cargo hakari generate` on the bot's branch and push the result: Renovate cannot, and the
+`layering` job fails while the list is stale.
 Bumps are mechanical (Haiku/Sonnet) but still get review; never mix a bump with feature work.
 object_store bumps: re-list `ClientConfigKey` in `crates/krishiv-store/src/http_clients.rs` (`KEYS`); the enum is
 non-exhaustive, so a new key is not caught by the compiler.
