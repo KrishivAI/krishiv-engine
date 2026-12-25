@@ -16,7 +16,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_postgres::config::{SslMode as DriverSslMode, SslNegotiation};
 use tokio_postgres::tls::{ChannelBinding, TlsConnect, TlsStream};
-use tokio_postgres::{Client, Config, Connection};
+use tokio_postgres::{CancelToken, Client, Config, Connection};
 
 use crate::certhash::server_end_point;
 use crate::dial::{DialError, dial};
@@ -361,6 +361,31 @@ pub async fn connect<M: Memory + Unpin>(
     memory: M,
 ) -> Result<Session<M>, ConnectError> {
     tokio::time::timeout(target.timeout, open(target, &allowed, memory))
+        .await
+        .map_err(|_| ConnectError::TimedOut(target.timeout))?
+}
+
+/// Asks the server at `address` to stop the statement the session of `token` is running. It goes over a
+/// connection of its own, encrypted as the session's was. The server answers nothing: success means only
+/// that the request was sent.
+///
+/// # Errors
+/// [`ConnectError`].
+pub async fn cancel(
+    target: &Target,
+    address: SocketAddr,
+    token: &CancelToken,
+) -> Result<(), ConnectError> {
+    let request = async {
+        let same = address.ip().to_canonical();
+        let check = Check::of(target.ssl_mode);
+        let (stream, ..) = transport(target, check, &|ip: IpAddr| ip == same).await?;
+        token
+            .cancel_query_raw(stream, Done(None))
+            .await
+            .map_err(ConnectError::Server)
+    };
+    tokio::time::timeout(target.timeout, request)
         .await
         .map_err(|_| ConnectError::TimedOut(target.timeout))?
 }

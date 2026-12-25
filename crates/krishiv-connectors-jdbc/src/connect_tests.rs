@@ -7,10 +7,10 @@ use rcgen::{CertificateParams, KeyPair};
 use rustls::ServerConfig;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
-use super::{ConnectError, Target, connect, options};
+use super::{ConnectError, Target, cancel, connect, options};
 use crate::limits::{LimitError, Memory};
 use crate::signin::SignInRefused;
 use crate::url::SslMode;
@@ -102,6 +102,55 @@ async fn a_session_opens_and_sends_its_settings() {
     ] {
         assert!(sent.contains(part), "{part:?} in {sent:?}");
     }
+}
+
+/// What a cancel request holds after its length: the code, then the process and key of the session.
+const CANCEL: [u8; 12] = [4, 210, 22, 46, 0, 0, 0, 7, 0, 0, 0, 9];
+
+fn signed_in() -> Vec<(u8, Vec<u8>)> {
+    vec![
+        (b'R', authentication(0, &[])),
+        (b'K', CANCEL[4..].to_vec()),
+        (b'Z', b"I".to_vec()),
+    ]
+}
+
+#[tokio::test]
+async fn a_cancel_request_names_the_session() {
+    let (listener, port) = listener().await;
+    let server = tokio::spawn(async move {
+        let (mut session, _) = listener.accept().await.unwrap();
+        startup(&mut session).await;
+        for (kind, body) in signed_in() {
+            send(&mut session, kind, &body).await;
+        }
+        let (mut request, _) = listener.accept().await.unwrap();
+        startup(&mut request).await
+    });
+    let target = target(port, SslMode::Disable);
+    let session = connect(&target, |_| true, Unlimited).await.unwrap();
+    let token = session.client.cancel_token();
+    cancel(&target, session.address, &token).await.unwrap();
+    assert_eq!(server.await.unwrap(), CANCEL);
+}
+
+#[tokio::test]
+async fn a_cancel_request_is_encrypted_as_the_session_was() {
+    let (listener, port) = listener().await;
+    let server = tokio::spawn(async move {
+        let mut session = accept_tls(&listener).await;
+        startup(&mut session).await;
+        for (kind, body) in signed_in() {
+            send(&mut session, kind, &body).await;
+        }
+        let mut request = accept_tls(&listener).await;
+        startup(&mut request).await
+    });
+    let target = target(port, SslMode::Require);
+    let session = connect(&target, |_| true, Unlimited).await.unwrap();
+    let token = session.client.cancel_token();
+    cancel(&target, session.address, &token).await.unwrap();
+    assert_eq!(server.await.unwrap(), CANCEL);
 }
 
 #[test]
@@ -197,6 +246,14 @@ fn acceptor() -> TlsAcceptor {
         .with_single_cert(vec![certificate.der().clone()], key)
         .unwrap();
     TlsAcceptor::from(Arc::new(config))
+}
+
+/// The next connection, after it asked for TLS and was given it.
+async fn accept_tls(listener: &TcpListener) -> tokio_rustls::server::TlsStream<TcpStream> {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    startup(&mut stream).await;
+    stream.write_all(b"S").await.unwrap();
+    acceptor().accept(stream).await.unwrap()
 }
 
 /// Over TLS the driver must pick SCRAM-SHA-256-PLUS bound to the certificate, and must give up on a

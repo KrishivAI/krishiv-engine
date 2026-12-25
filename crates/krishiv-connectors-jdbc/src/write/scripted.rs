@@ -12,6 +12,8 @@ use tokio_postgres::{Client, Config, Connection, NoTls};
 pub(crate) enum Answer {
     Refuse(&'static str),
     HangUp,
+    /// Never answers.
+    Stall,
 }
 
 pub(crate) type Script = &'static [(&'static str, Answer)];
@@ -98,6 +100,7 @@ async fn serve(mut stream: DuplexStream, script: Script, log: Log) {
                 skipping = kind == b'E';
             }
             Some((_, Answer::HangUp)) => return,
+            Some((_, Answer::Stall)) => std::future::pending().await,
         }
         if kind == b'Q' {
             reply(&mut out, b'Z', b"I");

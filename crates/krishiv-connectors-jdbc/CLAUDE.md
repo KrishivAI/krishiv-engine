@@ -6,7 +6,7 @@ ADR 0068 (krishiv-internal).
 ## Layout
 - `binary.rs`: the binary forms of `bool`, `numeric`, `uuid`, `jsonb` and `bit(n)` values (design 4.1).
 - `column.rs`: the Arrow builder of one column, filled from the `COPY` fields (design 3).
-- `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit.
+- `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit; `cancel` sends the cancel request to the address the session has.
 - `certhash.rs`: the certificate hash SCRAM-SHA-256-PLUS binds to (RFC 5929).
 - `clock.rs`: dates and times as Spark reads them through pgjdbc and Java's old calendar (design 4.1).
 - `copy.rs`: splits a binary `COPY` stream into rows, with a limit on each row (design 3).
@@ -26,6 +26,7 @@ ADR 0068 (krishiv-internal).
 - `write/commit.rs`: whether a failed `COMMIT` is known to have failed.
 - `clock/label.rs`: the way back, the text pgjdbc sends for a date or time.
 - `write/encode.rs` (feature `postgres`): one Arrow value as a parameter of the insert, typed and written as pgjdbc does.
+- `write/sink.rs` (feature `postgres`): the engine's sink over `write/partition.rs`, one connection per driver, opened at its first row; `finalize` commits them in turn; a statement whose query is cancelled gets a cancel request. The write side's one module that names engine types.
 - `write/target.rs` (feature `postgres`): makes the target table ready before the first row.
 - `write/partition.rs` (feature `postgres`): a transaction with its session, driving the connection itself and borrowing nothing, so the engine's sink can hold one per driver; dropping it closes the connection. `write/scripted.rs` is the tests' fake server.
 - `write/transaction.rs` (feature `postgres`): one partition's inserts in one transaction, and its commit, which is sent once. The caller polls the connection, rolls back and closes.

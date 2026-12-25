@@ -13,6 +13,8 @@ pub mod partition;
 #[cfg(feature = "postgres")]
 pub(crate) mod scripted;
 #[cfg(feature = "postgres")]
+pub mod sink;
+#[cfg(feature = "postgres")]
 pub mod target;
 #[cfg(feature = "postgres")]
 pub mod transaction;
