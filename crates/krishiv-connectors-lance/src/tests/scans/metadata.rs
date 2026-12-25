@@ -72,7 +72,7 @@ async fn a_row_is_known_by_its_fragment_and_place() {
 
     let second = 1_i64 << 32;
     let expected = |a: i64, address: i64, fragment: i64| {
-        let versions = [None, None];
+        let versions = [Some(1), Some(1)];
         let place = [address, address, fragment].map(Some);
         [&place[..], &versions, &[Some(a)]].concat()
     };

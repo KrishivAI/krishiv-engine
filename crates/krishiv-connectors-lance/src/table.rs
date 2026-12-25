@@ -431,6 +431,13 @@ impl LanceTable {
         hidden.map(MetadataColumn::field).collect()
     }
 
+    /// Whether `name`, in this case, is one of [`Self::hidden_columns`] of a table without a column
+    /// of that name.
+    #[must_use]
+    pub fn names_hidden_column(name: &str) -> bool {
+        MetadataColumn::ALL.iter().any(|m| m.name() == name)
+    }
+
     /// The version that is read.
     #[must_use]
     pub fn version(&self) -> u64 {

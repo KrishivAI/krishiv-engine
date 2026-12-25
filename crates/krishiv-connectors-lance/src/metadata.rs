@@ -6,9 +6,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{
-    ArrayRef, Int32Array, Int64Array, RecordBatch, RecordBatchOptions, new_null_array,
-};
+use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, RecordBatchOptions};
 use arrow_array_59::cast::AsArray;
 use arrow_array_59::types::UInt64Type;
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
@@ -82,12 +80,13 @@ impl MetadataColumn {
         matches!(self, Self::CreatedAt | Self::LastUpdatedAt)
     }
 
-    /// The column's values in `batch`, as Lance read it. A version Lance does not know is NULL.
+    /// The column's values in `batch`, as Lance read it. Without stable row ids Lance keeps no row
+    /// versions, and lance-spark shows 1 for every row (`DML.json`), also for one written later.
     fn values(self, batch: &arrow_array_59::RecordBatch) -> Result<ArrayRef, KrishivError> {
         let name = self.lance_name();
         let column = batch.column_by_name(name);
         if column.is_none() && self.needs_stable_ids() {
-            return Ok(new_null_array(&ArrowType::Int64, batch.num_rows()));
+            return Ok(Arc::new(Int64Array::from_value(1, batch.num_rows())));
         }
         let read = column
             .and_then(|c| c.as_primitive_opt::<UInt64Type>())

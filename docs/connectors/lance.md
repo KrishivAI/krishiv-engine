@@ -59,8 +59,9 @@ The session setting `krishiv.lance.metadataCache.maxBytes` bounds the cache of m
 ## Hidden columns
 
 `_rowid`, `_rowaddr`, `_fragid`, `_row_created_at_version` and `_row_last_updated_at_version` can be read by name. `SELECT *` leaves them
-out. `UPDATE` and `DELETE` can use them in conditions and new values. The two version columns are NULL in a table without stable row ids
-(write option `enable_stable_row_ids`): Lance keeps no row versions there.
+out. `UPDATE` and `DELETE` can use them in conditions and new values. The two version columns are 1 for every row of a table without stable
+row ids (write option `enable_stable_row_ids`), also for rows written later: Lance keeps no row versions there. An `INSERT` cannot list a
+hidden column.
 
 ## Indexes
 

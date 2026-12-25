@@ -545,7 +545,19 @@ impl Session {
             env.analysis.conf.case_sensitive,
             legacy_store,
             self.state.profile,
-        )?;
+        );
+        #[cfg(feature = "lance")]
+        let assignment = assignment.map_err(|e| {
+            let shown = spark_name.clone().unwrap_or_else(|| name.quoted());
+            super::lance::hidden_column_listed(
+                e,
+                table,
+                shown,
+                listed,
+                env.analysis.conf.case_sensitive,
+            )
+        });
+        let assignment = assignment?;
         // After the arity check, as Spark's `PreprocessTableInsertion` runs before `DataSourceAnalysis`.
         // How an overwrite of a partitioned file table replaces, decided once from the statement's
         // configuration and the merged options; the write takes that decision.

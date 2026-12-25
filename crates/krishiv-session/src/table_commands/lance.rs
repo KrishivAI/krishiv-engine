@@ -7,10 +7,14 @@
 //! The catalog keeps the columns the table had at `CREATE`, but a query reads them from the
 //! table's manifest ([`Session::with_manifest_columns`], `QueryCatalog::load_table`).
 
+use super::assign::names_match;
 use super::located::{keep_not_null, schema_differences};
 use super::*;
 use crate::lance::LANCE;
-use krishiv_common::error::TableOrViewAlreadyExists;
+use krishiv_common::error::{
+    ErrorClass, IncompatibleDataForTableExtraColumns, TableOrViewAlreadyExists,
+};
+use krishiv_connectors_lance::LanceTable;
 
 /// The refusal of `operation` on the Lance table `table` (quoted).
 pub(crate) fn lance_write_refused(table: String, operation: &str) -> KrishivError {
@@ -24,6 +28,39 @@ pub(crate) fn lance_write_refused(table: String, operation: &str) -> KrishivErro
 /// Whether `table` is a Lance table.
 pub(crate) fn is_lance_table(table: &CatalogTable) -> bool {
     table.provider.eq_ignore_ascii_case(LANCE)
+}
+
+/// The error of an `INSERT` into `table` (named `shown`) whose column list has a hidden column of
+/// a Lance table, in place of `error`. Spark finds such a column, so it is not unresolved as any
+/// other name the table lacks, and then refuses it as an extra one (`DML.json` of lance-spark).
+pub(super) fn hidden_column_listed(
+    error: KrishivError,
+    table: &CatalogTable,
+    shown: String,
+    listed: &[String],
+    case_sensitive: bool,
+) -> KrishivError {
+    if !is_lance_table(table) || error.error_class() != ErrorClass::UnresolvedColumnWithSuggestion {
+        return error;
+    }
+    let own = |name: &String| {
+        let mut columns = table.columns.iter();
+        columns.any(|c| names_match(&c.name, name, case_sensitive))
+    };
+    let hidden = |name: &str| {
+        LanceTable::names_hidden_column(name)
+            || (!case_sensitive && LanceTable::names_hidden_column(&name.to_ascii_lowercase()))
+    };
+    let extra: Vec<&String> = listed.iter().filter(|name| !own(name)).collect();
+    if !extra.iter().all(|name| hidden(name)) {
+        return error;
+    }
+    let extra: Vec<String> = extra.into_iter().map(|name| format!("`{name}`")).collect();
+    IncompatibleDataForTableExtraColumns {
+        table_name: shown,
+        extra_columns: extra.join(", "),
+    }
+    .into()
 }
 
 /// The store's form of the manifest's `columns`.
