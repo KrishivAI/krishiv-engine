@@ -454,6 +454,15 @@ this session was built with, not from later `conf.set` changes, and
 shares this session's engine: its catalog, warehouse and global
 temporary views.
 
+### `pipelines`
+
+```python
+@property
+def pipelines(self) -> Pipelines
+```
+
+Declarative pipelines: loads, runs and shows them (see `krishiv.pipelines`).
+
 ### `profile`
 
 ```python
