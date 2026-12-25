@@ -821,6 +821,8 @@ mod xml_source_sql;
 mod distinct_map_order;
 #[path = "lance_disabled.rs"]
 mod lance_disabled;
+#[path = "paimon_disabled.rs"]
+mod paimon_disabled;
 #[path = "random_names_and_lengths.rs"]
 mod random_names_and_lengths;
 #[path = "schema_of_xml_time.rs"]

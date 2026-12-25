@@ -15,6 +15,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Delta Lake tables | yes | yes | batch | yes | yes | yes | [Delta](delta.md) |
 | Iceberg tables | yes (through a declared REST catalog) | no | batch | yes (0.3.1) | yes | yes | [Iceberg](iceberg.md) |
 | Lance tables (source builds: `lance`) | yes | yes | batch | no | no | no | [Lance](lance.md) |
+| Paimon tables (source builds: `paimon`; a warehouse folder as a catalog: `catalog-paimon`) | yes | append and overwrite | batch | no | no | no | [Apache Paimon](paimon.md) |
 | Iceberg REST catalog | yes | no | n/a | yes (0.3.1) | yes | yes | [Iceberg REST catalog](iceberg-rest-catalog.md) |
 | Hive metastore catalog | declared, not served (source builds: `catalog-hive`) | no | n/a | no | no | no | [Hive metastore](hive-metastore.md) |
 | AWS Glue catalog | declared, not served (source builds: `catalog-glue`) | no | n/a | no | no | no | [AWS Glue](aws-glue.md) |

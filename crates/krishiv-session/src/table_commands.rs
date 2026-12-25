@@ -1981,6 +1981,8 @@ mod insert_default;
 mod lance_alter;
 #[cfg(feature = "lance")]
 mod lance_writes;
+#[cfg(feature = "paimon")]
+mod paimon_writes;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, delta_source};
 

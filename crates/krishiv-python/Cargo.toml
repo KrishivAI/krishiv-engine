@@ -52,6 +52,8 @@ catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # Lance tables (experimental, never on by default).
 lance = ["krishiv-session/lance"]
+# Paimon tables (experimental, never on by default).
+paimon = ["krishiv-session/paimon"]
 
 [dependencies]
 arrow-array = { workspace = true, features = ["ffi"] }

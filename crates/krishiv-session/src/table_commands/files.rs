@@ -17,7 +17,7 @@ impl Session {
     /// Asks `privileges` on the already qualified table root `qualified`: a `file:` root
     /// through [`Self::authorize_path`] (links resolved), an object-store root as its qualified
     /// path.
-    #[cfg(any(feature = "delta", feature = "lance"))]
+    #[cfg(any(feature = "delta", feature = "lance", feature = "paimon"))]
     pub(super) async fn authorize_qualified_root(
         &self,
         qualified: &str,

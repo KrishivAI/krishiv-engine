@@ -12,7 +12,8 @@
 //!   (`design/P3-lakehouse.md` §5.2).
 //! - Lance 15 depends on Arrow 59. Its reads (59 to 60) and writes (60 to 59) are
 //!   table data (`design/lance.md` §2). These functions are behind the feature
-//!   `arrow-59`, which only `krishiv-connectors-lance` enables.
+//!   `arrow-59`, which only `krishiv-connectors-lance` and `krishiv-connectors-paimon`
+//!   (the `paimon` library is on Arrow 59 too) enable.
 //!
 //! The move needs `unsafe`, so it lives here and the connectors stay
 //! `forbid(unsafe_code)`.
@@ -58,7 +59,8 @@ pub mod arrow58 {
     pub use arrow_schema_58::{DataType, Field, Fields, Schema, SchemaRef};
 }
 
-/// Arrow 59, the major Lance is built on, for `krishiv-connectors-lance`.
+/// Arrow 59, the major Lance is built on, for `krishiv-connectors-lance` and
+/// `krishiv-connectors-paimon`.
 #[cfg(feature = "arrow-59")]
 pub mod arrow59 {
     pub use arrow_array_59::{Array, ArrayRef, RecordBatch, StructArray};
@@ -145,7 +147,7 @@ to_workspace!(
 to_workspace!(
     from_59, arrow_array_59, arrow_schema_59, "59 to 60",
     /// Moves an Arrow 59 schema to Arrow 60, unchanged (as [`schema_58_to_60`]).
-    /// Only `krishiv-connectors-lance` may call it.
+    /// Only `krishiv-connectors-lance` and `krishiv-connectors-paimon` may call it.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` if either side refuses the schema (a type the C Data
@@ -153,7 +155,7 @@ to_workspace!(
     schema_59_to_60,
     /// Moves an Arrow 59 record batch to Arrow 60 without copying its buffers.
     /// The schema, including its metadata, and the row count are kept. Only
-    /// `krishiv-connectors-lance` may call it (Lance reads).
+    /// `krishiv-connectors-lance` and `krishiv-connectors-paimon` may call it (Lance reads).
     ///
     /// # Errors
     /// `INTERNAL_ERROR` if the export, the import or the imported data's full
@@ -162,7 +164,7 @@ to_workspace!(
 );
 
 /// Moves an Arrow 60 schema to Arrow 59, unchanged. Only
-/// `krishiv-connectors-lance` may call it.
+/// `krishiv-connectors-lance` and `krishiv-connectors-paimon` may call it.
 ///
 /// # Errors
 /// `INTERNAL_ERROR` if either side refuses the schema (a type the C Data
@@ -178,7 +180,7 @@ pub fn schema_60_to_59(schema: &Schema) -> Result<arrow_schema_59::Schema> {
 
 /// Moves an Arrow 60 record batch to Arrow 59 without copying its buffers. The
 /// schema, including its metadata, and the row count are kept. Only
-/// `krishiv-connectors-lance` may call it (Lance writes).
+/// `krishiv-connectors-lance` and `krishiv-connectors-paimon` may call it (Lance writes).
 ///
 /// # Errors
 /// `INTERNAL_ERROR` if the export, the import or the imported data's full

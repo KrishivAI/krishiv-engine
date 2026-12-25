@@ -101,6 +101,7 @@ pub mod parameter_types;
 pub mod show {
     pub use crate::dataframe::show::{ShowOptions, render};
 }
+mod paimon;
 mod partition_advice;
 mod partition_keys;
 mod partitions;
@@ -134,7 +135,7 @@ mod system;
 mod system_catalogs;
 mod system_groups;
 mod table_commands;
-#[cfg(any(feature = "delta", feature = "lance"))]
+#[cfg(any(feature = "delta", feature = "lance", feature = "paimon"))]
 mod table_root;
 mod telemetry;
 mod trace_context;

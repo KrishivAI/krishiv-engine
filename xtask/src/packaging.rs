@@ -252,6 +252,15 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "paimon-catalog",
+        name: "Paimon catalogs",
+        source: Source::Feature("krishiv-catalogs", "paimon-session"),
+        everywhere: Some(
+            "no artifact enables `krishiv-catalogs/paimon-session` yet; `cargo install krishiv-cli --features catalog-paimon` serves them",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "kafka",
         name: "Kafka sources and sinks",
         source: Source::Crate("krishiv-connectors-kafka"),

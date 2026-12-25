@@ -1,0 +1,19 @@
+{
+  "version" : 3,
+  "uuid" : "b994b959-c164-41a3-b200-1bbba368d85e",
+  "id" : 5,
+  "schemaId" : 0,
+  "baseManifestList" : "manifest-list-b2c0494f-8fcc-4374-bf3a-b73ff3bd06ac-0",
+  "baseManifestListSize" : 1338,
+  "deltaManifestList" : "manifest-list-b2c0494f-8fcc-4374-bf3a-b73ff3bd06ac-1",
+  "deltaManifestListSize" : 1263,
+  "commitUser" : "995cb2c6-e31e-4d60-b8a7-bda6589ae671",
+  "writerVersion" : "java-2.1.1-a3a9c06a687df303144e4ff70afc4cc7d4d694c1",
+  "commitIdentifier" : 9223372036854775807,
+  "commitKind" : "OVERWRITE",
+  "timeMillis" : 1798187605312,
+  "totalRecordCount" : 1,
+  "deltaRecordCount" : -3,
+  "nextRowId" : 0,
+  "operation" : "OVERWRITE"
+}

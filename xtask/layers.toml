@@ -35,6 +35,7 @@ krishiv-connectors-iceberg = 5
 krishiv-catalogs = 5
 krishiv-connectors-delta = 5
 krishiv-connectors-lance = 5
+krishiv-connectors-paimon = 5
 krishiv-connectors-cdc = 5
 krishiv-connect = 6
 krishiv-connect-server = 6

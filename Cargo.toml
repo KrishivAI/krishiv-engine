@@ -226,6 +226,11 @@ lance-jsonb = { version = "=15.0.0", default-features = false }
 lance-select = { version = "=15.0.0", default-features = false }
 lance-table = { version = "=15.0.0", default-features = false }
 lance-table-runtime = { version = "=15.0.0", default-features = false }
+# Apache Paimon (ADR 0028, decision 23 of 2026-12-25): metadata, planning and commits for krishiv-connectors-paimon
+# only. The fork is 0.5.0 with ORC, Mosaic, full-text and vector search behind features. It stands on opendal-core,
+# which brings anyhow; no other crate may use either.
+paimon = { git = "https://github.com/KrishivAI/paimon-rust", rev = "0c76797d5a020859c30eaebc2679cfd13a029f49", version = "0.5.0", default-features = false }
+opendal-core = { version = "=0.59.5", default-features = false }
 iceberg = { version = "0.11.0", default-features = false }
 # `iceberg`'s `Storage`/`StorageFactory` are `#[typetag::serde]` traits: Krishiv's
 # implementation in krishiv-connectors-iceberg registers through the same crate

@@ -316,6 +316,8 @@ pub(crate) struct FileScans {
     pub(crate) memory: Arc<dyn krishiv_memory::MemoryPool>,
     /// The Lance tables the query reads.
     pub(crate) lance: Arc<crate::lance::LanceReads>,
+    /// The Paimon tables the query reads.
+    pub(crate) paimon: Arc<crate::paimon::PaimonReads>,
 }
 
 impl FileScans {
@@ -426,6 +428,12 @@ impl fmt::Debug for QueryCatalog {
 }
 
 impl QueryCatalog {
+    /// The Paimon tables of this query.
+    #[cfg(feature = "paimon")]
+    pub(crate) fn paimon(&self) -> &crate::paimon::PaimonReads {
+        &self.scans.paimon
+    }
+
     pub(crate) fn new(
         session: Arc<SessionCatalog>,
         cache: Arc<RelationCache>,
@@ -724,9 +732,12 @@ impl QueryCatalog {
         if self.reads(plan, crate::delta::is_delta) {
             return Err(unsupported("a Delta scan in a distributed stage"));
         }
-        // Nor the session's Lance tables.
+        // Nor the session's Lance and Paimon tables.
         if self.reads(plan, crate::lance::is_lance) {
             return Err(unsupported("a Lance scan in a distributed stage"));
+        }
+        if self.reads(plan, crate::paimon::is_paimon) {
+            return Err(unsupported("a Paimon scan in a distributed stage"));
         }
         for scan in scans {
             match &scan.scan.source {
@@ -1585,6 +1596,9 @@ impl TableProviderResolver for QueryCatalog {
                         if crate::lance::is_lance(&effective) {
                             return self.scans.lance.provider(&effective);
                         }
+                        if crate::paimon::is_paimon(&effective) {
+                            return self.scans.paimon.provider(&effective);
+                        }
                         self.files_provider(&key)
                     }
                     // Views are inlined as subqueries before analysis, so
@@ -1601,6 +1615,9 @@ impl TableProviderResolver for QueryCatalog {
             }
             source @ ReadSource::Files { .. } if crate::lance::is_lance(source) => {
                 self.scans.lance.provider(source)
+            }
+            source @ ReadSource::Files { .. } if crate::paimon::is_paimon(source) => {
+                self.scans.paimon.provider(source)
             }
             source @ ReadSource::Files { .. } => {
                 self.files_provider(&FilesKey::Read(source.clone()))

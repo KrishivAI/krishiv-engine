@@ -496,9 +496,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The Lance half of the Arrow bridge (FFI) is off by default.
       - run: cargo clippy -p krishiv-arrow-bridge --all-targets --features arrow-59 --locked -- -D warnings
-      # telemetry-otlp and lance are off in every default build: compile their code and tests here too, and
+      # telemetry-otlp, lance and paimon are off in every default build: compile their code and tests here too, and
       # keep OpenTelemetry out of the default dependency tree (T125 section 6.5).
-      - run: cargo clippy -p krishiv-session --all-targets --features telemetry-otlp,lance --locked -- -D warnings
+      - run: cargo clippy -p krishiv-session --all-targets --features telemetry-otlp,lance,paimon --locked -- -D warnings
       - run: |
           cargo tree -e normal -p krishiv --locked > "$RUNNER_TEMP/tree.txt"
           ! grep -q opentelemetry "$RUNNER_TEMP/tree.txt"
@@ -686,7 +686,7 @@ jobs:
           if in_scope krishiv-session; then
             cargo nextest run -p krishiv-session --test it -E 'test(/^delta_disabled::/)' --locked
             cargo nextest run -p krishiv-session --features telemetry-otlp --test otlp_collector --locked
-            cargo nextest run -p krishiv-session --features lance --test lance_tables --test lance_types --locked
+            cargo nextest run -p krishiv-session --features lance,paimon --test lance_tables --test lance_types --test paimon_tables --locked
             # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
             # and the JWT verifier against keys generated per run.
             cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/)' --locked
@@ -708,7 +708,7 @@ jobs:
           # The external catalog clients (Hive metastore, Iceberg REST) are feature-gated; their hostile-catalog tests
           # run here, not only nightly. The Docker acceptance against Apache's REST fixture is env-gated (skipped).
           if in_scope krishiv-catalogs; then
-            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session,hive-session,glue-session,lance-namespace-session --locked
+            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session,hive-session,glue-session,lance-namespace-session,paimon-session --locked
           fi
       - name: Disk left
         if: always() && needs.changes.outputs.full == 'true'

@@ -15,18 +15,18 @@ use krishiv_common::error::{
 use krishiv_common::secret::OptionValue;
 use krishiv_connectors_lance::alter::AlterRequest;
 use krishiv_connectors_lance::{
-    ElsewhereCheck, LanceCaches, LanceLocation, LanceReadOptions, LanceRef, LanceTable,
-    NewLanceTable,
+    LanceCaches, LanceLocation, LanceReadOptions, LanceRef, LanceTable, NewLanceTable,
 };
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::analyzer::{AllowAll, SessionZone, TableColumn, timestamp_micros};
+use krishiv_plan::analyzer::{SessionZone, TableColumn, timestamp_micros};
 use krishiv_plan::{ReadSource, TableVersionSpec, TimeTravel, TimeTravelOption};
 use krishiv_types::{DataType, StructField};
 use url::Url;
 
 use super::LanceInputs;
-use crate::access::PathPrefixPolicy;
-use crate::table_root::{fields_columns, internal, located, same_columns, table_key, unsupported};
+use crate::table_root::{
+    elsewhere, fields_columns, internal, located, same_columns, table_key, unsupported,
+};
 
 /// The runtime's cross-query cache of Lance's file metadata.
 #[derive(Debug)]
@@ -52,18 +52,6 @@ struct Wanted {
     read: LanceReadOptions,
     /// The query-local key: the table and the version asked for.
     key: String,
-}
-
-/// Which files outside a table's folder its metadata may lead to: every one, or when `confine`
-/// (a server) those `config`'s path settings allow a user to read.
-fn elsewhere(config: &Config, confine: bool) -> Result<ElsewhereCheck, KrishivError> {
-    if !confine {
-        return Ok(Arc::new(|_: &str| true));
-    }
-    let policy = PathPrefixPolicy::from_config(config, Arc::new(AllowAll))?;
-    Ok(Arc::new(move |place: &str| {
-        policy.allows(&OptionValue::Plain(place.to_owned()))
-    }))
 }
 
 /// The Lance tables of one query, by [`Wanted::key`].
@@ -354,47 +342,5 @@ impl LanceReads {
         self.find(&self.wanted(source)?.key)
             .map(|t| Arc::new(t.writable(self.inputs.runtime.clone())) as Arc<dyn TableProvider>)
             .ok_or_else(|| internal("a Lance scan whose table was not opened before planning"))
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use krishiv_common::config::Config;
-
-    use super::elsewhere;
-
-    #[test]
-    fn a_server_reads_other_folders_only_where_the_path_settings_allow() {
-        let dir = tempfile::tempdir().unwrap();
-        let allowed = dir.path().join("allowed");
-        let secret = dir.path().join("secret");
-        std::fs::create_dir(&allowed).unwrap();
-        std::fs::create_dir(&secret).unwrap();
-        let link = allowed.join("link");
-        std::os::unix::fs::symlink(&secret, &link).unwrap();
-        let config = Config::from_pairs([
-            ("krishiv.io.local.allowedRoots", allowed.to_str().unwrap()),
-            ("krishiv.io.objectStore.allowedPrefixes", "s3://lake/data"),
-        ])
-        .unwrap()
-        .0;
-        let file = |p: &std::path::Path| format!("file:{}", p.join("a.lance").display());
-        let server = elsewhere(&config, true).unwrap();
-        assert!(server(&file(&allowed)));
-        assert!(server("s3://lake/data/a.lance"));
-        for refused in [
-            file(&secret),
-            file(&link),
-            file(&allowed.join("../secret")),
-            "s3://lake/data2/a.lance".to_owned(),
-            "s3://other/data/a.lance".to_owned(),
-        ] {
-            assert!(!server(&refused), "{refused}");
-        }
-        // No setting: nothing is allowed. Outside a server the user's own rights decide.
-        assert!(!elsewhere(&Config::default(), true).unwrap()(&file(
-            &allowed
-        )));
-        assert!(elsewhere(&config, false).unwrap()(&file(&secret)));
     }
 }

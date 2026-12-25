@@ -1,0 +1,19 @@
+{
+  "version" : 3,
+  "uuid" : "de1d32e9-29be-4def-b308-600e119503fb",
+  "id" : 1,
+  "schemaId" : 0,
+  "baseManifestList" : "manifest-list-859d2f83-2891-4e79-b498-49753d6a4c3b-0",
+  "baseManifestListSize" : 1158,
+  "deltaManifestList" : "manifest-list-859d2f83-2891-4e79-b498-49753d6a4c3b-1",
+  "deltaManifestListSize" : 1263,
+  "commitUser" : "7ef33645-7ca7-47c6-8dfe-03c8ab1edf60",
+  "writerVersion" : "java-2.1.1-a3a9c06a687df303144e4ff70afc4cc7d4d694c1",
+  "commitIdentifier" : 9223372036854775807,
+  "commitKind" : "APPEND",
+  "timeMillis" : 1798187592848,
+  "totalRecordCount" : 6,
+  "deltaRecordCount" : 6,
+  "nextRowId" : 0,
+  "operation" : "WRITE"
+}

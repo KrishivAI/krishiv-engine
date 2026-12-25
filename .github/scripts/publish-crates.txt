@@ -14,6 +14,7 @@ krishiv-exec
 krishiv-connectors-iceberg
 krishiv-connectors-delta
 krishiv-connectors-lance
+krishiv-connectors-paimon
 krishiv-plan-codec
 krishiv-udf-pool
 krishiv-sql

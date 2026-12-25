@@ -1,0 +1,24 @@
+{
+  "version" : 3,
+  "id" : 1,
+  "fields" : [ {
+    "id" : 0,
+    "name" : "id",
+    "type" : "INT"
+  }, {
+    "id" : 1,
+    "name" : "x",
+    "type" : "INT"
+  }, {
+    "id" : 2,
+    "name" : "y",
+    "type" : "STRING"
+  } ],
+  "highestFieldId" : 2,
+  "partitionKeys" : [ ],
+  "primaryKeys" : [ ],
+  "options" : {
+    "owner" : "spark"
+  },
+  "timeMillis" : 1797953542185
+}

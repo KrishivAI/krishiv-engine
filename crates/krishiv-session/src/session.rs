@@ -1250,6 +1250,16 @@ impl Session {
             .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
         );
         let declared_paths = Arc::clone(&paths);
+        let paimon = Arc::new(crate::paimon::PaimonReads::new(
+            crate::paimon::PaimonInputs {
+                io: io.clone(),
+                paths: Arc::clone(&paths),
+                stores: Arc::clone(&stores),
+                runtime: self.state.runtime.executor.io_handle().clone(),
+                config: Arc::clone(&config),
+                confine: self.declared_catalogs().confines(),
+            },
+        ));
         let lance = Arc::new(crate::lance::LanceReads::new(crate::lance::LanceInputs {
             io: io.clone(),
             paths: Arc::clone(&paths),
@@ -1286,6 +1296,7 @@ impl Session {
             relations: Arc::clone(&self.state.relations),
             memory: Arc::clone(&self.state.memory),
             lance: Arc::clone(&lance),
+            paimon: Arc::clone(&paimon),
         };
         let declared = self.declared_catalogs().for_query(
             crate::catalog_registry::ScanInputs::new(
@@ -1296,6 +1307,7 @@ impl Session {
                 self.declared_stores(&config),
             ),
             Arc::clone(&lance),
+            Arc::clone(&paimon),
             self.write_open,
         );
         let catalog = Arc::new(QueryCatalog::new(
@@ -1388,6 +1400,7 @@ impl Session {
                 files,
                 delta,
                 lance,
+                paimon,
             })),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to

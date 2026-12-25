@@ -23,8 +23,8 @@
 //! `spark.sql.catalog.*` settings are read here, never stored as engine configuration, and handed
 //! to the runtime in server mode with the factories this build carries (`iceberg-rest` with the
 //! `catalog-iceberg-rest` feature, `sql` with `catalog-sql`, `unity` with `catalog-unity`,
-//! `hive` with `catalog-hive`, `glue` with `catalog-glue`, `lance` with `catalog-lance`). The runtime parses and
-//! checks them before either listener binds (types without a factory, literal secrets, endpoint addresses the egress
+//! `hive` with `catalog-hive`, `glue` with `catalog-glue`, `lance` with `catalog-lance`, `paimon` with
+//! `catalog-paimon`). The runtime parses and checks them before either listener binds (types without a factory, literal secrets, endpoint addresses the egress
 //! rule refuses, unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
 
@@ -551,6 +551,8 @@ fn catalog_setup() -> CatalogSetup {
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::GlueFactory));
     #[cfg(feature = "catalog-lance")]
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::LanceFactory));
+    #[cfg(feature = "catalog-paimon")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::PaimonFactory));
     setup
 }
 

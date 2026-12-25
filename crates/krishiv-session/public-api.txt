@@ -1037,9 +1037,11 @@ pub fn krishiv_session::catalog_registry::IdentityKey::hash<__H: core::hash::Has
 impl core::marker::StructuralPartialEq for krishiv_session::catalog_registry::IdentityKey
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::LoadedDeclared
 pub krishiv_session::catalog_registry::LoadedDeclared::meta: krishiv_plan::analyzer::catalog::TableMeta
+pub krishiv_session::catalog_registry::LoadedDeclared::paimon: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::LoadedDeclared::table: core::option::Option<alloc::sync::Arc<dyn krishiv_session::catalog_registry::DeclaredTable>>
 impl krishiv_session::catalog_registry::LoadedDeclared
 pub fn krishiv_session::catalog_registry::LoadedDeclared::new(krishiv_plan::analyzer::catalog::TableMeta, core::option::Option<alloc::sync::Arc<dyn krishiv_session::catalog_registry::DeclaredTable>>) -> Self
+pub fn krishiv_session::catalog_registry::LoadedDeclared::paimon(krishiv_plan::analyzer::catalog::TableMeta, alloc::string::String) -> Self
 impl core::clone::Clone for krishiv_session::catalog_registry::LoadedDeclared
 pub fn krishiv_session::catalog_registry::LoadedDeclared::clone(&self) -> krishiv_session::catalog_registry::LoadedDeclared
 impl core::fmt::Debug for krishiv_session::catalog_registry::LoadedDeclared

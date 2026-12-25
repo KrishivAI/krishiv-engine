@@ -1,0 +1,28 @@
+{
+  "version" : 3,
+  "id" : 0,
+  "fields" : [ {
+    "id" : 0,
+    "name" : "k",
+    "type" : "INT NOT NULL"
+  }, {
+    "id" : 1,
+    "name" : "s",
+    "type" : "BIGINT"
+  }, {
+    "id" : 2,
+    "name" : "m",
+    "type" : "INT"
+  } ],
+  "highestFieldId" : 2,
+  "partitionKeys" : [ ],
+  "primaryKeys" : [ "k" ],
+  "options" : {
+    "bucket" : "1",
+    "owner" : "spark",
+    "fields.s.aggregate-function" : "sum",
+    "fields.m.aggregate-function" : "max",
+    "merge-engine" : "aggregation"
+  },
+  "timeMillis" : 1797953541239
+}

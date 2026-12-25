@@ -11,7 +11,7 @@ C Data Interface, without copying buffers (one that is not aligned for its type 
   `PARQUET:field_id`, byte-identical) and the metadata tables (`inspect`). Its data batches never cross; Krishiv reads
   those files itself.
 - **59 to 60 and 60 to 59, Lance.** Table data crosses, on reads and writes. Behind the feature `arrow-59` (off by
-  default); only `krishiv-connectors-lance` may enable it and call these functions.
+  default); only `krishiv-connectors-lance` and `krishiv-connectors-paimon` may enable it and call these functions.
 
 ## Key files
 - `src/lib.rs` the public surface (safe): `schema_58_to_60`, `record_batch_58_to_60`, `schema_59_to_60`,

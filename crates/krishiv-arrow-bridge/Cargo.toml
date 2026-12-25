@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 default = []
-# Arrow 59 <-> 60, for krishiv-connectors-lance only (ADR 0029 update 2026-12-22).
+# Arrow 59 <-> 60, for krishiv-connectors-lance and krishiv-connectors-paimon only (ADR 0029 update 2026-12-22).
 arrow-59 = ["dep:arrow-array-59", "dep:arrow-schema-59"]
 
 [dependencies]

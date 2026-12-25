@@ -80,6 +80,10 @@ impl QueryCatalog {
                 Box::pin(self.scans.lance.open_scanned(source, table)).await?;
                 continue;
             }
+            if crate::paimon::is_paimon(source) {
+                Box::pin(self.scans.paimon.open_scanned(source, table)).await?;
+                continue;
+            }
             let ReadSource::Files {
                 format,
                 paths,

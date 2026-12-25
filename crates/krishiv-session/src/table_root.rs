@@ -1,16 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What the reads of Delta and Lance tables share: the store and root URL of a table read by
-//! path, its query-local key, and its columns as the analyzer takes them.
+//! What the reads of Delta, Lance and Paimon tables share: the store and root URL of a table read
+//! by path, its query-local key, and its columns as the analyzer takes them.
 
 use std::collections::BTreeMap;
+#[cfg(any(feature = "lance", feature = "paimon"))]
+use std::sync::Arc;
 
+#[cfg(any(feature = "lance", feature = "paimon"))]
+use krishiv_common::config::Config;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::PathLocator;
 use krishiv_io::StoreId;
+#[cfg(any(feature = "lance", feature = "paimon"))]
+use krishiv_plan::analyzer::AllowAll;
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 use url::Url;
+
+#[cfg(any(feature = "lance", feature = "paimon"))]
+use crate::access::PathPrefixPolicy;
+
+/// Whether a file outside a table's folder may be read.
+#[cfg(any(feature = "lance", feature = "paimon"))]
+pub(crate) type Elsewhere = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Which files outside a table's folder its metadata may lead to: every one, or when `confine`
+/// (a server) those `config`'s path settings allow a user to read.
+///
+/// # Errors
+/// A path setting that is not valid.
+#[cfg(any(feature = "lance", feature = "paimon"))]
+pub(crate) fn elsewhere(config: &Config, confine: bool) -> Result<Elsewhere, KrishivError> {
+    if !confine {
+        return Ok(Arc::new(|_: &str| true));
+    }
+    let policy = PathPrefixPolicy::from_config(config, Arc::new(AllowAll))?;
+    Ok(Arc::new(move |place: &str| {
+        policy.allows(&OptionValue::Plain(place.to_owned()))
+    }))
+}
 
 /// The store and root URL of the table of `format` (its name in messages) read from `paths`.
 ///
@@ -138,5 +167,47 @@ mod local_dir_path_tests {
     fn a_windows_drive_path_is_already_absolute_only_on_windows() {
         assert_eq!(local_dir_path_for("C:/Users/t", true), "C:/Users/t");
         assert_eq!(local_dir_path_for("C:/Users/t", false), "/C:/Users/t");
+    }
+}
+
+#[cfg(all(test, unix, any(feature = "lance", feature = "paimon")))]
+mod tests {
+    use krishiv_common::config::Config;
+
+    use super::elsewhere;
+
+    #[test]
+    fn a_server_reads_other_folders_only_where_the_path_settings_allow() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = dir.path().join("allowed");
+        let secret = dir.path().join("secret");
+        std::fs::create_dir(&allowed).unwrap();
+        std::fs::create_dir(&secret).unwrap();
+        let link = allowed.join("link");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let config = Config::from_pairs([
+            ("krishiv.io.local.allowedRoots", allowed.to_str().unwrap()),
+            ("krishiv.io.objectStore.allowedPrefixes", "s3://lake/data"),
+        ])
+        .unwrap()
+        .0;
+        let file = |p: &std::path::Path| format!("file:{}", p.join("a.lance").display());
+        let server = elsewhere(&config, true).unwrap();
+        assert!(server(&file(&allowed)));
+        assert!(server("s3://lake/data/a.lance"));
+        for refused in [
+            file(&secret),
+            file(&link),
+            file(&allowed.join("../secret")),
+            "s3://lake/data2/a.lance".to_owned(),
+            "s3://other/data/a.lance".to_owned(),
+        ] {
+            assert!(!server(&refused), "{refused}");
+        }
+        // No setting: nothing is allowed. Outside a server the user's own rights decide.
+        assert!(!elsewhere(&Config::default(), true).unwrap()(&file(
+            &allowed
+        )));
+        assert!(elsewhere(&config, false).unwrap()(&file(&secret)));
     }
 }

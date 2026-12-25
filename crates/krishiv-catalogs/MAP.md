@@ -141,6 +141,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `http(s)` `uri` is a server, any other a directory opened by `krishiv-session`'s `CatalogStores`. A directory's tables are in the fixed
   namespace `default`, because name resolution refuses a two-part name for every declared catalog. Scans are refused by name (no reader yet).
   `DROP TABLE` deregisters, `PURGE` deletes; `CREATE TABLE` only registers (`USING lance LOCATION`, no columns). Tests: `declared/lance_tests.rs`.
+- `src/declared/paimon.rs` (feature `paimon-session`; `krishiv-cli` feature `catalog-paimon`, which no artifact enables) `PaimonFactory`: `uri` is a
+  warehouse folder opened by `krishiv-session`'s `CatalogStores`, one `<database>.db` folder per database (`PaimonWarehouse` of the connector crate).
+  Names are used as written. `warehouse`, `storage = vended` and `auth` are refused by key; so are nested schemas, a schema's comment, location or
+  properties, a table with a location or another provider, and versions. `DROP TABLE` deletes the data. Tests: `paimon_tests.rs` (SQL on a temporary folder).
 - `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
   registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` is ignored (as Spark), `storage = vended` (UC-3) builds a
   `VendedRead` per loaded table (keyed as Iceberg REST's, with the catalog's `Instance`) whose first answer is fetched at the first open, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with
