@@ -710,6 +710,18 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_SECRET_NOT_FOUND" : {
+    "message" : [
+      "No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`)."
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_SECRET_UNAVAILABLE" : {
+    "message" : [
+      "The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_SERVER_DRAINING" : {
     "message" : [
       "The server is shutting down and takes no new work. Reconnect once it is back, or to another server."

@@ -37,6 +37,7 @@ mod optimizer;
 mod result_cache;
 mod runtime_filter;
 mod runtime_filter_bloom;
+mod secrets;
 mod server;
 mod spill;
 mod sql_session;
@@ -100,6 +101,7 @@ pub use runtime_filter::{
     RUNTIME_FILTER_EXACT_SET_MAX_VALUES, RUNTIME_FILTER_IN_LIST_MAX_VALUES,
 };
 pub use runtime_filter_bloom::*;
+pub use secrets::{SECRETS_MAX_STALE_INTERVALS, SECRETS_REFRESH_INTERVAL};
 // Every public item of `server` and `state` is a config entry.
 pub use server::*;
 pub use spill::{
@@ -288,6 +290,8 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SPILL_COMPRESSION,
     &SPILL_ZSTD_LEVEL,
     &SPILL_DROP_BEHIND_BYTES,
+    &SECRETS_REFRESH_INTERVAL,
+    &SECRETS_MAX_STALE_INTERVALS,
     &STATE_MAX_INSTANCES_PER_WORKER,
     &STATE_PUT_BUFFER_BYTES,
     &STATE_BLOCK_CACHE_BYTES,

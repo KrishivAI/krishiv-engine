@@ -26,6 +26,7 @@ pub mod anchored_dir;
 pub mod beneath;
 pub mod block_cache;
 pub mod cache;
+mod cached_secrets;
 mod coalesce;
 mod directories;
 pub mod distinct_samples;
@@ -76,6 +77,8 @@ pub use self::block_cache::{
     ObjectSize,
 };
 pub use self::cache::{CacheKey, CacheStats, MetadataCache};
+use self::cached_secrets::CachedSecrets;
+pub use self::cached_secrets::SecretRefresh;
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
 use self::directories::without_markers;
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
@@ -644,7 +647,7 @@ impl IoScheduler {
         IoContext {
             sched: Arc::clone(self),
             counters: Arc::new(IoCounters::default()),
-            secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
+            secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets), None)),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
             read_budget: None,
@@ -885,68 +888,6 @@ pub struct IoContext {
     read_budget: Option<Arc<ReadBudget>>,
 }
 
-/// Secrets resolved once per query: a later request for the same reference
-/// costs no provider round trip. The plaintext stays in [`SecretString`]s
-/// (zeroed on drop) and dies with the query's context.
-#[derive(Debug)]
-struct CachedSecrets {
-    inner: Arc<dyn SecretResolver>,
-    resolved: std::sync::Mutex<HashMap<(String, String, String), SecretString>>,
-}
-
-impl CachedSecrets {
-    fn new(inner: Arc<dyn SecretResolver>) -> Self {
-        Self {
-            inner,
-            resolved: std::sync::Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Keyed by principal too: a value resolved for one principal is never
-    /// answered to another.
-    fn cache_key(principal: &Principal, scope: &str, key: &str) -> (String, String, String) {
-        (principal.id(), scope.to_owned(), key.to_owned())
-    }
-
-    fn cached(&self, principal: &Principal, scope: &str, key: &str) -> Option<SecretString> {
-        self.resolved
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&Self::cache_key(principal, scope, key))
-            .cloned()
-    }
-}
-
-impl SecretResolver for CachedSecrets {
-    fn resolve<'a>(
-        &'a self,
-        principal: &'a Principal,
-        scope: &'a str,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<SecretString>> {
-        Box::pin(async move {
-            // A context nobody told who it acts for resolves nothing: fail closed.
-            if principal.is_unset() {
-                return Err(krishiv_common::error::KrishivInsufficientPermissions {
-                    principal: "(none)".to_owned(),
-                    privilege: "USAGE".to_owned(),
-                    securable: format!("SECRET {scope}"),
-                }
-                .into());
-            }
-            if let Some(s) = self.cached(principal, scope, key) {
-                return Ok(s);
-            }
-            let s = self.inner.resolve(principal, scope, key).await?;
-            self.resolved
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(Self::cache_key(principal, scope, key), s.clone());
-            Ok(s)
-        })
-    }
-}
-
 /// Bytes read for file metadata, with the memory they hold reserved from
 /// the query's pool (when the context has one, [`IoContext::with_memory`]);
 /// released when dropped. Data reads are reserved by the scan instead.
@@ -985,7 +926,20 @@ impl IoContext {
     /// reference once per context).
     #[must_use]
     pub fn with_secrets(mut self, secrets: Arc<dyn SecretResolver>) -> Self {
-        self.secrets = Arc::new(CachedSecrets::new(secrets));
+        self.secrets = Arc::new(CachedSecrets::new(secrets, None));
+        self
+    }
+
+    /// [`Self::with_secrets`], asking `secrets` again for a value older than
+    /// [`SecretRefresh::interval`], so that a long query sees a rotated or a
+    /// revoked secret.
+    #[must_use]
+    pub fn with_refreshed_secrets(
+        mut self,
+        secrets: Arc<dyn SecretResolver>,
+        refresh: SecretRefresh,
+    ) -> Self {
+        self.secrets = Arc::new(CachedSecrets::new(secrets, Some(refresh)));
         self
     }
 
