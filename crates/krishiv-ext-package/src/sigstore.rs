@@ -144,9 +144,12 @@ fn signer(certificate: &CertificateInfo) -> Result<Signer, String> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::fs;
 
     use super::*;
-    use crate::{ExtensionError, GITHUB_ISSUER, Mismatch, Refusal, Request, TrustPolicy, check};
+    use crate::{
+        ExtensionError, GITHUB_ISSUER, Mismatch, Refusal, Request, Store, TrustPolicy, check,
+    };
 
     /// A file of our release 0.3.2 and the attestation our release workflow made for it.
     const FILE: &[u8] = include_bytes!("../tests/data/krishiv-0.3.2-SHA256SUMS");
@@ -227,6 +230,51 @@ names = ["*"]
             HashSet::from([digest]),
         );
         assert_eq!(check_with(FILE, BUNDLE, &blocked), Refusal::Blocked(digest));
+    }
+
+    /// The signed file is not a package, so `install` would refuse it: the test writes the store's files itself.
+    #[test]
+    fn every_load_checks_the_real_bundle_again() {
+        let verifier = SigstoreVerifier::public().unwrap();
+        let load = |file: &[u8], bundle: Option<&str>, policy: &TrustPolicy| {
+            let home = tempfile::tempdir().unwrap();
+            let folder = home.path().join("extensions/v1/wasm/acme_geo/1.2.0");
+            let digest = Digest::of(file);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(format!("{digest}.kext")), file).unwrap();
+            if let Some(bundle) = bundle {
+                fs::write(folder.join(format!("{digest}.kext.sigstore.json")), bundle).unwrap();
+            }
+            match Store::new(home.path()).load("acme_geo", "1.2.0", policy, &verifier, 1 << 20) {
+                Err(ExtensionError::Invalid { refusal, .. }) => refusal,
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        };
+
+        // Only the check after the signature refuses it, so the stored bundle was read and verified.
+        let refusal = load(FILE, Some(BUNDLE), &policy(ENTRY));
+        assert!(matches!(refusal, Refusal::Archive(_)), "{refusal:?}");
+
+        let mut changed = FILE.to_vec();
+        changed[0] ^= 1;
+        let refusal = load(&changed, Some(BUNDLE), &policy(ENTRY));
+        assert!(matches!(refusal, Refusal::Signature(_)), "{refusal:?}");
+
+        assert_eq!(load(FILE, None, &policy(ENTRY)), Refusal::Unsigned);
+
+        let other = policy(&ENTRY.replace("KrishivAI/", "acme/"));
+        let mismatch = Mismatch::Repository("KrishivAI/krishiv-engine".into());
+        assert_eq!(
+            load(FILE, Some(BUNDLE), &other),
+            Refusal::Publisher(mismatch)
+        );
+
+        let digest = Digest::of(FILE);
+        let blocked = TrustPolicy::server(
+            vec![toml::from_str(ENTRY).unwrap()],
+            HashSet::from([digest]),
+        );
+        assert_eq!(load(FILE, Some(BUNDLE), &blocked), Refusal::Blocked(digest));
     }
 
     #[test]
