@@ -176,6 +176,26 @@ impl Session {
                 }
                 Err(e) => Err(e),
             }
+        } else if loaded.name() == "compute_table_stats"
+            && let Some(id) = &target
+        {
+            let quoted = quote_all(&name_parts(id));
+            let snapshot_id = match args.get(1) {
+                Some(ProcedureValue::Long(id)) => Some(*id),
+                _ => None,
+            };
+            let columns = match args.get(2) {
+                Some(ProcedureValue::StringArray(names)) => Some(names.clone()),
+                _ => None,
+            };
+            // As above: the catalog's refusals first, then the session reads the snapshot.
+            match loaded.call(&ctx, args).await {
+                Ok(_) => {
+                    self.run_compute_table_stats(&quoted, snapshot_id, columns.as_deref())
+                        .await
+                }
+                Err(e) => Err(e),
+            }
         } else {
             loaded.call(&ctx, args).await
         };

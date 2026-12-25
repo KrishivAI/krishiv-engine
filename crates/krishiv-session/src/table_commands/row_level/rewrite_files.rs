@@ -207,10 +207,12 @@ impl Session {
         }))
     }
 
-    /// The row-level table of `quoted` and its columns, read at the table's current snapshot.
-    async fn rewrite_target(
+    /// The row-level table of `quoted` and its columns, read at the table's current snapshot, for
+    /// the procedure `procedure`.
+    pub(super) async fn rewrite_target(
         &self,
         quoted: &str,
+        procedure: &str,
     ) -> Result<(Arc<dyn RowLevelTable>, Vec<TableColumn>), KrishivError> {
         let plain = self.for_rewrite();
         let probe = plain
@@ -223,7 +225,7 @@ impl Session {
         let table = provider
             .row_level(RowLevelOperation::Delete)
             .ok_or_else(|| KrishivUnsupportedFeature {
-                feature: "rewrite_data_files on a table that is not an Iceberg table".to_owned(),
+                feature: format!("{procedure} on a table that is not an Iceberg table"),
             })?;
         let columns = probe
             .analyzed
@@ -264,7 +266,7 @@ impl Session {
         args: &RewriteArgs,
     ) -> Result<RecordBatch, KrishivError> {
         refuse_unsupported(args)?;
-        let (table, columns) = self.rewrite_target(quoted).await?;
+        let (table, columns) = self.rewrite_target(quoted, "rewrite_data_files").await?;
         let order = table.rewrite_order(&RewriteOrderRequest {
             table: name,
             strategy: args.strategy.as_deref(),

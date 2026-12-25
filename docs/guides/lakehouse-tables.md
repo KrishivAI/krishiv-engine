@@ -178,6 +178,7 @@ CALL lake.system.rewrite_data_files(table => 'sales.orders');
 CALL lake.system.rewrite_position_delete_files(table => 'sales.orders', options => map('rewrite-all', 'true'));
 CALL lake.system.rewrite_manifests('sales.orders');
 CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
+CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('customer_id', 'day'));
 ```
 
 | Procedure | Arguments | Not yet available (refused with `KRISHIV_UNSUPPORTED_FEATURE`) |
@@ -187,6 +188,12 @@ CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 | `rewrite_position_delete_files` | `options`, `where` | none |
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
+| `compute_table_stats` | `snapshot_id`, `columns` | none |
+
+`compute_table_stats` reads one snapshot (the current one, unless `snapshot_id` names another) and stores the number of
+distinct values of each column in a statistics file, which the optimizer then uses to order joins. Without `columns` it
+counts every top-level column that is not a struct, array or map. It returns the path of the file, and no row for a
+table without a snapshot.
 
 `rewrite_data_files` replaces every file it compacts in one commit, so a call that fails changes nothing. For a large
 table, set `partial-progress.enabled` to `true` in `options`: the call then commits as it goes, in at most

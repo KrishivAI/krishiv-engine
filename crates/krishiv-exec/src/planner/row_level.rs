@@ -543,6 +543,28 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         .into())
     }
 
+    /// The statistics a `compute_table_stats` call computes for `snapshot_id` (`None`: the
+    /// table's current snapshot) and `columns` (`None`: every column it can), with the arguments
+    /// checked; `None` when the table has no snapshot. `memory` is charged for what it collects.
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for an unknown snapshot or column or one without a
+    /// primitive type; `UNSUPPORTED_FEATURE` unless the table overrides it.
+    fn table_stats(
+        &self,
+        snapshot_id: Option<i64>,
+        columns: Option<&[String]>,
+        memory: krishiv_memory::Reservation,
+    ) -> futures::future::BoxFuture<'static, Result<Option<Box<dyn super::TableStats>>>> {
+        let _ = (snapshot_id, columns, memory);
+        Box::pin(async {
+            Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "computing statistics of this table".to_owned(),
+            }
+            .into())
+        })
+    }
+
     /// How many live data files the table holds now (what a `rewrite_data_files` result's added
     /// count is read from: files after, less files before, plus the files it replaced).
     ///

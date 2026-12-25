@@ -1221,6 +1221,7 @@ fn the_delta_connector_reads_the_same_option_keys() {
 
 pub(crate) mod rewrite_files;
 mod rewrite_scan;
+mod table_stats;
 
 #[cfg(test)]
 pub(crate) mod tests;

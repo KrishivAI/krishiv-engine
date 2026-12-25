@@ -435,41 +435,42 @@ fn iceberg_term(term: &Term) -> Result<(Vec<String>, SpecTransform), KrishivErro
     Ok(((*column).clone(), transform))
 }
 
+/// A type as Java's `Type.toString` writes it.
+pub(super) fn type_text(t: &Type) -> String {
+    match t {
+        Type::Primitive(iceberg::spec::PrimitiveType::Decimal { precision, scale }) => {
+            format!("decimal({precision}, {scale})")
+        }
+        Type::Primitive(iceberg::spec::PrimitiveType::Fixed(n)) => format!("fixed[{n}]"),
+        Type::Primitive(p) => p.to_string(),
+        Type::Struct(s) => struct_text(s),
+        Type::List(l) => format!("list<{}>", type_text(&l.element_field.field_type)),
+        Type::Map(m) => format!(
+            "map<{}, {}>",
+            type_text(&m.key_field.field_type),
+            type_text(&m.value_field.field_type)
+        ),
+        Type::Variant(_) => "variant".to_owned(),
+    }
+}
+
+/// A field as Java's `NestedField.toString` writes it.
+pub(super) fn field_text(f: &iceberg::spec::NestedField) -> String {
+    format!(
+        "{}: {}: {} {}{}",
+        f.id,
+        f.name,
+        if f.required { "required" } else { "optional" },
+        type_text(&f.field_type),
+        f.doc
+            .as_ref()
+            .map_or_else(String::new, |d| format!(" ({d})"))
+    )
+}
+
 /// A struct type as Java's `StructType.toString` writes it.
 pub(super) fn struct_text(s: &StructType) -> String {
-    fn ty(t: &Type) -> String {
-        match t {
-            Type::Primitive(iceberg::spec::PrimitiveType::Decimal { precision, scale }) => {
-                format!("decimal({precision}, {scale})")
-            }
-            Type::Primitive(iceberg::spec::PrimitiveType::Fixed(n)) => format!("fixed[{n}]"),
-            Type::Primitive(p) => p.to_string(),
-            Type::Struct(s) => struct_text(s),
-            Type::List(l) => format!("list<{}>", ty(&l.element_field.field_type)),
-            Type::Map(m) => format!(
-                "map<{}, {}>",
-                ty(&m.key_field.field_type),
-                ty(&m.value_field.field_type)
-            ),
-            Type::Variant(_) => "variant".to_owned(),
-        }
-    }
-    let fields: Vec<String> = s
-        .fields()
-        .iter()
-        .map(|f| {
-            format!(
-                "{}: {}: {} {}{}",
-                f.id,
-                f.name,
-                if f.required { "required" } else { "optional" },
-                ty(&f.field_type),
-                f.doc
-                    .as_ref()
-                    .map_or_else(String::new, |d| format!(" ({d})"))
-            )
-        })
-        .collect();
+    let fields: Vec<String> = s.fields().iter().map(|f| field_text(f)).collect();
     format!("struct<{}>", fields.join(", "))
 }
 

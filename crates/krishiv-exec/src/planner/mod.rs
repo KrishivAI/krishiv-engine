@@ -59,6 +59,7 @@ mod source_filter;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
+mod table_stats;
 mod window;
 mod write;
 
@@ -96,6 +97,7 @@ pub use table_base::{
     Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,
     WRITE_OUTCOME_METRIC, WriteRows,
 };
+pub use table_stats::TableStats;
 pub use write::{
     IDEMPOTENCY_KEY_OPTION, TableCapabilities, WriteMode, WriteRequest, idempotency_key_option,
 };

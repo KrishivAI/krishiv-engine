@@ -3,7 +3,8 @@
 //! PR-36e): [`procedure`] gives the `system` procedures of this build, with Iceberg's
 //! parameter lists in Java's order; `expire_snapshots` (`expire.rs`), `remove_orphan_files` and
 //! `rewrite_manifests` (`rewrite_manifests.rs`) and `rewrite_position_delete_files`
-//! (`rewrite_deletes.rs`) run here, `rewrite_data_files` in the session;
+//! (`rewrite_deletes.rs`) run here, `rewrite_data_files` and
+//! `compute_table_stats` (`table_stats.rs`) in the session;
 //! the procedures that move `main` or a branch, and `ancestors_of`, change refs only (`refs.rs`);
 //! a name outside this build is refused.
 
@@ -36,6 +37,7 @@ pub(crate) mod rewrite_manifests;
 pub(crate) mod rewrite_options;
 pub(crate) mod rewrite_plan;
 pub(crate) mod sort_order;
+pub(crate) mod table_stats;
 
 /// `(name, location)` of each other table of a namespace.
 pub type SiblingLocations = Vec<(String, String)>;
@@ -109,6 +111,11 @@ const REWRITE_DATA_FILES: &[ProcedureParameter] = &[
     opt("options", T::StringMap),
     opt("where", T::String),
     opt("branch", T::String),
+];
+const COMPUTE_TABLE_STATS: &[ProcedureParameter] = &[
+    req("table", T::String),
+    opt("snapshot_id", T::Long),
+    opt("columns", T::StringArray),
 ];
 const REMOVE_ORPHAN_FILES: &[ProcedureParameter] = &[
     req("table", T::String),
@@ -189,12 +196,13 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 12] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
     "rewrite_position_delete_files",
     "remove_orphan_files",
+    "compute_table_stats",
     "fast_forward",
     "set_current_snapshot",
     "rollback_to_snapshot",
@@ -267,6 +275,7 @@ impl Procedure for Maintenance {
             "rewrite_manifests" => REWRITE_MANIFESTS,
             "rewrite_data_files" => REWRITE_DATA_FILES,
             "rewrite_position_delete_files" => REWRITE_POSITION_DELETE_FILES,
+            "compute_table_stats" => COMPUTE_TABLE_STATS,
             "fast_forward" => FAST_FORWARD,
             "set_current_snapshot" => SET_CURRENT_SNAPSHOT,
             "rollback_to_snapshot" => ROLLBACK_TO_SNAPSHOT,
@@ -321,7 +330,7 @@ impl Procedure for Maintenance {
             }
             match self.name {
                 "expire_snapshots" => self.expire(table, &args, ctx.memory.as_ref()).await,
-                "rewrite_data_files" => self.open_for_rewrite(table).await,
+                "rewrite_data_files" | "compute_table_stats" => self.open_for_rewrite(table).await,
                 "rewrite_manifests" => {
                     self.rewrite_manifests(table, &args, ctx.memory.as_ref())
                         .await
@@ -515,8 +524,9 @@ impl Maintenance {
         Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
     }
 
-    /// `rewrite_data_files` runs in the session, which has the query context its scans and
-    /// writes need (`krishiv-session` `table_commands/row_level/rewrite_files.rs`); this call only
+    /// `rewrite_data_files` and `compute_table_stats` run in the session, which has the query
+    /// context their scans and writes need (`krishiv-session` `table_commands/row_level/`:
+    /// `rewrite_files.rs`, `table_stats.rs`); this call only
     /// opens the table for maintenance first, so the call gets the catalog's own refusals (a
     /// read-only catalog, vended credentials, a table the catalog does not know) exactly as
     /// `expire_snapshots` does, before any file is planned. No rows.
@@ -841,6 +851,7 @@ mod order_tests {
             ROLLBACK_TO_SNAPSHOT,
             ROLLBACK_TO_TIMESTAMP,
             ANCESTORS_OF,
+            COMPUTE_TABLE_STATS,
         ] {
             assert!(signature.len() <= 4);
         }

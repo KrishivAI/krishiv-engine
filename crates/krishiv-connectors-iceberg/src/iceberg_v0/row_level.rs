@@ -324,6 +324,34 @@ impl RowLevelTable for IcebergRowLevel {
             .len())
     }
 
+    fn table_stats(
+        &self,
+        snapshot_id: Option<i64>,
+        columns: Option<&[String]>,
+        memory: krishiv_memory::Reservation,
+    ) -> futures::future::BoxFuture<
+        'static,
+        krishiv_exec::Result<Option<Box<dyn krishiv_exec::planner::TableStats>>>,
+    > {
+        let target = self.provider.write_target().cloned();
+        let columns = columns.map(<[String]>::to_vec);
+        Box::pin(async move {
+            let target = target.ok_or_else(|| {
+                KrishivError::from(krishiv_common::error::InternalError {
+                    message: "an Iceberg table without a write target".to_owned(),
+                })
+            })?;
+            let stats = super::maintenance::table_stats::IcebergTableStats::new(
+                target,
+                snapshot_id,
+                columns.as_deref(),
+                memory,
+            )
+            .await?;
+            Ok(stats.map(|s| Box::new(s) as Box<dyn krishiv_exec::planner::TableStats>))
+        })
+    }
+
     fn rewrite_batch(
         &self,
         options: &std::collections::BTreeMap<String, String>,
