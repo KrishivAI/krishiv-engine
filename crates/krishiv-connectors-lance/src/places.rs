@@ -12,11 +12,12 @@ use object_store::path::Path;
 use url::Url;
 
 /// Whether a table may use the file or folder named, in the qualified form the session's path
-/// policy reads (`file:/a/b`, `s3://bucket/a/b`), outside the table's own folder.
+/// policy reads (`file:/a/b`, `s3://bucket/a/b`), outside the table's own folder. The second
+/// argument says whether it is written or deleted there, not only read.
 ///
 /// It is also asked about a name in the table's folder that a symbolic link leads out of it, so it
 /// must resolve links itself.
-pub type ElsewhereCheck = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub type ElsewhereCheck = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
 
 /// The [`Places::origin`] of local files.
 const LOCAL: &str = "file:";
@@ -89,7 +90,7 @@ impl Places {
         // A `Path`'s text is the file's or object's own name (`50%` and `50%25` are two files), so
         // it is asked as it is: decoded, it would name another file than the one opened.
         let place = format!("{}/{path}", self.origin);
-        if (self.elsewhere)(&place) {
+        if (self.elsewhere)(&place, write) {
             return Ok(());
         }
         Err(KrishivInsufficientPermissions {
@@ -157,7 +158,7 @@ mod tests {
     #[test]
     fn only_the_tables_folder_and_allowed_places_pass() {
         let url = Url::parse("s3://b/t").unwrap();
-        let elsewhere: ElsewhereCheck = Arc::new(|place| place.starts_with("s3://b/shared/"));
+        let elsewhere: ElsewhereCheck = Arc::new(|place, _| place.starts_with("s3://b/shared/"));
         let places = Places::new(&url, Some(Path::from("t")), Arc::clone(&elsewhere));
         for (path, allowed) in [
             ("t", true),
@@ -202,7 +203,7 @@ mod tests {
             let at = |path: &str| Path::from_absolute_path(root.join(path)).unwrap();
             let places = |answer| {
                 let root = Path::from_absolute_path(&root).unwrap();
-                Places::new(&url, Some(root), Arc::new(move |_| answer))
+                Places::new(&url, Some(root), Arc::new(move |_, _| answer))
             };
             for (path, own) in [
                 ("", true),
@@ -241,7 +242,7 @@ mod tests {
         std::os::unix::fs::symlink(base.path(), table.join("a%20b")).unwrap();
         let root = Path::from_absolute_path(&table).unwrap();
         let url = Url::from_directory_path(&table).unwrap();
-        let places = Places::new(&url, Some(root.clone()), Arc::new(|_| false));
+        let places = Places::new(&url, Some(root.clone()), Arc::new(|_, _| false));
         let check = |name: &str| {
             let path = Path::parse(format!("{root}/{name}")).unwrap();
             places.check(&Principal::local_user(), &path, false)
@@ -253,14 +254,14 @@ mod tests {
     #[test]
     fn a_table_at_the_top_of_a_bucket_owns_the_bucket() {
         let url = Url::parse("s3://b").unwrap();
-        let places = Places::new(&url, Some(Path::default()), Arc::new(|_| false));
+        let places = Places::new(&url, Some(Path::default()), Arc::new(|_, _| false));
         assert!(allows(&places, "data/1.lance"));
     }
 
     #[test]
     fn local_places_are_named_as_the_policy_reads_them() {
         let url = Url::parse("file:///t").unwrap();
-        let places = Places::new(&url, None, Arc::new(|place| place == "file:/a/b"));
+        let places = Places::new(&url, None, Arc::new(|place, _| place == "file:/a/b"));
         assert!(allows(&places, "a/b"));
     }
 
@@ -268,7 +269,7 @@ mod tests {
     #[test]
     fn a_name_with_a_percent_sign_is_asked_as_it_is() {
         let url = Url::parse("file:///t").unwrap();
-        let places = Places::new(&url, None, Arc::new(|place| place == "file:/a/50%"));
+        let places = Places::new(&url, None, Arc::new(|place, _| place == "file:/a/50%"));
         let check = |path: Path| places.check(&Principal::local_user(), &path, false);
         check(Path::from_url_path("/a/50%25").unwrap()).unwrap();
         check(Path::parse("a/50%25").unwrap()).unwrap_err();
@@ -277,7 +278,7 @@ mod tests {
     #[test]
     fn a_refusal_names_the_place_and_no_credentials() {
         let url = Url::parse("s3://u:secret@b/t").unwrap();
-        let places = Places::new(&url, None, Arc::new(|_| false));
+        let places = Places::new(&url, None, Arc::new(|_, _| false));
         let error = places
             .check(&Principal::local_user(), &Path::from("x/1.lance"), true)
             .unwrap_err();
@@ -300,7 +301,7 @@ mod tests {
             ),
         ] {
             let url = Url::parse(url).unwrap();
-            let places = Places::new(&url, None, Arc::new(move |place| place == asked));
+            let places = Places::new(&url, None, Arc::new(move |place, _| place == asked));
             assert!(allows(&places, "x/1.lance"), "{asked}");
         }
     }
