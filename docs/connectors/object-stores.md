@@ -13,7 +13,7 @@ did not have it; 0.3 does).
 | `s3://`, `s3a://` | Amazon S3 and S3-compatible stores (MinIO, LocalStack, Ceph) | yes | yes |
 | `gs://` | Google Cloud Storage | yes | yes |
 | `az://`, `abfs://`, `abfss://` | Azure Blob Storage | yes | yes |
-| `hf://` | Hugging Face datasets | yes, one named file | no |
+| `hf://` | Hugging Face datasets | yes: files, directories and globs | no |
 | `http://`, `https://` | a web server (range requests) | limited, see below | no |
 | `file://` or a plain path | local disk | yes | yes |
 
