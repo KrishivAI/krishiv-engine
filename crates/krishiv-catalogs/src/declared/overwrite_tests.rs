@@ -116,8 +116,8 @@ fn class_of(error: &str) -> &str {
     class
 }
 
-/// Runs one case and says how it differs from Spark's answer.
-fn difference(case: &Value) -> Option<String> {
+/// Runs one case and says how it differs from Spark's answer; empty when it does not.
+fn difference(case: &Value) -> String {
     let dir = tempfile::tempdir().unwrap();
     let table = empty_table(dir.path(), case["layout"].as_str().unwrap());
     let (server, _lake) = catalog(&table, &[]);
@@ -160,23 +160,28 @@ fn difference(case: &Value) -> Option<String> {
         case["operation"].as_str(),
         case["snapshots"].as_u64(),
     );
-    (got != spark).then(|| {
-        format!(
-            "{}/{}/{}: {}\n  got   {got:?} {}\n  Spark {spark:?}",
-            case["layout"],
-            case["mode"],
-            case["name"],
-            case["sql"],
-            done.err().map(|e| e.to_string()).unwrap_or_default(),
-        )
-    })
+    if got == spark {
+        return String::new();
+    }
+    format!(
+        "{}/{}/{}: {}\n  got   {got:?} {}\n  Spark {spark:?}",
+        case["layout"],
+        case["mode"],
+        case["name"],
+        case["sql"],
+        done.err().map(|e| e.to_string()).unwrap_or_default(),
+    )
 }
 
 fn check(layout: &str) {
     let all = cases(GOLDENS[0]);
     let of_layout: Vec<_> = all.iter().filter(|c| c["layout"] == layout).collect();
     assert_eq!(of_layout.len(), 78);
-    let wrong: Vec<_> = of_layout.into_iter().filter_map(difference).collect();
+    let wrong: Vec<_> = of_layout
+        .into_iter()
+        .map(difference)
+        .filter(|d| !d.is_empty())
+        .collect();
     assert!(
         wrong.is_empty(),
         "{} cases differ:\n{}",
