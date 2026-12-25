@@ -11,7 +11,7 @@ use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// The limit until the server has said that it is ready for a query.
-pub const SIGN_IN_LIMIT: usize = 1024 * 1024;
+pub(crate) const SIGN_IN_LIMIT: usize = 1024 * 1024;
 
 /// Type byte and length.
 const HEAD: usize = 5;

@@ -107,8 +107,9 @@ impl std::fmt::Debug for Reader {
     }
 }
 
-impl Drop for Reader {
-    fn drop(&mut self) {
+impl Reader {
+    /// Cancels what the server runs for us and closes the session, which is of no further use.
+    fn give_up(&mut self) {
         // Set only while the server works for us: ask it to stop, on a connection of its own.
         if let Some(stop) = self.stop.take()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
@@ -119,6 +120,12 @@ impl Drop for Reader {
             });
         }
         self.driver.abort();
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.give_up();
     }
 }
 
@@ -160,7 +167,7 @@ impl Reader {
     /// # Errors
     /// [`ReadError`].
     pub async fn describe(&mut self, options: &Options) -> Result<Vec<Described>, ReadError> {
-        before(deadline(options), async {
+        let described = before(deadline(options), async {
             let statement = self
                 .client
                 .prepare(Statement::schema(options).inner())
@@ -187,7 +194,11 @@ impl Reader {
             }
             Ok(columns)
         })
-        .await
+        .await;
+        if matches!(described, Err(ReadError::TimedOut(_))) {
+            self.give_up();
+        }
+        described
     }
 
     /// `attndims` of the table column an array comes from; 1 when the catalog says nothing.
@@ -331,6 +342,8 @@ impl Rows {
             if let Err(error) = step {
                 self.stream = None;
                 self.ready.clear();
+                // Now, not when the caller drops us: after a timeout the query still runs.
+                self.reader.give_up();
                 return Err(error);
             }
         }

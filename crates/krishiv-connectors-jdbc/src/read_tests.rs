@@ -268,8 +268,9 @@ async fn the_query_timeout_stops_a_busy_server() {
     let error = rows.next_batch(&clock).await.unwrap_err();
     assert!(matches!(error, ReadError::TimedOut(1)), "{error}");
     assert!(rows.next_batch(&clock).await.unwrap().is_none());
-    drop(rows);
+    // Cancelled while the caller still holds the rows.
     cancelled(&mut seen).await;
+    drop(rows);
 }
 
 #[tokio::test]
