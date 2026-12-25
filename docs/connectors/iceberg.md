@@ -28,6 +28,13 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
 | Streaming | no |
 
+**Safe writes.** A table file the engine writes is created only if no object has its name (`If-None-Match: *`): a manifest, a
+manifest list and a statistics file always, a data file when it is small enough to be sent in one request. A data file sent as a
+multipart upload, and every file on a store without conditional creation, is written without that condition. A file that
+was written but not committed and then could not be deleted is logged as a warning and does not fail the statement.
+On a catalog with `storage = vended`, a write outside the prefixes the catalog vended is refused with
+`KRISHIV_CATALOG_LOCATION_REFUSED`.
+
 **Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
 returns (`storage = vended`).

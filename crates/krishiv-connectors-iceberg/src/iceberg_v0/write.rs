@@ -99,9 +99,9 @@ use super::data_file::{DataLocations, WrittenDataFile, file_name, partition_tupl
 use super::lineage;
 use super::scan::{iceberg_type, plan_transform, schema_fields};
 use super::statistics_file::{TaskSketches, task_dropped};
-use super::storage::Registered;
 #[cfg(test)]
 use super::storage::StorageRegistration;
+use super::storage::{Registered, log_kept};
 use super::types::arrow_schema;
 use super::write_metrics::WriteMetricsConfig;
 use crate::plan::file_metrics::file_metrics;
@@ -454,7 +454,9 @@ impl DataFileWriter {
         }
         while let Some(f) = self.finished.last() {
             // Best effort: a file left behind is not in any manifest.
-            let _ = self.io.delete_pinned(&f.store, &f.at.path).await;
+            if let Err(e) = self.io.delete_pinned(&f.store, &f.at.path).await {
+                log_kept(f.at.path.as_ref(), &e);
+            }
             self.finished.pop();
         }
         let held = self.mem.size();
@@ -609,7 +611,10 @@ impl DataFileWriter {
             )
             .await
             .map_err(|e| e.into_error(&at.display))?;
-        let upload = self.io.upload_pinned(&store, at.path.clone())?;
+        let upload = self
+            .io
+            .upload_pinned(&store, at.path.clone())?
+            .create_only();
         self.open.push(OpenFile {
             key: key.to_vec(),
             partition,
@@ -708,7 +713,9 @@ impl Drop for DataFileWriter {
         let io = self.io.clone();
         let delete = async move {
             for f in files {
-                let _ = io.delete_pinned(&f.store, &f.at.path).await;
+                if let Err(e) = io.delete_pinned(&f.store, &f.at.path).await {
+                    log_kept(f.at.path.as_ref(), &e);
+                }
             }
         };
         // The I/O runtime first: it outlives a query's compute runtime, which

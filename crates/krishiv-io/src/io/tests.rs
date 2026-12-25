@@ -1505,3 +1505,26 @@ fn a_local_file_is_printed_as_spark_prints_it() {
     assert_eq!(crate::scan_path(scan), scan);
     assert_eq!(crate::scan_path("s3://b/a b"), "s3://b/a b");
 }
+
+#[test]
+fn a_create_only_write_never_replaces_an_object() {
+    rt().block_on(async {
+        let s = setup(IoConfig::default());
+        let path = Path::from("t/data");
+        let read = async || s.inner.get(&path).await.unwrap().bytes().await.unwrap();
+        let first = Bytes::from_static(b"first");
+        s.io.create_object(&s.id, &path, first.clone())
+            .await
+            .unwrap();
+        // The same bytes again are this write, landed before its answer was lost.
+        s.io.create_object(&s.id, &path, first.clone())
+            .await
+            .unwrap();
+        let e =
+            s.io.create_object(&s.id, &path, Bytes::from_static(b"other"))
+                .await
+                .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivObjectStoreRequestFailed);
+        assert_eq!(read().await, first);
+    });
+}

@@ -102,7 +102,7 @@ use super::commit::{CommitClock, CommitContext, CommitTable, commit_append, comm
 use super::data_file::{WrittenDataFile, data_file};
 use super::filter::{Removals, partition_key};
 use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_tasks};
-use super::storage::Registered;
+use super::storage::{Registered, log_kept};
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
@@ -652,7 +652,9 @@ impl Written {
     /// done, so a dropped delete leaves the rest to `Drop`.
     pub(crate) async fn delete(&mut self) {
         while let Some(p) = self.manifests.last().or(self.data.last()).cloned() {
-            let _ = self.file_io.delete(&p).await;
+            if let Err(e) = self.file_io.delete(&p).await {
+                log_kept(&p, &e);
+            }
             if self.manifests.pop().is_none() {
                 self.data.pop();
             }
@@ -685,7 +687,9 @@ impl Drop for Written {
 /// Deletes `paths`, best effort: a file left behind is in no manifest list.
 async fn delete_paths(io: &FileIO, paths: Vec<String>) {
     for p in paths {
-        let _ = io.delete(&p).await;
+        if let Err(e) = io.delete(&p).await {
+            log_kept(&p, &e);
+        }
     }
 }
 
