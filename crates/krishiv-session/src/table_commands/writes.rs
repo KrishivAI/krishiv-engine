@@ -55,7 +55,11 @@ impl Session {
                 {
                     return Err(delta_write_refused(name.quoted(), operation));
                 }
-                #[cfg(not(feature = "delta"))]
+                #[cfg(feature = "lance")]
+                if access == Access::Write && is_lance_table(&table) {
+                    return Err(lance_write_refused(name.quoted(), operation));
+                }
+                #[cfg(not(any(feature = "delta", feature = "lance")))]
                 let _ = access;
                 return Ok(table);
             }
@@ -715,7 +719,21 @@ impl Session {
             return Err(unsupported("clustered tables"));
         }
         self.warehouse_dir()?;
-        self.provider_of(spec.provider.clone())?;
+        let provider = self.provider_of(spec.provider.clone())?;
+        // Before an overwrite drops the old table.
+        #[cfg(feature = "lance")]
+        if crate::lance::handles(&provider)
+            || self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some_and(|old| is_lance_table(&old))
+        {
+            return Err(lance_write_refused(name.quoted(), "saveAsTable"));
+        }
+        #[cfg(not(feature = "lance"))]
+        let _ = provider;
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
         self.check_namespace(name)?;
@@ -1309,6 +1327,10 @@ impl Session {
         let warehouse = self.warehouse_dir()?;
         let provider_written = self.written_provider(spec.provider.clone());
         let provider = self.provider_of(spec.provider)?;
+        #[cfg(feature = "lance")]
+        if crate::lance::handles(&provider) {
+            return Err(lance_write_refused(name.quoted(), "writeTo"));
+        }
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
         self.check_namespace(&name)?;

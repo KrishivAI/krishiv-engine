@@ -174,6 +174,28 @@ fn the_signature_covers_the_body_and_the_date_the_request_carries() {
     let _ = (hex(&hmac_sha256(b"k", b"d")), 0);
 }
 
+/// The marker decides, in any case, and a column type Krishiv cannot read does not matter: the
+/// columns come from the dataset.
+#[test]
+fn a_table_marked_as_lance_exposes_its_location() {
+    for params in [
+        r#""table_type": "lance""#,
+        r#""Table_Type": "LANCE", "spark.sql.sources.provider": "lance""#,
+    ] {
+        let body = table(
+            params,
+            "s3://b/t.lance",
+            "org.apache.hadoop.mapred.TextInputFormat",
+        )
+        .replace("array<string>", "no such type");
+        let server = serve(move |_| Reply::Json(200, body.clone()));
+        let t = load(&catalog_of(&server)).unwrap().unwrap();
+        assert_eq!(t.format, GlueFormat::Lance, "{params}");
+        assert_eq!(t.location, "s3://b/t.lance", "{params}");
+        assert!(t.meta.columns.iter().all(|c| c.name != "tags"), "{params}");
+    }
+}
+
 #[test]
 fn delta_csv_and_iceberg_tables_expose_format_and_location() {
     for (params, want, location) in [

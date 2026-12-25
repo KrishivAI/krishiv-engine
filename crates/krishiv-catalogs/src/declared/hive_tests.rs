@@ -261,6 +261,31 @@ fn a_hive_parquet_table_reads_its_files() {
     );
 }
 
+/// lance-spark registers its tables with a text input format and the marker `table_type=lance`.
+/// Whether this build of the session has a Lance reader depends on the features of the whole
+/// build, so an empty directory is either refused for that or found to hold no Lance table; both
+/// come only after the marker was recognised.
+#[test]
+fn a_table_marked_as_lance_goes_to_the_lance_reader() {
+    for (key, value) in [("table_type", "lance"), ("TABLE_TYPE", "LANCE")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = hive_table(
+            dir.path(),
+            "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        );
+        t.input_format = "org.apache.hadoop.mapred.TextInputFormat";
+        t.params.push((key, value.to_owned()));
+        let (address, _server) = metastore(1, t);
+        let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
+        let want = match e.error_class() {
+            ErrorClass::KrishivCatalogTableUnsupported => "this build has no Lance reader",
+            ErrorClass::KrishivCatalogFailure => "no Lance table at the table's location",
+            class => panic!("{class:?}: {e}"),
+        };
+        assert!(e.to_string().contains(want), "{e}");
+    }
+}
+
 #[test]
 fn a_csv_table_and_an_unknown_format_are_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();

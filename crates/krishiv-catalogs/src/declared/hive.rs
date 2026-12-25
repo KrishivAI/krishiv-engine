@@ -5,7 +5,8 @@
 //! declared host.
 //!
 //! `option.requestTimeout` overrides `krishiv.catalog.requestTimeout` for this catalog. A table
-//! is mapped by [`table_of`]: `table_type=ICEBERG` by its `metadata_location`; a Spark data source
+//! is mapped by [`table_of`]: `table_type=ICEBERG` by its `metadata_location`; `table_type=lance`
+//! by the Lance dataset at its location; a Spark data source
 //! table by its provider (`delta`, `parquet`, `csv`) at the serde's `path` when it records one; a
 //! Hive table by its input format or serde (Parquet, OpenCSV); anything else is refused by name.
 
@@ -265,6 +266,9 @@ fn table_of(
         };
         check_location(catalog, relation, &location, policy)?;
         (MetastoreFormat::Iceberg, location)
+    } else if property(&t, "table_type").as_deref() == Some("lance") {
+        check_location(catalog, relation, &t.location, policy)?;
+        (MetastoreFormat::Lance, t.location.clone())
     } else {
         let hive = |needle: &str| {
             [t.input_format.as_deref(), t.serde.as_deref()]
