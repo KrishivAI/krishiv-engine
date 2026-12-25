@@ -1246,16 +1246,59 @@ fn security_workflows_are_wired() {
     // A sixth: test-only packages of the PyIceberg interop suite, which ship in no artifact
     // (the owner allowed mmh3 by name, 2026-12-14). Exact, and each must be in the suite's lock.
     const INTEROP_PYPI: [&str; 1] = ["mmh3"];
+    // A seventh: transitive packages of llama-index-core (owner-approved 2026-12-25 for the two
+    // LlamaIndex lock files only). The action excepts a package everywhere, so the scope is
+    // held here: no other Python lock or requirements file may pin one.
+    const LLAMA_PYPI: [&str; 5] = [
+        "aiohappyeyeballs",
+        "dirtyjson",
+        "greenlet",
+        "pillow",
+        "regex",
+    ];
+    const LLAMA_LOCKS: [&str; 2] = [
+        "integrations/llama-index-readers-krishiv/uv.lock",
+        "integrations/llama-index-tools-krishiv/uv.lock",
+    ];
     let pypi: Vec<&str> = purls
         .iter()
         .filter_map(|p| p.strip_prefix("pkg:pypi/"))
         .collect();
-    let mut allowed = [&EXAMPLE_PYPI[..], &DBT_PYPI[..], &INTEROP_PYPI[..]].concat();
+    let mut allowed = [
+        &EXAMPLE_PYPI[..],
+        &DBT_PYPI[..],
+        &INTEROP_PYPI[..],
+        &LLAMA_PYPI[..],
+    ]
+    .concat();
     allowed.sort_unstable();
     assert_eq!(
         pypi, allowed,
-        "pkg:pypi purls must be the Jupyter example's, dbt's and the Iceberg interop suite's"
+        "pkg:pypi purls must be the Jupyter example's, dbt's, the Iceberg interop suite's and \
+         LlamaIndex's"
     );
+    let tracked = std::process::Command::new("git")
+        .args(["ls-files", "*uv.lock", "*requirements*.txt"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(tracked.status.success(), "git ls-files failed");
+    let tracked = String::from_utf8(tracked.stdout).unwrap();
+    for name in LLAMA_PYPI {
+        let mut locked: Vec<&str> = tracked
+            .lines()
+            .filter(|path| {
+                let text = read(path);
+                text.contains(&format!("\nname = \"{name}\"\n"))
+                    || text.contains(&format!("\n{name}=="))
+            })
+            .collect();
+        locked.sort_unstable();
+        assert_eq!(
+            locked, LLAMA_LOCKS,
+            "{name} is excepted for the two LlamaIndex lock files only"
+        );
+    }
     let interop_lock = read("tests/iceberg-interop/uv.lock");
     for name in INTEROP_PYPI {
         assert!(

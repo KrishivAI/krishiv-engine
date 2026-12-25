@@ -71,12 +71,23 @@ jobs:
           # PyIceberg's SQL catalog imports; its wheel says MIT, GitHub's scan of the source
           # adds CC-BY-4.0 and a public-domain ref. Ships in no Krishiv artifact. A per-package
           # exception only: CC-BY-4.0 is not added to allow-licenses.
+          # integrations/llama-index-{readers,tools}-krishiv/uv.lock (owner-approved 2026-12-25,
+          # those two lock files only): transitive packages of llama-index-core, which pip fetches
+          # from PyPI and no Krishiv artifact contains. pillow (MIT-CMU), aiohappyeyeballs,
+          # dirtyjson (MIT, AFL-3.0), greenlet (MIT, PSF-2.0), regex (Apache-2.0, CNRI-Python).
+          # The action cannot scope by file; xtask/tests/policy.rs fails if another Python lock
+          # file locks one of them.
           allow-dependencies-licenses: >-
+            pkg:pypi/aiohappyeyeballs,
             pkg:pypi/cffi,
             pkg:pypi/defusedxml,
+            pkg:pypi/dirtyjson,
+            pkg:pypi/greenlet,
             pkg:pypi/mmh3,
             pkg:pypi/parso,
+            pkg:pypi/pillow,
             pkg:pypi/protobuf,
+            pkg:pypi/regex,
             pkg:pypi/sqlparse,
             pkg:pypi/text-unidecode,
             pkg:pypi/typing-extensions,
