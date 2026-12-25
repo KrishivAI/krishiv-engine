@@ -18,6 +18,7 @@ use super::commit::{CommitClock, CommitTable};
 use super::metastore_commit::MetastoreCommit;
 use super::rest_commit::RestCommitTable;
 use super::scan;
+use super::staged_commit::{StagedCommit, StagedTable};
 use super::storage::{Registered, StorageRegistration, from_iceberg};
 use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
@@ -37,7 +38,7 @@ const DEFAULT_MANIFEST_CACHE_BYTES: u64 = 64 << 20;
 use krishiv_io::PushdownExpr;
 
 /// `krishiv.catalog.maxMetadataBytes` of `config`, else its default.
-fn max_metadata_bytes(config: &Config) -> u64 {
+pub(super) fn max_metadata_bytes(config: &Config) -> u64 {
     config
         .get(&CATALOG_MAX_METADATA_BYTES)
         .and_then(ConfigValue::as_size)
@@ -80,6 +81,14 @@ fn refuse_newer_format(doc: &serde_json::Value) -> Result<(), KrishivError> {
 }
 
 impl IcebergMetadata {
+    pub(super) fn from_inner(metadata: TableMetadata) -> Self {
+        Self(Arc::new(metadata))
+    }
+
+    pub(super) fn inner(&self) -> &TableMetadata {
+        &self.0
+    }
+
     /// The metadata document `value` (Iceberg's table metadata JSON, format 1 to 3).
     ///
     /// # Errors
@@ -95,6 +104,44 @@ impl IcebergMetadata {
                 }
                 .into()
             })
+    }
+
+    /// The metadata file at `location`, read through `storage` under the catalog parse limit of
+    /// `config` (`krishiv.catalog.maxMetadataBytes`, which holds for the decompressed document of a
+    /// gzip file too).
+    ///
+    /// # Errors
+    /// As [`IcebergTable::load_with_config`].
+    pub async fn load(
+        storage: &StorageRegistration,
+        location: &str,
+        config: &Config,
+    ) -> Result<Self, KrishivError> {
+        Self::read(&storage.file_io(), location, max_metadata_bytes(config)).await
+    }
+
+    async fn read(
+        file_io: &iceberg::io::FileIO,
+        location: &str,
+        max: u64,
+    ) -> Result<Self, KrishivError> {
+        let bytes = scan::read_capped(file_io, "metadata file", location, None, max).await?;
+        let json = scan::unzipped(location, &bytes, max)?;
+        match serde_json::from_slice::<TableMetadata>(&json) {
+            Ok(m) => Ok(Self(Arc::new(m))),
+            Err(e) => {
+                // The spec makes a reader refuse a format version it does not know, and says which.
+                if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&json) {
+                    refuse_newer_format(&doc)?;
+                }
+                Err(krishiv_common::error::InternalError {
+                    message: format!(
+                        "the Iceberg metadata file {location} does not parse (iceberg-rust): {e}"
+                    ),
+                }
+                .into())
+            }
+        }
     }
 
     /// The snapshot `version` reads and its schema, as [`IcebergTable::snapshot`].
@@ -180,8 +227,8 @@ impl IcebergTable {
     ///
     /// # Errors
     /// The I/O error of the read (its Krishiv class kept);
-    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` for a metadata file over the limit; an
-    /// internal error naming iceberg-rust's message for metadata it cannot parse.
+    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` for a metadata file over the limit, as stored or once
+    /// decompressed; an internal error naming iceberg-rust's message for metadata it cannot parse.
     pub async fn load_with_config(
         storage: &StorageRegistration,
         metadata_location: &str,
@@ -191,32 +238,13 @@ impl IcebergTable {
     ) -> Result<Self, KrishivError> {
         let max_metadata_bytes = max_metadata_bytes(config);
         let file_io = storage.file_io();
-        let size = file_io
-            .new_input(metadata_location)
-            .map_err(from_iceberg)?
-            .metadata()
-            .await
-            .map_err(from_iceberg)?
-            .size;
-        scan::check_size("metadata file", metadata_location, size, max_metadata_bytes)?;
-        let metadata = match TableMetadata::read_from(&file_io, metadata_location).await {
-            Ok(m) => m,
-            Err(e) => {
-                // The spec makes a reader refuse a format version it does not know, and says which.
-                if let Ok(input) = file_io.new_input(metadata_location)
-                    && let Ok(bytes) = input.read().await
-                    && let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes)
-                {
-                    refuse_newer_format(&doc)?;
-                }
-                return Err(from_iceberg(e));
-            }
-        };
+        let metadata =
+            IcebergMetadata::read(&file_io, metadata_location, max_metadata_bytes).await?;
         let ident = TableIdent::from_strs([namespace, name]).map_err(from_iceberg)?;
         Self::build(
             storage,
             file_io,
-            Arc::new(metadata),
+            metadata.0,
             metadata_location,
             ident,
             config,
@@ -370,6 +398,19 @@ impl IcebergTable {
     pub fn with_pointer_store(self, store: Arc<dyn PointerStore>) -> Self {
         let commit = MetastoreCommit::new(
             store,
+            self.table.file_io().clone(),
+            self.registered.clone(),
+            self.max_metadata_bytes,
+        );
+        self.with_committer(Arc::new(commit))
+    }
+
+    /// The table with its single commit going through `staged`: the write's snapshot and the table's new definition
+    /// reach the catalog together, and a conflict ends the statement.
+    #[must_use]
+    pub fn with_staged(self, staged: Arc<StagedTable>) -> Self {
+        let commit = StagedCommit::new(
+            staged,
             self.table.file_io().clone(),
             self.registered.clone(),
             self.max_metadata_bytes,

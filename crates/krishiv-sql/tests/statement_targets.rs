@@ -29,6 +29,9 @@ fn render(t: &Target<'_>) -> String {
     let object = match t.object {
         TargetObject::Table(n) => format!("Table({})", ddl(n)),
         TargetObject::ParentOf(n) => format!("ParentOf({})", ddl(n)),
+        TargetObject::RenamedParent { table, name } => {
+            format!("RenamedParent({} to {})", ddl(table), ddl(name))
+        }
         TargetObject::Namespace(n) => format!("Namespace({})", ddl(n)),
         TargetObject::ParentOfNamespace(n) => format!("ParentOfNamespace({})", ddl(n)),
         TargetObject::Function(n) => format!("Function({})", name(n)),
@@ -75,6 +78,14 @@ fn each_statement_shape_needs_its_privileges() {
         (
             "ALTER TABLE t ADD COLUMNS (c INT)",
             &["Drop Table(t)", "Create ParentOf(t)"],
+        ),
+        (
+            "ALTER TABLE c.db.t RENAME TO db2.u",
+            &[
+                "Drop Table(c.db.t)",
+                "Create ParentOf(c.db.t)",
+                "Create RenamedParent(c.db.t to db2.u)",
+            ],
         ),
         (
             "ALTER TABLE t SET LOCATION '/q'",

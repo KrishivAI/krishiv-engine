@@ -42,30 +42,6 @@ impl Session {
         })
     }
 
-    /// Asks `privileges` on the already qualified table root `qualified`: a `file:` root
-    /// through [`Self::authorize_path`] (links resolved), an object-store root as its qualified
-    /// path.
-    pub(super) async fn authorize_qualified_root(
-        &self,
-        qualified: &str,
-        privileges: &[Privilege],
-        class: StatementClass,
-    ) -> Result<(), KrishivError> {
-        match qualified.strip_prefix("file:") {
-            Some(local) => {
-                self.authorize_path(&krishiv_exec::files::native_path(local), privileges, class)
-                    .await?;
-            }
-            None => {
-                let securable =
-                    Securable::Path(OptionValue::from_user("path", qualified.to_owned()));
-                self.authorize_securable(&securable, privileges, class)
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
     /// Asks `CREATE` on a table's `location` as CREATE TABLE asks it: where [`Self::location_asked`]
     /// places it. Returns the canonical local path checked (`None` for an object store).
     pub(super) async fn authorize_location(

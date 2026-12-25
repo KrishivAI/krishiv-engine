@@ -453,6 +453,42 @@ jobs:
       - name: Unity Catalog client against the OSS server
         run: tests/scripts/unity_catalog_fixture.sh
 
+  # Declared Hive and Glue catalogs against a real Hive 2.3.10 metastore and a Glue emulator (moto) in one container
+  # of the digest-pinned Spark 4.1.0 image, which the script starts and stops.
+  metastore-interop:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: Spark writes and reads, Krishiv reads and appends
+        env:
+          OUT: ${{ runner.temp }}/metastore-interop
+        run: mkdir -p "$OUT" && tests/scripts/metastore_interop.sh all "$OUT"
+      - name: Spark and Krishiv share a SQLite catalog file
+        env:
+          OUT: ${{ runner.temp }}/sql-catalog-interop
+        run: mkdir -p "$OUT" && tests/scripts/sql_catalog_interop.sh all "$OUT"
+      - name: Krishiv logs in to Kerberos metastores
+        env:
+          OUT: ${{ runner.temp }}/hive-kerberos-interop
+        run: mkdir -p "$OUT" && tests/scripts/hive_kerberos_interop.sh all "$OUT"
+
   # Iceberg write conformance (P3-T028b, PR-53b): Krishiv's append sink writes tables, Spark 4.1.0 + Iceberg 1.12.0
   # (Docker, apache/spark:4.1.0; the runtime jar from Maven Central) reads them and appends on top, Krishiv reads
   # the result. The Rust steps are `#[ignore]`d tests, so the PR gate never needs Docker.
@@ -1016,7 +1052,7 @@ jobs:
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, metastore-interop, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1034,7 +1070,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, metastore-interop]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

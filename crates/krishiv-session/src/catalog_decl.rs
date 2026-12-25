@@ -20,10 +20,10 @@
 //! krishiv.catalog.<name>.actorToken      = client-credentials | none             (exchange; default client-credentials)
 //! krishiv.catalog.<name>.storage         = vended | allowed-prefixes
 //! krishiv.catalog.<name>.tenants         = acme, globex                         (absent: every tenant)
-//! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
+//! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint, s3.path-style-access, client.region (iceberg-rest, vended)
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, hadoop; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, hadoop, sql; default false: read-only)
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -34,6 +34,7 @@
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 //! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 //! krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
+//! krishiv.catalog.<name>.option.kerberos.principal / .keytab / .servicePrincipal / .kdc / .protection  (hive)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!
@@ -165,6 +166,11 @@ impl CatalogType {
                 "write",
                 "lock-enabled",
                 "engine.hive.enabled",
+                "kerberos.principal",
+                "kerberos.keytab",
+                "kerberos.servicePrincipal",
+                "kerberos.kdc",
+                "kerberos.protection",
             ],
             Self::Glue => &[
                 "region",
@@ -177,7 +183,7 @@ impl CatalogType {
                 "glue.skip-archive",
             ],
             Self::Unity => &["write"],
-            Self::Sqlite => &["catalogName"],
+            Self::Sqlite => &["catalogName", "write"],
             Self::Hadoop => &["write"],
             Self::Memory => &[],
         }
@@ -373,7 +379,8 @@ pub struct CatalogDecl {
     pub storage: CatalogStorage,
     /// `tenants`: `None` means every tenant (and principals without one).
     pub tenants: Option<BTreeSet<String>>,
-    /// `allowConfigKeys`.
+    /// `allowConfigKeys`: the store options the catalog may set for its tables (`s3.endpoint`, `s3.path-style-access`,
+    /// `client.region`), checked by the catalog's factory. Empty unless the catalog is `iceberg-rest` with vended storage.
     pub allow_config_keys: BTreeSet<String>,
     /// `allowInsecure`.
     pub allow_insecure: bool,
@@ -430,18 +437,29 @@ impl CatalogDecl {
         }
     }
 
-    /// The hosts this catalog's own clients may reach at private addresses by name.
-    ///
+    /// The addresses `uri` names: a Hive catalog's is a comma-separated list, as
+    /// `hive.metastore.uris` is (trailing commas are dropped, as Java's `split` does; an empty entry
+    /// between two commas is kept and refused later); any other type's is one address.
+    #[must_use]
+    pub fn uris(&self) -> Vec<&str> {
+        match &self.uri {
+            None => Vec::new(),
+            Some(uri) if self.kind == CatalogType::Hive => {
+                uri.trim_end_matches(',').split(',').collect()
+            }
+            Some(uri) => vec![uri],
+        }
+    }
+
     /// The hosts this catalog's own clients may reach at private addresses by name: its
     /// `uri` and token endpoint, and nothing a catalog response names.
     #[must_use]
     pub fn declared_hosts(&self) -> Vec<String> {
         // A SQL catalog's uri names a local file, no host.
         let mut hosts: Vec<String> = self
-            .uri
-            .iter()
+            .uris()
+            .into_iter()
             .filter(|_| self.kind != CatalogType::Sqlite)
-            .map(String::as_str)
             .chain(self.auth.token_endpoint())
             .filter_map(krishiv_io::egress::host_of)
             .collect();
@@ -450,6 +468,11 @@ impl CatalogDecl {
             && let Some(host) = krishiv_io::egress::host_of(endpoint)
         {
             hosts.push(host);
+        }
+        if self.kind == CatalogType::Hive
+            && let Some(kdcs) = self.options.get("kerberos.kdc")
+        {
+            hosts.extend(kdcs.split(',').filter_map(krishiv_io::egress::host_of));
         }
         hosts
     }
@@ -626,14 +649,14 @@ fn check_endpoints(decl: &CatalogDecl, policy: &Arc<EgressPolicy>) -> Result<(),
     let glue_endpoint = (decl.kind == CatalogType::Glue)
         .then(|| decl.options.get("endpoint").map(String::as_str))
         .flatten();
-    for (field, endpoint) in [
-        ("uri", decl.uri.as_deref()),
+    let uris = decl.uris().into_iter().map(|uri| ("uri", uri));
+    let others = [
         ("tokenEndpoint", token_endpoint),
         ("option.endpoint", glue_endpoint),
-    ] {
-        if let Some(endpoint) = endpoint
-            && scope.check_endpoint(endpoint).is_err()
-        {
+    ];
+    let others = others.into_iter().filter_map(|(f, e)| Some((f, e?)));
+    for (field, endpoint) in uris.chain(others) {
+        if scope.check_endpoint(endpoint).is_err() {
             return Err(invalid(
                 &format!("{CATALOG_PREFIX}{}.{field}", decl.name),
                 "<endpoint>",
@@ -1229,6 +1252,28 @@ fn decl(
             Some(set)
         }
     };
+    let allow_config_keys = match get("allowConfigKeys") {
+        None => BTreeSet::new(),
+        Some((k, v)) => {
+            let set = list(v);
+            if set.is_empty() {
+                return Err(invalid(
+                    k,
+                    v,
+                    "an empty key list; remove the key to allow none",
+                ));
+            }
+            // With other storage the server's own credentials would sign requests to an endpoint the catalog chose.
+            if kind != CatalogType::IcebergRest || storage != CatalogStorage::Vended {
+                return Err(invalid(
+                    k,
+                    v,
+                    "only an iceberg-rest catalog with storage = vended takes store options from the catalog",
+                ));
+            }
+            set
+        }
+    };
     Ok(CatalogDecl {
         name: name.to_owned(),
         kind,
@@ -1237,9 +1282,7 @@ fn decl(
         auth,
         storage,
         tenants,
-        allow_config_keys: get("allowConfigKeys")
-            .map(|(_, v)| list(v))
-            .unwrap_or_default(),
+        allow_config_keys,
         allow_insecure,
         options,
     })

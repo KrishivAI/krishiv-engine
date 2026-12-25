@@ -63,7 +63,11 @@ fn quote_identifier(name: &str) -> String {
 }
 
 /// Spark's `toSQLId` of a table's `quotedString` (`spark_catalog`.`ns`.`name`).
-fn table_sql_id(t: &CatalogTable) -> String {
+pub(crate) fn table_sql_id(t: &CatalogTable) -> String {
+    // The folder of a file-backed temporary view (`table_commands::view_insert`) is in no catalog.
+    if t.namespace.is_empty() {
+        return quote_identifier(&t.name);
+    }
     format!(
         "{}.{}.{}",
         quote_identifier(crate::catalog::CATALOG),
@@ -158,7 +162,7 @@ fn can_partition_on(t: &DataType) -> bool {
 }
 
 /// `COLUMN_ALREADY_EXISTS` when `names` repeat one (`SchemaUtils.checkColumnNameDuplication`).
-fn check_duplicates(names: &[String], case_sensitive: bool) -> Result<(), KrishivError> {
+pub(crate) fn check_duplicates(names: &[String], case_sensitive: bool) -> Result<(), KrishivError> {
     check_column_name_duplication(names.iter().map(String::as_str), case_sensitive)
 }
 

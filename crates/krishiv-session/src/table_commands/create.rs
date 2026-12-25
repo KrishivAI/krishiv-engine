@@ -15,7 +15,7 @@ impl Session {
         original: &str,
         ids: &[krishiv_sql::ast::Span],
     ) -> Result<DataFrame, KrishivError> {
-        if let Some(done) = self.declared_create_table(t, original).await? {
+        if let Some(done) = self.declared_create_table(t, original, ids).await? {
             return Ok(done);
         }
         let env = self.query_env();
@@ -993,6 +993,27 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
+        // A declared catalog's table is emptied as `DELETE` without a condition does it: Spark
+        // commits an Iceberg `delete` for either.
+        if self.declared_write_parts(&t.table, &env)?.is_some() {
+            if t.partition.is_some() {
+                return Err(unsupported(
+                    "TRUNCATE TABLE ... PARTITION in a declared catalog",
+                ));
+            }
+            let changes = super::RowChanges {
+                targets: &[],
+                values: &[],
+                condition: None,
+                options: &[],
+                more: &[],
+                sources: &[],
+            };
+            return Box::pin(
+                self.exec_row_level_change(&t.table, None, "DELETE", &changes, original),
+            )
+            .await;
+        }
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
@@ -1370,6 +1391,9 @@ impl Session {
                 quoted
             }
             None => {
+                if let Some(refusal) = self.row_level_view_refusal(&name, operation, env).await? {
+                    return Ok(Err(refusal));
+                }
                 if let Err(refusal) = self.table_for_write(&name, operation, env) {
                     return Ok(Err(refusal));
                 }

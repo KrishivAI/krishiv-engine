@@ -19,5 +19,10 @@ a declaration of this type and names the type.
 - `CREATE TABLE ... USING delta` is refused in a declared Unity catalog: registering the table would write no `_delta_log`,
   so the table could not be read or written afterwards. `USING parquet` and `USING csv` with a `LOCATION` register an
   external table; `NOT NULL` is dropped for them, as Spark does for file sources.
-- `DROP TABLE` checks that the table is `EXTERNAL` and then deletes it by name. Unity Catalog 0.7.0 has no conditional
-  delete, so a table dropped and recreated as managed between the two calls would be deleted with its data.
+- `DROP TABLE` takes only an `EXTERNAL` table and never touches its files. Unity Catalog 0.7.0 deletes by name only, so
+  the drop first renames the table to `__krishiv_drop_<random>`, checks that it moved the table it was asked for, and
+  deletes that name. If the table was replaced in the meantime, it gets its name back and the drop fails. If the drop is
+  interrupted, or the server gives no clear answer to a rename, the table can be left registered under the private name
+  (the error gives it); drop it or rename it back. A table for which the server gives no id is not dropped. On a server
+  that has no rename call, the delete goes by the table's own name: a table dropped and recreated as managed just before
+  it would be deleted with its data. The log warns about this once per catalog.

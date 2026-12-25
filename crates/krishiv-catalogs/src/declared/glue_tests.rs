@@ -19,7 +19,7 @@ use krishiv_store::egress::PrivateAddresses;
 
 use super::GlueFactory;
 use super::metastore_test_tables::{EVOLVED_QUERY, evolved_iceberg, evolved_result, evolved_rows};
-use super::read_tests::{pairs, rows};
+use super::read_tests::{FEW_THREADS, every_open_ends, pairs, rows};
 use super::tests::deps;
 use crate::http_test_server::{Reply, Seen, Server, serve};
 
@@ -59,15 +59,48 @@ fn glue(metadata_location: &str, columns: &str) -> Server {
 const ID_NAME: &str = r#"{"Name": "id", "Type": "bigint"}, {"Name": "name", "Type": "string"}"#;
 
 fn session(server: &Server, secret: &str) -> Session {
+    session_at(&server.base, secret)
+}
+
+fn session_at(endpoint: &str, secret: &str) -> Session {
+    session_with(endpoint, secret, "8")
+}
+
+/// A session with `threads` `krishiv.io.blockingThreads`.
+fn session_on(server: &Server, secret: &str, threads: &str) -> Session {
+    session_with(&server.base, secret, threads)
+}
+
+fn session_with(endpoint: &str, secret: &str, threads: &str) -> Session {
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(GlueFactory))
         .setting("krishiv.catalog.gl.type", "glue")
         .setting("krishiv.catalog.gl.option.region", "eu-west-1")
-        .setting("krishiv.catalog.gl.option.endpoint", server.base.as_str())
+        .setting("krishiv.catalog.gl.option.endpoint", endpoint)
         .setting("krishiv.catalog.gl.option.accessKeyId", "AKIDEXAMPLE")
         .setting("krishiv.catalog.gl.option.secretAccessKey", secret);
-    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let runtime = EngineRuntime::builder()
+        .catalogs(setup)
+        .config("krishiv.io.blockingThreads", threads)
+        .build()
+        .unwrap();
     Session::builder().runtime(runtime).build().unwrap()
+}
+
+#[test]
+fn opens_end_on_few_blocking_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = glue(&table.metadata_location, ID_NAME);
+    let secret = secret_file(dir.path());
+    for (threads, at_once) in FEW_THREADS {
+        every_open_ends(
+            session_on(&server, &secret, threads),
+            "SELECT id, name FROM gl.db.t",
+            at_once,
+            pairs(&[(1, "a"), (2, "b"), (3, "c")]),
+        );
+    }
 }
 
 #[test]
@@ -87,6 +120,21 @@ fn an_iceberg_table_reads_through_its_metadata_location_with_signed_requests() {
         assert!(auth.contains("Credential=AKIDEXAMPLE/"), "{auth}");
         assert!(!auth.contains(SECRET));
     }
+}
+
+/// Against a Glue emulator (nightly; skipped unless `KRISHIV_GLUE_INTEROP_ENDPOINT` is set): the
+/// Iceberg table Spark made there (`tests/scripts/metastore_interop.sh`).
+#[test]
+fn a_glue_emulator_gives_sparks_rows() {
+    let Ok(endpoint) = std::env::var("KRISHIV_GLUE_INTEROP_ENDPOINT") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let s = session_at(&endpoint, &secret_file(dir.path()));
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM gl.interop.r ORDER BY id"),
+        pairs(&[(1, "a"), (2, "b"), (3, "Zoë")])
+    );
 }
 
 /// Glue mirrors an Iceberg table's columns lower-cased, and keeps the columns of earlier schemas
@@ -177,18 +225,29 @@ fn the_factory_refuses_what_it_cannot_serve() {
         "{e}"
     );
     assert!(!e.to_string().contains(SECRET), "{e}");
-    // No keys: there is no default credential chain.
-    let e = validate(&[
+    // No keys: the credentials of the process, asked for when the first request is signed.
+    let keyless = [
         ("krishiv.catalog.gl.type", "glue"),
         ("krishiv.catalog.gl.option.region", "eu-west-1"),
-    ])
-    .unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivInvalidConfigValue,
-        "{e}"
-    );
-    assert!(e.to_string().contains("accessKeyId"), "{e}");
+    ];
+    validate(&keyless).unwrap();
+    // Some of the keys is a mistake, not a request for the default credentials.
+    for part in [
+        ("krishiv.catalog.gl.option.accessKeyId", "AKIDEXAMPLE"),
+        (
+            "krishiv.catalog.gl.option.secretAccessKey",
+            "env:GLUE_SECRET",
+        ),
+        ("krishiv.catalog.gl.option.sessionToken", "env:GLUE_TOKEN"),
+    ] {
+        let e = validate(&[keyless[0], keyless[1], part]).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivInvalidConfigValue,
+            "{e}"
+        );
+        assert!(e.to_string().contains("accessKeyId"), "{e}");
+    }
     let e = validate(&[
         ("krishiv.catalog.gl.type", "glue"),
         ("krishiv.catalog.gl.option.accessKeyId", "AKIDEXAMPLE"),

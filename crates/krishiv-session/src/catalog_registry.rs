@@ -359,9 +359,19 @@ pub trait CallerSoftDelete: Send + Sync {
 }
 
 /// The write half of a declared catalog (UC-8), with the caller of each call: the part of
-/// [`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
-/// declared catalog refuses them by name.
+/// [`CatalogWrite`] a caller-aware catalog offers. `alter_table` is not here: the declared catalog
+/// refuses it by name.
 pub trait CallerWrite: Send + Sync {
+    /// As [`CatalogWrite::replaces_tables`].
+    fn replaces_tables(&self) -> bool {
+        false
+    }
+
+    /// As [`CatalogWrite::creates_iceberg`].
+    fn creates_iceberg(&self) -> bool {
+        false
+    }
+
     /// As [`CatalogWrite::create_namespace`], for `caller`.
     fn create_namespace<'a>(
         &'a self,
@@ -378,6 +388,18 @@ pub trait CallerWrite: Send + Sync {
         cascade: bool,
     ) -> BoxFuture<'a, Result<(), KrishivError>>;
 
+    /// As [`CatalogWrite::alter_namespace`], for `caller`; `None` when the catalog cannot change
+    /// a namespace, as by default. The declared catalog then refuses the statement by name.
+    fn alter_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        changes: &'a [NamespaceChange],
+    ) -> Option<BoxFuture<'a, Result<(), KrishivError>>> {
+        let _ = (caller, namespace, changes);
+        None
+    }
+
     /// As [`CatalogWrite::create_table`], for `caller`.
     fn create_table<'a>(
         &'a self,
@@ -385,6 +407,54 @@ pub trait CallerWrite: Send + Sync {
         info: TableInfo,
         mode: CreateMode,
     ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+
+    /// The first half of `CREATE TABLE ... AS SELECT`: the table of `info` described but not yet
+    /// visible, whose first commit creates it; `Ok(None)` when it exists and `mode` ignores that.
+    /// `None` when the catalog cannot stage a table, as by default: the statement is then refused.
+    /// `inputs` are the statement's I/O, confined as a read of the table's would be.
+    fn stage_create_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+        inputs: ScanInputs,
+    ) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> {
+        let _ = (caller, info, mode, inputs);
+        None
+    }
+
+    /// As [`create_table`](Self::create_table), with the statement's I/O (`None` outside a statement) for a catalog
+    /// that writes the new table's first metadata itself. The default does not need it.
+    fn create_table_with<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let _ = inputs;
+        self.create_table(caller, info, mode)
+    }
+
+    /// As [`CatalogWrite::rename_table`], for `caller`. `to` holds the parts of the new name as written, without the
+    /// session's defaults. The default refuses by name.
+    fn rename_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        let _ = (caller, to);
+        Box::pin(async move {
+            Err(krishiv_common::error::UnsupportedFeatureCatalogOperation {
+                catalog_name: krishiv_common::names::quote_parts(std::slice::from_ref(
+                    &from.catalog,
+                )),
+                operation: "RENAME TABLE".to_owned(),
+            }
+            .into())
+        })
+    }
 
     /// As [`CatalogWrite::drop_table`], for `caller`.
     fn drop_table<'a>(
@@ -397,7 +467,7 @@ pub trait CallerWrite: Send + Sync {
 
 /// A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
 pub trait CallerCatalog: fmt::Debug + Send + Sync {
-    /// The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+    /// The write half, when the catalog has one (a declared catalog with `option.write`).
     /// The default is read-only.
     fn as_write(&self) -> Option<&dyn CallerWrite> {
         None
@@ -1151,6 +1221,22 @@ impl DeclaredCatalog {
 }
 
 impl CatalogWrite for DeclaredCatalog {
+    fn replaces_tables(&self) -> bool {
+        self.0
+            .catalog()
+            .ok()
+            .and_then(|c| c.as_write().map(CallerWrite::replaces_tables))
+            .unwrap_or(false)
+    }
+
+    fn creates_iceberg(&self) -> bool {
+        self.0
+            .catalog()
+            .ok()
+            .and_then(|c| c.as_write().map(CallerWrite::creates_iceberg))
+            .unwrap_or(false)
+    }
+
     fn create_namespace<'a>(
         &'a self,
         namespace: &'a [String],
@@ -1167,10 +1253,19 @@ impl CatalogWrite for DeclaredCatalog {
 
     fn alter_namespace<'a>(
         &'a self,
-        _namespace: &'a [String],
-        _changes: &'a [NamespaceChange],
+        namespace: &'a [String],
+        changes: &'a [NamespaceChange],
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async move { Err(self.refuse("ALTER SCHEMA")) })
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("ALTER SCHEMA"));
+            };
+            match w.alter_namespace(&self.1, namespace, changes) {
+                Some(altered) => altered.await,
+                None => Err(self.refuse("ALTER SCHEMA")),
+            }
+        })
     }
 
     fn drop_namespace<'a>(
@@ -1197,7 +1292,16 @@ impl CatalogWrite for DeclaredCatalog {
             let Some(w) = catalog.as_write() else {
                 return Err(self.refuse("CREATE TABLE"));
             };
-            w.create_table(&self.1, info, mode).await
+            let inputs = match self.2.inputs() {
+                Some(query) => {
+                    let mut name = vec![self.0.decl.name.clone()];
+                    name.extend(info.ident.namespace.iter().cloned());
+                    name.push(info.ident.name.clone());
+                    Some(query.scan_inputs(&name)?)
+                }
+                None => None,
+            };
+            w.create_table_with(&self.1, info, mode, inputs).await
         })
     }
 
@@ -1226,10 +1330,16 @@ impl CatalogWrite for DeclaredCatalog {
 
     fn rename_table<'a>(
         &'a self,
-        _from: &'a TableIdent,
-        _to: &'a TableIdent,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async move { Err(self.refuse("ALTER TABLE .. RENAME")) })
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("ALTER TABLE .. RENAME"));
+            };
+            w.rename_table(&self.1, from, to).await
+        })
     }
 }
 
@@ -1665,6 +1775,45 @@ impl DeclaredView {
             self.principal.as_deref(),
             self.inbound.as_ref(),
         )
+    }
+
+    /// Stages the table `info` names, for a `CREATE TABLE ... AS SELECT`: the catalog holds it
+    /// only once the query's write commits, and this query loads it as its write target. `None`
+    /// when it exists and `mode` leaves it.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE` when the catalog cannot stage a table; the catalog's failures.
+    pub(crate) async fn stage_create(
+        &self,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> Result<Option<TableMeta>, KrishivError> {
+        let name = info.ident.catalog.clone();
+        let refused = || -> KrishivError {
+            krishiv_common::error::UnsupportedFeatureCatalogOperation {
+                catalog_name: format!("`{name}`"),
+                operation: "CREATE TABLE ... AS SELECT".to_owned(),
+            }
+            .into()
+        };
+        let (catalog, caller) = self.built(&name).ok_or_else(refused)??;
+        let inputs = self
+            .loads
+            .inputs()
+            .ok_or_else(refused)?
+            .scan_inputs(&info.ident.parts())?;
+        let stage = catalog
+            .as_write()
+            .and_then(|w| w.stage_create_table(&caller, info, mode, inputs))
+            .ok_or_else(refused)?;
+        let Some(loaded) = stage.await? else {
+            return Ok(None);
+        };
+        if let Some(table) = loaded.table {
+            self.loads
+                .record((loaded.meta.ident.parts(), loaded.meta.version), table);
+        }
+        Ok(Some(loaded.meta))
     }
 
     /// The canonical name of the visible catalog `name` (any letter case).

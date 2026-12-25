@@ -16,10 +16,14 @@ pub mod rest_commit;
 
 pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
 pub use iceberg_v0::mv::IcebergMvTable;
+pub use iceberg_v0::new_table::{CreateOutcome, NewTable, create_table};
 pub use iceberg_v0::provider::IcebergTableProvider;
+pub use iceberg_v0::replace::Replacement;
+pub use iceberg_v0::rest_commit::replace_table;
+pub use iceberg_v0::staged_commit::{StagedBase, StagedTable};
 pub use iceberg_v0::storage::StorageRegistration;
 pub use iceberg_v0::table::{IcebergMetadata, IcebergTable};
-pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
+pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome, TableCreator};
 pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 
 /// Test tables for other crates' tests (feature `testing`; never in a product build).

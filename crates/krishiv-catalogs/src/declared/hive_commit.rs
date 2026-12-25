@@ -38,6 +38,14 @@
 //! without `iceberg.hive.keep.stats`, `COLUMN_STATS_ACCURATE` removed and `DO_NOT_UPDATE_STATS=true`. The JSON
 //! values carry Java's key order; a snapshot summary's keys are sorted (Iceberg's metadata keeps no order for them).
 //! Encrypted tables (`encryption.key-id`) are refused before anything is sent.
+//!
+//! **A new table** ([`TableCreator`]): `create_table` of an `EXTERNAL_TABLE` with the same parameters and no earlier
+//! pointer, under no lock: the metastore accepts one table of a name. An answer that says nothing, or that a table
+//! of this name exists, is settled by reading the entry; one that cannot be read is `Unknown`, so the file is kept.
+//!
+//! **A rename**, as Java's `renameTable`: an alter with a new database and table name and everything else kept, under
+//! the table's lock (or the expected pointer, without one), so a concurrent commit is not lost. An answer that says
+//! nothing counts as done only when the new name holds this table's metadata file.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -46,17 +54,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, TableOrViewAlreadyExists};
 use krishiv_connectors_iceberg::pointer_store::spec::{
     NestedField, PrimitiveType, TableMetadata, Type,
 };
-use krishiv_connectors_iceberg::{Pointer, PointerStore, Proposed, SwapOutcome};
+use krishiv_connectors_iceberg::{Pointer, PointerStore, Proposed, SwapOutcome, TableCreator};
 use thrift::protocol::TType;
 
 use crate::hive::catalog::HiveCatalog;
 use crate::hive::client::HmsError;
 use crate::hive::value::TValue;
-use crate::hive::write::{LockState, TableLock};
+use crate::hive::write::{Created, LockState, TableLock};
 use crate::location::{LocationPolicy, check_location};
 
 /// `metadata_location`.
@@ -781,7 +789,7 @@ impl PointerStore for HmsPointerStore {
             .get(METADATA_LOCATION)
             .filter(|l| !l.is_empty())
             .ok_or_else(|| self.failure("the Iceberg table has no metadata_location"))?;
-        self.check_location(location)?;
+        PointerStore::check_location(self, location)?;
         Ok(Pointer::new(location.clone(), None))
     }
 
@@ -829,5 +837,259 @@ struct StopOnDrop(Arc<AtomicBool>);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
+    }
+}
+
+/// The Hive table of a new Iceberg table (`HiveOperationsBase.newHmsTable`): external, unpartitioned for Hive, its
+/// columns the current schema's.
+pub(crate) fn new_table(
+    database: &str,
+    table: &str,
+    location: &str,
+    metadata: &TableMetadata,
+    settings: &HmsWriteSettings,
+) -> Result<TValue, String> {
+    let sd = storage_descriptor(metadata, engine_hive(metadata, settings))?;
+    let external = BTreeMap::from([("EXTERNAL".to_owned(), "TRUE".to_owned())]);
+    let params = table_parameters(external, location, metadata, None, None, settings);
+    let owner = metadata
+        .properties()
+        .get(HMS_TABLE_OWNER)
+        .map_or(settings.user.as_str(), String::as_str);
+    // Thrift's `i32` seconds, as Java's `(int) (currentTimeMillis / 1000)`.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i32::try_from(d.as_secs()).ok())
+        .unwrap_or(0);
+    Ok(TValue::Struct(vec![
+        (1, TValue::string(table)),
+        (2, TValue::string(database)),
+        (3, TValue::string(owner)),
+        (4, TValue::I32(now)),
+        (5, TValue::I32(now)),
+        (6, TValue::I32(i32::MAX)),
+        (7, sd),
+        (8, TValue::List(TType::Struct, Vec::new())),
+        (9, TValue::string_map(&params)),
+        (12, TValue::string("EXTERNAL_TABLE")),
+    ]))
+}
+
+impl HmsPointerStore {
+    /// `create_table`, which the metastore answers atomically for a name: no table lock is taken, because nothing is
+    /// read and then replaced. An answer that says nothing, or that the name is taken, is settled by reading the
+    /// entry: with this table's file as `metadata_location` it is created (the client sent the request twice), and as
+    /// `previous_metadata_location` it is created and another writer has committed on top.
+    fn create_blocking(
+        &self,
+        location: &str,
+        metadata: &TableMetadata,
+        stop: &AtomicBool,
+    ) -> Result<(), Stop> {
+        if metadata.properties().contains_key(ENCRYPTION_KEY) {
+            return Err(Stop::Failed(
+                "an encrypted Iceberg table (encryption.key-id)".to_owned(),
+            ));
+        }
+        let table = new_table(
+            &self.database,
+            &self.table,
+            location,
+            metadata,
+            &self.settings,
+        )
+        .map_err(Stop::Failed)?;
+        if stop.load(Ordering::Acquire) {
+            return Err(Stop::cancelled());
+        }
+        let mut sent = false;
+        let answer = self.catalog.call(|c| {
+            sent = true;
+            c.create_table(&table)
+        });
+        let unclear = match answer {
+            Ok(Created::Created) => return Ok(()),
+            Ok(Created::AlreadyExists) => None,
+            Err(HmsError::Refused(m)) => {
+                return Err(Stop::Failed(format!(
+                    "the metastore refused the table ({m})"
+                )));
+            }
+            Err(e) if !sent => {
+                return Err(Stop::Failed(format!(
+                    "the metastore could not be reached ({e:?})"
+                )));
+            }
+            Err(e) => Some(format!(
+                "the metastore's answer to the new table says nothing ({e:?})"
+            )),
+        };
+        let found = self
+            .catalog
+            .call(|c| c.get_table_value(&self.database, &self.table));
+        match (found, unclear) {
+            (Ok(Some(t)), _) => {
+                let ours = t.field(9).and_then(TValue::as_string_map).is_some_and(|p| {
+                    // A writer may have committed to the new table already: then its first file is the previous one.
+                    [METADATA_LOCATION, PREVIOUS_METADATA_LOCATION]
+                        .iter()
+                        .any(|key| p.get(*key).map(String::as_str) == Some(location))
+                });
+                if ours { Ok(()) } else { Err(Stop::Conflict) }
+            }
+            (Ok(None), None) => Err(Stop::Failed(
+                "a table of this name existed and was dropped meanwhile".to_owned(),
+            )),
+            // The entry in the way may be this table's (the metastore retries a call that failed in its database), so
+            // its file must stay.
+            (Err(_), None) => Err(Stop::Unknown(
+                "the metastore says that a table of this name exists, and the table could not be read"
+                    .to_owned(),
+            )),
+            // A request that is still on its way may yet create the table.
+            (Ok(None) | Err(_), Some(why)) => Err(Stop::Unknown(why)),
+        }
+    }
+}
+
+impl HmsPointerStore {
+    /// Renames the table's entry; the files stay where they are.
+    ///
+    /// The table's lock is held meanwhile, and the metastore is asked to refuse the change when the table moved to
+    /// another metadata file, so a commit that lands in between is not undone.
+    ///
+    /// # Errors
+    /// The new name is taken, the table changed or is not an Iceberg table, or the metastore's failure.
+    pub(super) fn rename_blocking(
+        &self,
+        to_database: &str,
+        to_table: &str,
+        to_relation: &str,
+    ) -> Result<(), KrishivError> {
+        let failed = |stop: Stop| match stop {
+            Stop::Conflict => self.failure("another writer changed the table during the rename"),
+            Stop::Failed(why) => self.failure(&why),
+            Stop::Unknown(why) => self.failure(&format!(
+                "{why}; look at both names before you repeat the rename"
+            )),
+        };
+        let lock = if self.settings.lock_enabled {
+            let agent = format!("Krishiv-rename-{to_database}.{to_table}");
+            Some(
+                self.acquire(&agent, &AtomicBool::new(false))
+                    .map_err(failed)?,
+            )
+        } else {
+            None
+        };
+        let renamed = self.rename_locked(to_database, to_table, to_relation);
+        if let Some(id) = lock {
+            self.release(id);
+        }
+        renamed.map_err(|e| e.unwrap_or_else(failed))
+    }
+
+    /// The change itself: `Err(Ok(_))` is an error to report as it is.
+    fn rename_locked(
+        &self,
+        to_database: &str,
+        to_table: &str,
+        to_relation: &str,
+    ) -> Result<(), Result<KrishivError, Stop>> {
+        let pointer = |t: &TValue| {
+            t.field(9)
+                .and_then(TValue::as_string_map)
+                .filter(|p| {
+                    p.get(TABLE_TYPE)
+                        .is_some_and(|t| t.eq_ignore_ascii_case(ICEBERG))
+                })
+                .and_then(|mut p| p.remove(METADATA_LOCATION))
+        };
+        let mut table = self.read_table().map_err(Err)?;
+        let Some(base) = pointer(&table) else {
+            return Err(Err(Stop::Failed("not an Iceberg table".to_owned())));
+        };
+        table.set_field(1, TValue::string(to_table));
+        table.set_field(2, TValue::string(to_database));
+        let context = BTreeMap::from([
+            ("DO_NOT_UPDATE_STATS".to_owned(), "true".to_owned()),
+            (
+                "expected_parameter_key".to_owned(),
+                METADATA_LOCATION.to_owned(),
+            ),
+            ("expected_parameter_value".to_owned(), base.clone()),
+        ]);
+        let mut sent = false;
+        let answer = self.catalog.call(|c| {
+            sent = true;
+            c.alter_table_with_environment_context(&self.database, &self.table, &table, &context)
+        });
+        let why = match answer {
+            Ok(()) => return Ok(()),
+            Err(HmsError::Refused(m)) if m.contains("already exists") => {
+                return Err(Ok(TableOrViewAlreadyExists {
+                    relation_name: to_relation.to_owned(),
+                }
+                .into()));
+            }
+            Err(HmsError::Refused(m)) => {
+                return Err(Err(Stop::Failed(format!(
+                    "the metastore refused the rename ({m})"
+                ))));
+            }
+            Err(e) if !sent => {
+                return Err(Err(Stop::Failed(format!(
+                    "the metastore could not be reached ({e:?})"
+                ))));
+            }
+            Err(e) => format!("the metastore did not confirm the rename ({e:?})"),
+        };
+        // Only the new entry with this table's metadata file proves the rename; the old entry still being there
+        // proves nothing while the request may be on its way.
+        match self
+            .catalog
+            .call(|c| c.get_table_value(to_database, to_table))
+        {
+            Ok(Some(t)) if pointer(&t).as_deref() == Some(base.as_str()) => Ok(()),
+            _ => Err(Err(Stop::Unknown(why))),
+        }
+    }
+}
+
+#[async_trait]
+impl TableCreator for HmsPointerStore {
+    fn name(&self) -> String {
+        self.relation.clone()
+    }
+
+    fn check_location(&self, location: &str) -> Result<(), KrishivError> {
+        PointerStore::check_location(self, location)
+    }
+
+    async fn create(&self, location: &str, metadata: &TableMetadata) -> SwapOutcome {
+        let (this, location, metadata) = (self.clone(), location.to_owned(), metadata.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let _on_drop = StopOnDrop(Arc::clone(&stop));
+        let task_stop = Arc::clone(&stop);
+        let joined = tokio::task::spawn_blocking(move || {
+            let done = this.create_blocking(&location, &metadata, &task_stop);
+            // Here and not after the await, as for a swap.
+            if !matches!(done, Err(Stop::Failed(_))) {
+                (this.on_swapped)();
+            }
+            done
+        })
+        .await;
+        match joined {
+            Ok(Ok(())) => SwapOutcome::Swapped,
+            Ok(Err(Stop::Conflict)) => SwapOutcome::Conflict,
+            Ok(Err(Stop::Failed(why))) => SwapOutcome::Failed(self.failure(&why)),
+            Ok(Err(Stop::Unknown(why))) => SwapOutcome::Unknown(why),
+            Err(e) => {
+                (self.on_swapped)();
+                SwapOutcome::Unknown(format!("creating the table did not finish ({e})"))
+            }
+        }
     }
 }

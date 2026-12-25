@@ -351,6 +351,9 @@ impl Session {
         a: &AlterNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_alter_namespace(a, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = match &a.action {
             AlterNamespaceAction::SetComment(_) => self.commented_namespace(&a.name, &env)?,
@@ -585,7 +588,7 @@ impl Session {
             .first()
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
-        if v.temporary && !v.global && v.using.is_some() && v.query.is_none() {
+        if (v.temporary || v.global) && v.using.is_some() && v.query.is_none() {
             return self.create_datasource_temp_view(v, &env, original).await;
         }
         if v.temporary || v.global {
@@ -832,15 +835,12 @@ impl Session {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
         // The parser rejects IF NOT EXISTS on temporary views, as Spark does.
-        let exists = self
-            .state
-            .catalog
-            .exists(name, env.analysis.conf.case_sensitive);
-        if exists && !v.or_replace {
-            return Err(krishiv_common::error::TempTableOrViewAlreadyExists {
-                relation_name: format!("`{name}`"),
-            }
-            .into());
+        let case_sensitive = env.analysis.conf.case_sensitive;
+        let (key, relation_name) = view_insert::datasource_view_key(name, v.global, case_sensitive);
+        if self.state.catalog.exists(&key, case_sensitive) && !v.or_replace {
+            return Err(
+                krishiv_common::error::TempTableOrViewAlreadyExists { relation_name }.into(),
+            );
         }
         #[cfg(feature = "delta")]
         {
@@ -852,6 +852,9 @@ impl Session {
                     .join(".")
             });
             if written.is_some_and(|w| crate::delta::handles(&short_provider(&w))) {
+                if v.global {
+                    return Err(unsupported("global temporary views of Delta tables"));
+                }
                 self.create_delta_temp_view(v, name, env, original).await?;
                 return self.empty_frame().await;
             }
@@ -940,6 +943,9 @@ impl Session {
         };
         // A view with no `path` has no files to list: it stays an empty relation of its declared columns.
         let has_files = !paths.is_empty();
+        if v.global && !has_files {
+            return Err(unsupported("global datasource views without a path"));
+        }
         let options: BTreeMap<String, OptionValue> = options
             .into_iter()
             .map(|(k, val)| {
@@ -980,6 +986,15 @@ impl Session {
             Some(schema) => source.with_schema(schema),
             None => source,
         };
+        if v.global {
+            // As `createGlobalTempView` over a read of the files keeps it.
+            self.state.catalog.put(
+                &key,
+                view_insert::global_files_view(source, columns),
+                case_sensitive,
+            );
+            return self.empty_frame().await;
+        }
         self.state.catalog.put(
             name,
             crate::catalog::TempTable::Files {
@@ -1328,6 +1343,9 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
         if let AlterTableAction::RenameTo { name: to, .. } = &a.action {
+            if let Some(done) = self.declared_rename_table(&a.table, to).await? {
+                return Ok(done);
+            }
             // `AlterTableRenameCommand` renames a temporary view before it checks the table's type.
             self.check_new_name_parts(&a.table, to, &env)?;
             let name = self.table_name(&a.table, &env)?;
@@ -1838,6 +1856,8 @@ struct InsertTarget<'a> {
     sql_options: &'a [(String, String)],
     /// A declared catalog's table (W1 step 2), written by its own writer.
     declared: Option<&'a declared_writes::DeclaredTarget>,
+    /// The file-backed temporary view the rows go through: its folder is written, no table.
+    view: Option<&'a view_insert::FileView>,
 }
 
 /// A clause of a multi-table insert as a single-table one: its query reads `FROM source`, as
@@ -1928,6 +1948,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+mod connector_writes;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
@@ -1935,6 +1956,7 @@ mod declared_writes;
 mod iceberg_path;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
+mod view_insert;
 mod writes;
 
 mod create;

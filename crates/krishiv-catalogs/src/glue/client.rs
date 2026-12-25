@@ -15,7 +15,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_common::secret::SecretString;
 use serde_json::{Value, json};
 
-use super::config::{GlueConfig, GlueLimits, is_name};
+use super::config::{GlueConfig, GlueCredentials, GlueLimits, is_name};
 use super::error::{GlueError, GlueLimit, quoted};
 use super::sigv4::{Signing, now_amz_date};
 use super::transport::{Request, Response, Transport};
@@ -150,11 +150,15 @@ impl GlueClient {
         deadline: Instant,
     ) -> Result<Value, GlueError> {
         let body = serde_json::to_vec(body).map_err(|e| GlueError::Protocol(e.to_string()))?;
+        let keys = match &self.config.credentials {
+            GlueCredentials::Static(keys) => keys.clone(),
+            GlueCredentials::Chain(chain) => self.transport.keys(chain, deadline)?,
+        };
+        // Read after the keys arrived: fetching them can take seconds, and Glue checks the date.
         let date = now_amz_date();
         let target = format!("AWSGlue.{action}");
         let content_type = "application/x-amz-json-1.1";
-        let token = self
-            .config
+        let token = keys
             .session_token
             .as_ref()
             .map(|t| t.expose_secret().to_owned());
@@ -171,8 +175,8 @@ impl GlueClient {
             date: &date,
             headers: &signed,
             body: &body,
-            access_key_id: &self.config.access_key_id,
-            secret_access_key: self.config.secret_access_key.expose_secret(),
+            access_key_id: &keys.access_key_id,
+            secret_access_key: keys.secret_access_key.expose_secret(),
         }
         .authorization();
         let mut headers = vec![

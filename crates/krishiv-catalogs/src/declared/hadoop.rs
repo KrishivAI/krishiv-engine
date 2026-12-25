@@ -10,7 +10,7 @@
 //! - **Reads.** Each call walks the warehouse afresh (no cache), so another writer's commit is seen by the next
 //!   query. Every directory and file is checked as what was opened against the location policy (embedded: any
 //!   absolute path; server: under the allowed roots). The current metadata file is the one the version hint names
-//!   or a later one, read as the SQL catalog reads it (capped, gzip refused) and opened through the Iceberg
+//!   or a later one, read as the SQL catalog reads it (capped, gzip or not) and opened through the Iceberg
 //!   connector; `VERSION AS OF` reads an older snapshot.
 //! - **Writes** need `option.write = true` (default `false`: refused at the capability check). A table loaded at its
 //!   current version then commits through [`super::hadoop_commit`]; one read at an older version never does. There is
