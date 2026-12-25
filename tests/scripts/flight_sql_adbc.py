@@ -137,7 +137,7 @@ def run_tpch(args: argparse.Namespace) -> int:
 
 
 def connect_adbc(addr: str, token: str, ca: str | None):
-    import adbc_driver_flightsql.dbapi as flight_sql  # ty: ignore[unresolved-import]  # the script's own uv env
+    import adbc_driver_flightsql.dbapi as flight_sql  # the script's own uv env
 
     kwargs = {
         "adbc.flight.sql.rpc.with_cookie_middleware": "true",
