@@ -77,7 +77,7 @@ the same path) and checks OAuth2 client credentials both ways: PyIceberg writes 
 Krishiv's side uses `auth = client-credentials` with `clientId`, `clientSecret` (`env:NAME`), `tokenEndpoint` and
 `scope = PRINCIPAL_ROLE:ALL`; the token endpoint is `http://`, so `allowInsecure = true` (embedded session).
 Polaris refuses to start with in-memory persistence and the FILE type unless `polaris.readiness.ignore-severe-issues=true`.
-Lakekeeper is the next leg. Marked `docker`.
+Marked `docker`.
 
 ## Lakekeeper (IW-6)
 
@@ -91,3 +91,11 @@ has remote signing, which Krishiv refuses on read (`KRISHIV_UNSUPPORTED_FEATURE`
   `s3.us-east-1.amazonaws.com`. `allowConfigKeys = s3.endpoint` does not apply
   the vended endpoint either: the declaration accepts the key and nothing reads it.
 - Same `string_view` limit as above: appends are integer columns only.
+
+## Project Nessie (IW-6)
+
+`test_nessie.py` runs Nessie (pinned digest, in-memory version store, no authentication) and MinIO in Docker and talks to
+Nessie's Iceberg REST endpoint (`/iceberg`): PyIceberg writes and Krishiv reads; Krishiv appends (`option.write=true`) and
+PyIceberg reads (integer columns only). The session declares `storage = allowed-prefixes` with static `fs.s3a.*` keys.
+Nessie's table config names PyIceberg's `FsspecFileIO` even for a client that asks for another, so the test swaps in
+`PyArrowFileIO` (s3fs is not a dependency here). Marked `docker`.
