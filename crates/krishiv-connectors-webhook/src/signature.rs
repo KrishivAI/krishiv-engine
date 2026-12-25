@@ -190,7 +190,12 @@ mod tests {
             &format!("{good},v2=00"),
             &format!("t=1000,{tag},{tag},{tag},{tag},{tag}"),
         ] {
-            assert!(secret.verify(header, b"{}", 1_000).is_err(), "{header}");
+            let error = secret.verify(header, b"{}", 1_000).unwrap_err();
+            assert_eq!(
+                error.error_class().name(),
+                "KRISHIV_WEBHOOK_SIGNATURE_INVALID",
+                "{header}"
+            );
         }
     }
 

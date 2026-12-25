@@ -169,9 +169,18 @@ mod tests {
     fn a_listed_host_needs_a_public_address() {
         let hosts = AllowedHosts::new(["Hooks.Example.com.", ""]);
         hosts.check("hooks.example.com", ip("8.8.8.8")).unwrap();
-        assert!(hosts.check("hooks.example.com", ip("10.0.0.1")).is_err());
-        assert!(hosts.check("evil.example.com", ip("8.8.8.8")).is_err());
-        assert!(hosts.check("a.hooks.example.com", ip("8.8.8.8")).is_err());
-        assert!(hosts.check("", ip("8.8.8.8")).is_err());
+        for (host, address) in [
+            ("hooks.example.com", "10.0.0.1"),
+            ("evil.example.com", "8.8.8.8"),
+            ("a.hooks.example.com", "8.8.8.8"),
+            ("", "8.8.8.8"),
+        ] {
+            let error = hosts.check(host, ip(address)).unwrap_err();
+            assert_eq!(
+                error.error_class().name(),
+                "KRISHIV_WEBHOOK_ADDRESS_REFUSED",
+                "{host} {address}"
+            );
+        }
     }
 }
