@@ -85,8 +85,8 @@ pub use instantiate::{
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
-    ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges, files_of,
-    partitions_of, plan_file_partitions,
+    ScanDeal, ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges,
+    files_of, partitions_of, plan_file_partitions,
 };
 pub use stream::{
     DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,

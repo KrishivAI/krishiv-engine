@@ -404,6 +404,32 @@ fn only_streaming_scans_are_dealt() {
     assert!(e.message().contains("scan 2"), "{e}");
 }
 
+/// A task without an entry for a streaming scan would read it whole.
+#[test]
+fn a_deal_that_misses_a_scan_of_one_task_is_refused() {
+    struct Missing;
+    impl crate::StageSplits for Missing {
+        fn splits(
+            &self,
+            _: &PhysicalPlan,
+            _: u32,
+        ) -> Result<Option<Vec<BTreeMap<ScanId, ScanSplits>>>, KrishivError> {
+            let empty = ScanSplits::Files {
+                files: Arc::from(Vec::new()),
+                partitions: Vec::new(),
+            };
+            Ok(Some(vec![
+                BTreeMap::from([(ScanId(1), empty)]),
+                BTreeMap::new(),
+            ]))
+        }
+    }
+    let stages = fragment(&plan(exchange(1, scan(1), hash())), &schemas(&[1])).unwrap();
+    let e = crate::stage_tasks(&stages, 4, Some(&Missing)).unwrap_err();
+    assert_eq!(e.class(), ErrorClass::InternalError);
+    assert!(e.to_string().contains("task 1 for scan 1"), "{e}");
+}
+
 /// The streaming side of a sort-merge or nested-loop join is its probe:
 /// only those scans may be dealt.
 #[test]

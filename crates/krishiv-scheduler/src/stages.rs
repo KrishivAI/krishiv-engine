@@ -232,6 +232,17 @@ fn plans(stages: &[Stage], partitions: u32, splits: Option<&dyn StageSplits>) ->
                         stage.id, scan.0
                     )));
                 }
+                // A task without an entry would read the scan whole, so its rows
+                // would come back more than once.
+                if let Some((task, scan)) = dealt.iter().enumerate().find_map(|(t, scans)| {
+                    let missing = stage.dealable.iter().find(|id| !scans.contains_key(id))?;
+                    Some((t, missing))
+                }) {
+                    return Err(internal(format!(
+                        "stage {}: no splits dealt to task {task} for scan {}",
+                        stage.id, scan.0
+                    )));
+                }
                 let tasks = u32::try_from(dealt.len())
                     .map_err(|_| internal(format!("{} tasks", dealt.len())))?;
                 (tasks, dealt)

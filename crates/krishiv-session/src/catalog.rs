@@ -27,8 +27,7 @@ use krishiv_common::error::{
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, ScanId, SplitFileRef, TaskSpec, assign_batch_splits,
-    assign_file_splits, plan_file_partitions,
+    PhysNode, PhysicalPlan, ScanDeal, ScanNode, SplitFileRef, TaskSpec, plan_file_partitions,
 };
 use krishiv_exec::planner::{FileTable, MemoryTable, TableProvider, TableProviderResolver};
 use krishiv_io::IoContext;
@@ -658,8 +657,8 @@ impl QueryCatalog {
     /// so the same listing and config give every task the same splits, and
     /// a retried task reads the same ones. A split carries a byte range,
     /// never row-group indices: the coordinator reads no footers. A scan
-    /// the stage reads whole (a table without a relation lease) gets no
-    /// entry.
+    /// without splits (a table without a relation lease, a row-level
+    /// statement's target) gets no entry and needs a stage of one task.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` for no tasks, a task count past `u32`, or a scan
@@ -705,122 +704,12 @@ impl QueryCatalog {
             return Err(unsupported("a shared plan across several tasks"));
         }
         scans.sort_by_key(|s| s.id);
-        let mut assigned: Vec<(ScanId, ScanSplitsKind)> = Vec::new();
         // A worker cannot open the session's Delta snapshots, so no stage
         // that reads Delta anywhere (a build side, a subquery or a shared
         // plan included, not only the streaming pipeline) leaves the driver.
         #[cfg(feature = "delta")]
         if self.reads_delta(plan) {
             return Err(unsupported("a Delta scan in a distributed stage"));
-        }
-        for scan in scans {
-            match &scan.scan.source {
-                ReadSource::Table {
-                    time_travel: _,
-                    name,
-                    options,
-                } => {
-                    let last = name.last().map_or("", String::as_str);
-                    // A declared catalog's table is opened on the driver with the session's
-                    // stores; a worker cannot open it yet (design P3-T067 PR-58b).
-                    if self.is_declared_scan(name, scan.scan.version) {
-                        return Err(self.declared_refusal(name, " in a distributed stage"));
-                    }
-                    let Some(table) = self.loaded(last) else {
-                        // A relation cache snapshot lives on the driver (design P3-T083
-                        // §3.8): a memory snapshot is dealt as a memory table without a
-                        // lease is (no assignment: a stage of one task reads it whole);
-                        // a disk snapshot is a driver-local file no worker can open, so
-                        // such a plan is refused, not failed as an internal error.
-                        if crate::cache::is_cache_name(last) {
-                            if self.cache.is_on_disk(last) {
-                                return Err(unsupported(
-                                    "a scan of a disk-cached relation in a distributed stage",
-                                ));
-                            }
-                            continue;
-                        }
-                        if let Some(e) = self.declared_read(name) {
-                            return Err(e);
-                        }
-                        return Err(InternalError {
-                            message: format!("the scanned table {last} was not loaded"),
-                        }
-                        .into());
-                    };
-                    match &*table {
-                        TempTable::Memory { table, .. } => {
-                            if let Some(lease) = table.relation_lease() {
-                                assigned.push((
-                                    scan.id,
-                                    ScanSplitsKind::Batches {
-                                        relation: lease.reference(),
-                                        batches: lease.batches(),
-                                    },
-                                ));
-                            }
-                        }
-                        TempTable::Files {
-                            source,
-                            known,
-                            permanent,
-                            ..
-                        } => {
-                            let key = if options.is_empty() {
-                                FilesKey::View(last.to_lowercase())
-                            } else {
-                                // The key `open_files` and the provider build: the entry's own.
-                                reference_key(
-                                    self.entry_of(name)
-                                        .map_or_else(|| last.to_lowercase(), |(k, _)| k),
-                                    *known,
-                                    *permanent,
-                                    source,
-                                    options,
-                                )
-                                .0
-                            };
-                            let table = self.opened(&key).ok_or_else(|| InternalError {
-                                message: "a scan of files that was not opened before planning"
-                                    .to_owned(),
-                            })?;
-                            assigned.push((scan.id, self.file_splits(&table, total_slots)?));
-                        }
-                        // A row-level target plans its own splits through its scan.
-                        TempTable::Provider { .. } => {}
-                        TempTable::View { .. } => {
-                            return Err(InternalError {
-                                message: "a scan of a temporary view that was not inlined"
-                                    .to_owned(),
-                            }
-                            .into());
-                        }
-                    }
-                }
-                source @ ReadSource::Files { .. } => {
-                    let key = FilesKey::Read(source.clone());
-                    let table = self.opened(&key).ok_or_else(|| InternalError {
-                        message: "a scan of files that was not opened before planning".to_owned(),
-                    })?;
-                    assigned.push((scan.id, self.file_splits(&table, total_slots)?));
-                }
-                ReadSource::Local(l) => {
-                    // The batches live in the session's store; the splits name
-                    // them by hash. A relation the store lost is an engine
-                    // bug, never an empty scan.
-                    let lease = self.scans.local_lease(l)?;
-                    assigned.push((
-                        scan.id,
-                        ScanSplitsKind::Batches {
-                            relation: lease.reference(),
-                            batches: lease.batches(),
-                        },
-                    ));
-                }
-                _ => {
-                    return Err(unsupported("this scan"));
-                }
-            }
         }
         // `partitions` already holds `tasks` as a `u32`: iterating it
         // cannot fail the conversion the `tasks` range would repeat.
@@ -831,27 +720,142 @@ impl QueryCatalog {
                 ..TaskSpec::whole()
             })
             .collect();
-        for (id, kind) in assigned {
-            match kind {
-                ScanSplitsKind::Files { files, partitions } => {
-                    for (splits, spec) in assign_file_splits(&files, &partitions, tasks)
-                        .into_iter()
-                        .zip(specs.iter_mut())
-                    {
-                        spec.scans.insert(id, splits);
+        for scan in scans {
+            match self.scan_deal(scan, total_slots)? {
+                Some(deal) => {
+                    for (splits, spec) in deal.deal(tasks).into_iter().zip(specs.iter_mut()) {
+                        spec.scans.insert(scan.id, splits);
                     }
                 }
-                ScanSplitsKind::Batches { relation, batches } => {
-                    for (splits, spec) in assign_batch_splits(relation, batches, tasks)
-                        .into_iter()
-                        .zip(specs.iter_mut())
-                    {
-                        spec.scans.insert(id, splits);
-                    }
+                // Without an entry each task would read the scan whole, and
+                // its rows would come back once per task.
+                None if tasks > 1 => {
+                    return Err(unsupported("a scan without splits across several tasks"));
                 }
+                None => {}
             }
         }
         Ok(specs)
+    }
+
+    /// How the driver shares `scan` out over the tasks of its stage; `None`
+    /// for a scan without splits, which one task reads whole.
+    ///
+    /// # Errors
+    /// As [`Self::task_specs`], for the scan alone.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the distributed scheduler is the caller; unit tests cover it until then"
+        )
+    )]
+    fn scan_deal(
+        &self,
+        scan: &ScanNode,
+        total_slots: u64,
+    ) -> Result<Option<ScanDeal>, KrishivError> {
+        match &scan.scan.source {
+            ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            } => {
+                let last = name.last().map_or("", String::as_str);
+                // A declared catalog's table is opened on the driver with the session's
+                // stores; a worker cannot open it yet (design P3-T067 PR-58b).
+                if self.is_declared_scan(name, scan.scan.version) {
+                    return Err(self.declared_refusal(name, " in a distributed stage"));
+                }
+                let Some(table) = self.loaded(last) else {
+                    // A relation cache snapshot lives on the driver (design P3-T083
+                    // §3.8): a memory snapshot is dealt as a memory table without a
+                    // lease is (no assignment: a stage of one task reads it whole);
+                    // a disk snapshot is a driver-local file no worker can open, so
+                    // such a plan is refused, not failed as an internal error.
+                    if crate::cache::is_cache_name(last) {
+                        if self.cache.is_on_disk(last) {
+                            return Err(unsupported(
+                                "a scan of a disk-cached relation in a distributed stage",
+                            ));
+                        }
+                        return Ok(None);
+                    }
+                    if let Some(e) = self.declared_read(name) {
+                        return Err(e);
+                    }
+                    return Err(InternalError {
+                        message: format!("the scanned table {last} was not loaded"),
+                    }
+                    .into());
+                };
+                match &*table {
+                    TempTable::Memory { table, .. } => {
+                        if let Some(lease) = table.relation_lease() {
+                            return Ok(Some(ScanDeal::Batches {
+                                relation: lease.reference(),
+                                batches: lease.batches(),
+                            }));
+                        }
+                    }
+                    TempTable::Files {
+                        source,
+                        known,
+                        permanent,
+                        ..
+                    } => {
+                        let key = if options.is_empty() {
+                            FilesKey::View(last.to_lowercase())
+                        } else {
+                            // The key `open_files` and the provider build: the entry's own.
+                            reference_key(
+                                self.entry_of(name)
+                                    .map_or_else(|| last.to_lowercase(), |(k, _)| k),
+                                *known,
+                                *permanent,
+                                source,
+                                options,
+                            )
+                            .0
+                        };
+                        let table = self.opened(&key).ok_or_else(|| InternalError {
+                            message: "a scan of files that was not opened before planning"
+                                .to_owned(),
+                        })?;
+                        return Ok(Some(self.file_splits(&table, total_slots)));
+                    }
+                    // A row-level target plans its own splits through its scan.
+                    TempTable::Provider { .. } => {}
+                    TempTable::View { .. } => {
+                        return Err(InternalError {
+                            message: "a scan of a temporary view that was not inlined".to_owned(),
+                        }
+                        .into());
+                    }
+                }
+            }
+            source @ ReadSource::Files { .. } => {
+                let key = FilesKey::Read(source.clone());
+                let table = self.opened(&key).ok_or_else(|| InternalError {
+                    message: "a scan of files that was not opened before planning".to_owned(),
+                })?;
+                return Ok(Some(self.file_splits(&table, total_slots)));
+            }
+            ReadSource::Local(l) => {
+                // The batches live in the session's store; the splits name
+                // them by hash. A relation the store lost is an engine
+                // bug, never an empty scan.
+                let lease = self.scans.local_lease(l)?;
+                return Ok(Some(ScanDeal::Batches {
+                    relation: lease.reference(),
+                    batches: lease.batches(),
+                }));
+            }
+            _ => {
+                return Err(unsupported("this scan"));
+            }
+        }
+        Ok(None)
     }
 
     /// The file splits of an opened file table: the listed files with
@@ -863,11 +867,7 @@ impl QueryCatalog {
             reason = "the distributed scheduler is the caller; unit tests cover it until then"
         )
     )]
-    fn file_splits(
-        &self,
-        table: &FileTable,
-        total_slots: u64,
-    ) -> Result<ScanSplitsKind, KrishivError> {
+    fn file_splits(&self, table: &FileTable, total_slots: u64) -> ScanDeal {
         let config = SplitConfig::from_config(&self.scans.config, total_slots);
         let format = table.format();
         let options = table.options();
@@ -879,34 +879,8 @@ impl QueryCatalog {
         let partitions = plan_file_partitions(&config, &files, |f| {
             format.capabilities(&options).is_splittable(f.path.as_ref())
         });
-        Ok(ScanSplitsKind::Files { files, partitions })
+        ScanDeal::Files { files, partitions }
     }
-}
-
-/// What [`QueryCatalog::task_specs`] deals to a stage's tasks: a file
-/// scan's planned partitions, or a memory scan's batch count.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the distributed scheduler is the caller; unit tests cover it until then"
-    )
-)]
-enum ScanSplitsKind {
-    /// The listed files with their versions, and their planned partitions.
-    Files {
-        /// The scan's files, in listing order.
-        files: Vec<SplitFileRef>,
-        /// Their partitions.
-        partitions: Vec<krishiv_io::split::FilePartition>,
-    },
-    /// A relation's content hash and batch count.
-    Batches {
-        /// The relation, by content hash.
-        relation: krishiv_memory::RelationRef,
-        /// The number of stored batches.
-        batches: usize,
-    },
 }
 
 /// Aborts its task when dropped.
