@@ -99,6 +99,25 @@ first and the last ones.
 A `run_query` or `explain_analyze` call that carries a `progressToken` also gets MCP `notifications/progress`: one at
 once, then at most one a second until the result. `progress` is the elapsed seconds and there is no `total`.
 
+## Resources
+
+Tables and views are also MCP resources, for clients that attach context without a tool call. `resources/list` names the
+tables and views of the current namespace, and `resources/read` answers with the columns of one, as `describe_table`
+does, and **no rows**.
+
+| URI | Names |
+|---|---|
+| `krishiv://tables/{table}` | A table served from `--data`, or one in the current namespace |
+| `krishiv://tables/{namespace}/{table}` | A table in a namespace |
+| `krishiv://tables/{catalog}/{namespace}/{table}` | A table in a catalog |
+
+Each part is percent-encoded, so a `/` in a name is `%2F`. A table outside the current namespace is not listed, but its
+URI can be read. A URI that names no table answers `resource not found`. When a limit cut the listing short, the result
+has `incomplete: true` in its `_meta`; `search_tables` finds the rest.
+
+Table names, column names and comments come from the data, so they can hold text that tries to instruct a model. Each
+listed resource and each content that is read has `"x-untrusted": true` in its `_meta`: treat it as data.
+
 ## What it will not do
 
 - **Write.** Anything other than a read statement is refused before it runs. `DROP TABLE orders` answers with

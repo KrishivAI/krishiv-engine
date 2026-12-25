@@ -164,6 +164,8 @@ once.
   So is one that reads a table of a Python data source. None of that code runs.
 - **Tables, not paths.** A read of a file by its path (``SELECT * FROM csv.`/data/a.csv` ``) is refused, also under
   `krishiv.io.local.allowedRoots`.
+- **Resources follow the tools.** [Listing the resources](mcp.md#resources) and reading one run as `list_tables` and
+  `describe_table`, with the same checks and limits. A resource holds columns and no rows.
 - **No environment variables.** `${env:NAME}` in a statement stays as written.
 
 ## Limits
@@ -196,4 +198,5 @@ The server logs one record to `krishiv::audit` for each tool call, refused ones 
 revoked. A record holds no token and none of the literal values in the statement. A request over a rate limit is
 recorded with the tool `-`, because its body is not read; so is a call that names no tool, with the outcome
 `unknown_tool`. A statement that a limit stopped before it ran has the outcome `not_run`. A mint or revoke that the
-caller may not do leaves a record as well.
+caller may not do leaves a record as well. Listing the resources is recorded as `list_tables`, reading one as
+`describe_table`, and a resource URI that cannot name a table as a call that names no tool.
