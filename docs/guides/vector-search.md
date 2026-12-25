@@ -99,6 +99,49 @@ The first three can be given by position, the rest by name only.
   `UNRECOGNIZED_PARAMETER_NAME`. It also refuses the options of an index search: `nprobes`, `refine_factor`, `ef`,
   `prefilter` and `fast_search`.
 
+### `SEARCH` and `HYBRID_SEARCH`
+
+The same build has lance-spark's full-text search. It finds the rows that hold a word of the query, best first, and adds
+`_score`, a `FLOAT`:
+
+<!-- no-run: needs a build with the `lance` feature and the reader's own table -->
+```sql
+SELECT id, title, _score
+FROM SEARCH(table => 'docs', query => 'lazy dog', search_columns => array('title', 'body'), num_results => 10)
+ORDER BY _score DESC;
+```
+
+`HYBRID_SEARCH` runs a vector search and a text search and merges the two lists by rank:
+
+<!-- no-run: needs a build with the `lance` feature and the reader's own table -->
+```sql
+SELECT id, title, _relevance_score
+FROM HYBRID_SEARCH(
+  table => 'docs', query_vector => array(0.12, -0.40, 0.33), vector_column => 'embedding',
+  query => 'lazy dog', search_columns => array('body'), num_results => 10)
+ORDER BY _relevance_score DESC;
+```
+
+Arguments are given by name only.
+
+| Argument | Meaning |
+|---|---|
+| `table` | The table's name, as a string. Required. |
+| `query` | The words to find, as a string that is not empty. Required. A row needs only one of them. |
+| `search_columns` | `array('title', 'body')`: the string columns to search. Required. A row's score is that of its best column. |
+| `num_results` | How many rows, 10 by default. |
+| `query_vector`, `vector_column` | `HYBRID_SEARCH` only, as in `VECTOR_SEARCH`. The distance is the squared Euclidean one. |
+| `rrf_k` | `HYBRID_SEARCH` only: a number above 0, 60 by default. A larger value makes the first ranks count for less. |
+
+- The score is BM25 (`k1` 1.2, `b` 0.75), as lance-spark computes it for a table without an index. A word is a run of
+  letters and digits. Case matters, and quotes, `+` and `-` are not operators.
+- `HYBRID_SEARCH` takes the `num_results` best rows of each search and adds `1 / (rank + rrf_k)` over the lists that hold
+  a row, the first rank being 0. It returns `_distance`, `_score` and `_relevance_score`; `_distance` or `_score` is
+  `NULL` when that search did not find the row.
+- Both read the whole table more than once: no full-text index is used. A `WHERE` around the call runs after the rows are
+  picked.
+- An argument lance-spark does not know is refused here too, with `UNRECOGNIZED_PARAMETER_NAME`.
+
 ## Average and sum vectors
 
 `vector_avg` and `vector_sum` are aggregates, so they work with `GROUP BY`. A centroid per label:
