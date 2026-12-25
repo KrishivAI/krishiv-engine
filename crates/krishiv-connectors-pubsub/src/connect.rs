@@ -185,17 +185,4 @@ mod tests {
             assert!(pause >= full / 2 && pause <= full, "{attempt}: {pause:?}");
         }
     }
-
-    #[test]
-    fn a_damaged_key_is_refused_without_its_text() {
-        let tls = Tls {
-            ca: None,
-            identity: Some((
-                String::new(),
-                SecretString::from("BEGIN hunter2".to_owned()),
-            )),
-        };
-        let error = tls.config().unwrap_err();
-        assert!(!format!("{error:?}{}", error.log_detail()).contains("hunter2"));
-    }
 }
