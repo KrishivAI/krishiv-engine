@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { EmbeddedBackend, type NativeSession } from "../src/embedded.js";
+import { EmbeddedBackend, NATIVE_ENGINE_ENV, type NativeSession } from "../src/embedded.js";
 import { KrishivError, Session, type Backend, type PipelineEvent } from "../src/index.js";
 
 const nativeError = (errorClass: string, sqlState: string, message: string) =>
@@ -164,4 +168,77 @@ describe("pipelines", () => {
     expect((await failure(pipelines.list())).errorClass).toBe("KRISHIV_UNSUPPORTED_FEATURE");
     expect((await failure(pipelines.load("x"))).message).toContain("remote session");
   });
+});
+
+// The real addon, as in `embedded.test.ts`.
+const real = process.env[NATIVE_ENGINE_ENV];
+describe.skipIf(real === undefined || real === "")("pipelines (real addon)", () => {
+  const shared = fileURLToPath(new URL("../../tests/fixtures/pipelines/shared", import.meta.url));
+
+  /** Runs `body` with a session over a warehouse of its own and a folder that is removed afterwards. */
+  async function withSession(body: (s: Session, dir: string) => Promise<void>): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), "krishiv-js-pipelines-"));
+    try {
+      const s = await Session.builder().config("spark.sql.warehouse.dir", join(dir, "warehouse")).getOrCreate();
+      try {
+        await body(s, dir);
+      } finally {
+        await s.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  const lastPart = (name: string) => name.split(".").at(-1);
+
+  it("loads the shared pipeline and answers its dry run, which deploys nothing", () =>
+    withSession(async (s, dir) => {
+      await s.sql("CREATE TABLE shared_src (k INT, v STRING) USING parquet").toArrow();
+      const folder = join(dir, "project");
+      await cp(shared, folder, { recursive: true });
+      const spec = join(folder, "spark-pipeline.yml");
+      const storage = pathToFileURL(join(dir, "storage")).href;
+      await writeFile(spec, (await readFile(spec, "utf8")).replace("file:///replaced/by/the/test", storage));
+
+      const p = await s.pipelines.load(folder);
+      expect([p.name, p.storage]).toEqual(["shared", storage]);
+      const plan = await p.dryRun({ refresh: ["shared_counts"] });
+      expect([plan.pipelineId, plan.version]).toEqual([null, null]);
+      // The temporary view `shared_keyed` holds no data, so nothing is refreshed for it.
+      expect(plan.members.map((m) => [lastPart(m.name), m.change, m.effect]).sort()).toEqual([
+        ["shared_counts", "added", "initial"], ["shared_events", "added", "initial"],
+        ["shared_keyed", "added", "none"], ["shared_total", "added", "initial"],
+      ]);
+      // Only what the selection added is downstream.
+      expect(plan.members.filter((m) => m.downstream).map((m) => lastPart(m.name))).toEqual(["shared_total"]);
+      const total = plan.members.find((m) => lastPart(m.name) === "shared_total");
+      expect(total?.schema).toMatchObject({ type: "struct", fields: [{ name: "total", type: "long" }] });
+
+      expect(await s.pipelines.list()).toEqual([]);
+      expect((await failure(s.pipelines.status({ name: "shared" }))).errorClass).toBe("KRISHIV_PIPELINE_NOT_FOUND");
+    }));
+
+  it("status answers the deployed version and its last run", () =>
+    withSession(async (s, dir) => {
+      const before = Date.now();
+      const p = await s.pipelines.define({
+        name: "ones",
+        storage: pathToFileURL(join(dir, "storage")).href,
+        sql: "CREATE MATERIALIZED VIEW ones AS SELECT 1 AS one",
+      });
+      // The run deploys, then fails at its first dataset: this build has no refresher.
+      expect((await failure(p.run())).errorClass).toBe("KRISHIV_UNSUPPORTED_FEATURE");
+      const status = await s.pipelines.status({ name: "ones" });
+      expect(status).toMatchObject({ name: "ones", storage: p.storage, version: 1, members: 1, awaitingOwner: false });
+      expect(status.lastRun).toMatchObject({
+        pipelineId: status.pipelineId, version: 1, status: "failed", errorClass: "KRISHIV_UNSUPPORTED_FEATURE",
+      });
+      // Real times, so a wrong unit (seconds, microseconds) is far outside this range.
+      for (const at of [status.updatedAt, status.lastRun!.startedAt]) {
+        expect(at.getTime()).toBeGreaterThanOrEqual(before - 1000);
+        expect(at.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
+      }
+      expect((await s.pipelines.status({ id: status.pipelineId })).graphFingerprint).toBe(status.graphFingerprint);
+    }));
 });
