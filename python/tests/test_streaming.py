@@ -7,6 +7,8 @@ where a test says that the engine cannot run something yet (``KRISHIV_UNSUPPORTE
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import uuid
 from collections.abc import Callable, Iterator
@@ -186,6 +188,46 @@ def test_foreach_writer_failure_reaches_close_and_ends_the_query(ticks: DataFram
         query.awaitTermination(WAIT)
     assert condition(caught) == "STREAM_FAILED"
     assert ("close", False) in writer.calls
+
+
+def test_foreach_writer_close_failure_ends_the_query(ticks: DataFrame) -> None:
+    class FailsToClose(Writer):
+        def close(self, error: Exception | None) -> None:
+            raise OSError("cannot flush")
+
+    query = ticks.writeStream.foreach(FailsToClose(accept=True, fail=False)).start()
+    with pytest.raises(StreamingQueryException, match="cannot flush") as caught:
+        query.awaitTermination(WAIT)
+    assert condition(caught) == "STREAM_FAILED"
+
+
+def test_foreach_writer_whose_open_raises_is_not_closed(ticks: DataFrame) -> None:
+    class FailsToOpen(Writer):
+        def open(self, partition_id: int, epoch_id: int) -> bool:
+            raise OSError("no connection")
+
+    writer = FailsToOpen(accept=True, fail=False)
+    query = ticks.writeStream.foreach(writer).start()
+    with pytest.raises(StreamingQueryException, match="no connection"):
+        query.awaitTermination(WAIT)
+    assert not writer.closed.is_set()
+
+
+def test_a_running_query_is_stopped_at_interpreter_exit() -> None:
+    # The hook registered first runs last, so it sees what krishiv's own hook left.
+    script = """
+import atexit, threading
+kept = []
+atexit.register(lambda: print("active:", kept[0].isActive))
+from krishiv.sql import SparkSession
+spark = SparkSession.builder.getOrCreate()
+called = threading.Event()
+sink = lambda batch, epoch: called.set()
+kept.append(spark.readStream.format("rate").load().writeStream.foreachBatch(sink).start())
+assert called.wait(60)
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "active: False\n", "")
 
 
 def test_failed_foreach_batch_ends_the_query(spark: SparkSession, ticks: DataFrame) -> None:

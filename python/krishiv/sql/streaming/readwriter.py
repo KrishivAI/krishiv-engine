@@ -25,7 +25,7 @@ from krishiv.sql import _convert
 from krishiv.sql.dataframe import _STREAMS_READ, DataFrame
 from krishiv.sql.readwriter import _option_text, _refuse_jdbc, _schema_type_error
 from krishiv.sql.row import Row
-from krishiv.sql.streaming.query import StreamingQuery
+from krishiv.sql.streaming.query import StreamingQuery, _stop_at_exit
 from krishiv.sql.types import StructType
 
 if TYPE_CHECKING:
@@ -164,6 +164,7 @@ class _RowWriter:
         self._spatial_schema = spatial_schema
         self._rows: list[Row] = []
         self._error: BaseException | None = None
+        self._opened = False
         self._process: Callable[[Row], Any]
         self._open: Callable[[int, int], Any] | None = None
         self._close: Callable[[BaseException | None], Any] | None = None
@@ -175,10 +176,10 @@ class _RowWriter:
             self._close = getattr(f, "close", None)
 
     def open(self, partition_id: int, epoch_id: int) -> bool:
-        if self._open is None:
-            return True
-        # PySpark opens outside the block that keeps the error for `close`.
-        return bool(self._open(partition_id, epoch_id))
+        accepts = self._open is None or bool(self._open(partition_id, epoch_id))
+        # As in PySpark, a writer whose `open` raised is not closed.
+        self._opened = True
+        return accepts
 
     def rows(self, stream: _native.ArrowStream) -> None:
         self._rows = _convert.rows_of(pa.table(stream), self._spatial_schema)
@@ -191,7 +192,8 @@ class _RowWriter:
             raise
 
     def close(self, error: str | None) -> None:
-        if self._close is not None:
+        # `error` is the engine's text; the user's `close` gets the exception itself.
+        if self._close is not None and self._opened:
             self._close(self._error)
 
 
@@ -360,6 +362,7 @@ class DataStreamWriter:
             path=path,
             table=table,
         )
+        _stop_at_exit(native)
         return StreamingQuery(native)
 
     def start(

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +18,28 @@ from krishiv.sql.streaming.listener import StreamingQueryListener, StreamingQuer
 
 if TYPE_CHECKING:
     from krishiv import _native
+
+
+# Queries started from Python, so the exit hook ends them while their Python callbacks can still run.
+# The handles are strong, as a program may drop its own; ended queries go at the next start.
+_STARTED: list[_native.StreamingQuery] = []
+
+
+def _stop_at_exit(query: _native.StreamingQuery) -> None:
+    """Has ``query`` stopped at interpreter exit if it still runs then."""
+    _STARTED[:] = [started for started in _STARTED if started.is_active]
+    _STARTED.append(query)
+
+
+def _stop_all() -> None:
+    for query in _STARTED:
+        # One failing stop must not leave the other queries running.
+        with contextlib.suppress(Exception):
+            query.stop()
+    _STARTED.clear()
+
+
+atexit.register(_stop_all)
 
 
 def _not_positive(timeout: object) -> PySparkValueError:

@@ -78,10 +78,11 @@ pub(crate) fn _stream_read(
     schema_ddl: Option<&str>,
 ) -> PyResult<PyDataFrame> {
     let reader = reader(py, session, format, options, schema_json, schema_ddl)?;
-    let frame = match path {
+    // Loading can list files or ask a source for its schema.
+    let frame = py.detach(|| match path {
         Some(path) => reader.load_path(path),
         None => reader.load(),
-    };
+    });
     frame.map(PyDataFrame::new).map_err(|e| to_py(py, &e))
 }
 
@@ -203,12 +204,11 @@ impl ForeachWriter for PyForeachWriter {
         })
     }
 
-    fn close(&mut self, error: Option<&str>) {
-        if let Some(writer) = self.writer.take() {
-            // The engine's `close` cannot fail a task. The Python side reports what the user's
-            // `close` raised, so nothing is lost here.
-            let _ = attached_text(|py| writer.call_method1(py, "close", (error,)).map(drop));
-        }
+    fn close(&mut self, error: Option<&str>) -> Result<(), String> {
+        let Some(writer) = self.writer.take() else {
+            return Ok(());
+        };
+        attached_text(|py| writer.call_method1(py, "close", (error,)).map(drop))
     }
 }
 

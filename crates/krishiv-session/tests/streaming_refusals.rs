@@ -170,7 +170,9 @@ impl ForeachWriter for NoRows {
         Ok(())
     }
 
-    fn close(&mut self, _error: Option<&str>) {}
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Runs one SQL statement.

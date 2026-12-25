@@ -161,7 +161,9 @@ impl DataStreamWriter {
     ///         println!("{:?}", batch.slice(row, 1));
     ///         Ok(())
     ///     }
-    ///     fn close(&mut self, _error: Option<&str>) {}
+    ///     fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+    ///         Ok(())
+    ///     }
     /// }
     /// # let s = krishiv_session::Session::new()?;
     /// let ticks = s.read_stream().format("rate").load()?;
