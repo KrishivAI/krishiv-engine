@@ -21,6 +21,8 @@ mod java;
 pub mod limits;
 pub mod options;
 pub mod partition;
+#[cfg(feature = "postgres")]
+pub mod read;
 pub mod signin;
 pub mod sql;
 pub mod tls;

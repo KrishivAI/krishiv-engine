@@ -35,7 +35,7 @@ fn columns_hint_and_filters() {
     assert_eq!(
         statement.inner(),
         "WITH w AS (SELECT 1) SELECT /*+ x */ \"a\"\"b\",\
-         CASE WHEN \"c\" IS NOT NULL THEN pg_catalog.format('%s', \"c\") END,\
+         CASE WHEN \"c\" IS DISTINCT FROM NULL THEN pg_catalog.format('%s', \"c\") END,\
          \"d\"::text::text[] FROM t --\nWHERE (\n\"a\" < 1\n)\nAND (\nx --\n)"
     );
 }

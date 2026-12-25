@@ -21,7 +21,11 @@ impl Clock<'_> {
     #[must_use]
     pub fn date_text(&self, days: i32) -> String {
         let day = rebased_day(i64::from(days));
-        let instant = self.instant_of(day * DAY);
+        let midnight = day.saturating_mul(DAY);
+        // A day past what microseconds hold: the clamped moment only picks the offset.
+        let instant = self
+            .instant_of(midnight)
+            .unwrap_or_else(|_| self.before_wall(midnight));
         let mut text = String::new();
         push_day(&mut text, day);
         if day < YEAR_ONE {
@@ -88,7 +92,11 @@ impl Clock<'_> {
     /// `Timestamp.valueOf`: lenient, so a wall time the zone or the calendar skips moves on.
     fn wall_label(&self, wall: i64) -> Label {
         let wall = skip_gap(wall.div_euclid(DAY)) * DAY + wall.rem_euclid(DAY);
-        let instant = self.instant_of(wall);
+        let Ok(instant) = self.instant_of(wall) else {
+            // Next to the end of `i64`: the clamped moment only picks the offset.
+            let offset = self.legacy_offset(self.before_wall(wall));
+            return Label { wall, offset };
+        };
         let offset = self.legacy_offset(instant);
         let real = self.offset_at(instant);
         let wall = if i64::from(offset) * SECOND == real {
