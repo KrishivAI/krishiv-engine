@@ -79,6 +79,8 @@ fragments into `CHANGELOG.md` (`changelog.d/README.md` lists the types).
   share compiled packages. The `layering` job fails when the file is stale. No shipped binary or wheel depends on it.
 - Dev and test builds keep line tables only: backtraces and panics name file and line, but a debugger shows no
   variables. To inspect variables, build with `CARGO_PROFILE_DEV_DEBUG=2`.
+- Dev and test builds compile the dependencies at `opt-level = 1` and the workspace's crates unoptimized: tests run
+  faster, and the first build in an empty target folder takes longer.
 
 ## Fuzzing and mutation testing
 
