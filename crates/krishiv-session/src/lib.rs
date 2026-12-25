@@ -80,6 +80,7 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+mod lerobot;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]

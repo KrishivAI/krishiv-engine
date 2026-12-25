@@ -782,6 +782,23 @@ impl Session {
     /// ```
     #[must_use]
     pub fn table(&self, name: &str) -> DataFrame {
+        self.table_with(name, BTreeMap::new())
+    }
+
+    /// [`Self::table`] read with the reader's `options`, which the plan carries to the table as a
+    /// Connect `Read.NamedTable` does (time travel, the change feed, Iceberg's snapshot options).
+    pub(crate) fn table_with(
+        &self,
+        name: &str,
+        options: BTreeMap<String, OptionValue>,
+    ) -> DataFrame {
+        let read = |name: Vec<String>| {
+            Arc::new(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+                time_travel: None,
+                name,
+                options,
+            })))
+        };
         // Spark parses the name as SQL (`parseMultipartIdentifier`): dots
         // separate parts outside backquotes, and a syntax error is the
         // first action's error.
@@ -791,11 +808,9 @@ impl Session {
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
-                DataFrame::new(self.clone(), Arc::new(LogicalPlan::table(parts)))
+                DataFrame::new(self.clone(), read(parts.collect()))
             }
-            Err(e) => {
-                DataFrame::invalid(self.clone(), Arc::new(LogicalPlan::table([name])), e.error)
-            }
+            Err(e) => DataFrame::invalid(self.clone(), read(vec![name.to_owned()]), e.error),
         }
     }
 
@@ -1197,8 +1212,13 @@ impl Session {
             .with_principal(Arc::clone(&self.state.principal))
     }
 
+    /// The directory relative paths are resolved from.
+    pub(crate) fn cwd(&self) -> &str {
+        &self.state.cwd
+    }
+
     /// A store registry reading with this session's credential scope (E15).
-    fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
+    pub(crate) fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
         Arc::new(
             self.state
                 .runtime
@@ -1496,6 +1516,9 @@ impl Session {
                 stored_body: false,
             }),
         )?;
+        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
+        // without one comes back as the same nodes (views are trusted by node identity).
+        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)

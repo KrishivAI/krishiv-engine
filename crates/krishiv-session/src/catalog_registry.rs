@@ -76,6 +76,9 @@ pub struct IdentityKey {
     /// `Principal::name` (already part of `principal_id`): the end user a catalog with
     /// `option.actAsUser` names; `None` for the server identity.
     pub name: Option<String>,
+    /// `Principal::actor`: the agent that runs the statement for the principal. For audit records;
+    /// a cache keyed by an identity leaves it out.
+    pub actor: Option<String>,
 }
 
 impl IdentityKey {
@@ -89,6 +92,7 @@ impl IdentityKey {
             delegated_by: None,
             limit_key: None,
             name: None,
+            actor: None,
         }
     }
 
@@ -108,6 +112,7 @@ impl IdentityKey {
             delegated_by: principal.delegated_by.clone(),
             limit_key: Some(format!("{} by {by}", bare.id())),
             name: Some(principal.name.clone()),
+            actor: principal.actor.clone(),
         }
     }
 }

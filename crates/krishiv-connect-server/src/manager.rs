@@ -305,6 +305,13 @@ impl SessionEntry {
         &self.caller
     }
 
+    /// Whether the session was built for what `caller` may do now: the same role. A confirmed program's caller
+    /// (MCP-E3) has no role of its own until the platform answers, and its key already pins the program, the
+    /// user, the actor and the token, so its session stays the one the platform's answer built.
+    fn built_for(&self, caller: &Authenticated) -> bool {
+        caller.program.is_some() || self.caller.role == caller.role
+    }
+
     /// The session id the client sent (Spark's `sessionId`, as opposed to the server-side one).
     #[must_use]
     pub fn client_session_id(&self) -> &str {
@@ -656,7 +663,7 @@ impl SessionManager {
         retired: &mut Option<Arc<SessionEntry>>,
     ) -> Option<Arc<SessionEntry>> {
         let entry = inner.live.get(key).map(Arc::clone)?;
-        if entry.caller.role == caller.role {
+        if entry.built_for(caller) {
             entry.last_access.store(self.now_ms(), Ordering::Relaxed);
             return Some(entry);
         }
@@ -715,7 +722,7 @@ impl SessionManager {
             (session_id, observed, client_user_id),
             Transport::Connect,
             client_type,
-            false,
+            None,
         )
     }
 
@@ -740,7 +747,7 @@ impl SessionManager {
             (session_id, observed, client_user_id),
             transport,
             None,
-            false,
+            None,
         )
     }
 
@@ -765,7 +772,7 @@ impl SessionManager {
             (session_id, observed, client_user_id),
             Transport::Connect,
             client_type,
-            admitted,
+            admitted.as_ref(),
         )
     }
 
@@ -788,26 +795,26 @@ impl SessionManager {
             (session_id, observed, client_user_id),
             transport,
             None,
-            admitted,
+            admitted.as_ref(),
         )
     }
 
-    /// Runs the gate when `caller` would create session `session_id`; whether a create may go on.
+    /// Runs the gate when `caller` would create session `session_id`; the identity the session is built for (a
+    /// confirmed program's is the platform's answer), `None` when nothing was asked.
     /// No gate, or an id that would not be created here (live for the caller's role, released, a
     /// shut manager, a malformed id), needs no call: the create path answers those itself.
     async fn admit_open(
         &self,
         caller: &Authenticated,
         session_id: &str,
-    ) -> Result<bool, KrishivError> {
+    ) -> Result<Option<Authenticated>, KrishivError> {
         let Some(gate) = &self.open_gate else {
-            return Ok(false);
+            return Ok(None);
         };
         if QueryId::parse(session_id).is_err() || !self.would_create(caller, session_id) {
-            return Ok(false);
+            return Ok(None);
         }
-        gate.admit(caller, session_id).await?;
-        Ok(true)
+        gate.admit(caller, session_id).await.map(Some)
     }
 
     /// Whether `caller` has no live session `session_id` built for its role and may create one
@@ -821,7 +828,7 @@ impl SessionManager {
         match inner.live.get(&key) {
             // A live session of another role is retired by the create, which frees its slot:
             // the caps are checked again there.
-            Some(entry) => entry.caller.role != caller.role && !inner.shut,
+            Some(entry) => !entry.built_for(caller) && !inner.shut,
             None => Self::check_create_locked(&mut inner, &key, &self.limits).is_ok(),
         }
     }
@@ -832,7 +839,7 @@ impl SessionManager {
         (session_id, observed, client_user_id): (&str, Option<&str>, &str),
         transport: Transport,
         client_type: Option<&str>,
-        admitted: bool,
+        admitted: Option<&Authenticated>,
     ) -> Result<Arc<SessionEntry>, KrishivError> {
         let surface = Surface::of(transport).unwrap_or(Surface::Connect);
         let key = Self::key(caller, session_id);
@@ -847,7 +854,7 @@ impl SessionManager {
         }
         // MCP-E3, fail closed: with a gate, only a create the gate admitted builds a session.
         if let Some(gate) = &self.open_gate
-            && !admitted
+            && admitted.is_none()
         {
             tracing::warn!(
                 target: "krishiv::connect",
@@ -859,28 +866,34 @@ impl SessionManager {
             }
             .into());
         }
+        if self.open_gate.is_none() {
+            refuse_unchecked_program(caller)?;
+        }
+        // The lookups above and below use what the connection asked for (`caller`); the session is
+        // built for the identity the platform answered.
+        let identity = admitted.unwrap_or(caller);
         // Built without the lock; a racing create of the same key wins and
         // this one is closed unused.
-        let session = (self.factory)(caller, transport, self.profiles.for_client(client_type))?;
+        let session = (self.factory)(identity, transport, self.profiles.for_client(client_type))?;
         // ON-E1, fail closed: a factory that does not read `caller.read_only` (an embedder's own)
         // still hands a read-only caller a read-only session, with the factory session's rights.
-        let session = if caller.read_only && !session.is_read_only() {
+        let session = if identity.read_only && !session.is_read_only() {
             session.new_read_only_session_with_profile(session.spark_profile())
-        } else if caller.no_paths && !session.is_restricted() {
+        } else if identity.no_paths && !session.is_restricted() {
             session.new_no_paths_session_with_profile(session.spark_profile())
         } else {
             session
         };
         let python = SessionPython::new(
             self.udfs.as_ref(),
-            &principal_id(caller),
-            caller.principal.tenant.as_deref(),
-            caller.method != Method::None,
+            &principal_id(identity),
+            identity.principal.tenant.as_deref(),
+            identity.method != Method::None,
             &session,
         )
         .with_store(self.function_store.as_ref());
         let entry = self.new_entry(
-            caller,
+            identity,
             session,
             (client_user_id, session_id),
             python,
@@ -1485,10 +1498,28 @@ fn write_foreign_record(caller: &Authenticated, handle: &'static str, surface: S
         method = caller.method.as_str(),
         role = caller.role.map_or("none", Role::as_str),
         delegated_by = caller.principal.delegated_by.as_deref(),
+        actor = caller.principal.actor.as_deref(),
         surface = surface.as_str(),
         handle,
         "refused an id another principal holds, answered as unknown"
     );
+}
+
+/// Refuses a confirmed program's session where no session-open check is set (MCP-E3): only the platform's
+/// answer gives such a session its identity. The server's start refuses that configuration; this holds for an
+/// embedder's own manager.
+fn refuse_unchecked_program(caller: &Authenticated) -> Result<(), KrishivError> {
+    if caller.program.is_none() {
+        return Ok(());
+    }
+    tracing::warn!(
+        target: "krishiv::connect",
+        "a confirmed program asked for a session on a server without a session-open check; refused"
+    );
+    Err(KrishivComputeAccessCheckUnavailable {
+        compute_id: String::new(),
+    }
+    .into())
 }
 
 #[cfg(test)]
