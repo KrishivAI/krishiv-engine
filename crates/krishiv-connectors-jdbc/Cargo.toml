@@ -11,7 +11,7 @@ publish = false
 [features]
 default = ["postgres"]
 # The Postgres driver and the connection made with it.
-postgres = ["dep:aws-lc-rs", "dep:tokio-postgres", "tokio/time"]
+postgres = ["dep:aws-lc-rs", "dep:futures", "dep:tokio-postgres", "tokio/rt", "tokio/time"]
 
 [lints]
 workspace = true
@@ -21,6 +21,7 @@ arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-schema.workspace = true
 aws-lc-rs = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 thiserror.workspace = true

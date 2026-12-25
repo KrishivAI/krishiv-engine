@@ -3569,6 +3569,7 @@ dependencies = [
  "arrow-buffer 60.2.0",
  "arrow-schema 60.2.0",
  "aws-lc-rs",
+ "futures",
  "krishiv-kernels",
  "rcgen",
  "rustls",
