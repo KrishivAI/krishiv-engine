@@ -154,6 +154,14 @@ pub trait Procedure: fmt::Debug + Send + Sync {
         false
     }
 
+    /// The file the arguments name for the procedure to read (`register_table`'s `metadata_file`),
+    /// so the session asks for the read privilege on its path before the procedure runs, as it
+    /// does for a read by path. `None` when they name none, and for an argument the procedure
+    /// itself refuses (`NULL`, empty).
+    fn read_path(&self, _args: &[ProcedureValue]) -> Option<String> {
+        None
+    }
+
     /// The table the arguments name (`table`), for the session's cache refresh and access check.
     fn table(&self, args: &[ProcedureValue]) -> Option<String>;
 

@@ -319,6 +319,13 @@ impl Procedure for Maintenance {
         self.name == "ancestors_of"
     }
 
+    fn read_path(&self, args: &[ProcedureValue]) -> Option<String> {
+        if self.name != "register_table" {
+            return None;
+        }
+        register::metadata_file(args).ok().map(str::to_owned)
+    }
+
     fn table(&self, args: &[ProcedureValue]) -> Option<String> {
         match args.first() {
             Some(ProcedureValue::String(t)) => Some(t.clone()),

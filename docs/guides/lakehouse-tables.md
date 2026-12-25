@@ -190,7 +190,9 @@ CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 `register_table` adds a table to the catalog from an existing Iceberg `metadata.json`, and returns its current snapshot and
 row and data file counts. No file is copied: the new table uses the files the metadata names, so do not register the same
 metadata as two tables that are both written to. The table must not exist yet. Where the server confines paths to allowed
-prefixes, every path the metadata reaches must be inside them.
+prefixes, every path the metadata reaches must be inside them. With an access policy, the caller needs `MANAGE` on the
+cluster, `CREATE` on the namespace and `SELECT` on the path of the metadata file. Grants, row filters and column masks
+belong to a table's name: the new name has none of those set on another table over the same files.
 
 Spark's other procedures (`rollback_to_snapshot`, `add_files` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
