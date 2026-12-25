@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_plan::ivm::reason::{NonIncrementalOp, RefreshReason, Retention};
+use krishiv_plan::ivm::reason::{NonIncrementalOp, RecomputeCause, RefreshReason, Retention};
 use krishiv_plan::ivm::{IvmOp, IvmPlan, is_linear};
 use krishiv_plan::{Builtin, Expr, JoinCondition, JoinKind, LogicalPlan, Plan, PlanNode};
 
@@ -15,6 +15,8 @@ use super::classify::{
     AggregateCalls, AnnotatedNode, Classification, aggregate_causes, classify, grouping_exprs,
 };
 use super::keys;
+use super::ordered::{below_limit, maintains_as_of, top_n, total_order};
+use super::scalar::scalar_joins;
 use crate::expr::{self, Attrs};
 
 /// What [`incrementalize`] is told about the view beyond its query.
@@ -103,7 +105,8 @@ pub fn incrementalize(plan: &Plan, options: &IvmOptions) -> Result<Rewrite, Kris
             retention,
         } => (annotations, retention),
     };
-    let root = plan.root();
+    // The order at each limit must be total: ties would let two refreshes keep different rows.
+    let root = &total_order(&scalar_joins(plan.root())?)?;
     let mut delta = match build(root)? {
         Ok(delta) => delta,
         Err(op) => return Ok(Rewrite::Full(RefreshReason::NonIncrementalOperator(op))),
@@ -152,6 +155,12 @@ enum Exit<'a> {
     Linear(usize),
     /// A unary operator.
     Unary(IvmOp),
+    /// An as-of join over its left Δ, then its right Δ.
+    AsOf,
+    /// An inner or cross join with no equality, over its left Δ, then its right Δ.
+    Theta,
+    /// A recursive CTE over its anchor Δ, then its term Δ.
+    Loop,
     /// An [`IvmOp::DeltaJoin`] over the flattened inner-join tree: each leaf with its join keys.
     Join(Vec<Leaf<'a>>),
 }
@@ -166,6 +175,8 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
     let mut done: Vec<IvmPlan> = Vec::new();
     while let Some(frame) = stack.pop() {
         match frame {
+            // A subquery `scalar_joins` left in place has no Δ of its own.
+            Frame::Enter(p) if holds_subquery(p) => return Ok(Err(NonIncrementalOp::CrossJoin)),
             Frame::Enter(p) => match &p.node {
                 PlanNode::Scan(scan) => done.push(IvmPlan::try_new(
                     IvmOp::DeltaScan {
@@ -188,6 +199,18 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                     kind: JoinKind::Inner | JoinKind::Cross,
                     ..
                 } => {
+                    let Some((left, right, on)) = inner_join(p) else {
+                        return other("unresolved_join");
+                    };
+                    let Some(pairs) = equi_pairs(left, right, &on) else {
+                        return other("unresolved_join");
+                    };
+                    if pairs.is_empty() {
+                        stack.push(Frame::Exit(p, Exit::Theta));
+                        stack.push(Frame::Enter(right));
+                        stack.push(Frame::Enter(left));
+                        continue;
+                    }
                     let Some(leaves) = join_leaves(p) else {
                         return other("unresolved_join");
                     };
@@ -222,9 +245,58 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                     stack.push(Frame::Exit(p, Exit::Unary(op)));
                     stack.push(Frame::Enter(input));
                 }
+                PlanNode::Window { input, .. } => {
+                    let op = IvmOp::RecomputeGroups(RecomputeCause::WindowPartition);
+                    stack.push(Frame::Exit(p, Exit::Unary(op)));
+                    stack.push(Frame::Enter(input));
+                }
                 PlanNode::Distinct { input } => {
                     stack.push(Frame::Exit(p, Exit::Unary(IvmOp::IncDistinct)));
                     stack.push(Frame::Enter(input));
+                }
+                PlanNode::Limit { .. } | PlanNode::Offset { .. } => {
+                    let Some(top) = top_n(p) else {
+                        return other("unresolved_or_unknown_operator");
+                    };
+                    // The state sits at the sort; the limits down to it are part of its range, the rest is linear.
+                    let mut at = p;
+                    while !matches!(at.node, PlanNode::Sort { .. }) {
+                        if !matches!(at.node, PlanNode::Limit { .. } | PlanNode::Offset { .. }) {
+                            stack.push(Frame::Exit(at, Exit::Linear(1)));
+                        }
+                        let Some(input) = below_limit(&at.node) else {
+                            return other("unresolved_or_unknown_operator");
+                        };
+                        at = input;
+                    }
+                    let PlanNode::Sort { input, .. } = &top.sort.node else {
+                        return other("unresolved_or_unknown_operator");
+                    };
+                    let op = IvmOp::TopN {
+                        offset: top.offset,
+                        limit: top.limit,
+                    };
+                    stack.push(Frame::Exit(top.sort, Exit::Unary(op)));
+                    stack.push(Frame::Enter(input));
+                }
+                node @ PlanNode::AsOfJoin { left, right, .. } if maintains_as_of(node) => {
+                    stack.push(Frame::Exit(p, Exit::AsOf));
+                    stack.push(Frame::Enter(right));
+                    stack.push(Frame::Enter(left));
+                }
+                PlanNode::UnionLoop {
+                    anchor, recursive, ..
+                } => {
+                    stack.push(Frame::Exit(p, Exit::Loop));
+                    stack.push(Frame::Enter(recursive));
+                    stack.push(Frame::Enter(anchor));
+                }
+                PlanNode::UnionLoopRef { .. } => {
+                    done.push(IvmPlan::try_new(
+                        IvmOp::LoopDelta,
+                        Arc::clone(p),
+                        Vec::new(),
+                    )?);
                 }
                 node if is_linear(node) => {
                     let mut children = Vec::new();
@@ -242,6 +314,18 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                     Exit::Linear(n) => {
                         let inputs = take(&mut done, n)?;
                         IvmPlan::try_new(IvmOp::Linear, Arc::clone(p), inputs)?
+                    }
+                    Exit::Theta => {
+                        let inputs = take(&mut done, 2)?;
+                        IvmPlan::try_new(IvmOp::DeltaThetaJoin, Arc::clone(p), inputs)?
+                    }
+                    Exit::Loop => {
+                        let inputs = take(&mut done, 2)?;
+                        IvmPlan::try_new(IvmOp::DeltaLoop, Arc::clone(p), inputs)?
+                    }
+                    Exit::AsOf => {
+                        let inputs = take(&mut done, 2)?;
+                        IvmPlan::try_new(IvmOp::DeltaAsOf, Arc::clone(p), inputs)?
                     }
                     Exit::Unary(op) => {
                         let inputs = take(&mut done, 1)?;
@@ -271,6 +355,13 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
         (Some(delta), true) => Ok(Ok(delta)),
         _ => Err(internal("the rewrite left other than one plan")),
     }
+}
+
+/// Whether an expression of `p` itself holds a subquery.
+fn holds_subquery(p: &LogicalPlan) -> bool {
+    let mut found = false;
+    p.for_each_expr(&mut |e| found |= expr::has_subquery(e));
+    found
 }
 
 /// The last `n` results, in order.

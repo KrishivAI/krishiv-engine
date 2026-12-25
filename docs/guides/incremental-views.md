@@ -29,18 +29,41 @@ materialized view is not available yet.
 ## What refreshes incrementally
 
 - Scans, filters, projections, `UNION ALL`, `DISTINCT` and `explode`.
-- Inner joins with an equality condition.
-- `count`, `count_if`, `regr_count`, integer and DECIMAL `sum` and `try_sum`, and DECIMAL `avg`, with at most one
-  `DISTINCT` argument set.
+- Inner joins. With an equality condition a change looks up its matching rows; without one (`a.x < b.y`, `CROSS
+  JOIN`) each changed row is compared with the whole other table, so keep one side small.
+- Uncorrelated scalar subqueries that are an aggregate without `GROUP BY`, such as `(SELECT max(y) FROM u)`. When
+  the subquery's value changes, every row of the outer query is compared again.
+- `count`, `count_if`, `regr_count`, integer and DECIMAL `sum` and `try_sum`, and DECIMAL `avg`, also with one or
+  several `DISTINCT` argument sets.
 
-Some aggregates stay incremental but recompute the groups a change touches: a floating-point `sum` or `try_sum`,
-`avg` of any type other than DECIMAL (integers included), `min`, `max`, the variance, standard deviation,
-covariance, correlation, regression, `skewness` and `kurtosis` functions, and `first`, `last`, `any_value`, `collect_list`, `collect_set`,
-`array_agg`, `listagg` and `string_agg` written without `WITHIN GROUP`. `EXPLAIN INCREMENTAL` lists these under
-Operator Annotations.
+Other aggregates stay incremental but recompute the groups a change touches:
 
-`min_by`, `max_by`, percentiles, sketches, user-defined aggregates, and `listagg` or `string_agg` with
-`WITHIN GROUP (ORDER BY ...)` are not incremental.
+- a floating-point `sum` or `try_sum`, and `avg` of any type other than DECIMAL (integers included);
+- `min`, `max`, `min_by`, `max_by`, `mode`, `median` and the percentile functions;
+- the `approx_*` functions and `histogram_numeric`;
+- the `bit_*` and `bool_*` folds, `every`, `some` and `any`;
+- the variance, standard deviation, covariance, correlation, regression, `skewness` and `kurtosis` functions;
+- `first`, `last`, `any_value`, `collect_list`, `collect_set`, `array_agg`, and `listagg` and `string_agg`, with or
+  without `WITHIN GROUP`.
+
+A window function recomputes the partitions a change touches. Without `PARTITION BY` that is every row of its input.
+A `NEAREST BY` join is ranked by such a window; the join it reads must itself be one that refreshes incrementally.
+
+`ORDER BY` with a literal `LIMIT` or `OFFSET` keeps the sorted rows and updates the ones in range. Rows that tie on the
+`ORDER BY` columns are ordered by the remaining columns, so every refresh keeps the same rows. An `ASOF JOIN` whose
+match condition looks backward (`>=` or `>`) on two values of one type updates the left rows whose match changed.
+
+An inner join without an equality, a cross join, and an uncorrelated scalar subquery over an aggregate without
+`GROUP BY` keep both inputs. A change to one side reads the rows of the other side it can match: with a range condition
+only that range, otherwise every row, so keep one side small.
+
+A recursive CTE with `UNION ALL` keeps the rows of every round and updates the rounds a change reaches. Its recursive
+term may filter, project and join the previous round with inner or cross joins. With a recursion limit, or with an
+aggregate, an outer join or a subquery over the previous round, the view needs a full refresh.
+
+`EXPLAIN INCREMENTAL` lists the recomputed groups and partitions under Operator Annotations.
+
+Sketch aggregates and user-defined aggregates are not incremental.
 
 ## Operators that need a full refresh
 
@@ -56,13 +79,13 @@ Operator Annotations.
 | `anti_join` | NOT IN, NOT EXISTS, EXCEPT or LEFT ANTI JOIN (anti join) | accept a full refresh |
 | `non_equi_join` | a join with no equality condition | add an equality key |
 | `cross_join` | CROSS JOIN, a join with no condition, or an uncorrelated scalar subquery | add a join key |
-| `non_linear_aggregate` | an aggregate that cannot be kept incrementally, such as a percentile or a median | use an aggregate from the incremental list |
-| `multi_distinct_aggregate` | several DISTINCT argument sets in one aggregate, or DISTINCT with FILTER | keep one distinct argument set per view |
+| `non_linear_aggregate` | an aggregate with no incremental rule, such as a user-defined aggregate | use an aggregate from the incremental list |
+| `multi_distinct_aggregate` | several DISTINCT argument sets in one aggregate (no longer reported) | accept a full refresh |
 | `limit` | LIMIT, OFFSET or TAIL with no ORDER BY | accept a full refresh |
 | `sort_limit` | ORDER BY with LIMIT, OFFSET or TAIL (top-N) | accept a full refresh |
-| `window` | a window function | accept a full refresh |
+| `window` | a window function (no longer reported) | accept a full refresh |
 | `asof_join` | ASOF JOIN | accept a full refresh |
-| `nearest_by_join` | NEAREST BY join | accept a full refresh |
+| `nearest_by_join` | NEAREST BY join (no longer reported) | accept a full refresh |
 | `recursive_cte` | a recursive CTE | accept a full refresh |
 | `python_udtf` | a Python table function, or mapInPandas, mapInArrow, applyInPandas or cogroup | accept a full refresh |
 | `unroutable_key_type` | a group, join or DISTINCT key of struct, array, map, time or calendar interval type, or of an unresolved type | key on a scalar column |

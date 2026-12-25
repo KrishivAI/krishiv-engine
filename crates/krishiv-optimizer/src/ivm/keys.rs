@@ -23,8 +23,8 @@ type Key = BTreeSet<AttrId>;
 /// leaves no key (r5 F7: the subtotal row and a real `NULL` group share the visible columns); a filter, sort, limit or alias
 /// keeps its input's keys; a projection keeps an input key whose columns it outputs as bare columns (a renamed column
 /// counts, an expression over one does not); an inner equi-join keeps one side's keys when the other side's join
-/// columns hold a key of that side, plus the union of one key of each side; a left semi, anti or existence join keeps
-/// the left side's keys; anything else proves none: a scan (r5 F8: neither Iceberg identifier fields nor Delta's
+/// columns hold a key of that side, plus the union of one key of each side; a left semi, anti, existence or as-of join
+/// keeps the left side's keys; anything else proves none: a scan (r5 F8: neither Iceberg identifier fields nor Delta's
 /// informational key is enforced by writers; a trusted-key opt-in would be an ADR item), `UNION ALL`, generators,
 /// Expand, outer joins. A declared `PRIMARY KEY` is not an input (M5's check compares the two).
 #[must_use]
@@ -76,7 +76,10 @@ fn key_preserving_input(node: &PlanNode) -> Option<&Arc<LogicalPlan>> {
         | PlanNode::Hint { input, .. }
         | PlanNode::JoinHint { input, .. }
         | PlanNode::Repartition { input, .. }
-        | PlanNode::SecurityBarrier { input, .. } => Some(input),
+        | PlanNode::SecurityBarrier { input, .. }
+        | PlanNode::Window { input, .. }
+        | PlanNode::Limit { input, .. }
+        | PlanNode::Offset { input, .. } => Some(input),
         _ => None,
     }
 }
@@ -143,7 +146,11 @@ fn own_keys(node: &LogicalPlan, inputs: &[Vec<Key>]) -> Option<Vec<Key>> {
         | PlanNode::JoinHint { .. }
         | PlanNode::Repartition { .. }
         | PlanNode::SecurityBarrier { .. }
-        | PlanNode::Sample { .. } => first()?,
+        | PlanNode::Sample { .. }
+        // Every input row once, with its columns and ids.
+        | PlanNode::Window { .. }
+        // At most one output row per left row.
+        | PlanNode::AsOfJoin { .. } => first()?,
         PlanNode::Shift { offset, .. } => first()?
             .into_iter()
             .map(|k| {

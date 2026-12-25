@@ -7,17 +7,18 @@
 use std::sync::Arc;
 
 use krishiv_kernels::hash::routing;
+use krishiv_plan::ivm::is_linear;
 use krishiv_plan::ivm::reason::{
     NonIncrementalOp, OperatorAnnotation, RecomputeCause, RefreshReason, RefreshReasons, Retention,
 };
 use krishiv_plan::{
     Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, JoinCondition, JoinKind,
-    LogicalPlan, NEAREST_BY_ID_COLUMN, Plan, PlanNode, ResolvedExpr, ResolvedFunction,
-    SetOperation, SubqueryKind,
+    LogicalPlan, Plan, PlanNode, ResolvedExpr, ResolvedFunction, SetOperation, SubqueryKind,
 };
 use krishiv_types::DataType;
 
-use crate::expr::{self, AddrSet, Attrs};
+use super::{ordered, scalar};
+use crate::expr::{self, AddrMap, AddrSet, Attrs};
 
 /// What [`classify`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +140,7 @@ impl<'a> Walk<'a> {
                 if let JoinCondition::On(on) = condition {
                     conds.extend(expr::conjuncts(on));
                 }
-                match join_op(*kind, condition, left, right, &conds) {
+                match join_op(*kind, left, right) {
                     Some(op) => {
                         self.operator(op);
                         pass_through(left, Vec::new());
@@ -152,12 +153,6 @@ impl<'a> Walk<'a> {
                         pass_through(right, conds);
                     }
                 }
-            }
-            PlanNode::Aggregate {
-                input, aggregates, ..
-            } if is_distinct_rewrite(input, aggregates) => {
-                self.operator(NonIncrementalOp::MultiDistinctAggregate);
-                pass_through(input, Vec::new());
             }
             PlanNode::Aggregate {
                 grouping,
@@ -175,6 +170,19 @@ impl<'a> Walk<'a> {
                 self.aggregate(id, &group_keys, aggregates);
                 plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
             }
+            // A window's partitions are recomputed when a row of theirs changes. The ranking join
+            // (`NEAREST BY`) is one: a window ranks the candidates of each left row, whose id is
+            // the partition key; the pairing below it is judged as the join it is.
+            PlanNode::Window { partition_by, .. } => {
+                self.route(partition_by.iter().map(AsRef::as_ref));
+                self.annotations.push(AnnotatedNode {
+                    node: id,
+                    annotation: OperatorAnnotation::RecomputeTouchedGroups(
+                        RecomputeCause::WindowPartition,
+                    ),
+                });
+                plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
+            }
             PlanNode::PartialAggregate {
                 keys, aggregates, ..
             } => {
@@ -190,6 +198,36 @@ impl<'a> Walk<'a> {
                 }
                 pass_through(input, Vec::new());
             }
+            PlanNode::Limit { .. } | PlanNode::Offset { .. } if ordered::top_n(plan).is_some() => {
+                plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
+            }
+            node @ PlanNode::AsOfJoin {
+                left,
+                right,
+                condition,
+                ..
+            } if ordered::maintains_as_of(node) => {
+                let mut conds = Vec::new();
+                if let JoinCondition::On(on) = condition {
+                    conds.extend(expr::conjuncts(on));
+                }
+                self.route(equi_sides(left, right, &conds));
+                pass_through(left, Vec::new());
+                pass_through(right, Vec::new());
+            }
+            // A round is the term applied to the round before, so a change of one round gives the
+            // change of the next. A limit counts rows over the rounds, in their order.
+            PlanNode::UnionLoop {
+                id: loop_id,
+                recursive,
+                limit,
+                ..
+            } => {
+                if limit.is_some() || !strict(recursive, *loop_id) {
+                    self.operator(NonIncrementalOp::RecursiveCte);
+                }
+                plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
+            }
             node => {
                 if let Some(op) = node_op(node) {
                     self.operator(op);
@@ -202,7 +240,7 @@ impl<'a> Walk<'a> {
             plan.node,
             PlanNode::Filter { .. } | PlanNode::Join { .. } | PlanNode::AsOfJoin { .. }
         );
-        plan.for_each_expr(&mut |e| self.expression(e, in_filter, &mut subqueries));
+        plan.for_each_expr(&mut |e| self.expression(plan, e, in_filter, &mut subqueries));
         self.stack.extend(inputs.into_iter().rev());
         self.stack
             .extend(subqueries.into_iter().rev().map(|plan| Pending {
@@ -211,10 +249,16 @@ impl<'a> Walk<'a> {
             }));
     }
 
-    /// The reasons inside one expression of a node: clock calls, nondeterministic calls and
+    /// The reasons inside one expression of `node`: clock calls, nondeterministic calls and
     /// subqueries (whose plans go to `subqueries`). `in_filter`: the expression decides which
     /// rows pass (a filter or join condition), so a clock call is a temporal filter.
-    fn expression(&mut self, e: &'a Expr, in_filter: bool, subqueries: &mut Vec<&'a LogicalPlan>) {
+    fn expression(
+        &mut self,
+        node: &LogicalPlan,
+        e: &'a Expr,
+        in_filter: bool,
+        subqueries: &mut Vec<&'a LogicalPlan>,
+    ) {
         // (expression, under an odd number of NOTs through AND/OR only: De Morgan keeps an
         // operand's polarity, so `NOT (x IN (q) AND y)` holds `NOT x IN (q)`)
         let mut stack: Vec<(&'a Expr, bool)> = vec![(e, false)];
@@ -229,10 +273,12 @@ impl<'a> Walk<'a> {
                             Some(NonIncrementalOp::SemiJoin)
                         }
                         // A correlated scalar subquery decorrelates to a left outer join, an
-                        // uncorrelated one to a join with its one row.
+                        // uncorrelated one to a join with its one row,
+                        // which refreshes when it always has that row.
                         SubqueryKind::Scalar if expr::has_outer_reference(x) => {
                             Some(NonIncrementalOp::OuterJoin)
                         }
+                        SubqueryKind::Scalar if scalar::joinable(node, plan) => None,
                         SubqueryKind::Scalar => Some(NonIncrementalOp::CrossJoin),
                         // A table argument: the table function holding it decides.
                         _ => None,
@@ -437,34 +483,62 @@ fn equi_sides<'e>(
         .collect()
 }
 
-/// Whether an aggregate is the outer half of the analyzer's `RewriteDistinctAggregates` form
-/// (`krishiv-plan` `analyzer/ops/distinct.rs`: several distinct argument sets, or a `DISTINCT` call
-/// with `FILTER`): it reads an aggregate over an `Expand`, and every call it makes picks its rows
-/// by the expansion's group id with a `FILTER`. One distinct set without `FILTER` is not rewritten
-/// and stays one incremental aggregate (design §2, r5 F10). A user query of the same shape (an
-/// aggregate with only filtered calls over a `ROLLUP`) also matches; it then recomputes fully,
-/// which is never wrong.
-fn is_distinct_rewrite(input: &LogicalPlan, aggregates: &[Arc<Expr>]) -> bool {
-    let PlanNode::Aggregate { input: inner, .. } = &input.node else {
-        return false;
-    };
-    if !matches!(inner.node, PlanNode::Expand { .. }) {
-        return false;
-    }
-    let mut calls = 0_usize;
-    let mut filtered = 0_usize;
-    let mut stack: Vec<&Expr> = aggregates.iter().map(AsRef::as_ref).collect();
-    while let Some(x) = stack.pop() {
-        if let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node
-            && f.kind == FunctionKind::Aggregate
-        {
-            calls += 1;
-            filtered += usize::from(f.filter.is_some());
+/// How a subtree of a recursive term reads the previous round.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    /// Not at all.
+    No,
+    /// It has no rows when the previous round has none, and its rows change with that round's
+    /// row by row.
+    Strict,
+    /// In any other way.
+    Other,
+}
+
+/// Whether the recursive term `term` of the loop `id` reads the previous round strictly, so that
+/// the rounds end where the changes do: through row-by-row operators and inner or cross joins.
+/// Iterative, and a shared subtree is judged once.
+fn strict(term: &LogicalPlan, id: u32) -> bool {
+    let mut known: AddrMap<LogicalPlan, Reads> = AddrMap::default();
+    let mut stack = vec![(term, false)];
+    while let Some((plan, inputs_known)) = stack.pop() {
+        let at = std::ptr::from_ref(plan);
+        if known.contains_key(&at) {
             continue;
         }
-        x.for_each_child(&mut |c| stack.push(c));
+        if !inputs_known {
+            stack.push((plan, true));
+            plan.for_each_child(&mut |c| stack.push((c.as_ref(), false)));
+            continue;
+        }
+        let (mut any, mut all, mut other) = (false, true, false);
+        plan.for_each_child(&mut |c| {
+            let reads = known.get(&Arc::as_ptr(c)).copied();
+            any |= reads != Some(Reads::No);
+            all &= reads == Some(Reads::Strict);
+            other |= !matches!(reads, Some(Reads::No | Reads::Strict));
+        });
+        let mut subquery = false;
+        plan.for_each_expr(&mut |e| subquery |= expr::has_subquery(e));
+        let reads = match &plan.node {
+            PlanNode::UnionLoopRef { id: read, .. } if *read == id => Reads::Strict,
+            // A subquery's plan may read the round too.
+            _ if other || (any && subquery) => Reads::Other,
+            _ if !any => Reads::No,
+            // A branch that does not read the round gives its rows in every round.
+            PlanNode::Union { .. } if !all => Reads::Other,
+            PlanNode::Join {
+                kind: JoinKind::Inner | JoinKind::Cross,
+                ..
+            }
+            | PlanNode::WithCte { .. }
+            | PlanNode::CteRef(_) => Reads::Strict,
+            node if is_linear(node) => Reads::Strict,
+            _ => Reads::Other,
+        };
+        known.insert(at, reads);
     }
-    calls > 0 && filtered == calls
+    known.get(&std::ptr::from_ref(term)) == Some(&Reads::Strict)
 }
 
 /// The reason a node that is neither a filter, a join nor an aggregate does not refresh
@@ -488,32 +562,22 @@ fn node_op(node: &PlanNode) -> Option<NonIncrementalOp> {
         | PlanNode::SubqueryAlias { .. }
         | PlanNode::WithCte { .. }
         | PlanNode::CteRef(_)
+        | PlanNode::UnionLoop { .. }
+        | PlanNode::UnionLoopRef { .. }
         | PlanNode::Shift { .. }
         | PlanNode::Hint { .. }
         | PlanNode::JoinHint { .. }
         | PlanNode::ColumnNames { .. }
         | PlanNode::Repartition { .. }
         | PlanNode::SecurityBarrier { .. } => None,
-        PlanNode::Limit { input, .. } | PlanNode::Offset { input, .. } | PlanNode::Tail { input, .. } => {
-            Some(if is_sorted(input) {
-                NonIncrementalOp::SortLimit
-            } else {
-                NonIncrementalOp::Limit
-            })
-        }
-        PlanNode::Window { partition_by, .. } => Some(
-            if partition_by.iter().any(|p| {
-                matches!(&p.node, ExprNode::Resolved(ResolvedExpr::Column(c)) if c.name == NEAREST_BY_ID_COLUMN)
-            }) {
-                NonIncrementalOp::NearestByJoin
-            } else {
-                NonIncrementalOp::Window
-            },
-        ),
+        PlanNode::Limit { input, .. }
+        | PlanNode::Offset { input, .. }
+        | PlanNode::Tail { input, .. } => Some(if is_sorted(input) {
+            NonIncrementalOp::SortLimit
+        } else {
+            NonIncrementalOp::Limit
+        }),
         PlanNode::AsOfJoin { .. } => Some(NonIncrementalOp::AsOfJoin),
-        PlanNode::UnionLoop { .. } | PlanNode::UnionLoopRef { .. } => {
-            Some(NonIncrementalOp::RecursiveCte)
-        }
         PlanNode::MapPartitions { .. }
         | PlanNode::GroupMap { .. }
         | PlanNode::CoGroupMap { .. }
@@ -543,31 +607,16 @@ fn is_sorted(mut plan: &LogicalPlan) -> bool {
     }
 }
 
-/// The reason a join does not refresh incrementally, or `None` for an inner equi-join. `conds`
-/// are its condition's conjuncts and those of the filters and inner joins directly above it.
-fn join_op(
-    kind: JoinKind,
-    condition: &JoinCondition,
-    left: &LogicalPlan,
-    right: &LogicalPlan,
-    conds: &[Arc<Expr>],
-) -> Option<NonIncrementalOp> {
+/// The reason a join does not refresh incrementally, or `None` for an inner or cross join: with an equality it is
+/// a delta join on that key, without one each change meets the whole other side.
+fn join_op(kind: JoinKind, left: &LogicalPlan, right: &LogicalPlan) -> Option<NonIncrementalOp> {
     let other = |name: &str| Some(NonIncrementalOp::Other(name.to_owned()));
     match kind {
         JoinKind::Inner | JoinKind::Cross => {
-            let (Some(l), Some(r)) = (attrs(left), attrs(right)) else {
+            if attrs(left).is_none() || attrs(right).is_none() {
                 return other("unresolved_join");
-            };
-            if conds.iter().any(|c| is_equi(c, &l, &r)) {
-                None
-            } else if kind == JoinKind::Cross
-                || (matches!(condition, JoinCondition::None)
-                    && !conds.iter().any(|c| crosses(c, &l, &r)))
-            {
-                Some(NonIncrementalOp::CrossJoin)
-            } else {
-                Some(NonIncrementalOp::NonEquiJoin)
             }
+            None
         }
         JoinKind::LeftOuter | JoinKind::RightOuter | JoinKind::FullOuter | JoinKind::Single => {
             Some(NonIncrementalOp::OuterJoin)
@@ -596,12 +645,6 @@ fn is_equi(c: &Expr, left: &Attrs, right: &Attrs) -> bool {
     (within(&x, left) && within(&y, right)) || (within(&x, right) && within(&y, left))
 }
 
-/// Whether `c` reads both sides (a join condition rather than a filter of one side).
-fn crosses(c: &Expr, left: &Attrs, right: &Attrs) -> bool {
-    let refs = expr::references(c);
-    !refs.is_disjoint(left) && !refs.is_disjoint(right)
-}
-
 /// The clock functions: a query reading one changes its result as time passes, with no change in
 /// its sources.
 fn is_clock(f: &ResolvedFunction) -> bool {
@@ -620,7 +663,11 @@ enum Rule {
 }
 
 /// Design §2's aggregate rows, plus MIN and MAX (ADR 0017 update 2026-12-23), which recompute the
-/// touched groups. Anything not named (percentiles, sketches, UDAFs, ...) is non-linear.
+/// touched groups, as do the percentiles, the approximate aggregates and the bit and boolean folds:
+/// the group's stored rows give the value again. An aggregate whose answer may depend on the order
+/// it reads its rows in (ties of `max_by` and `mode`, the approximate percentile's summary) reads
+/// them in the state's canonical order, so equal states give equal values. Anything not named
+/// (sketch buffers, UDAFs, ...) is non-linear.
 fn aggregate_rule(f: &ResolvedFunction) -> Rule {
     // An argument of unknown type counts as a float: recomputing is always exact.
     let float_arg = || {
@@ -667,12 +714,24 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                     Rule::Recompute(RecomputeCause::FloatAggregate)
                 }
                 "first" | "first_value" | "last" | "last_value" | "any_value" | "collect_list"
-                | "collect_set" | "array_agg" | "listagg" | "string_agg"
-                    if f.within_group.is_empty() =>
-                {
-                    Rule::Recompute(RecomputeCause::OrderDependentAggregate)
-                }
-                "min" | "max" => Rule::Recompute(RecomputeCause::NonLinearAggregate),
+                | "collect_set" | "array_agg" | "listagg" | "string_agg" | "max_by" | "min_by"
+                | "mode" | "approx_percentile" | "percentile_approx" | "histogram_numeric"
+                | "approx_top_k" => Rule::Recompute(RecomputeCause::OrderDependentAggregate),
+                "min"
+                | "max"
+                | "median"
+                | "percentile"
+                | "percentile_cont"
+                | "percentile_disc"
+                | "approx_count_distinct"
+                | "bit_and"
+                | "bit_or"
+                | "bit_xor"
+                | "bool_and"
+                | "bool_or"
+                | "every"
+                | "some"
+                | "any" => Rule::Recompute(RecomputeCause::NonLinearAggregate),
                 _ => Rule::NonLinear,
             }
         }

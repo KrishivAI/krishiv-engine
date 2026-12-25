@@ -1,0 +1,7 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT a, sum(c) AS s FROM t GROUP BY a ORDER BY s LIMIT 5"
+---
+TopN #1 offset=0 limit=5: Sort [s#3 ASC NULLS FIRST, a#0 ASC NULLS FIRST], true
++- IncAggregate #2: Aggregate [a#0], [a#0, sum(c#2) AS s#3]
+   +- DeltaScan #3 (-, -]: Scan spark_catalog.default.t [a#0, c#2]

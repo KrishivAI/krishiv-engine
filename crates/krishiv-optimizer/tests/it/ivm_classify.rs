@@ -103,7 +103,8 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         INCREMENTAL,
     ),
     // Distinct calls (design §2 r5 F10): one distinct argument set without FILTER is one
-    // aggregate; several sets or a FILTERed distinct call are the analyzer's Expand rewrite.
+    // aggregate; several sets or a FILTERed distinct call are
+    // the analyzer's Expand rewrite, two ordinary aggregates over a linear Expand.
     (
         "SELECT a, count(DISTINCT c), sum(c) FROM t GROUP BY a",
         INCREMENTAL,
@@ -114,15 +115,17 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ),
     (
         "SELECT count(DISTINCT a), count(DISTINCT c) FROM t",
-        "full: non_incremental_operator(multi_distinct_aggregate)",
+        INCREMENTAL,
     ),
     (
         "SELECT a, count(DISTINCT c), count(DISTINCT b) FROM t GROUP BY a",
-        "full: non_incremental_operator(multi_distinct_aggregate)",
+        INCREMENTAL,
     ),
     (
         "SELECT a, count(DISTINCT c) FILTER (WHERE c > 0), sum(c) FROM t GROUP BY a",
-        "full: non_incremental_operator(multi_distinct_aggregate)",
+        // The rewrite takes the filter's `max` and carries `sum(c)` up as a `first`.
+        "incremental [recompute_touched_groups(order_dependent_aggregate), \
+         recompute_touched_groups(non_linear_aggregate)]",
     ),
     // A routing key `H_kg` v1 cannot route (design §2 r8 F2): a whole-row DISTINCT over an array, a
     // struct group key, a struct join key, a distinct call over an array.
@@ -222,7 +225,8 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ),
     (
         "SELECT i, sum(d), median(l) FROM n GROUP BY i",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(float_aggregate), \
+         recompute_touched_groups(non_linear_aggregate)]",
     ),
     (
         "SELECT i, count(DISTINCT s), min(l) FROM n GROUP BY i",
@@ -254,22 +258,44 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT i, max(s COLLATE UTF8_LCASE) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(non_linear_aggregate)]",
     ),
-    // Non-linear aggregates.
+    // Aggregates with no retractable state over their whole group: the touched groups are
+    // recomputed.
+    (
+        "SELECT a, count(DISTINCT b), count(DISTINCT c) FROM t GROUP BY a",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT i, percentile_cont(0.5) WITHIN GROUP (ORDER BY d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
+    ),
+    (
+        "SELECT i, percentile_approx(d, 0.5), mode(l) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
+    ),
+    (
+        "SELECT a, bit_xor(b), bool_and(c > 0) FROM t GROUP BY a",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
+    ),
+    // A sketch buffer is the value itself, and its bytes depend on more than the group's rows.
+    (
+        "SELECT a, hll_sketch_agg(b) FROM t GROUP BY a",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
     (
         "SELECT a, min_by(b, c) FROM t GROUP BY a",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
     ),
     (
         "SELECT percentile(c, 0.5) FROM t",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
     ),
     (
         "SELECT median(c), approx_count_distinct(a) FROM t",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
     ),
     (
         "SELECT a, listagg(s) WITHIN GROUP (ORDER BY s) FROM (SELECT i AS a, s FROM n) GROUP BY a",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
     ),
     (
         "SELECT i, string_agg(s, ',') FROM n GROUP BY i",
@@ -317,29 +343,36 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT * FROM t LEFT ANTI JOIN u ON t.a = u.a",
         "full: non_incremental_operator(anti_join)",
     ),
-    (
-        "SELECT * FROM t JOIN u ON t.a < u.a",
-        "full: non_incremental_operator(non_equi_join)",
-    ),
-    (
-        "SELECT * FROM t CROSS JOIN u",
-        "full: non_incremental_operator(cross_join)",
-    ),
-    (
-        "SELECT * FROM t, u",
-        "full: non_incremental_operator(cross_join)",
-    ),
+    ("SELECT * FROM t JOIN u ON t.a < u.a", INCREMENTAL),
+    ("SELECT * FROM t CROSS JOIN u", INCREMENTAL),
+    ("SELECT * FROM t, u", INCREMENTAL),
     (
         "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d",
-        "full: non_incremental_operator(asof_join)",
+        INCREMENTAL,
     ),
     (
         "SELECT * FROM t JOIN u APPROX NEAREST 2 BY DISTANCE abs(t.a - u.a)",
-        "full: non_incremental_operator(nearest_by_join)",
+        "full: non_incremental_operator(non_equi_join)",
     ),
     (
         "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 3) \
          SELECT * FROM r",
+        INCREMENTAL,
+    ),
+    (
+        "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
+         SELECT u.d FROM r JOIN u ON r.x = u.a) SELECT * FROM r",
+        INCREMENTAL,
+    ),
+    // A branch that gives rows in every round, and a join that keeps rows the round lacks.
+    (
+        "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
+         (SELECT x + 1 FROM r WHERE x < 3 UNION ALL SELECT a FROM u)) SELECT * FROM r",
+        "full: non_incremental_operator(recursive_cte)",
+    ),
+    (
+        "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
+         SELECT r.x + 1 FROM r LEFT JOIN u ON r.x = u.a WHERE r.x < 3) SELECT * FROM r",
         "full: non_incremental_operator(recursive_cte)",
     ),
     // Subqueries: their decorrelated joins.
@@ -361,8 +394,18 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a FROM t WHERE c > (SELECT count(*) FROM u WHERE u.a = t.a)",
         "full: non_incremental_operator(outer_join)",
     ),
+    ("SELECT a, (SELECT count(*) FROM u) FROM t", INCREMENTAL),
     (
-        "SELECT a, (SELECT count(*) FROM u) FROM t",
+        "SELECT a FROM t WHERE a > (SELECT max(a) FROM u)",
+        INCREMENTAL,
+    ),
+    // May give no row or two: NULL or an error, which a join with its rows does not give.
+    (
+        "SELECT a, (SELECT d FROM u) FROM t",
+        "full: non_incremental_operator(cross_join)",
+    ),
+    (
+        "SELECT a, (SELECT max(d) FROM u GROUP BY a) FROM t",
         "full: non_incremental_operator(cross_join)",
     ),
     (
@@ -378,13 +421,31 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a FROM t LIMIT 3",
         "full: non_incremental_operator(limit)",
     ),
+    ("SELECT a FROM t ORDER BY a LIMIT 3", INCREMENTAL),
     (
-        "SELECT a FROM t ORDER BY a LIMIT 3",
-        "full: non_incremental_operator(sort_limit)",
+        "SELECT a FROM t ORDER BY b DESC LIMIT 3 OFFSET 2",
+        INCREMENTAL,
     ),
     (
         "SELECT a, row_number() OVER (ORDER BY c) FROM t",
-        "full: non_incremental_operator(window)",
+        "incremental [recompute_touched_groups(window_partition)]",
+    ),
+    (
+        "SELECT a, sum(c) OVER (PARTITION BY a ORDER BY b) FROM t",
+        "incremental [recompute_touched_groups(window_partition)]",
+    ),
+    (
+        "SELECT a, rank() OVER (PARTITION BY a ORDER BY c), sum(c) OVER (PARTITION BY b) FROM t",
+        "incremental [recompute_touched_groups(window_partition), \
+         recompute_touched_groups(window_partition)]",
+    ),
+    (
+        "SELECT a, c FROM t QUALIFY row_number() OVER (PARTITION BY a ORDER BY c DESC) = 1",
+        "incremental [recompute_touched_groups(window_partition)]",
+    ),
+    (
+        "SELECT a, rank() OVER (ORDER BY sum(c)) FROM t GROUP BY a",
+        "incremental [recompute_touched_groups(window_partition)]",
     ),
     // Clock and nondeterministic expressions.
     (
@@ -518,18 +579,36 @@ fn the_incremental_pass_subset_keeps_every_class() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A filter between a limit and its sort hides the order as written (a bare limit); the subset
+/// pushes the filter below the sort, and the query is a top-N.
+#[test]
+fn a_filter_between_a_limit_and_its_sort_is_a_top_n_after_the_subset() {
+    let sql = "SELECT a FROM (SELECT a FROM t ORDER BY a) WHERE a > 1 LIMIT 3";
+    let plan = crate::as_of::resolve(sql);
+    assert_eq!(
+        class_of(&plan, sql),
+        "full: non_incremental_operator(limit)"
+    );
+    let optimized = optimize_with_udfs_options(
+        &plan,
+        &Rows,
+        &UdfLibrary::new(),
+        &Config::new(),
+        &Options::for_incremental(),
+    )
+    .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    assert_eq!(class_of(&optimized, sql), INCREMENTAL);
+}
+
 /// A comma join written with no equality between its first two inputs is a cross join as
 /// written and an equi-join once the subset has ordered the joins (TPC-H q8 and q9): the
 /// refresher classifies the plan the subset optimized.
 #[test]
-fn a_written_cross_pair_is_incremental_after_join_ordering() {
+fn a_written_cross_pair_is_incremental_before_and_after_join_ordering() {
     let sql = "SELECT n_name, count(*) FROM nation, orders, customer \
                WHERE o_custkey = c_custkey AND c_nationkey = n_nationkey GROUP BY n_name";
     let plan = crate::as_of::resolve(sql);
-    assert_eq!(
-        class_of(&plan, sql),
-        "full: non_incremental_operator(cross_join)"
-    );
+    assert_eq!(class_of(&plan, sql), INCREMENTAL);
     let optimized = optimize_with_udfs_options(
         &plan,
         &Rows,
@@ -559,29 +638,29 @@ fn the_default_rules_make_a_join_over_an_aggregate_full() {
 
 /// TPC-H after the subset, by query number: `I` incremental, else the operator that refreshes
 /// it in full. A query the rule table takes as resolved stays incremental; q8, q9 (joins
-/// ordered) and q17 (its decorrelated outer join turned inner) become incremental.
+/// ordered), q2 and q17 (their decorrelated outer join turned inner) become incremental.
 const TPCH_AFTER_SUBSET: [&str; 22] = [
     "I",
-    "sort_limit",
-    "sort_limit",
+    "I",
+    "I",
     "semi_join",
     "I",
     "I",
     "I",
     "I",
     "I",
-    "sort_limit",
-    "cross_join",
+    "I",
+    "I",
     "I",
     "outer_join",
     "I",
-    "cross_join",
+    "I",
     "anti_join",
     "I",
-    "sort_limit",
-    "non_equi_join",
     "semi_join",
-    "sort_limit",
+    "I",
+    "semi_join",
+    "semi_join",
     "anti_join",
 ];
 

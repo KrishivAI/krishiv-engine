@@ -7,12 +7,19 @@
 //! [`distinct`], the `distinct` / `distinct_rep` state of `DistinctOp` (zero crossings, representatives);
 //! [`variants`], a key's variants and its emitted representative (R1), under `distinct` and `agg_keys`;
 //! [`weighted`], the weighted multiset under the per-row states with its check before emit;
-//! [`arrangement`], the per (input, key) join arrangement of `DeltaJoinOp` and the n-way delta-join terms; and
-//! [`recompute`], the `groups` / `out` state of `RecomputeGroupsOp` (float and order-dependent aggregates).
+//! [`arrangement`], the per (input, key) join arrangement of `DeltaJoinOp` and the n-way delta-join terms;
+//! [`recompute`], the `groups` / `out` state of `RecomputeGroupsOp` (float and order-dependent aggregates);
+//! [`partitions`], the same recompute for operators with several rows per key (window partitions);
+//! [`ordered`], the states kept in sort order: top-N ([`ordered::TopN`]), as-of joins ([`ordered::AsOf`])
+//! and joins with no equality ([`ordered::ThetaJoin`]); and
+//! [`fixpoint`], the levels of a recursive CTE and the joins inside its recursive term.
 
 pub mod agg_state;
 pub mod arrangement;
 pub mod distinct;
+pub mod fixpoint;
+pub mod ordered;
+pub mod partitions;
 pub mod recompute;
 pub mod variants;
 pub mod weighted;

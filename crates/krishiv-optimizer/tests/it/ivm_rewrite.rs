@@ -2,9 +2,12 @@
 //! `ivm::incrementalize` and the output keys (design `0.4-M1-incrementalization.md` §1-§2.1): the rewrite agrees with
 //! `classify` on the reason corpus, ΔQ's shape per operator rule, and one case per `unique_keys` rule.
 
+use std::sync::Arc;
+
 use krishiv_common::config::Config;
 use krishiv_optimizer::ivm::{
-    Classification, IvmOptions, Rewrite, classify, incrementalize, output_key, unique_keys,
+    Classification, IvmOptions, Rewrite, classify, incrementalize, output_key, total_order,
+    unique_keys,
 };
 use krishiv_optimizer::{Options, optimize_with_udfs_options};
 use krishiv_plan::Plan;
@@ -52,8 +55,45 @@ fn incrementalize_agrees_with_classify_on_the_corpus() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// `total_order` appends the output columns a limited sort leaves open, once; it leaves every other plan as it is.
+#[test]
+fn a_limited_sort_gets_a_total_order_once() {
+    let plan = subset("SELECT a, c FROM t ORDER BY c DESC LIMIT 3");
+    let total = total_order(plan.root()).unwrap();
+    assert!(!Arc::ptr_eq(&total, plan.root()));
+    assert!(Arc::ptr_eq(&total_order(&total).unwrap(), &total));
+    for sql in [
+        "SELECT a, c FROM t ORDER BY c DESC, a LIMIT 3",
+        "SELECT a, c FROM t ORDER BY c",
+        "SELECT a, c FROM t LIMIT 3",
+        "SELECT a, sum(c) FROM t GROUP BY a",
+    ] {
+        let plan = subset(sql);
+        assert!(
+            Arc::ptr_eq(&total_order(plan.root()).unwrap(), plan.root()),
+            "{sql}"
+        );
+    }
+}
+
 /// ΔQ per operator rule, as `EXPLAIN INCREMENTAL` prints it.
 const SHAPES: &[(&str, &str)] = &[
+    (
+        "top_n",
+        "SELECT a, c FROM t ORDER BY c DESC LIMIT 3 OFFSET 2",
+    ),
+    (
+        "top_n_of_aggregate",
+        "SELECT a, sum(c) AS s FROM t GROUP BY a ORDER BY s LIMIT 5",
+    ),
+    (
+        "as_of",
+        "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d",
+    ),
+    (
+        "window",
+        "SELECT a, sum(c) OVER (PARTITION BY a ORDER BY b) AS s FROM t WHERE c > 0",
+    ),
     ("linear", "SELECT a, c + 1 AS c1 FROM t WHERE a > 1"),
     ("union_all_constant", "SELECT a FROM t UNION ALL VALUES (1)"),
     ("distinct", "SELECT DISTINCT a FROM t"),
@@ -87,6 +127,25 @@ const SHAPES: &[(&str, &str)] = &[
         "with_self_join",
         "WITH c AS (SELECT a, c FROM t WHERE c > 0) SELECT x.a FROM c x JOIN c y ON x.a = y.a",
     ),
+    ("theta_join", "SELECT t.a, u.d FROM t JOIN u ON t.a < u.a"),
+    ("cross_join", "SELECT t.a, u.d FROM t CROSS JOIN u"),
+    (
+        "scalar_subquery_in_filter",
+        "SELECT a, b FROM t WHERE a > (SELECT max(a) FROM u)",
+    ),
+    (
+        "scalar_subquery_in_select",
+        "SELECT a, (SELECT count(*) FROM u) AS n FROM t",
+    ),
+    (
+        "scalar_subquery_above_join",
+        "SELECT t.b, u.d FROM t JOIN u ON t.a = u.a WHERE t.b > (SELECT max(d) FROM u)",
+    ),
+    (
+        "recursive_cte",
+        "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
+         SELECT u.d FROM r JOIN u ON r.x = u.a) SELECT * FROM r",
+    ),
 ];
 
 #[test]
@@ -112,10 +171,22 @@ const KEYS: &[KeyCase] = &[
     ("SELECT a, count(*) FROM t GROUP BY a", &[&[0]], Some(&[0])),
     ("SELECT count(*), a FROM t GROUP BY a", &[&[1]], Some(&[1])),
     ("SELECT count(*) FROM t", &[&[]], Some(&[])),
+    // A limit keeps the keys.
+    (
+        "SELECT a, count(*) AS n FROM t GROUP BY a ORDER BY n LIMIT 3",
+        &[&[0]],
+        Some(&[0]),
+    ),
     (
         "SELECT a, b, sum(c) FROM t GROUP BY a, b",
         &[&[0, 1]],
         Some(&[0, 1]),
+    ),
+    // A window adds columns and keeps the rows.
+    (
+        "SELECT a, n, rank() OVER (ORDER BY n) AS r FROM (SELECT a, count(*) AS n FROM t GROUP BY a)",
+        &[&[0]],
+        Some(&[0]),
     ),
     // DISTINCT: every column.
     ("SELECT DISTINCT a, c FROM t", &[&[0, 1]], Some(&[0, 1])),

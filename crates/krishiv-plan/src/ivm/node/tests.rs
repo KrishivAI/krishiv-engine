@@ -250,6 +250,37 @@ fn shapes_the_operators_do_not_take_are_internal_errors() {
             Arc::clone(&agg),
             vec![delta_scan("t", None, 1), delta_scan("t", None, 1)],
         ),
+        // A window cause over an aggregate.
+        (
+            IvmOp::RecomputeGroups(RecomputeCause::WindowPartition),
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1)],
+        ),
+        // A top-N keeps a sort, an as-of state an as-of join.
+        (
+            IvmOp::TopN {
+                offset: 0,
+                limit: Some(3),
+            },
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1)],
+        ),
+        (
+            IvmOp::DeltaAsOf,
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1), delta_scan("u", None, 2)],
+        ),
+        (
+            IvmOp::DeltaThetaJoin,
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1), delta_scan("u", None, 2)],
+        ),
+        (
+            IvmOp::DeltaLoop,
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1), delta_scan("u", None, 2)],
+        ),
+        (IvmOp::LoopDelta, Arc::clone(&agg), Vec::new()),
         // Unary operators with no input.
         (IvmOp::IncDistinct, Arc::clone(&agg), Vec::new()),
         (
