@@ -23,7 +23,7 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, hadoop; default false: read-only)
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -178,7 +178,8 @@ impl CatalogType {
             ],
             Self::Unity => &["write"],
             Self::Sqlite => &["catalogName"],
-            Self::Hadoop | Self::Memory => &[],
+            Self::Hadoop => &["write"],
+            Self::Memory => &[],
         }
     }
 

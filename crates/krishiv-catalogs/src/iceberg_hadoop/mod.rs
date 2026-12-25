@@ -9,8 +9,9 @@
 //!   back to the highest `v<N>.metadata.json` in the directory, and a later `v<N+1>` than the hint names is
 //!   followed (a writer that stopped between its commit and the hint), as `HadoopTableOperations` does. Version 0
 //!   with no file is no table.
-//! * Read-only (K6 default): there is no commit. An object-store warehouse is not read in this build: a catalog
-//!   listing has no store client of the query to read through.
+//! * A commit links a staged metadata file to the next version's name (`commit.rs`). An object-store warehouse is
+//!   neither read nor written in this build: a catalog listing has no store client of the query to read through, and
+//!   a store without an atomic create would lose commits.
 //! * Every directory and file is opened once and checked as what was opened (`crate::opened`): on Linux the
 //!   entries below a directory are reached through its open descriptor, so a link swapped mid-walk cannot lead the
 //!   walk out of the allowed folders.
@@ -27,8 +28,13 @@ use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use crate::location::LocationPolicy;
 use crate::opened::{anchored, check_opened, failure, open_nonblocking};
 
+mod commit;
+#[cfg(test)]
+mod commit_tests;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use commit::HadoopCommit;
 
 /// The hint file in a table's `metadata/` directory.
 const HINT: &str = "version-hint.text";
@@ -74,7 +80,7 @@ impl std::fmt::Debug for HadoopWarehouse {
 /// An open directory and the path that reaches entries inside it.
 struct Dir {
     /// Held open: `at` reaches the entries through this descriptor on Linux.
-    _held: File,
+    held: File,
     /// Entries below are reached through this path (the open descriptor on Linux).
     at: PathBuf,
 }
@@ -233,7 +239,7 @@ impl HadoopWarehouse {
             _ => return Ok(None),
         }
         let at = anchored(&file, at);
-        Ok(Some(Dir { _held: file, at }))
+        Ok(Some(Dir { held: file, at }))
     }
 
     /// The warehouse directory, which must exist.

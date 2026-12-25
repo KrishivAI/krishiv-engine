@@ -183,7 +183,12 @@ link cannot lead a read out of those folders.
   version its `version-hint.text` names, or at a later `v<N>.metadata.json` when one exists (a writer that stopped
   before it moved the hint), or, with no readable hint, at the highest version in the directory, as Spark reads it.
 - **Reads** cover uncompressed metadata files, as for a `sql` catalog; `VERSION AS OF` reads an older snapshot.
-- **A `hadoop` catalog is read-only**: write its tables with Spark.
+- **Writes need `krishiv.catalog.lake.option.write = true`**; without it the catalog is read-only. A commit makes the
+  next `v<N>.metadata.json` in one step that fails when the file exists, so of two Krishiv writers on one table one
+  commits first and the other applies its change on top. A table with `write.metadata.path` set or with compressed
+  metadata files is refused before anything changes. Creating, altering and dropping tables stays with Spark.
+- **Do not write one table from Spark and Krishiv at the same time.** On a local file system Spark's own commit is a
+  rename, which can replace a version another writer has just made, and that writer's change is then lost.
 - **Object stores.** A `hadoop` catalog whose warehouse is on an object store (`s3://`, `gs://`, `abfss://`) is
   refused at startup with `KRISHIV_UNSUPPORTED_FEATURE`: keep such tables in a `sql` or `iceberg-rest` catalog.
 

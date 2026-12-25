@@ -3,13 +3,14 @@
 //! from the local disk (checked as the file that was opened, capped, gzip refused) and the loaded table, read
 //! through the Iceberg connector at the version it was loaded at.
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_common::error::{KrishivCatalogLimitExceeded, KrishivError};
 use krishiv_connectors_iceberg::plan::VersionSpec;
-use krishiv_connectors_iceberg::{IcebergMetadata, StorageRegistration};
+use krishiv_connectors_iceberg::{IcebergMetadata, PointerStore, StorageRegistration};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
@@ -26,6 +27,16 @@ use crate::opened::{check_opened, failure, open_nonblocking};
 pub(super) struct Found {
     pub(super) metadata: IcebergMetadata,
     pub(super) metadata_location: String,
+}
+
+/// `location` as the location policy reads one: a bare absolute path (PyIceberg and Spark record one for a table
+/// whose location was given as one) as a `file:` URI, anything else unchanged.
+pub(super) fn as_uri(location: &str) -> Cow<'_, str> {
+    if location.starts_with('/') {
+        Cow::Owned(format!("file://{location}"))
+    } else {
+        Cow::Borrowed(location)
+    }
 }
 
 /// Reads metadata files from the local disk for one catalog.
@@ -51,12 +62,7 @@ impl MetadataReader<'_> {
         location: &str,
         relation: &str,
     ) -> Result<IcebergMetadata, KrishivError> {
-        // PyIceberg writes a bare absolute path for a warehouse given as one; the policy reads `file:` URIs.
-        let as_uri = if location.starts_with('/') {
-            format!("file://{location}")
-        } else {
-            location.to_owned()
-        };
+        let as_uri = as_uri(location);
         check_location(self.catalog, relation, &as_uri, self.policy)?;
         let Some(rest) = as_uri
             .get(..5)
@@ -119,6 +125,7 @@ impl MetadataReader<'_> {
 
 /// The loaded form of `found`, table `id` of the catalog named `catalog` at `version` (the current snapshot when
 /// `None`). `relation` names it in errors; `what` names the table kind in a scan failure.
+/// `pointer` commits the table's writes; a table without one is read-only.
 pub(super) fn loaded(
     catalog: &str,
     id: &TableIdent,
@@ -126,6 +133,7 @@ pub(super) fn loaded(
     found: Found,
     relation: String,
     what: &'static str,
+    pointer: Option<Arc<dyn PointerStore>>,
 ) -> Result<LoadedDeclared, KrishivError> {
     let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
     let snapshot = found.metadata.snapshot(&spec)?;
@@ -157,11 +165,17 @@ pub(super) fn loaded(
         relation,
         namespace: id.namespace.clone(),
         name: id.name.clone(),
-        spec: snapshot
-            .snapshot_id
-            .map_or(VersionSpec::Current, VersionSpec::Id),
+        // Writes start from the table's current version, never from a pinned one.
+        spec: if pointer.is_some() {
+            VersionSpec::Current
+        } else {
+            snapshot
+                .snapshot_id
+                .map_or(VersionSpec::Current, VersionSpec::Id)
+        },
         found,
         what,
+        pointer,
         registrations: Mutex::new(Vec::new()),
     };
     Ok(LoadedDeclared::new(meta, Some(Arc::new(table))))
@@ -175,6 +189,8 @@ struct LocalTable {
     found: Found,
     spec: VersionSpec,
     what: &'static str,
+    /// What commits the table's writes, when the catalog writes.
+    pointer: Option<Arc<dyn PointerStore>>,
     /// The storage registrations of the providers opened, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
 }
@@ -203,6 +219,7 @@ impl DeclaredTable for LocalTable {
                 name: self.name.clone(),
                 spec: self.spec.clone(),
                 committer: None,
+                pointer: self.pointer.clone(),
             };
             let (provider, registration) =
                 open_iceberg(table, registration, &inputs, self.what).await?;

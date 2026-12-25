@@ -305,6 +305,7 @@ impl CallerCatalog for SqlCatalog {
                 found,
                 relation,
                 "the Iceberg SQL catalog table",
+                None,
             )
             .map(Some)
         })

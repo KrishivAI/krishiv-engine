@@ -4,32 +4,37 @@
 //!
 //! - **Declaration.** `warehouse` is an absolute path, `file:/path` or `file:///path` (Spark's alias:
 //!   `spark.sql.catalog.<name>.type = hadoop` with its `warehouse`); in server mode it is under
-//!   `krishiv.io.local.allowedRoots`. No `uri`, no option, no `auth`, no vended storage. A warehouse on an object
-//!   store is refused at startup: its reads need a store client the catalog does not have, and its writes are
-//!   refused (use a `sql` or `iceberg-rest` catalog there).
+//!   `krishiv.io.local.allowedRoots`. `option.write` is the only option; no `uri`, no `auth`, no vended storage. A
+//!   warehouse on an object store is refused at startup: its reads need a store client the catalog does not have,
+//!   and its commit needs an atomic create-if-absent of a name (use a `sql` or `iceberg-rest` catalog there).
 //! - **Reads.** Each call walks the warehouse afresh (no cache), so another writer's commit is seen by the next
 //!   query. Every directory and file is checked as what was opened against the location policy (embedded: any
 //!   absolute path; server: under the allowed roots). The current metadata file is the one the version hint names
 //!   or a later one, read as the SQL catalog reads it (capped, gzip refused) and opened through the Iceberg
 //!   connector; `VERSION AS OF` reads an older snapshot.
-//! - **Writes** are refused at the capability check: the catalog is read-only (design §6, the K6 default).
+//! - **Writes** need `option.write = true` (default `false`: refused at the capability check). A table loaded at its
+//!   current version then commits through [`super::hadoop_commit`]; one read at an older version never does. There is
+//!   no `CREATE`, `DROP` or `ALTER` here.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
+use krishiv_connectors_iceberg::{PointerStore, procedure as maintenance_procedure};
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
+use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared,
+    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared, ScanInputs,
 };
 
+use super::hadoop_commit::{HadoopPointerStore, HadoopProcedureTables};
 use super::local_iceberg::{Found, MetadataReader, loaded};
 use super::table::EmbeddedLocations;
-use super::{key_of, unsupported};
+use super::{key_of, unsupported, writes};
 use crate::iceberg_hadoop::HadoopWarehouse;
 use crate::location::{LocationPolicy, ServerLocations};
 
@@ -108,6 +113,7 @@ impl CatalogFactory for IcebergHadoopFactory {
     }
 
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
+        writes(decl)?;
         Self::warehouse(decl, deps, Self::policy(deps)).map(|_| ())
     }
 
@@ -125,7 +131,8 @@ impl CatalogFactory for IcebergHadoopFactory {
                 policy,
                 max_metadata_bytes: deps.max_response_bytes,
             }),
-            epoch: AtomicU64::new(0),
+            epoch: Arc::new(AtomicU64::new(0)),
+            writes: writes(decl)?,
         }))
     }
 }
@@ -134,15 +141,17 @@ impl CatalogFactory for IcebergHadoopFactory {
 #[derive(Debug)]
 pub(crate) struct HadoopCatalog {
     inner: Arc<Inner>,
-    /// Moved by `REFRESH TABLE`, so plans that read a table are analyzed again.
-    epoch: AtomicU64,
+    /// Moved by `REFRESH TABLE` and by a commit, so plans that read a table are analyzed again.
+    epoch: Arc<AtomicU64>,
+    /// `option.write`.
+    writes: bool,
 }
 
 /// What the blocking calls share.
-struct Inner {
-    name: String,
-    warehouse: HadoopWarehouse,
-    policy: Arc<dyn LocationPolicy + Send + Sync>,
+pub(super) struct Inner {
+    pub(super) name: String,
+    pub(super) warehouse: HadoopWarehouse,
+    pub(super) policy: Arc<dyn LocationPolicy + Send + Sync>,
     max_metadata_bytes: u64,
 }
 
@@ -156,7 +165,7 @@ impl std::fmt::Debug for Inner {
 }
 
 impl Inner {
-    fn relation(&self, namespace: &[String], name: &str) -> String {
+    pub(super) fn relation(&self, namespace: &[String], name: &str) -> String {
         std::iter::once(self.name.as_str())
             .chain(namespace.iter().map(String::as_str))
             .chain(std::iter::once(name))
@@ -166,7 +175,11 @@ impl Inner {
     }
 
     /// Table `name` of `namespace` with its current metadata, or `None` when there is no such table.
-    fn find(&self, namespace: &[String], name: &str) -> Result<Option<Found>, KrishivError> {
+    pub(super) fn find(
+        &self,
+        namespace: &[String],
+        name: &str,
+    ) -> Result<Option<Found>, KrishivError> {
         let Some(current) = self.warehouse.current(namespace, name)? else {
             return Ok(None);
         };
@@ -244,6 +257,14 @@ impl CallerCatalog for HadoopCatalog {
                 return Ok(None);
             };
             let relation = self.inner.relation(&id.namespace, &id.name);
+            let pointer = (self.writes && version.is_none()).then(|| {
+                Arc::new(HadoopPointerStore::new(
+                    Arc::clone(&self.inner),
+                    &id.namespace,
+                    &id.name,
+                    Arc::clone(&self.epoch),
+                )) as Arc<dyn PointerStore>
+            });
             loaded(
                 &self.inner.name,
                 id,
@@ -251,9 +272,26 @@ impl CallerCatalog for HadoopCatalog {
                 found,
                 relation,
                 "the Iceberg file-system catalog table",
+                pointer,
             )
             .map(Some)
         })
+    }
+
+    fn load_procedure<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        inputs: ScanInputs,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Arc<dyn Procedure>>, KrishivError>> {
+        let tables = Arc::new(HadoopProcedureTables {
+            inner: Arc::clone(&self.inner),
+            epoch: Arc::clone(&self.epoch),
+            writes: self.writes,
+            inputs,
+            registrations: Mutex::new(Vec::new()),
+        });
+        Box::pin(async move { Ok(maintenance_procedure(name, tables)) })
     }
 
     fn invalidate(&self, _caller: &CatalogCaller, _id: &TableIdent) {
