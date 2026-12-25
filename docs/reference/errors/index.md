@@ -1885,6 +1885,10 @@ Krishiv raises.
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
+| [`KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_stream_writer_fencedlower_token) | `40001` |
+| [`KRISHIV_STREAM_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_stream_writer_fencedreplaced) | `40001` |
+| [`KRISHIV_STREAM_WRITER_FENCED.SEALED`](krishiv.md#krishiv_stream_writer_fencedsealed) | `40001` |
+| [`KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED`](krishiv.md#krishiv_stream_writer_fencedtoken_required) | `40001` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
 | [`KRISHIV_SUBSTITUTION_LIMIT`](krishiv.md#krishiv_substitution_limit) | `54000` |
 | [`KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_temporal_join_unsupportedjoin_type) | `0A000` |
