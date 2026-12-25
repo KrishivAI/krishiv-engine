@@ -7,7 +7,9 @@
 Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, IVM operators.
 
 ## Invariants
-- batch == stream invariant holds for every supported query (CI test).
+- batch == stream: a bounded replay gives the batch answer. The CI test (`krishiv-testkit`,
+  `batch_stream.rs`) covers what a streaming query can run today, projections and filters over
+  `rate-micro-batch`; add each operator there when it runs.
 - Delivery guarantees and watermark semantics per ADR 0016; checkpoints/barriers are Opus work.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.

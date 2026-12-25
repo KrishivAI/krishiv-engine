@@ -36,6 +36,10 @@ fn query(id: &str, name: Option<&str>) -> NewQuery {
 }
 
 /// A body that starts and runs until it is asked to stop.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a query body takes its Launch by value"
+)]
 fn until_stopped(q: Launch) -> Ended {
     let (tx, rx) = mpsc::channel();
     q.on_stop(move || {
