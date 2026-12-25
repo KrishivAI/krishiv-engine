@@ -95,8 +95,8 @@ note = "Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist."
 [[surface]]
 group = "SQL"
 name = "`bucketBy` on writes"
-status = "not yet"
-note = "Fails with a clear unsupported-feature error."
+status = "partial"
+note = "`saveAsTable` creates and writes a bucketed table on main (buckets, sort columns, `CLUSTERED BY` in `SHOW CREATE TABLE`). `save` and `insertInto` of a bucketed writer are refused, as in Spark."
 
 [[surface]]
 group = "SQL"
@@ -198,16 +198,16 @@ note = "Reads and REST catalogs work in a build with the `catalog-iceberg-rest` 
 group = "Language APIs"
 name = "Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods)"
 status = "partial"
-note = "Has 505 of 552 functions and 238 of 287 methods by name, checked against PySpark 4.3.0 in CI."
+note = "Has 514 of 552 functions and 241 of 287 methods by name, checked against PySpark 4.3.0 in CI."
 
 [[surface]]
 group = "Language APIs"
 name = "Rust (typed builders; every SQL function is also reachable through SQL text)"
 status = "partial"
-note = "Has 151 of 287 PySpark method names and 19 typed function builders."
+note = "Has 212 of 287 PySpark method names and 513 of 552 typed function builders."
 
 [[surface]]
 group = "Language APIs"
 name = "JavaScript and TypeScript"
 status = "partial"
-note = "Has 30 of 287 PySpark method names and 11 typed function builders; SQL text reaches every SQL function."
+note = "Has 30 of 287 PySpark method names and 501 of 552 typed function builders; SQL text reaches every SQL function."

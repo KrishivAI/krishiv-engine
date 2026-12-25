@@ -889,8 +889,9 @@ the server restarts.
 
 ## ORC files
 
-ORC files are not supported in 0.3.x: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
-`KRISHIV_UNSUPPORTED_FEATURE`.
+On 0.3.2, ORC files are not supported: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
+`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads work (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``).
+ORC writes are not yet covered by a probe, so this page does not say they work.
 
 ## Window pandas UDFs in an embedded session
 
@@ -1488,14 +1489,11 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` pick by value and have no such case.
 - **Two columns of one name in `createDataFrame` over Spark Connect** (FX1-1) are an `INTERNAL_ERROR`; this blocks
   `describe` and `summary` of a column named `summary`. Rename the column.
-- **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` in the acceptance run of
-  a client over the release wheel; check the result of your own call.
+- **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` on the 0.3.2 release wheel. They
+  return the right rows on main.
 - **zstd-compressed or UTF-16 CSV and JSON files** (S4-R-2, S4-R-3) are refused with a clear error; decompress or
-  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) fails the whole read, where Spark skips it:
-  delete the empty file or list the non-empty paths.
-- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the
-  0.3.0 file readers, so every file was read. Filter the file list yourself (pass the paths, or a glob in the
-  path). A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
+  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) is skipped on 0.3.2 and main, as Spark skips it.
+- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the 0.3.0 file readers, so every file was read. 0.3.2 and main honour them. A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
 - **Inference time of a JSON file** (QA2-13): schema inference reads the file; a day of GH Archive
   took 12 minutes. Pass a schema.
 - **Python UDTFs over Spark Connect** (R1-D-11): not reachable; use `mapInPandas`, `mapInArrow` or a UDF.
@@ -1541,7 +1539,8 @@ answers them, every other catalog `KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`. `SH
 `schemaName`, `tableName`, `tableId`, `tableType`, `deletedAt`, ...). `SHOW TABLES DROPPED` without `IN` lists the
 current schema, as Databricks does.
 
-`DESCRIBE HISTORY name [LIMIT n]` is Delta's statement. When it is the whole statement it is the history of `name`:
+`DESCRIBE HISTORY name [LIMIT n]` is Delta's statement. Krishiv refuses it on 0.3.2 and main (planned for 0.4), so no
+history is returned yet. The parser reads it as Delta does: when it is the whole statement, it names the table `name`:
 `DESCRIBE history c` is the history of the table `c`, where Spark describes the column `c` of the table `history`
 (`DESCRIBE history`, `DESCRIBE history PARTITION (..)`, `DESCRIBE EXTENDED history AS JSON` and `DESCRIBE history.t` still
 describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax error.

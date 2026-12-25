@@ -313,7 +313,12 @@ the tag is free in the local checkout (fetch tags first: `git fetch --tags`; the
 a CI change, save `gh run list --workflow ci.yml --event pull_request --status success --limit 50 --json
 databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and the same command with
 `> after.json` afterwards, then run `cargo xtask ci-time --compare before.json after.json` (median and p90 of the
-PR gate). Then, in order (each step after the check is the owner's):
+PR gate). Compatibility pages (`docs/concepts/compatibility.md`, `known-differences.md`, `compatibility.toml`): before the tag,
+run each "not yet" and "yes" row against the release candidate and correct any row that no longer matches; the
+figures in `compatibility.toml` are typed by hand and must match the summary of `tests/scripts/gen_parity_matrix.py --out DIR`; then
+`cargo xtask docs-compat` regenerates the page. A row that starts to work must change in the same release.
+
+Then, in order (each step after the check is the owner's):
 
 1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`.
    Release PR: `KRISHIV_WRITE_RELEASED_NAMES=X.Y.Z cargo test -p krishiv-functions released_names` rewrites `crates/krishiv-functions/src/surfaces/released-names.json`; `release-check` fails when it differs from the generated builders.
