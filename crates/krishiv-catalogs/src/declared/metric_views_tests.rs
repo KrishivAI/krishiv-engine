@@ -2,7 +2,10 @@
 //! The metric views of a declared `iceberg-rest` catalog, against a stub of the service that
 //! `option.metricViewsUrl` names: what is sent, and what each answer means.
 
+#![expect(clippy::unwrap_used, reason = "test helpers")]
+
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::executor::block_on;
@@ -43,14 +46,17 @@ fn always(status: u16, body: &'static str) -> Server {
     service(move |_| Reply::Json(status, body.into()))
 }
 
-/// The catalog `lake` over `server`, with `url` as its `option.metricViewsUrl`.
-fn build(server: &Server, url: Option<&str>) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
-    let dir = tempfile::tempdir().unwrap();
-    // Kept: the catalog reads the token again for every request.
-    let file = dir.keep().join("token");
+/// A file with the catalog's token. It is kept: the catalog reads it again for every request.
+fn token_file() -> PathBuf {
+    let file = tempfile::tempdir().unwrap().keep().join("token");
     std::fs::write(&file, format!("{TOKEN}\n")).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let token = format!("file:{}", file.display());
+    file
+}
+
+/// The catalog `lake` over `server`, with `url` as its `option.metricViewsUrl`.
+fn build(server: &Server, url: Option<&str>) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
+    let token = format!("file:{}", token_file().display());
     let mut pairs = vec![
         ("krishiv.catalog.lake.type", "iceberg-rest"),
         ("krishiv.catalog.lake.uri", server.base.as_str()),
@@ -159,8 +165,7 @@ fn create_sends_the_view_its_parts_and_the_user() {
         Some(format!("Bearer {TOKEN}").as_str())
     );
     assert_eq!(call.header(ACT_AS_USER), Some("ann"));
-    let body: Value = serde_json::from_str(&call.body).unwrap();
-    let mut rest = body.clone();
+    let mut rest: Value = serde_json::from_str(&call.body).unwrap();
     let schema = rest.as_object_mut().unwrap().remove("schema_json").unwrap();
     assert_eq!(
         rest,

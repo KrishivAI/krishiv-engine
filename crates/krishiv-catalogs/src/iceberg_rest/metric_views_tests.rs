@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`RestClient`]'s metric view calls against the fake server: the token, the error bodies and the load answer.
 
+#![expect(clippy::unwrap_used, reason = "test helpers")]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
