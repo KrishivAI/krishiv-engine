@@ -1407,7 +1407,8 @@ fn a_kept_frame_pins_no_footers() {
     let before = misses();
     let rows = rt.block_on(df.collect()).unwrap();
     assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 40);
-    // One a file, and at most one for the schema: the run still found the planner's.
+    // One a file, and at most one for the schema. The run takes the analysis `warnings` left, whose
+    // footers went with its plan, so it reads each file's once more, however many drivers it has.
     let read = misses() - before;
     assert!((4..=5).contains(&read), "{read} footer reads for 4 files");
     assert_eq!(pinned(), 0, "after a run");

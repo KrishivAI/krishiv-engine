@@ -1,0 +1,1 @@
+A scan that reads several files on one thread no longer cancels or repeats the footer reads it started ahead: each one is kept until its file is opened. Before, a file's footer could be read twice when the metadata cache had no room for it.
