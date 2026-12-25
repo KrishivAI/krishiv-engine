@@ -40,6 +40,7 @@ use super::checkpoint::checksum_now;
 pub use super::checkpoint::{checkpoint_failures, checkpoints_skipped};
 use super::committer::DeltaCommitter;
 use super::dml::RowLevelPlan;
+use super::empty_schema;
 use super::files::{DriverWriter, FileLimits, Plan, Written, delete_files};
 use super::filter::{FilterRefusal, partition_predicate};
 use super::replace::{Replace, ReplaceWritten, commit_replace, plan_replace};
@@ -638,10 +639,30 @@ impl WriteGlobal {
                         ),
                     })
                     .await??;
+                if matches!(planned, Planned::Ready { .. }) {
+                    self.check_columns()?;
+                }
                 Ok(Arc::new(planned))
             })
             .await
             .cloned()
+    }
+
+    /// Refuses the columns no data file can hold ([`super::empty_schema`]), also when no row
+    /// comes. A row-level change is refused by the first file it opens.
+    fn check_columns(&self) -> Result<(), KrishivError> {
+        if matches!(self.mode, Mode::RowLevel(_)) {
+            return Ok(());
+        }
+        match &self.target {
+            Target::Existing(table) => {
+                empty_schema::check_write(&table.snapshot().schema(), &table.partition_columns())
+            }
+            Target::Create(new) => empty_schema::check_write(&new.schema, &new.partition_columns),
+            Target::Replace(rep) => {
+                empty_schema::check_write(&rep.new.schema, &rep.new.partition_columns)
+            }
+        }
     }
 }
 
@@ -1251,9 +1272,12 @@ pub(crate) fn snapshot_plan(
     // The session fills every column a statement omits with its default before the rows reach
     // the writer (`CURRENT_DEFAULT`, D5), so the files hold every column.
     txn.ack_column_defaults();
-    let state = txn.write_state().map_err(|err| kernel(&err))?;
-    let stats_schema = txn.stats_schema().map_err(|err| kernel(&err))?;
     let schema = snapshot.schema();
+    let state = match empty_schema::check_file(&schema, &partition_columns) {
+        Ok(()) => Ok(txn.write_state().map_err(|err| kernel(&err))?),
+        Err(refused) => Err(refused),
+    };
+    let stats_schema = txn.stats_schema().map_err(|err| kernel(&err))?;
     let tight = snapshot
         .table_configuration()
         .protocol()
@@ -1352,7 +1376,10 @@ pub(super) fn ready(
 ) -> Result<Planned, KrishivError> {
     let name = new.name.as_str();
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
-    let state = txn.write_state().map_err(|err| kernel(&err))?;
+    let state = match empty_schema::check_file(&new.schema, &new.partition_columns) {
+        Ok(()) => Ok(txn.write_state().map_err(|err| kernel(&err))?),
+        Err(refused) => Err(refused),
+    };
     let stats_schema = txn.stats_schema().map_err(|err| kernel(&err))?;
     let tight = new
         .properties

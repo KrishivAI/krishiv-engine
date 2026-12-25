@@ -59,6 +59,7 @@ mod checkpoint;
 mod committer;
 pub mod dml;
 pub(crate) mod dv;
+mod empty_schema;
 pub(crate) mod files;
 pub mod filter;
 pub mod merge;
