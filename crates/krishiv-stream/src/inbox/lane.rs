@@ -155,24 +155,31 @@ impl LaneWriter {
         Ok(head.seq)
     }
 
-    /// Replaces a highest segment that holds rows by an empty one, so that an idle lane does not
-    /// keep the rows of its last messages: the fence needs the segment's name only. Does nothing
-    /// (`false`) while the rows are not below `offset`, the lane's offset in a durable manifest.
+    /// Writes an empty segment behind a highest segment that holds rows, so that an idle lane does
+    /// not keep the rows of its last messages: the fence needs the segment's name only. Returns the
+    /// `seq` of the segment that is not the highest any more; `None` when it is empty already.
     ///
     /// # Errors
-    /// As [`append`](Self::append), or the store's error for the delete.
-    pub async fn roll(&mut self, offset: u64) -> Result<bool, KrishivError> {
+    /// As [`append`](Self::append).
+    pub async fn roll(&mut self) -> Result<Option<u64>, KrishivError> {
         let old = self.last;
-        if old.rows == 0 || old.seq >= offset {
-            return Ok(false);
+        if old.rows == 0 {
+            return Ok(None);
         }
         self.append(&[]).await?;
+        Ok(Some(old.seq))
+    }
+
+    /// Deletes a segment that no retained manifest needs. The highest one stays, whatever `seq` is.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn delete(&self, seq: u64) -> Result<(), KrishivError> {
+        if seq >= self.last.seq {
+            return Ok(());
+        }
         let LaneOwner { paths, lane, .. } = self.owner;
-        self.owner
-            .root
-            .delete(&paths.segment(lane, old.seq))
-            .await?;
-        Ok(true)
+        self.owner.root.delete(&paths.segment(lane, seq)).await
     }
 
     async fn write(&self, batches: &[RecordBatch]) -> Result<(SegmentHead, u64), KrishivError> {

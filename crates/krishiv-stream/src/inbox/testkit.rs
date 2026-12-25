@@ -239,6 +239,8 @@ impl Broker {
         self.hang = None;
         let open = std::mem::take(&mut self.open);
         if !open.is_empty() {
+            // It keeps the connection until the client had time to write them.
+            self.steps.push_front(Step::Quiet);
             self.steps.push_front(Step::Send(open));
         }
     }
