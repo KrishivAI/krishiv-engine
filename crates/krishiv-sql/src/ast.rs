@@ -216,6 +216,8 @@ pub enum Statement {
     ShowDropped(ShowDropped),
     /// `CREATE | REFRESH | DROP AI INDEX`, `SHOW AI INDEXES` (ADR 0083; a Krishiv extension).
     AiIndex(Box<AiIndex>),
+    /// `SHOW INDEXES FROM|IN table` (a Krishiv extension, as the Lance connector for Spark has it).
+    ShowIndexes(ShowIndexes),
 }
 
 impl Statement {
@@ -272,6 +274,7 @@ impl Statement {
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
             Self::AiIndex(a) => a.span,
+            Self::ShowIndexes(s) => s.span,
         }
     }
 }
