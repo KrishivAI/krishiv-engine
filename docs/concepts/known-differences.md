@@ -223,6 +223,18 @@ functions. Krishiv gives the generated-code answer, the one Spark returns for th
   the elements from `start` to the end.
 - `levenshtein(a, b, NULL)`: Spark's folded literal is `-1`; Krishiv returns NULL.
 
+## Results that follow 4.0 under the Spark 3.5 profile
+
+- With ANSI off, `smallint(<timestamp>)` and `tinyint(<timestamp>)` are NULL when the epoch seconds do not fit; Spark 3.5
+  wraps them (`smallint(TIMESTAMP '2024-01-02 03:04:05')` is `32037`). Spark 4.0 and later return NULL.
+- A `DECIMAL(38,0)` value outside the range of the common type, compared with a decimal such as `0.1` (`>=`, `BETWEEN`),
+  gives `false`; Spark 3.5 gives NULL with ANSI off and `NUMERIC_VALUE_OUT_OF_RANGE` with ANSI on. Spark 4.0 and later give `false`.
+
+## `version()` has no build hash
+
+`version()` returns the first release of the profile's line (`4.0.0` for every 4.0.x client). Spark returns the running
+release and its git hash (`4.0.5 <hash>`).
+
 ## Errors without Spark's position or class
 
 - `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
