@@ -22,6 +22,7 @@ krishiv-access-proto = { path = "../krishiv-access-proto", version = "=0.3.0", o
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0", optional = true }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", optional = true }
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", optional = true }
+krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0", optional = true }
 krishiv-ui-assets = { path = "../krishiv-ui-assets", version = "=0.3.0" }
 utoipa = { workspace = true, features = ["macros"] }
 futures = { workspace = true, features = ["alloc"] }
@@ -55,6 +56,7 @@ access-external = [
     "session",
     "dep:krishiv-access-proto",
     "dep:krishiv-plan",
+    "dep:krishiv-sql",
     "dep:prost",
     "dep:tonic",
     "dep:tonic-prost",

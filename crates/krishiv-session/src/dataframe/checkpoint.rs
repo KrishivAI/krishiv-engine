@@ -242,6 +242,16 @@ impl DataFrame {
 
     /// Runs this frame and holds its rows: the frame a checkpoint returns.
     async fn take_snapshot(&self, dir: Option<CheckedDir>) -> Result<DataFrame, KrishivError> {
+        if dir.is_some() {
+            // Rows read through a row filter or mask go to no file (E14). A local checkpoint
+            // stays in the session, as collected rows do.
+            let df = self.clone();
+            let a = self
+                .session
+                .on_executor(async move { df.analysis().await })
+                .await?;
+            crate::access::refuse_guarded_write(&self.session, &a.analyzed)?;
+        }
         let schema = self.schema().await?;
         let batches: Vec<RecordBatch> = self.clone().internal().collect().await?;
         // The analysed schema can name a type (`Utf8View`) the result batches carry as another

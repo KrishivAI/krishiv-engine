@@ -101,16 +101,43 @@ pub struct Column {
     #[prost(string, tag = "2")]
     pub column: ::prost::alloc::string::String,
 }
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CheckResponse {
     /// One decision per request item, in order. Fewer or more decisions than items, or any value but
-    /// DECISION_ALLOW, deny.
+    /// DECISION_ALLOW and DECISION_ALLOW_WITH, deny.
     #[prost(enumeration = "Decision", repeated, tag = "1")]
     pub decisions: ::prost::alloc::vec::Vec<i32>,
     /// The policy version these decisions were made under (0 or the top bit set: unknown; see
-    /// `AccessPolicy.Version`).
+    /// `AccessPolicy.Version`). It must change whenever a row filter, a column mask or a principal's
+    /// groups change: the engine keys plans and results by it.
     #[prost(uint64, tag = "2")]
     pub policy_version: u64,
+    /// One entry per DECISION_ALLOW_WITH decision, matched by `item` (added in E14; an older engine
+    /// reads DECISION_ALLOW_WITH as a denial). An ALLOW_WITH without exactly one entry denies.
+    #[prost(message, repeated, tag = "3")]
+    pub policies: ::prost::alloc::vec::Vec<RowColumnPolicy>,
+}
+/// The row filter and column masks one principal reads a table under. The service combines its own
+/// policies into this one answer (the rows any of its filters admits, one mask per column); the
+/// engine applies it as given. Expressions are Spark SQL over the table's own columns, literals and
+/// built-in functions (`current_user()`, `is_account_group_member('g')`): no subquery, aggregate,
+/// window, user-defined or nondeterministic function. A filter that is not boolean, a mask that does
+/// not keep its column's type, or a column the table does not have denies the read.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RowColumnPolicy {
+    /// Index into `CheckRequest.items` of the call this answers. An index past the end denies every
+    /// item of the call.
+    #[prost(uint32, tag = "1")]
+    pub item: u32,
+    /// A boolean expression: the rows the principal may read. Empty: every row.
+    #[prost(string, tag = "2")]
+    pub row_filter: ::prost::alloc::string::String,
+    /// Column name, as the table spells it, to the expression read in its place.
+    #[prost(btree_map = "string, string", tag = "3")]
+    pub column_masks: ::prost::alloc::collections::BTreeMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct VersionRequest {}
@@ -208,6 +235,9 @@ pub enum Decision {
     Unspecified = 0,
     Allow = 1,
     Deny = 2,
+    /// Allowed through a row filter and column masks (`CheckResponse.policies`). Only for
+    /// PRIVILEGE_SELECT on a table; for anything else it denies.
+    AllowWith = 3,
 }
 impl Decision {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -219,6 +249,7 @@ impl Decision {
             Self::Unspecified => "DECISION_UNSPECIFIED",
             Self::Allow => "DECISION_ALLOW",
             Self::Deny => "DECISION_DENY",
+            Self::AllowWith => "DECISION_ALLOW_WITH",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -227,6 +258,7 @@ impl Decision {
             "DECISION_UNSPECIFIED" => Some(Self::Unspecified),
             "DECISION_ALLOW" => Some(Self::Allow),
             "DECISION_DENY" => Some(Self::Deny),
+            "DECISION_ALLOW_WITH" => Some(Self::AllowWith),
             _ => None,
         }
     }

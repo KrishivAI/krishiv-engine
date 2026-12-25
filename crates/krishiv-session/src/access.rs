@@ -18,10 +18,11 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
 use krishiv_plan::SourceId;
+use krishiv_plan::analyzer::access_control::{AccessCommand, GrantPrivileges};
 use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
-    SecurableUse, TableIdent, authorize, authorize_quietly, authorize_reported,
-    insufficient_permissions, namespace_parts, table_ident,
+    SecurableUse, TableIdent, authorize, authorize_quietly, insufficient_permissions,
+    namespace_parts, table_ident,
 };
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
 use krishiv_sql::{
@@ -30,6 +31,7 @@ use krishiv_sql::{
 };
 
 mod analysis_stage;
+mod guarded_write;
 mod intersection;
 mod no_paths;
 mod own_refusals;
@@ -38,6 +40,7 @@ mod read_only;
 mod statement_context;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
+pub(crate) use guarded_write::refuse_guarded_write;
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
@@ -432,6 +435,97 @@ fn log_denial_by(
     );
 }
 
+/// Writes the one `krishiv::audit` record of an access-control statement that changed something
+/// (a grant, a role or a role's members): who ran it, on what `object`, and what it asked for. A
+/// statement that changed nothing leaves none. `policy_epoch` is the version after the change.
+///
+/// At `WARN`, as the refusals: a server that logs only warnings keeps both.
+pub(crate) fn log_access_change(
+    session: &SessionState,
+    class: StatementClass,
+    command: &AccessCommand,
+    object: &str,
+) {
+    let mut privileges = None;
+    let mut grant_option = None;
+    let mut to = &[][..];
+    match command {
+        AccessCommand::Grant {
+            privileges: p,
+            grantees,
+            with_grant_option,
+            ..
+        } => {
+            privileges = Some(p);
+            grant_option = Some(*with_grant_option);
+            to = grantees;
+        }
+        AccessCommand::Revoke {
+            privileges: p,
+            grantees,
+            grant_option_only,
+            ..
+        } => {
+            privileges = Some(p);
+            grant_option = Some(*grant_option_only);
+            to = grantees;
+        }
+        AccessCommand::GrantRole { grantees, .. } | AccessCommand::RevokeRole { grantees, .. } => {
+            to = grantees;
+        }
+        _ => {}
+    }
+    let privileges = privileges.map(privileges_text);
+    let grantees = to
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let client_user_id = session.activity.client_user_id();
+    tracing::warn!(
+        target: "krishiv::audit",
+        principal = %session.principal.name,
+        delegated_by = session.principal.delegated_by.as_deref(),
+        definer_for = session.principal.definer_for.as_deref(),
+        client_user_id_unverified = client_user_id.as_deref(),
+        statement_class = class.name(),
+        statement = command.name(),
+        object,
+        privileges = privileges.as_deref(),
+        grant_option,
+        grantees = (!grantees.is_empty()).then_some(grantees.as_str()),
+        decision = "allow",
+        policy_epoch = session.policy.version().0,
+        "access changed"
+    );
+}
+
+/// The privileges of a `GRANT` / `REVOKE` as written: `SELECT (a, b), MODIFY`.
+fn privileges_text(privileges: &GrantPrivileges) -> String {
+    match privileges {
+        GrantPrivileges::List(list) => list
+            .iter()
+            .map(|p| {
+                if p.columns.is_empty() {
+                    p.privilege.to_string()
+                } else {
+                    format!(
+                        "{} ({})",
+                        p.privilege,
+                        p.columns
+                            .iter()
+                            .map(|c| krishiv_common::names::quote_parts(std::slice::from_ref(c)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => "ALL PRIVILEGES".to_owned(),
+    }
+}
+
 impl Session {
     /// Counts every `KRISHIV_INSUFFICIENT_PERMISSIONS` denial of this session into `counts`
     /// under `surface` from now on (a server's sessions: `krishiv_auth_denied_total`, ADR 0046
@@ -642,6 +736,23 @@ impl Session {
                     continue;
                 }
                 let r = match class {
+                    // The table is then read by name through the analyzer, which places the
+                    // barrier (E14): what is cached is what this principal may see, and a
+                    // `MERGE` whose source is filtered is refused by `refuse_guarded_write`.
+                    Some(_)
+                        if target.privilege == Privilege::Select
+                            && matches!(statement, Statement::Cache(_) | Statement::Merge(_)) =>
+                    {
+                        krishiv_plan::analyzer::authorize_read(
+                            &*self.state.policy,
+                            &self.state.principal,
+                            &securable,
+                            Privilege::Select,
+                            Privilege::Select,
+                        )
+                        .await
+                        .map(drop)
+                    }
                     Some(_) => {
                         authorize(
                             &*self.state.policy,
@@ -780,15 +891,18 @@ impl Session {
                 } else {
                     wanted
                 };
-                // The analysis' policy: the session's, quiet in a trial (`QuietPolicy`).
-                let r = authorize_reported(
+                // The analysis' policy: the session's, quiet in a trial (`QuietPolicy`). A row
+                // filter or column mask on a table's `Select` is no refusal here: Bind asks again
+                // and places the barrier over the read (E14). Anything else refuses it.
+                let r = krishiv_plan::analyzer::authorize_read(
                     &*env.analysis.policy,
                     principal,
                     &securable,
                     privilege,
                     wanted,
                 )
-                .await;
+                .await
+                .map(drop);
                 if !audited {
                     // A definer's refusal is audited once, by `Session::definer_failure`, which
                     // redacts it for the reader (one record per refusal, review M4).
@@ -1079,7 +1193,6 @@ impl Session {
         privilege: Privilege,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        self.fresh_access_stage().await;
         let parts = [
             crate::catalog::CATALOG.to_owned(),
             namespace.to_owned(),
@@ -1087,13 +1200,18 @@ impl Session {
         ];
         let ident = table_ident(&*env.analysis.catalogs, &parts)
             .ok_or_else(|| unplaceable("an empty name"))?;
-        let r = authorize(
-            &*self.state.policy,
-            &self.state.principal,
-            &Securable::View(ident),
-            privilege,
-        )
-        .await;
+        self.authorize_shown(&Securable::View(ident), privilege)
+            .await
+    }
+
+    /// `privilege` on a relation whose data or definition a statement shows, a denial audited.
+    pub(crate) async fn authorize_shown(
+        &self,
+        shown: &Securable,
+        privilege: Privilege,
+    ) -> Result<(), KrishivError> {
+        self.fresh_access_stage().await;
+        let r = authorize(&*self.state.policy, &self.state.principal, shown, privilege).await;
         audit(self, StatementClass::Read, r)
     }
 

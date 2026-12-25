@@ -506,6 +506,7 @@ impl Session {
             key_options,
         } = run;
         let analysis = rewrite.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root())
             .ok_or_else(|| internal("a row-level rewrite that reads no table".to_owned()))?;
@@ -781,6 +782,7 @@ impl Session {
             .filter(crate::functions::expr_with(hit, parser)?)
             .select(select);
         let analysis = frame.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root())
             .ok_or_else(|| internal("a row-level change that reads no table".to_owned()))?;
@@ -847,6 +849,7 @@ impl Session {
             .alias(alias)
             .select_expr(&texts)?;
         let analysis = probe.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let deterministic = match &analysis.analyzed.plan.root().node {
             krishiv_plan::PlanNode::Project { exprs, .. } => exprs
                 .last()

@@ -378,6 +378,7 @@ impl Session {
             frame = frame.order_by(by).select(columns);
         }
         let analysis = frame.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root())
             .ok_or_else(|| internal("a rewrite group that reads no table".to_owned()))?;

@@ -832,6 +832,77 @@ mod tests {
         assert_eq!(cache.len(), 0);
     }
 
+    /// `ana` reads every table through the row filter `a > 1`; everyone else reads all of it.
+    struct AnaFiltered;
+
+    impl crate::AccessPolicy for AnaFiltered {
+        fn version(&self) -> crate::PolicyVersion {
+            crate::PolicyVersion(1)
+        }
+
+        fn check<'a>(
+            &'a self,
+            principal: &'a Principal,
+            securable: &'a crate::Securable,
+            privilege: crate::Privilege,
+        ) -> crate::BoxFuture<'a, Result<crate::AccessDecision, KrishivError>> {
+            let filtered = principal.name == "ana"
+                && privilege == crate::Privilege::Select
+                && matches!(securable, crate::Securable::Table(_));
+            Box::pin(std::future::ready(Ok(if filtered {
+                let filter = krishiv_sql::parse_and_lower_named_expression(
+                    "a > 1",
+                    &krishiv_sql::ParserOptions::default(),
+                    krishiv_plan::SourceId(0),
+                )
+                .unwrap();
+                crate::AccessDecision::AllowWith(krishiv_plan::analyzer::RowColumnPolicy {
+                    row_filter: Some(filter),
+                    ..Default::default()
+                })
+            } else {
+                crate::AccessDecision::Allow
+            })))
+        }
+    }
+
+    /// E14: a filtered principal and an unfiltered one share the runtime, the table and the
+    /// policy version; each is served its own stored rows.
+    #[test]
+    fn a_filtered_principal_never_shares_a_result_with_an_unfiltered_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::EngineRuntime::builder()
+            .config(
+                "spark.sql.warehouse.dir",
+                dir.path().join("wh").to_str().unwrap(),
+            )
+            .build()
+            .unwrap();
+        let as_user = |user: &str| {
+            let s = Session::builder()
+                .runtime(Arc::clone(&rt))
+                .principal(Principal::new(user, PrincipalKind::User))
+                .access_policy(Arc::new(AnaFiltered))
+                .build()
+                .unwrap();
+            s.conf().set("krishiv.resultCache.enabled", "true").unwrap();
+            s
+        };
+        let (ana, bob) = (as_user("ana"), as_user("bob"));
+        table(&bob, "rc_filtered", "(1), (2), (3)");
+        let sql = "SELECT a FROM rc_filtered";
+        let (ka, kb) = (key_of(&ana, sql).unwrap(), key_of(&bob, sql).unwrap());
+        assert_ne!(ka, kb);
+        // The second round is answered from the store.
+        for _ in 0..2 {
+            assert_eq!(rows(&run(&bob, sql)), 3);
+            assert_eq!(rows(&run(&ana, sql)), 2);
+            for key in [&ka, &kb] {
+                assert!(rt.results.lookup(key, Duration::ZERO).is_some());
+            }
+        }
+    }
+
     #[test]
     fn principals_and_sessions_do_not_share_what_they_must_not() {
         let ana = session_as("ana");

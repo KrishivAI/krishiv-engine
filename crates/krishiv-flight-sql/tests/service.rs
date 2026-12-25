@@ -47,6 +47,8 @@ mod metadata;
 mod prepared;
 #[path = "service/read_only.rs"]
 mod read_only;
+#[path = "service/row_policies.rs"]
+mod row_policies;
 #[path = "service/served_environment.rs"]
 mod served_environment;
 #[path = "service/session_open.rs"]

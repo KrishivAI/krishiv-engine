@@ -1,12 +1,23 @@
 [package]
 name = "krishiv-connector-sdk"
-description = "Connector SDK"
-version.workspace = true
+description = "Experimental connector SDK: batch sources and sinks as plain Arrow data (ADR 0065)"
+version = "0.0.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+publish = true
+
+[dependencies]
+arrow-array.workspace = true
+arrow-schema.workspace = true
+futures-core.workspace = true
+
+[dev-dependencies]
+futures = { workspace = true, features = ["std", "executor"] }
 
 [lints]
 workspace = true

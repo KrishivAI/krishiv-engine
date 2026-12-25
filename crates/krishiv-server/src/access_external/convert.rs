@@ -5,7 +5,10 @@
 //! test lists every kind this build knows.
 
 use krishiv_access_proto as pb;
-use krishiv_plan::analyzer::TableIdent;
+use std::sync::Arc;
+
+use krishiv_plan::analyzer::{RowColumnPolicy, TableIdent};
+use krishiv_plan::{Expr, ExprNode};
 use krishiv_session::{Principal, PrincipalKind, Privilege, Securable};
 
 pub(super) fn principal(p: &Principal) -> pb::Principal {
@@ -23,6 +26,35 @@ pub(super) fn principal(p: &Principal) -> pb::Principal {
         .into(),
         definer_for: p.definer_for.clone().unwrap_or_default(),
     }
+}
+
+/// A `RowColumnPolicy` answer as the analyzer's: each expression parsed as Spark SQL under the
+/// default parser options. `None` (a denial) when one does not parse or names itself (`x AS y`).
+/// Only an empty filter means every row: a blank one does not parse, so it denies.
+pub(super) fn row_column_policy(p: &pb::RowColumnPolicy) -> Option<RowColumnPolicy> {
+    let row_filter = if p.row_filter.is_empty() {
+        None
+    } else {
+        Some(policy_expression(&p.row_filter)?)
+    };
+    let mut column_masks = std::collections::BTreeMap::new();
+    for (column, mask) in &p.column_masks {
+        column_masks.insert(column.clone(), policy_expression(mask)?);
+    }
+    Some(RowColumnPolicy {
+        row_filter,
+        column_masks,
+    })
+}
+
+fn policy_expression(text: &str) -> Option<Arc<Expr>> {
+    let e = krishiv_sql::parse_and_lower_named_expression(
+        text,
+        &krishiv_sql::ParserOptions::default(),
+        krishiv_plan::SourceId(0),
+    )
+    .ok()?;
+    (!matches!(e.node, ExprNode::Alias { .. })).then_some(e)
 }
 
 fn object(t: &TableIdent) -> pb::ObjectName {

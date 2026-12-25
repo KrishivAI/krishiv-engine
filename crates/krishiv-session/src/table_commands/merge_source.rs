@@ -78,6 +78,7 @@ impl Session {
             });
         }
         let analysis = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let columns: Vec<TableColumn> = analysis
             .analyzed
             .output

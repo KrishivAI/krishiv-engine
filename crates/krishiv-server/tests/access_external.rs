@@ -89,6 +89,7 @@ impl AccessPolicyService for Service {
         Ok(tonic::Response::new(proto::CheckResponse {
             decisions,
             policy_version: 9,
+            policies: Vec::new(),
         }))
     }
 

@@ -825,6 +825,13 @@ impl Session {
         } else {
             return Err(source.not_found(self.search_path()));
         };
+        // The copied store options are stored with the new table: asked as `CREATE TABLE` asks.
+        self.authorize_store_options(
+            krishiv_sql::StatementClass::Ddl,
+            &self.state.conf.snapshot(),
+            options.keys().map(String::as_str),
+        )
+        .await?;
         let (provider, provider_written) = match &t.using {
             Some(u) => {
                 let using = u
@@ -1370,6 +1377,9 @@ impl Session {
                 quoted
             }
             None => {
+                if let Some(refusal) = self.row_level_view_refusal(&name, operation, env).await? {
+                    return Ok(Err(refusal));
+                }
                 if let Err(refusal) = self.table_for_write(&name, operation, env) {
                     return Ok(Err(refusal));
                 }

@@ -94,6 +94,10 @@ method) and `krishiv_auth_denied_total` (permission denied, by port and privileg
 `krishiv::audit` log records describe each refusal, but logs are rate limited (`KRISHIV_LOG_RATE`) and best effort:
 they are not an audit trail. Use the counters to see how many refusals happened.
 
+A session without `spark.sql.warehouse.dir` keeps its tables in a temporary directory that only the server's user can
+open. A warehouse directory you configure is created with the process's umask: set the umask, or create the directory
+with the permissions you want, before the server starts.
+
 ## The web console
 
 One console, the same pages, runs in three places. It comes with 0.3: the released `krishiv` binary

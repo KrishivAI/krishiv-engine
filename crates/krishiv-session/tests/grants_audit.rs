@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! P3-T062 review M4: under the grants provider each refusal leaves exactly one `krishiv::audit`
-//! record, carrying the provider and the policy epoch. One test per binary: the subscriber is
-//! process-wide.
+//! P3-T062 review M4: under the grants provider each refusal, and each statement that changes a
+//! grant or a role, leaves exactly one `krishiv::audit` record with the policy epoch. One test per
+//! binary: the subscriber is process-wide.
 #![cfg(test)]
 
 use std::fmt::Write as _;
@@ -55,7 +55,7 @@ impl Subscriber for Capture {
 }
 
 #[test]
-fn each_refusal_leaves_exactly_one_record() {
+fn each_refusal_and_each_change_leaves_exactly_one_record() {
     tracing::subscriber::set_global_default(Capture).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let rt = EngineRuntime::builder()
@@ -175,4 +175,55 @@ fn each_refusal_leaves_exactly_one_record() {
         "CREATE TABLE t3 (a INT) USING parquet",
         "roles",
     );
+
+    // A change of a grant or a role leaves one record of who changed what; the same statement again
+    // changes nothing and leaves none.
+    for (sql, repeat_fails, want) in [
+        (
+            "GRANT SELECT (a), MODIFY ON t2 TO user:dan, group:ops WITH GRANT OPTION",
+            false,
+            &[
+                "statement=\"GRANT\"",
+                "t2",
+                "SELECT (",
+                "MODIFY",
+                "user:dan, group:ops",
+                "grant_option=true",
+            ][..],
+        ),
+        (
+            "REVOKE MODIFY ON t2 FROM user:dan",
+            false,
+            &["statement=\"REVOKE\"", "t2", "MODIFY", "user:dan"],
+        ),
+        ("CREATE ROLE analysts", true, &["role analysts"]),
+        (
+            "GRANT ROLE analysts TO user:dan",
+            false,
+            &["role analysts", "user:dan"],
+        ),
+        (
+            "REVOKE ROLE analysts FROM user:dan",
+            false,
+            &["role analysts", "user:dan"],
+        ),
+        ("DROP ROLE analysts", true, &["role analysts"]),
+    ] {
+        for first in [true, false] {
+            let r = block_on(async { root.sql(sql).await?.collect().await });
+            // Making a role that exists, or dropping one that does not, is an error.
+            assert_eq!(r.is_err(), !first && repeat_fails, "{sql}");
+            let records = take();
+            assert_eq!(records.len(), usize::from(first), "{sql}: {records:?}");
+            for part in ["principal=root", "decision=\"allow\"", "policy_epoch="]
+                .iter()
+                .chain(want)
+                .filter(|_| first)
+            {
+                assert!(records[0].contains(part), "{sql}: {part}: {records:?}");
+            }
+        }
+    }
+    block_on(async { root.sql("SHOW GRANTS").await?.collect().await }).unwrap();
+    assert!(take().is_empty());
 }

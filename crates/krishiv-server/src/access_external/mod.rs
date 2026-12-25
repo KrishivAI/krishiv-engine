@@ -92,6 +92,8 @@ pub enum CallFailure {
     Timeout,
     /// A `Check` answer without exactly one decision per item.
     DecisionCount,
+    /// A `Check` answer with a row filter or column masks for an item that was not asked about.
+    PolicyItem,
 }
 
 /// A change in whether the policy service answers, as told to [`ExternalAccess::report_to`].
@@ -112,6 +114,9 @@ impl std::fmt::Display for ServiceState {
             Self::Failing(CallFailure::Status(code)) => format!("gRPC status {code:?}"),
             Self::Failing(CallFailure::Timeout) => "no answer in time".to_owned(),
             Self::Failing(CallFailure::DecisionCount) => "wrong number of decisions".to_owned(),
+            Self::Failing(CallFailure::PolicyItem) => {
+                "a row filter or column masks for an unknown item".to_owned()
+            }
         };
         write!(
             f,
@@ -317,7 +322,7 @@ impl ExternalAccess {
         &self,
         principal: &Principal,
         items: &[(Securable, Privilege)],
-    ) -> (Vec<bool>, Option<u64>, bool) {
+    ) -> (Vec<AccessDecision>, Option<u64>, bool) {
         let mut out = Vec::with_capacity(items.len());
         let mut version: Option<u64> = None;
         let mut one_version = true;
@@ -374,49 +379,91 @@ impl ExternalAccess {
             if let Some(v) = answer
                 .as_ref()
                 .ok()
-                .filter(|a| a.decisions.len() == chunk.len())
+                .filter(|a| malformed(a, chunk.len()).is_none())
                 .map(|a| a.policy_version)
             {
                 one_version &= version.is_none_or(|seen| seen == v);
                 version = Some(v);
             }
-            out.extend(self.read_answer(seq, answer, chunk.len()));
+            out.extend(self.read_answer(seq, answer, chunk));
         }
         (out, version, one_version)
     }
 
-    /// The decisions of one response for `n` items: all denials unless it holds exactly `n`
-    /// decisions; each `true` only for `DECISION_ALLOW`.
+    /// The decisions of one response for the items `chunk`: all denials unless it holds exactly
+    /// one decision per item and every policy names one of them; an allow only for `DECISION_ALLOW`, or `DECISION_ALLOW_WITH` on a
+    /// table's `Select` with exactly one policy that parses (`convert::row_column_policy`).
     fn read_answer(
         &self,
         seq: u64,
         answer: Result<pb::CheckResponse, CallFailure>,
-        n: usize,
-    ) -> Vec<bool> {
+        chunk: &[(Securable, Privilege)],
+    ) -> Vec<AccessDecision> {
+        let n = chunk.len();
         let answer = match answer {
             Ok(answer) => answer,
             Err(cause) => {
                 self.note(seq, Err(cause), true);
-                return vec![false; n];
+                return vec![decision(false); n];
             }
         };
-        if answer.decisions.len() != n {
+        if let Some(cause) = malformed(&answer, n) {
             // A malformed answer is a failed call: the version it names is not trusted.
-            self.note(seq, Err(CallFailure::DecisionCount), true);
+            self.note(seq, Err(cause), true);
             tracing::warn!(
                 target: "krishiv::access",
                 provider = "external",
                 items = n,
                 decisions = answer.decisions.len(),
-                "the policy service answered the wrong number of decisions; denying"
+                "the policy service gave a malformed answer ({cause:?}); denying"
             );
-            return vec![false; n];
+            return vec![decision(false); n];
         }
         self.note(seq, Ok(answer.policy_version), true);
         answer
             .decisions
             .iter()
-            .map(|d| *d == i32::from(pb::Decision::Allow))
+            .zip(chunk)
+            .enumerate()
+            .map(|(i, (d, (securable, privilege)))| {
+                let mut mine = answer
+                    .policies
+                    .iter()
+                    .filter(|p| usize::try_from(p.item).is_ok_and(|item| item == i));
+                if *d == i32::from(pb::Decision::Allow) {
+                    // A policy with a plain `ALLOW` contradicts it: reading every row would drop it.
+                    return if mine.next().is_none() {
+                        AccessDecision::Allow
+                    } else {
+                        tracing::warn!(
+                            target: "krishiv::access",
+                            provider = "external",
+                            "the policy service answered DECISION_ALLOW with a row filter or column masks; denying"
+                        );
+                        decision(false)
+                    };
+                }
+                if *d != i32::from(pb::Decision::AllowWith)
+                    || *privilege != Privilege::Select
+                    || !matches!(securable, Securable::Table(_))
+                {
+                    return decision(false);
+                }
+                match (mine.next(), mine.next()) {
+                    (Some(p), None) => match convert::row_column_policy(p) {
+                        Some(policy) => AccessDecision::AllowWith(policy),
+                        None => {
+                            tracing::warn!(
+                                target: "krishiv::access",
+                                provider = "external",
+                                "the policy service answered a row filter or column mask that does not parse; denying"
+                            );
+                            decision(false)
+                        }
+                    },
+                    _ => decision(false),
+                }
+            })
             .collect()
     }
 
@@ -577,7 +624,7 @@ pub struct ExternalPolicy {
 #[derive(Debug, Default)]
 struct Stage {
     /// Prefetched decisions, each answering one `check` within [`PREFETCH_LIFETIME`].
-    memo: HashMap<MemoKey, (bool, Instant)>,
+    memo: HashMap<MemoKey, (AccessDecision, Instant)>,
     /// The latest prefetch's number: a prefetch stores its answers only if no later one of the
     /// same analysis started while it waited for the service.
     prefetches: u64,
@@ -696,10 +743,21 @@ impl ExternalPolicy {
     }
 
     /// The prefetched decision of `analysis` for a pair, taken (it answers once), if still fresh.
-    fn take(&self, analysis: Option<&AnalysisStage>, key: &MemoKey) -> Option<bool> {
-        let (allow, at) = self.stages().of(analysis).memo.remove(key)?;
-        (at.elapsed() < PREFETCH_LIFETIME).then_some(allow)
+    fn take(&self, analysis: Option<&AnalysisStage>, key: &MemoKey) -> Option<AccessDecision> {
+        let (answer, at) = self.stages().of(analysis).memo.remove(key)?;
+        (at.elapsed() < PREFETCH_LIFETIME).then_some(answer)
     }
+}
+
+/// Why an answer to `items` items cannot be used at all, or `None`: it must hold one decision per
+/// item, and a policy only for one of them. A policy for an unknown item was meant for some table
+/// of the call, whose plain `ALLOW` would then read every row.
+fn malformed(answer: &pb::CheckResponse, items: usize) -> Option<CallFailure> {
+    if answer.decisions.len() != items {
+        return Some(CallFailure::DecisionCount);
+    }
+    let known = |p: &pb::RowColumnPolicy| usize::try_from(p.item).is_ok_and(|i| i < items);
+    (!answer.policies.iter().all(known)).then_some(CallFailure::PolicyItem)
 }
 
 fn decision(allow: bool) -> AccessDecision {
@@ -752,15 +810,18 @@ impl AccessPolicy for ExternalPolicy {
             }
             let analysis = AnalysisStage::current();
             let key = memo_key(&principal_key(principal), securable, privilege);
-            if let Some(allow) = self.take(analysis.as_ref(), &key) {
-                return Ok(decision(allow));
+            if let Some(answer) = self.take(analysis.as_ref(), &key) {
+                return Ok(answer);
             }
             let item = [(securable.clone(), privilege)];
             let (answers, version, _) = self.access.decide_versioned(principal, &item).await;
             if let Some(v) = version {
                 self.observe(analysis.as_ref(), v);
             }
-            Ok(decision(answers.first().copied().unwrap_or(false)))
+            Ok(answers
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| decision(false)))
         })
     }
 
@@ -848,10 +909,11 @@ impl AccessPolicy for ExternalPolicy {
                 return;
             }
             let stage = stages.of(analysis.as_ref());
-            for ((securable, privilege), allow) in asked.into_iter().zip(answers).take(MEMO_LIMIT) {
+            for ((securable, privilege), answer) in asked.into_iter().zip(answers).take(MEMO_LIMIT)
+            {
                 stage
                     .memo
-                    .insert(memo_key(&id, &securable, privilege), (allow, now));
+                    .insert(memo_key(&id, &securable, privilege), (answer, now));
             }
         })
     }
