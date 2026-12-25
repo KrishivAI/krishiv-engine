@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Refreshes of one materialized view: full recomputes, and the skip when nothing changed.
 
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int32Type;
 use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind};
 
 use super::*;
@@ -305,4 +307,31 @@ fn another_principals_view_reads_as_missing() {
     let hidden = sql(&other, "REFRESH MATERIALIZED VIEW v").unwrap_err();
     let missing = sql(&other, "REFRESH MATERIALIZED VIEW nothing").unwrap_err();
     assert_eq!(hidden.message(), missing.message());
+}
+
+#[test]
+fn a_refresh_after_a_source_overwrite_holds_only_the_new_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    let view = format!(
+        "SELECT a FROM delta.`{}` ORDER BY a",
+        dir.path().join("mv").display()
+    );
+    let values = || -> Vec<i32> {
+        sql(&session, &view)
+            .unwrap()
+            .iter()
+            .flat_map(|batch| {
+                let column = batch.column(0).as_primitive::<Int32Type>();
+                column.values().iter().copied()
+            })
+            .collect()
+    };
+    assert_eq!(values(), [1]);
+
+    // The overwrite replaces the row and keeps the row count: nothing to undo the old row with.
+    sql(&session, &format!("INSERT OVERWRITE {source} VALUES (7)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(values(), [7]);
 }
