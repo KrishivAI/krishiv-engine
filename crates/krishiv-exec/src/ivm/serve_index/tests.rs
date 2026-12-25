@@ -5,14 +5,18 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array};
+use arrow_array::{Array, ArrayRef, Float64Array, Int64Array, StringArray};
 use krishiv_common::error::ErrorClass;
 use krishiv_types::parse_data_type;
 
 use super::*;
 
 fn index() -> ServeIndex {
-    ServeIndex::new(3, "mv", &[parse_data_type("bigint").expect("type")]).expect("index")
+    index_of("bigint")
+}
+
+fn index_of(ty: &str) -> ServeIndex {
+    ServeIndex::new(3, "mv", &[parse_data_type(ty).expect("type")]).expect("index")
 }
 
 fn apply(s: &mut ServeIndex, delta: &[(i64, &str, i64)]) -> Result<Vec<(String, i64)>> {
@@ -101,4 +105,70 @@ fn mismatched_lengths_are_internal() {
     let pk: ArrayRef = Arc::new(Int64Array::from(vec![1]));
     let e = s.apply(&[pk], &[], &[1]).expect_err("lengths");
     assert_eq!(class(&e), Some(ErrorClass::InternalError));
+}
+
+#[test]
+fn an_update_may_put_before_it_retracts() {
+    let mut s = index();
+    apply(&mut s, &[(1, "old", 1)]).expect("insert");
+    let out = apply(&mut s, &[(1, "new", 1), (1, "stale", -1)]).expect("update");
+    assert_eq!(stored(&s), ["new"]);
+    assert_eq!(out, [("new".to_owned(), 1), ("old".to_owned(), -1)]);
+}
+
+/// Applies `+1` rows under a key of one column, and returns the stored count
+/// or the error's class.
+fn put(ty: &str, key: ArrayRef) -> std::result::Result<usize, Option<ErrorClass>> {
+    let mut s = index_of(ty);
+    let rows: Vec<Vec<u8>> = (0..key.len()).map(|i| i.to_le_bytes().to_vec()).collect();
+    let w = vec![1; key.len()];
+    s.apply(&[key], &rows, &w).map_err(|e| class(&e))?;
+    Ok(s.entries().count())
+}
+
+#[test]
+fn a_null_key_is_one_key() {
+    let two: ArrayRef = Arc::new(Int64Array::from(vec![None, Some(0)]));
+    assert_eq!(put("bigint", two), Ok(2));
+    let same: ArrayRef = Arc::new(Int64Array::from(vec![None, None]));
+    assert_eq!(
+        put("bigint", same),
+        Err(Some(ErrorClass::KrishivMvTableStateMismatch))
+    );
+}
+
+/// Keys are normalized as Spark groups them: `-0.0` is `0.0` and every NaN is
+/// one NaN.
+#[test]
+fn float_keys_are_normalized() {
+    for pair in [[0.0, -0.0], [f64::NAN, -f64::NAN]] {
+        let key: ArrayRef = Arc::new(Float64Array::from(pair.to_vec()));
+        assert_eq!(
+            put("double", key),
+            Err(Some(ErrorClass::KrishivMvTableStateMismatch)),
+            "{pair:?}"
+        );
+    }
+}
+
+#[test]
+fn a_collated_key_compares_by_its_collation() {
+    let key: ArrayRef = Arc::new(StringArray::from(vec!["a", "A"]));
+    assert_eq!(
+        put("string collate UTF8_LCASE", key),
+        Err(Some(ErrorClass::KrishivMvTableStateMismatch))
+    );
+    let key: ArrayRef = Arc::new(StringArray::from(vec!["a", "A"]));
+    assert_eq!(put("string", key), Ok(2));
+}
+
+#[test]
+fn a_two_column_key_is_compared_whole() {
+    let types = ["bigint", "string"].map(|t| parse_data_type(t).expect("type"));
+    let mut s = ServeIndex::new(3, "mv", &types).expect("index");
+    let a: ArrayRef = Arc::new(Int64Array::from(vec![1, 1, 2]));
+    let b: ArrayRef = Arc::new(StringArray::from(vec!["x", "y", "x"]));
+    let rows = vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()];
+    s.apply(&[a, b], &rows, &[1, 1, 1]).expect("three keys");
+    assert_eq!(s.entries().count(), 3);
 }
