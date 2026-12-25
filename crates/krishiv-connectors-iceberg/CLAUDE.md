@@ -54,6 +54,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `eq_deletes.rs` reads each equality delete file once per scan into a key set in Arrow's row format
 - `scan.rs` metadata → `TableSnapshot`, manifest list and manifests fetched through the `FileIO` and parsed with iceberg-rust's public parsers
 - `tests.rs`, `scan_tests.rs`, `provider_tests.rs`, `table_tests.rs`, `baseline_tests.rs`, `delete_tests.rs`
+- `conformance_tests.rs` apache/iceberg-verification's reference tables, vendored in `tests/fixtures/iceberg-verification/`: every snapshot's rows equal `expected/scan.json`; gap: a `time` column is refused as Spark does, the rest of that table is read with the column removed
+- `plan/transform_conformance_tests.rs` its partition-transform cases; gaps: `time`, nanosecond timestamps, `unknown`
 - `snapshot.rs` `VersionSpec`, resolution with Iceberg's error texts, `TableSnapshot`
 - `entry.rs` manifest-list and manifest entries, `inherit`, `DataFileEntry`/`DeleteFileEntry`, `FileScanTask`, `ScanPlan`, `ManifestFilter`
 - `deletes.rs` `DeleteIndex`/`TaskDeletes`, Java's `DeleteFileIndex` rules
