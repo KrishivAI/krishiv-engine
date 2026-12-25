@@ -6,10 +6,11 @@ use krishiv_common::checksum::crc32c;
 use krishiv_io::FormatResult;
 use serde_json::{Map, Value};
 
-use super::{blosc, bounded, too_large, unsupported};
 use crate::dtype::ElementType;
 use crate::error::{bad_chunk, bad_metadata, printable};
+use crate::error::{too_large, unsupported};
 use crate::json;
+use crate::{blosc, bounded};
 
 /// One bytes-to-bytes codec. The compressors take no settings: their frames
 /// say all that decoding needs.

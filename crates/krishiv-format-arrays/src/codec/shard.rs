@@ -8,8 +8,9 @@ use krishiv_io::FormatResult;
 use serde_json::{Map, Value};
 
 use super::{CodecChain, big_endian, stage};
-use crate::assemble::{ArrayBuilder, Elements};
+use crate::assemble::ArrayBuilder;
 use crate::dtype::ElementType;
+use crate::elements::Elements;
 use crate::error::{bad_chunk, bad_metadata, unsupported};
 use crate::grid::{ChunkGrid, advance};
 use crate::json;
@@ -209,7 +210,7 @@ impl Sharding {
                 let part = self.inner.decode(stored, inner_shape, left)?;
                 if let Elements::Variable { bytes, .. } = &part {
                     left = (left.checked_sub(bytes.len()))
-                        .ok_or_else(|| super::too_large("sharding_indexed", limit))?;
+                        .ok_or_else(|| crate::error::too_large("sharding_indexed", limit))?;
                 }
                 let origin: Vec<usize> = (at.iter().zip(&part_shape))
                     .filter_map(|(i, n)| usize::try_from(*i).ok()?.checked_mul(*n))
@@ -228,8 +229,8 @@ mod tests {
     use serde_json::json;
 
     use super::super::CodecChain;
-    use crate::assemble::Elements;
     use crate::dtype::ElementType;
+    use crate::elements::Elements;
 
     fn chain(location: &str) -> CodecChain {
         let codecs = json!([{"name": "sharding_indexed", "configuration": {

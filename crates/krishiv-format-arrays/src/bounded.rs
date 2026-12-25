@@ -6,8 +6,7 @@ use std::io::Read;
 
 use krishiv_io::FormatResult;
 
-use super::too_large;
-use crate::error::bad_chunk;
+use crate::error::{bad_chunk, too_large};
 
 /// Everything `reader` gives, at most `cap` bytes.
 fn read(codec: &str, reader: impl Read, cap: usize) -> FormatResult<Vec<u8>> {
@@ -21,26 +20,28 @@ fn read(codec: &str, reader: impl Read, cap: usize) -> FormatResult<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn gzip(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
+#[cfg(feature = "zarr")]
+pub(crate) fn gzip(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     read("gzip", flate2::read::MultiGzDecoder::new(src), cap)
 }
 
-pub(super) fn zlib(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
+pub(crate) fn zlib(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     read("zlib", flate2::read::ZlibDecoder::new(src), cap)
 }
 
-pub(super) fn bz2(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
+pub(crate) fn bz2(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     read("bz2", bzip2::read::MultiBzDecoder::new(src), cap)
 }
 
-pub(super) fn zstd(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
+pub(crate) fn zstd(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     let decoder = zstd::stream::read::Decoder::with_buffer(src)
         .map_err(|e| bad_chunk(format!("a zstd chunk is damaged: {e}")))?;
     read("zstd", decoder, cap)
 }
 
 /// `numcodecs.lz4`: the decoded size as a little-endian `u32`, then one block.
-pub(super) fn lz4(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
+#[cfg(feature = "zarr")]
+pub(crate) fn lz4(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     let bad = || bad_chunk("an lz4 chunk is damaged");
     let (size, block) = src.split_first_chunk::<4>().ok_or_else(bad)?;
     let size = usize::try_from(u32::from_le_bytes(*size)).map_err(|_| bad())?;
@@ -69,7 +70,11 @@ mod tests {
         let z = z.finish().unwrap();
         assert_eq!(super::zlib(&z, 1000).unwrap(), [7; 1000]);
         assert!(super::zlib(&z, 999).is_err());
+    }
 
+    #[cfg(feature = "zarr")]
+    #[test]
+    fn lz4_limits_hold() {
         let mut l = 1000_u32.to_le_bytes().to_vec();
         l.extend(lz4_flex::block::compress(&[7; 1000]));
         assert_eq!(super::lz4(&l, 1000).unwrap(), [7; 1000]);

@@ -167,8 +167,8 @@ mod tests {
 
     use super::super::NodeMeta;
     use super::{array, array_node, consolidated, group};
-    use crate::assemble::Elements;
     use crate::dtype::ElementType;
+    use crate::elements::Elements;
 
     fn zarray() -> Value {
         json!({

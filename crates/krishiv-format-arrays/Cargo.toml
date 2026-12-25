@@ -1,6 +1,6 @@
 [package]
 name = "krishiv-format-arrays"
-description = "Array file formats (Zarr) for Krishiv"
+description = "Array file formats (Zarr, HDF5) for Krishiv"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -29,10 +29,25 @@ zarr = [
   "dep:zstd",
 ]
 
+# Off by default until size and build time are measured (ADR 0028, update of 2026-12-22).
+hdf5 = [
+  "dep:bzip2",
+  "dep:flate2",
+  "dep:futures",
+  "dep:hdf5-reader",
+  "dep:krishiv-common",
+  "dep:krishiv-io",
+  "dep:lz4_flex",
+  "dep:snap",
+  "dep:zstd",
+]
+
 [dependencies]
 bzip2 = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
+futures = { workspace = true, features = ["executor", "std"], optional = true }
 half = { workspace = true, optional = true }
+hdf5-reader = { workspace = true, optional = true }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0", optional = true }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0", optional = true }
 # Not `safe-encode`/`safe-decode`: see `krishiv-io`.
@@ -40,3 +55,8 @@ lz4_flex = { workspace = true, features = ["std"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
 snap = { workspace = true, optional = true }
 zstd = { workspace = true, optional = true }
+
+[dev-dependencies]
+bytes = { workspace = true }
+futures = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }

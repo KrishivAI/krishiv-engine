@@ -2,32 +2,23 @@
 //! The codecs of a chunk, in the order that decodes it: bytes to bytes, bytes
 //! to elements, then the order of the dimensions.
 
-mod blosc;
-mod bounded;
 mod shard;
 mod stage;
 
-use krishiv_io::{FormatError, FormatResult};
+use krishiv_io::FormatResult;
 use serde_json::{Map, Value};
 
 pub use self::shard::{ShardIndex, Sharding};
 pub(crate) use self::stage::Stage;
-use crate::assemble::{ArrayBuilder, Elements, element_count};
+use crate::assemble::{ArrayBuilder, element_count};
 use crate::dtype::ElementType;
-use crate::error::{bad_chunk, bad_metadata, printable, unsupported};
+use crate::elements::Elements;
+use crate::error::{bad_chunk, bad_metadata, printable, too_large};
 use crate::json;
 
 /// Room an encoded stage may take beyond twice the decoded size (checksums,
 /// frame headers, incompressible data).
 const STAGE_SLACK: usize = 64 * 1024;
-
-/// The chunk decodes to more than the caller allows.
-fn too_large(codec: &str, limit: usize) -> FormatError {
-    FormatError::ChunkTooLarge {
-        codec: codec.to_owned(),
-        limit,
-    }
-}
 
 /// How bytes become elements.
 #[derive(Debug, Clone)]

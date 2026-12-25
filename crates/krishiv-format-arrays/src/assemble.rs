@@ -1,36 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Decoded elements, and joining decoded chunks into one array.
+//! Joins decoded chunks into one array.
 
 use krishiv_io::FormatResult;
 
+use crate::elements::Elements;
 use crate::error::bad_chunk;
 use crate::grid::advance;
-
-/// Decoded elements in C order (the last dimension fastest).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Elements {
-    /// Little-endian values of one size, back to back.
-    Fixed(Vec<u8>),
-    /// Values of any length.
-    Variable {
-        /// Where each value starts, then the end of the last one.
-        offsets: Vec<usize>,
-        /// The values back to back.
-        bytes: Vec<u8>,
-    },
-}
-
-impl Elements {
-    /// The variable-length value `i`.
-    fn value(&self, i: usize) -> Option<&[u8]> {
-        match self {
-            Self::Fixed(_) => None,
-            Self::Variable { offsets, bytes } => {
-                bytes.get(*offsets.get(i)?..*offsets.get(i.checked_add(1)?)?)
-            }
-        }
-    }
-}
 
 /// Joins chunks into an array of `shape`; what no chunk covers is the fill
 /// value.
@@ -206,7 +181,8 @@ fn offset(shape: &[usize], index: impl Iterator<Item = usize>) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArrayBuilder, Elements};
+    use super::ArrayBuilder;
+    use crate::elements::Elements;
 
     #[test]
     fn edge_chunks_are_cut_and_gaps_are_filled() {
