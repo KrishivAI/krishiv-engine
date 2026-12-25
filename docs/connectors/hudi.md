@@ -35,6 +35,9 @@ A query reads every table at one instant, also when it names the table twice.
 As in Spark, a read of the past fails when its answer could still change or is gone: time travel to a write that has not finished or
 past it, time travel to an instant whose files were cleaned, and on table version 6 an incremental read past an unfinished write.
 
+On table version 8 and later, an incremental read that starts before the oldest commit of the active timeline is refused when the table has
+archived commits. Spark returns the rows of archived commits; Krishiv does not read them. On version 6 both leave those rows out.
+
 As in Spark, an incremental read merges only what was written in its window. An update with a lower ordering value than an older row is
 returned, although a snapshot does not show it.
 
@@ -51,6 +54,9 @@ that needs more fails the query.
 As in Spark, a `NULL` ordering value counts as 0 in an `INT` column and fails the query in a `BIGINT`, `DOUBLE` or `STRING` column.
 
 A filter on a partition column skips partitions. Other filters run after the merge.
+
+As in Spark, an empty string in a partition column reads as NULL: Hudi stores both in the same partition. A column that also orders the versions of a row
+keeps its empty strings.
 
 ## Writes
 
@@ -115,6 +121,13 @@ When a later write changed a column's type, older files are read with the new ty
 `FLOAT` and `DOUBLE` as `STRING`; whole numbers as `BIGINT`, `FLOAT` or `DOUBLE`; and `FLOAT` as the `DOUBLE` with the same digits
 (`0.1` stays `0.1`). A change inside a struct, array or map from a number to text fails with
 `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`; Spark fails to read it too.
+
+## Reads that differ from Spark
+
+- An incremental read of a table with URL encoded partition paths: Krishiv shows the partition value that was written (`x/y`), Spark with
+  Hudi 1.2.1 the text of the path (`x%2Fy`).
+- A log file with HFile blocks, which only a table written with that log format has: Krishiv reads its rows, where Spark with Hudi 1.2.1 fails
+  with a `ClassCastException`.
 
 ## Not supported
 

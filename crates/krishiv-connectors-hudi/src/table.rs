@@ -11,6 +11,7 @@ use hudi_core::config::read::QueryType;
 use hudi_core::file_group::file_slice::FileSlice;
 use hudi_core::file_group::log_rows::{LogOrder, ordering_type};
 use hudi_core::file_group::reader::FileGroupReader;
+use hudi_core::storage::error::StorageError;
 use hudi_core::table::builder::TableBuilder;
 use hudi_core::table::{ReadOptions, Table};
 use krishiv_common::config::Config;
@@ -103,6 +104,9 @@ pub(crate) struct Inner {
     settled: Vec<(FileRef, String)>,
     pub(crate) slices: Vec<Slice>,
     pub(crate) logs: LogRead,
+    /// The columns of a version that are not the table's, and as the planner's types.
+    hidden: Hidden,
+    hidden_fields: Vec<StructField>,
     /// Every slice is read by the library, whose rows need no merge: an incremental read.
     whole: bool,
     rows: Option<u64>,
@@ -161,15 +165,13 @@ impl HudiTable {
             .map_err(|e| internal(format!("the Hudi table URL {url}: {e}")))?;
         let io = Arc::new(IoStore::new(ctx.clone(), store.clone(), root.clone()));
         let table = TableBuilder::from_base_uri(url.as_str())
-            .with_object_store(io as Arc<dyn ObjectStore>)
+            .with_object_store(Arc::clone(&io) as Arc<dyn ObjectStore>)
             .with_hudi_option(
                 "hoodie.memory.merge.max.size",
                 crate::scan::LIBRARY_MOST.to_string(),
             )
             // As Spark: two base rows with one key are two rows.
             .with_hudi_option("hoodie.merge.use.record.positions", "true")
-            // An incremental read whose window starts in archived commits must see them.
-            .with_hudi_option("hoodie.internal.timeline.archived.enabled", "true")
             .build()
             .await
             .map_err(failed)?;
@@ -194,6 +196,7 @@ impl HudiTable {
         let read = read_options(query);
         let whole = matches!(read.query_type(), Ok(QueryType::Incremental));
         refuse_incomplete(&table, query, &name).await?;
+        refuse_archived(&table, query, &io, &root, &name).await?;
         let slices = table.get_file_slices(&read).await.map_err(failed)?;
         let (told, partitions) = partitions::told(
             &schema,
@@ -239,6 +242,8 @@ impl HudiTable {
                 .map_err(failed)?;
             log_read(&reader, &stored, &schema, meta_fields).map_err(failed)?
         };
+        let hidden = hidden(&logs);
+        let hidden_fields = hidden.fields(&name)?;
         let format: Arc<dyn FileFormat> = Arc::new(ParquetFormat);
         let format_options = format.options().parse(&BTreeMap::new(), config)?.0;
         Ok(Self {
@@ -258,6 +263,8 @@ impl HudiTable {
                 settled,
                 slices,
                 logs,
+                hidden,
+                hidden_fields,
                 whole,
                 rows,
                 format,
@@ -323,7 +330,6 @@ impl HudiTable {
             }
             source
         };
-        let hidden = inner.hidden();
         Some(MergeOnRead {
             settled: (!inner.settled.is_empty()).then(|| part(settled)),
             versions: part(versions),
@@ -331,12 +337,13 @@ impl HudiTable {
                 key: Hidden::key(),
                 sequence: Hidden::SEQUENCE.to_owned(),
                 kind: Hidden::KIND.to_owned(),
-                ordering: hidden
+                ordering: inner
+                    .hidden
                     .ordering
                     .is_some()
                     .then(|| Hidden::ORDERING.to_owned()),
             },
-            hidden: hidden.fields(),
+            hidden: inner.hidden_fields.clone(),
             agreed: inner
                 .told
                 .iter()
@@ -366,7 +373,10 @@ impl TableProvider for PartProvider {
         let inner = &self.table.inner;
         let scan: Arc<dyn ScanPushdown> = match self.part {
             Part::Settled => Arc::new(inner.settled_scan()?),
-            Part::Versions => Arc::new(SliceScan::new(Arc::clone(inner), Some(inner.hidden()))),
+            Part::Versions => Arc::new(SliceScan::new(
+                Arc::clone(inner),
+                Some(inner.hidden.clone()),
+            )),
         };
         Ok(if self.addressed {
             // A version that deletes by position has no key.
@@ -446,15 +456,6 @@ impl Inner {
             .ok_or_else(|| internal(format!("the Hudi partition {partition} was not planned")))
     }
 
-    fn hidden(&self) -> Hidden {
-        Hidden {
-            ordering: match &self.logs {
-                LogRead::Merge(Some(ordering)) => Some(ordering.compared.clone()),
-                LogRead::Merge(None) | LogRead::Library => None,
-            },
-        }
-    }
-
     /// The library's reader of this table's slices, its requests through `ctx`.
     pub(crate) async fn reader(&self, ctx: IoContext) -> Result<FileGroupReader, KrishivError> {
         let io = IoStore::new(ctx, self.store.clone(), self.root.clone());
@@ -462,6 +463,71 @@ impl Inner {
             .create_file_group_reader_on(Arc::new(io), &self.read)
             .await
             .map_err(|e| from_hudi(&e, &self.name))
+    }
+}
+
+/// A failed listing, as the error the store raised.
+fn listing_failed(error: object_store::Error, table: &str) -> KrishivError {
+    from_hudi(&StorageError::from(error).into(), table)
+}
+
+/// The columns a version needs next to the table's for `logs`.
+fn hidden(logs: &LogRead) -> Hidden {
+    Hidden {
+        ordering: match logs {
+            LogRead::Merge(Some(ordering)) => Some(ordering.compared.clone()),
+            LogRead::Merge(None) | LogRead::Library => None,
+        },
+    }
+}
+
+/// Refuses an incremental read whose window starts before the active timeline when commits were archived: the
+/// library does not read those, so the rows they wrote, which Spark returns, would be missing without a word.
+/// On a timeline without completion times (table version 6) Spark leaves them out too.
+async fn refuse_archived(
+    table: &Table,
+    query: &HudiQuery,
+    io: &IoStore,
+    root: &Path,
+    name: &str,
+) -> Result<(), KrishivError> {
+    let HudiQuery::Incremental { begin, .. } = query else {
+        return Ok(());
+    };
+    let timeline = table.get_timeline();
+    if !timeline.has_completion_times() {
+        return Ok(());
+    }
+    let commits = timeline.completed_commits.iter();
+    let first = commits.map(|i| i.timestamp.as_str()).min();
+    if first.is_some_and(|first| begin.as_str() >= first) {
+        return Ok(());
+    }
+    let options = table.hudi_options();
+    let option = |key: &str, default: &str| {
+        let value = options.get(key).map(|v| v.trim_matches('/'));
+        value
+            .filter(|v| !v.is_empty())
+            .unwrap_or(default)
+            .to_owned()
+    };
+    let folder = format!(
+        "{}/{}",
+        option("hoodie.timeline.path", "timeline"),
+        option("hoodie.timeline.history.path", "history")
+    );
+    let folder = Path::parse(format!("{root}/.hoodie/{folder}"))
+        .map_err(|e| internal(format!("the Hudi archive folder {folder}: {e}")))?;
+    let archived = io.list(Some(&folder)).try_next().await;
+    match archived.map_err(|e| listing_failed(e, name))? {
+        None => Ok(()),
+        Some(_) => Err(refused(
+            name,
+            &format!(
+                "an incremental read from {begin}, which is before the first commit that is not archived{}",
+                first.map(|f| format!(" ({f})")).unwrap_or_default()
+            ),
+        )),
     }
 }
 
@@ -665,13 +731,17 @@ fn spark_like(field: &Field) -> ArrowType {
 }
 
 impl Hidden {
-    /// The columns, as the planner's types.
-    fn fields(&self) -> Vec<StructField> {
+    /// The columns, as the planner's types; `UNSUPPORTED_FEATURE.TABLE_OPERATION` for an ordering column of
+    /// a type Spark does not have.
+    fn fields(&self, table: &str) -> Result<Vec<StructField>, KrishivError> {
         self.arrow()
             .iter()
             .map(|f| {
-                let t = DataType::from_arrow_field(f).unwrap_or(DataType::Null);
-                StructField::new(f.name(), t, f.is_nullable())
+                let t = DataType::from_arrow_field(f).map_err(|_| {
+                    let what = format!("ordering rows by a column of type {}", f.data_type());
+                    refused(table, &what)
+                })?;
+                Ok(StructField::new(f.name(), t, f.is_nullable()))
             })
             .collect()
     }

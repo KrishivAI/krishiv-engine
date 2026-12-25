@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What the reads of Delta and Lance tables share: the store and root URL of a table read by
+//! What the reads of Delta, Hudi and Lance tables share: the store and root URL of a table read by
 //! path, its query-local key, and its columns as the analyzer takes them.
 
 use std::collections::BTreeMap;

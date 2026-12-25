@@ -275,6 +275,63 @@ fn queries_over_a_merge_see_merged_rows() {
     );
 }
 
+/// Filters on the partition columns of tables with log files: with paths of values, of `name=value`, URL
+/// encoded, and with the default partition, which holds NULL and the empty string. The schema has the two
+/// columns in the other order than the paths. Spark's rows, and the unfiltered read filtered by hand.
+#[test]
+fn filters_on_partition_columns_keep_the_rows_spark_keeps() {
+    let tables = unpack("partitions.zip");
+    let s = session();
+    let mut wrong = Vec::new();
+    for (name, queries) in &json("PARTITIONS.json") {
+        let path = tables.path().join(name);
+        let read = |options: &Value, condition: Option<&str>| {
+            let mut reader = s.read().format("hudi");
+            for (k, v) in options.as_object().unwrap() {
+                reader = reader.option(k.as_str(), v.as_str().unwrap());
+            }
+            let mut df = reader.load([path.to_string_lossy()]);
+            if let Some(condition) = condition {
+                df = df.filter(expr(condition).unwrap());
+            }
+            rows(&df, Some("id, n, s, val")).unwrap()
+        };
+        for q in queries.as_array().unwrap() {
+            let condition = q["where"].as_str();
+            let want = q["rows"].as_array().unwrap().iter();
+            // Known difference: Spark's incremental read shows this value as its path has it, though its own
+            // filter `s = 'x/y z'` keeps the row. Krishiv shows the value that was written.
+            let want: Vec<String> = want
+                .map(|r| r.as_str().unwrap().replace("x%2Fy z", "x/y z"))
+                .collect();
+            let got = read(&q["options"], condition);
+            if got != want {
+                wrong.push(format!(
+                    "{name} {} {condition:?}: Spark {want:?}, here {got:?}",
+                    q["options"]
+                ));
+            }
+        }
+        let snapshot = |condition| read(&serde_json::json!({}), condition);
+        let all: Vec<Value> = snapshot(None)
+            .iter()
+            .map(|r| serde_json::from_str(r).unwrap())
+            .collect();
+        let by_hand = |keep: &dyn Fn(&Value) -> bool| all.iter().filter(|r| keep(r)).count();
+        assert_eq!(snapshot(Some("n = 1")).len(), by_hand(&|r| r["n"] == 1));
+        assert_eq!(
+            snapshot(Some("n IS NULL")).len(),
+            by_hand(&|r| r["n"].is_null())
+        );
+        assert_eq!(snapshot(Some("s = 'a'")).len(), by_hand(&|r| r["s"] == "a"));
+        assert_eq!(
+            snapshot(Some("s IS NULL")).len(),
+            by_hand(&|r| r["s"].is_null())
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn what_a_hudi_read_refuses() {
     let tables = unpack("rules.zip");
@@ -293,7 +350,31 @@ fn what_a_hudi_read_refuses() {
         class(block_on(df.collect()).unwrap_err()),
         ErrorClass::KrishivUnsupportedFeature
     );
+    // A window that starts in archived commits, whose rows Spark returns: Krishiv does not read them. Any
+    // file of the history says there are some.
+    let archived = unpack("reads.zip");
+    let path = archived.path().join("v9_mor_nonpart_3commits");
+    let from = |begin: &str| {
+        let window = [
+            ("hoodie.datasource.query.type", "incremental"),
+            ("hoodie.datasource.read.begin.instanttime", begin),
+        ];
+        read(&s, &path, &window, None)
+    };
+    assert!(from("000").is_ok());
+    let history = path.join(".hoodie/timeline/history");
+    std::fs::create_dir_all(&history).unwrap();
+    std::fs::write(history.join("manifest_1"), "{}").unwrap();
+    assert_eq!(
+        class(from("000").unwrap_err()),
+        ErrorClass::UnsupportedFeatureTableOperation
+    );
+    // One that starts after the oldest active commit is complete.
+    assert!(from("29991231000000000").is_ok());
     // A folder that is not a table.
     let none = tempfile::tempdir().unwrap();
-    assert!(read(&s, none.path(), &[], None).is_err());
+    assert_eq!(
+        class(read(&s, none.path(), &[], None).unwrap_err()),
+        ErrorClass::FailedReadFileFileNotExist
+    );
 }

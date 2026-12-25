@@ -678,19 +678,19 @@ impl SliceSource {
         mut columns: Vec<ArrayRef>,
         version: Version,
     ) -> Result<RecordBatch, KrishivError> {
-        if self.versions {
-            let partition = &self.table.slices[slice].slice.partition_path;
-            let values = self.table.values(partition)?;
-            for ((column, told), field) in columns
-                .iter_mut()
-                .zip(&self.told)
-                .zip(self.columns.fields())
-            {
-                // The value every version agrees on, which a delete does not carry.
-                if let Some(value) = told.and_then(|t| values.get(t)) {
-                    *column = scalar_column(field, value, rows)?;
-                }
+        let partition = &self.table.slices[slice].slice.partition_path;
+        let values = self.table.values(partition)?;
+        for ((column, told), field) in columns
+            .iter_mut()
+            .zip(&self.told)
+            .zip(self.columns.fields())
+        {
+            // The value every version agrees on, which a delete does not carry.
+            if let Some(value) = told.and_then(|t| values.get(t)) {
+                *column = scalar_column(field, value, rows)?;
             }
+        }
+        if self.versions {
             let slice = i32::try_from(slice).map_err(|_| internal("too many Hudi file slices"))?;
             let hidden = self.full.fields().iter().skip(columns.len());
             let types: Vec<&DataType> = hidden.map(|f| f.data_type()).collect();

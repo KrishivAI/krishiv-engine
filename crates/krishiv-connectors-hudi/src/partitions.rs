@@ -2,10 +2,11 @@
 //! The partition columns whose values a partition's path tells, for pruning and for the log files' deletes,
 //! which carry only a key.
 //!
-//! Hudi keeps the partition columns in the data files, and Spark reads them from there. The path is used
-//! only for a column whose value it gives back exactly in every partition read: a key generator may write
-//! something else there (a formatted timestamp), and the default partition holds both NULL and the empty
-//! string.
+//! Hudi keeps the partition columns in the data files too, but Spark takes them from the path, unless a key
+//! generator writes something else there (a formatted timestamp) or the column orders the versions of a row.
+//! That shows for the empty string, which shares the default partition with NULL: Spark reads NULL. Any other
+//! value is the same in both places, so the path is used only for a column whose value it gives back exactly
+//! in every partition read, and the files for the rest.
 
 use std::collections::HashMap;
 
@@ -20,6 +21,11 @@ const DEFAULT_PARTITION: &str = "__HIVE_DEFAULT_PARTITION__";
 const FIELDS: &str = "hoodie.table.partition.fields";
 const HIVE_STYLE: &str = "hoodie.datasource.write.hive_style_partitioning";
 const URL_ENCODED: &str = "hoodie.datasource.write.partitionpath.urlencode";
+/// The columns that order the versions of a row, by their names of Hudi 1.1 and before.
+const ORDERING: [&str; 2] = [
+    "hoodie.table.ordering.fields",
+    "hoodie.table.precombine.field",
+];
 const KEY_GENERATOR: &str = "hoodie.table.keygenerator.";
 
 /// Whether a table with these properties has partition columns.
@@ -57,6 +63,8 @@ pub(crate) fn told<'a>(
     else {
         return none();
     };
+    let ordering = ORDERING.iter().filter_map(|key| options.get(*key));
+    let ordering: Vec<&str> = ordering.flat_map(|v| v.split(',')).map(str::trim).collect();
     let (hive, encoded) = (flag(HIVE_STYLE), flag(URL_ENCODED));
     let mut keep = vec![true; columns.len()];
     let mut values = HashMap::new();
@@ -83,6 +91,11 @@ pub(crate) fn told<'a>(
                 } else {
                     text.to_owned()
                 };
+                if text == DEFAULT_PARTITION {
+                    // The files tell the empty string from NULL, for a column Spark reads from them.
+                    let null = schema.field(c).is_nullable() && !ordering.contains(name);
+                    return null.then_some(ScalarValue::Null);
+                }
                 value(&text, schema.field(c).data_type())
             })
             .collect();
@@ -107,17 +120,12 @@ pub(crate) fn told<'a>(
 
 /// The value of type `to` that is written `text`; `None` when another value may be written so too.
 fn value(text: &str, to: &DataType) -> Option<ScalarValue> {
-    let string = matches!(
-        to,
-        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
-    );
-    if text == DEFAULT_PARTITION {
-        return (!string).then_some(ScalarValue::Null);
-    }
     // Only the text Java writes for the value: `007` is some other column's.
     let canonical = |v: String| v == text;
     Some(match to {
-        _ if string => ScalarValue::Utf8(text.to_owned()),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
+            ScalarValue::Utf8(text.to_owned())
+        }
         DataType::Boolean => ScalarValue::Boolean(match text {
             "true" => true,
             "false" => false,
@@ -208,14 +216,21 @@ mod tests {
     #[test]
     fn a_column_the_path_does_not_tell_is_left_out() {
         let two = options(&[(FIELDS, "p,n")]);
-        // The default partition holds NULL and the empty string; a number has only the first.
+        // The default partition holds NULL and the empty string: Spark reads both as NULL.
         let paths = [
             "a/1",
             "__HIVE_DEFAULT_PARTITION__/__HIVE_DEFAULT_PARTITION__",
         ];
         let (columns, values) = told(&schema(), &two, paths.into_iter());
-        assert_eq!(columns, [2]);
-        assert_eq!(values[paths[1]], [ScalarValue::Null]);
+        assert_eq!(columns, [1, 2]);
+        assert_eq!(values[paths[1]], [ScalarValue::Null, ScalarValue::Null]);
+        // Spark reads a column that orders the versions from the files.
+        for key in ORDERING {
+            let ordered = options(&[(FIELDS, "p,n"), (key, "p")]);
+            let (columns, values) = told(&schema(), &ordered, paths.into_iter());
+            assert_eq!(columns, [2]);
+            assert_eq!(values[paths[1]], [ScalarValue::Null]);
+        }
         // Not what Java writes for 7, a value with a slash in it, a key generator that formats.
         assert_eq!(told(&schema(), &two, ["a/007"].into_iter()).0, [1]);
         assert!(told(&schema(), &two, ["a/b/1"].into_iter()).0.is_empty());

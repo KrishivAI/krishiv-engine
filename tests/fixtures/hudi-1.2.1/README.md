@@ -11,6 +11,8 @@ Read by `crates/krishiv-session/tests/hudi_tables.rs` and `hudi_writes.rs`.
   The version 6 tables were read with the times of their commit files restored, as the generator does.
 - `changed.zip`, `CHANGED.json`: tables whose column changed its type in a later write, and the rows of each read and filter.
   `tests/scripts/gen_hudi_changed_types.py` writes and records both.
+- `partitions.zip`, `PARTITIONS.json`: tables partitioned by two columns, with paths of values, of `name=value`, URL encoded, and with the
+  default partition, and the rows of each filter in a snapshot and an incremental read. `tests/scripts/gen_hudi_partitions.py` writes and records both.
 - `WRITES.json`: per case, the writes made to one table and the rows Spark 4.1.0 with Hudi 1.2.1 reads after each, or its error.
 
 `tests/scripts/gen_hudi_writes.py` records `WRITES.json` and has Spark read the tables Krishiv wrote. `tests/scripts/gen_hudi_reads.py` records `READS.json`'s answers; its header says how to run it.
