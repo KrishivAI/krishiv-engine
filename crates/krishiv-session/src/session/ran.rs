@@ -44,6 +44,9 @@ pub(super) fn in_running_command<F: Future>(work: F) -> impl Future<Output = F::
     // So do the lazy checkpoints it is taking the rows of: a drain of queued caches in its query
     // must not wait for those rows.
     let work = crate::dataframe::checkpoint::carried(work);
+    // And the recorded table versions a drift check reads.
+    #[cfg(feature = "delta")]
+    let work = crate::delta::pins::carried(work);
     match COMMAND.try_with(Arc::clone) {
         Ok(command) => futures::future::Either::Left(COMMAND.scope(command, work)),
         Err(_) => futures::future::Either::Right(work),

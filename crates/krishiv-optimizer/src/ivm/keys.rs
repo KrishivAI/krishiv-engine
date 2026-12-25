@@ -36,6 +36,11 @@ pub fn unique_keys(root: &LogicalPlan) -> Vec<Vec<usize>> {
     positions(&keys, &output.iter().map(|c| c.id).collect::<Vec<_>>())
 }
 
+/// Whether the declared key `pk` holds one of `unique`, the keys the plan proves ([`unique_keys`]).
+pub(super) fn holds_unique_key(pk: &[usize], unique: &[Vec<usize>]) -> bool {
+    unique.iter().any(|k| k.iter().all(|c| pk.contains(c)))
+}
+
 /// M3's sink key (M3 §2.1) without a declared key: the `GROUP BY` columns of the top aggregate (a global aggregate:
 /// `Some(vec![])`) when the nodes above it keep them as bare columns, else `None` (a bag MV). `SELECT DISTINCT` is an
 /// aggregate grouping every column (the analyzer's rewrite), so it yields all its columns. The key is mapped to root

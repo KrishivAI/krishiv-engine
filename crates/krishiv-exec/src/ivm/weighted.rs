@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The weighted multiset under the per-row IVM states (0.4 M1 design §3): a join arrangement's `arr_<i>_<k>`
-//! ([`super::arrangement`]) and `RecomputeGroupsOp`'s `groups` ([`super::recompute`]).
+//! ([`super::arrangement`]), `RecomputeGroupsOp`'s `groups` ([`super::recompute`]) and `TemporalFilterOp`'s
+//! pending and live rows ([`super::temporal`]).
 //!
 //! A `WeightedSet` maps `norm(key) ‖ RowValue(row)` to an `i64` weight, an entry deleted when its weight
 //! reaches zero. A Δ batch is consolidated per full state key into a [`PreparedDelta`] and checked against the
@@ -219,6 +220,29 @@ impl WeightedSet {
             } else {
                 self.entries.insert(key.clone(), next);
             }
+        }
+        Ok(())
+    }
+
+    /// Removes and returns the entries whose key starts with `last` or sorts before it, in key order (the rows
+    /// due at a time, [`super::temporal`]).
+    pub(super) fn take_through(&mut self, last: &[u8]) -> BTreeMap<Vec<u8>, i64> {
+        let rest = prefix_successor(last)
+            .map(|end| self.entries.split_off(&end))
+            .unwrap_or_default();
+        std::mem::replace(&mut self.entries, rest)
+    }
+
+    /// Stores a key the state does not hold, with a positive weight.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the key is already stored.
+    pub(super) fn insert(&mut self, key: Vec<u8>, weight: i64) -> Result<()> {
+        if self.entries.insert(key, weight).is_some() {
+            return Err(internal(format!(
+                "state {}: a moved row is already stored",
+                self.state_name
+            )));
         }
         Ok(())
     }

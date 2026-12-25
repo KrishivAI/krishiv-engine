@@ -37,6 +37,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm.rs`, `src/ivm/classify.rs`: `ivm::classify(&Plan) -> Classification`, a pure pre-order walk of a resolved plan by the IVM operator rule table
 - `src/ivm/rewrite.rs`: `ivm::incrementalize(&Plan, &IvmOptions) -> Result<Rewrite, _>` calls `classify` first, then builds ΔQ without recursion
 - `src/ivm/keys.rs`: `unique_keys(&LogicalPlan)` and `output_key`
+- `src/ivm/temporal.rs`: `temporal_filter(predicate, zone_offset_us)`, the visibility bounds of a filter over the clock
 - `src/partition_advice.rs` the partition advisor core
 - `tests/it/plan_stats.rs` one test per propagation rule
 - `tests/it/rule_differential.rs` the per-rule differential

@@ -107,7 +107,8 @@ impl NonIncrementalOp {
             Self::NearestByJoin => ("NEAREST BY join", ACCEPT),
             Self::RecursiveCte => ("a recursive CTE", ACCEPT),
             Self::PythonUdtf => (
-                "a Python table function, or mapInPandas, mapInArrow, applyInPandas or cogroup",
+                "a Python table function that is not deterministic, or that reads a TABLE argument or \
+                 LATERAL columns, or mapInPandas, mapInArrow, applyInPandas or cogroup",
                 ACCEPT,
             ),
             Self::UnroutableKeyType => (
@@ -143,8 +144,8 @@ impl RefreshReason {
                 ));
             }
             Self::NonDeterministicExpression => {
-                "the query calls a function that is not deterministic, or one that could not be \
-                 resolved"
+                "the query calls a function that is not deterministic outside the non-key columns \
+                 of a view with a PRIMARY KEY, or one that could not be resolved"
             }
             Self::TimeDependentProjection => {
                 "the query reads the current time outside a filter or join condition"

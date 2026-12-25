@@ -436,6 +436,58 @@ fn explain_incremental_lints_an_all_columns_key_without_a_primary_key() {
     assert_eq!(section(&keyed, "Lints"), ["(none)"], "{keyed}");
 }
 
+/// A non-deterministic value column under a declared key (M5 §3): incremental, with the serving index at the root;
+/// names match by the session's case rule, and without a usable key the reason stays.
+#[test]
+fn explain_incremental_takes_a_nondeterministic_value_column_under_a_primary_key() {
+    let s = tpch();
+    let q = "SELECT n_regionkey, count(*) AS c, rand() AS r FROM nation GROUP BY n_regionkey";
+    let explain = |key: &str| {
+        explain_sql(
+            &s,
+            &format!("EXPLAIN INCREMENTAL CREATE MATERIALIZED VIEW v {key} AS {q}"),
+        )
+    };
+    let keyed = explain("PRIMARY KEY (N_RegionKey)");
+    assert_eq!(
+        section(&keyed, "Refresh-Level Reasons"),
+        ["(none)"],
+        "{keyed}"
+    );
+    assert!(
+        section(&keyed, "Incremental Plan")[0].contains("ServeIndex"),
+        "{keyed}"
+    );
+    for key in ["", "PRIMARY KEY (c)", "PRIMARY KEY (n_regionkey, r)"] {
+        let text = explain(key);
+        assert!(
+            section(&text, "Refresh-Level Reasons")[0].starts_with("non_deterministic_expression"),
+            "{text}"
+        );
+    }
+}
+
+/// `INCREMENTAL ALWAYS` follows the same rule.
+#[test]
+fn mv_always_takes_a_nondeterministic_value_column_under_a_primary_key() {
+    let s = tpch();
+    let class = |key: &str| {
+        block_on(s.sql(&format!(
+            "CREATE MATERIALIZED VIEW keyed {key} INCREMENTAL ALWAYS \
+             AS SELECT n_regionkey, rand() AS r FROM nation GROUP BY n_regionkey"
+        )))
+        .map(|_| ())
+        .unwrap_err()
+        .error_class()
+    };
+    assert_eq!(class(""), ErrorClass::KrishivMvNotIncrementalizable);
+    // The statement's own refusal without a lake table to write to, as for any incremental view.
+    assert_ne!(
+        class("PRIMARY KEY (n_regionkey)"),
+        ErrorClass::KrishivMvNotIncrementalizable
+    );
+}
+
 #[test]
 fn explain_incremental_lints_an_implicitly_cast_join_key() {
     let s = tpch();

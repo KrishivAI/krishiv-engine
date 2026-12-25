@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Incremental view maintenance (P4-T040, design `0.4-M1-incrementalization.md`): whether a
 //! materialized view's query refreshes incrementally ([`classify`]), its rewrite to ΔQ
-//! ([`incrementalize`]) and the keys of its output ([`unique_keys`], [`output_key`]).
+//! ([`incrementalize`]), the keys of its output ([`unique_keys`], [`output_key`]) and the bounds of a
+//! filter over the clock ([`temporal_filter`]).
 
 mod classify;
 mod keys;
 mod rewrite;
+mod temporal;
 
-pub use classify::{AnnotatedNode, Classification, classify, refresh_reasons};
+pub use classify::{
+    AnnotatedNode, Classification, classify, classify_with, refresh_reasons, refresh_reasons_with,
+};
 pub use keys::{output_key, unique_keys};
 pub use rewrite::{IncrementalPlan, IvmOptions, Rewrite, incrementalize};
+pub use temporal::{BoundUnit, TemporalBound, TemporalFilter, temporal_filter};

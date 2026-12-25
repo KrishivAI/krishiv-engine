@@ -1313,6 +1313,10 @@ impl Session {
                     Arc::clone(&self.state.runtime.executor),
                 )),
                 catalogs: declared,
+                #[cfg(feature = "delta")]
+                mvs: Some(Arc::clone(&self.state.runtime.mvs.store)),
+                #[cfg(not(feature = "delta"))]
+                mvs: None,
                 information: Some(crate::information_schema::Source {
                     store: Arc::clone(&self.state.catalog.store),
                     principal: Arc::clone(&self.state.principal),

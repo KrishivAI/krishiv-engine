@@ -3,14 +3,23 @@
 //! (design `0.4-M1-incrementalization.md` §2), each with the classification it must get.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use krishiv_common::config::Config;
-use krishiv_optimizer::ivm::{Classification, classify};
+use krishiv_optimizer::ivm::{
+    Classification, IvmOptions, Rewrite, classify, classify_with, incrementalize,
+    refresh_reasons_with,
+};
 use krishiv_optimizer::{
     Options, Statistics, TableStats, optimize_with_udfs, optimize_with_udfs_options,
 };
+use krishiv_plan::ivm::IvmOp;
 use krishiv_plan::ivm::reason::Retention;
-use krishiv_plan::{Plan, PlanNode, ReadSource, Scan};
+use krishiv_plan::{
+    AttrId, BoundColumn, Expr, Literal, LogicalPlan, Plan, PlanNode, PythonEvalType, PythonUdfRef,
+    ReadSource, Scan, TableArg,
+};
+use krishiv_types::DataType;
 use krishiv_udf_sdk::UdfLibrary;
 
 use crate::support;
@@ -49,6 +58,22 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ("SELECT a, c FROM t ORDER BY a", INCREMENTAL),
     ("SELECT a FROM t UNION ALL SELECT a FROM u", INCREMENTAL),
     ("SELECT a, explode(array(c, c)) FROM t", INCREMENTAL),
+    ("SELECT a, posexplode(array(c, c)) FROM t", INCREMENTAL),
+    ("SELECT a, explode_outer(array(c, c)) FROM t", INCREMENTAL),
+    ("SELECT a, stack(2, a, a + 1) FROM t", INCREMENTAL),
+    ("SELECT a, inline(array(struct(a, c))) FROM t", INCREMENTAL),
+    (
+        "SELECT a, x FROM t LATERAL VIEW explode(array(c, c)) v AS x",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, k, x FROM t LATERAL VIEW OUTER explode(map(b, c)) v AS k, x",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, x FROM t, LATERAL explode(array(c, c)) AS v(x)",
+        INCREMENTAL,
+    ),
     // Constant relations: their rows at epoch 0, no change after.
     ("SELECT 1 AS one", INCREMENTAL),
     ("SELECT a FROM t UNION ALL VALUES (1)", INCREMENTAL),
@@ -636,4 +661,187 @@ fn every_named_operator_of_the_classifier_has_words() {
             "{name} has no words"
         );
     }
+}
+
+/// A Python table function in `FROM` is a constant relation when it is deterministic and one call sees no input row;
+/// a `TABLE` argument or a `LATERAL` input shares one handler instance between rows.
+#[test]
+fn a_deterministic_python_table_function_is_a_constant_relation() {
+    let input = Arc::clone(crate::as_of::resolve("SELECT a, c FROM t").root());
+    let table_arg = || TableArg {
+        input: Arc::clone(&input),
+        partition_by: Vec::new(),
+        order_by: Vec::new(),
+        single_partition: true,
+        select: Vec::new(),
+        position: 0,
+        name: None,
+    };
+    let call = |deterministic, table_arg, lateral| {
+        Plan::try_new(LogicalPlan::new(PlanNode::PythonTableFunction {
+            args: vec![Arc::new(Expr::from(Literal::Integer(1)))],
+            table_arg,
+            udf: PythonUdfRef {
+                name: "f".to_owned(),
+                version: 1,
+                eval_type: PythonEvalType::ArrowUdtf,
+                thread_safe: true,
+                deterministic,
+            },
+            output: vec![BoundColumn {
+                id: AttrId(9_000),
+                name: "x".to_owned(),
+                data_type: DataType::Integer,
+                nullable: true,
+            }],
+            lateral,
+            analyzed: None,
+        }))
+        .expect("a plan")
+    };
+    let constant = call(true, None, None);
+    assert_eq!(class_of(&constant, "f(1)"), INCREMENTAL);
+    let Rewrite::Incremental(inc) =
+        incrementalize(&constant, &IvmOptions::default()).expect("a rewrite")
+    else {
+        panic!("f(1): not incremental");
+    };
+    assert!(
+        matches!(inc.delta().op(), IvmOp::Constant),
+        "{}",
+        inc.delta()
+    );
+    for (name, plan) in [
+        ("not deterministic", call(false, None, None)),
+        ("TABLE argument", call(true, Some(table_arg()), None)),
+        ("LATERAL", call(true, None, Some(Arc::clone(&input)))),
+    ] {
+        let class = class_of(&plan, name);
+        assert!(
+            class.starts_with("full: ") && class.contains("python_udtf"),
+            "{name}: {class}"
+        );
+        assert!(
+            matches!(
+                incrementalize(&plan, &IvmOptions::default()),
+                Ok(Rewrite::Full(_))
+            ),
+            "{name}"
+        );
+    }
+}
+
+/// Whether `sql`, a view declared with the key `pk` (output column positions), refreshes incrementally, as resolved
+/// and after the pass subset; both plans must agree.
+fn keyed_class(sql: &str, pk: &[usize]) -> String {
+    let options = IvmOptions::default().with_primary_key(pk.to_vec());
+    let resolved = crate::as_of::resolve(sql);
+    let optimized = optimize_with_udfs_options(
+        &resolved,
+        &Rows,
+        &UdfLibrary::new(),
+        &Config::new(),
+        &Options::for_incremental(),
+    )
+    .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    let [a, b] = [&resolved, &optimized].map(|plan| {
+        let class = match classify_with(plan, &options) {
+            Classification::Full(reason) => reason.as_str().into_owned(),
+            Classification::Incremental { .. } => "incremental".to_owned(),
+        };
+        assert_eq!(
+            refresh_reasons_with(plan, &options).is_empty(),
+            class == "incremental",
+            "{sql}"
+        );
+        class
+    });
+    assert_eq!(a, b, "{sql}");
+    a
+}
+
+/// M5 §3: under a declared key the plan proves unique, a non-deterministic call in a non-key column of the final
+/// projection refreshes incrementally.
+#[test]
+fn pk_nondeterministic_value_column() {
+    for (sql, pk) in [
+        (
+            "SELECT a, count(*) AS n, rand() AS r FROM t GROUP BY a",
+            &[0][..],
+        ),
+        ("SELECT a, sum(c) + rand() AS r FROM t GROUP BY a", &[0]),
+        ("SELECT a, uuid() AS id FROM t GROUP BY a", &[0]),
+        ("SELECT a, b, uuid() AS id FROM t GROUP BY a, b", &[1, 0]),
+        (
+            "SELECT a, n, rand() AS r FROM (SELECT a, count(*) AS n FROM t GROUP BY a) q",
+            &[0],
+        ),
+    ] {
+        assert_eq!(keyed_class(sql, pk), "incremental", "{sql}");
+        // Without the key the same query recomputes.
+        assert_eq!(class(sql), "full: non_deterministic_expression", "{sql}");
+        let plan = crate::as_of::resolve(sql);
+        let options = IvmOptions::default().with_primary_key(pk.to_vec());
+        let Ok(Rewrite::Incremental(delta)) = incrementalize(&plan, &options) else {
+            panic!("no incremental plan: {sql}");
+        };
+        assert_eq!(delta.delta().op(), &IvmOp::ServeIndex { pk: pk.to_vec() });
+    }
+}
+
+/// Anywhere else a non-deterministic call keeps the reason, whatever key is declared.
+#[test]
+fn pk_nondeterministic_elsewhere_keeps_the_reason() {
+    for (sql, pk) in [
+        // A filter, before and after the aggregate.
+        (
+            "SELECT a, count(*) AS n FROM t WHERE rand() > 0.5 GROUP BY a",
+            &[0][..],
+        ),
+        (
+            "SELECT a, count(*) AS n FROM t GROUP BY a HAVING rand() > 0.5",
+            &[0],
+        ),
+        // An aggregate's input.
+        ("SELECT a, sum(rand()) AS s FROM t GROUP BY a", &[0]),
+        ("SELECT a, 1 + max(c + rand()) AS s FROM t GROUP BY a", &[0]),
+        // A grouping key, also as a key column.
+        ("SELECT rand() AS r, count(*) AS n FROM t GROUP BY 1", &[0]),
+        // A key column beside the proven key.
+        ("SELECT a, rand() AS r FROM t GROUP BY a", &[0, 1]),
+        // Below the final projection.
+        (
+            "SELECT a, max(r) AS m FROM (SELECT a, rand() AS r FROM t) q GROUP BY a",
+            &[0],
+        ),
+        // A join key (the analyzer refuses the call in the join condition itself).
+        (
+            "SELECT q.a, count(*) AS n FROM (SELECT a, rand() AS r FROM t) q \
+             JOIN (SELECT rand() AS r FROM u) w ON q.r = w.r GROUP BY q.a",
+            &[0],
+        ),
+        // Ids that start again at every refresh.
+        (
+            "SELECT a, monotonically_increasing_id() AS i FROM t GROUP BY a",
+            &[0],
+        ),
+        // A key the plan does not prove unique.
+        ("SELECT a, rand() AS r FROM t", &[0]),
+        ("SELECT a, b, rand() AS r FROM t GROUP BY a, b", &[0]),
+    ] {
+        assert_eq!(
+            keyed_class(sql, pk),
+            "non_deterministic_expression",
+            "{sql}"
+        );
+    }
+}
+
+/// A clock call in a value column keeps its own reason: the key does not make its value current.
+#[test]
+fn pk_clock_value_column_keeps_the_reason() {
+    assert_eq!(
+        keyed_class("SELECT a, current_date() AS d FROM t GROUP BY a", &[0]),
+        "time_dependent_projection"
+    );
 }

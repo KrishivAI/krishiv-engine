@@ -18,11 +18,11 @@ fn definition(session: &Session, query: &str, incremental: &str) -> MvDefinition
     }
 }
 
-fn sql(session: &Session, query: &str) -> Result<Vec<RecordBatch>, KrishivError> {
+pub(super) fn sql(session: &Session, query: &str) -> Result<Vec<RecordBatch>, KrishivError> {
     block_on(async { session.sql(query).await?.collect().await })
 }
 
-fn rows(session: &Session, table: &Path) -> usize {
+pub(super) fn rows(session: &Session, table: &Path) -> usize {
     let query = format!("SELECT * FROM delta.`{}`", table.display());
     sql(session, &query)
         .unwrap()
@@ -31,7 +31,7 @@ fn rows(session: &Session, table: &Path) -> usize {
         .sum()
 }
 
-fn name(session: &Session) -> MvName {
+pub(super) fn name(session: &Session) -> MvName {
     session.mv_name(&["v".to_owned()])
 }
 
@@ -83,7 +83,7 @@ fn create_and_refresh_full_recompute_the_table() {
 }
 
 /// A view over a one-row Delta table at `dir/source`, stored at `dir/mv`.
-fn view_over_source(dir: &Path, session: &Session, select: &str) -> String {
+pub(super) fn view_over_source(dir: &Path, session: &Session, select: &str) -> String {
     let source = format!("delta.`{}`", dir.join("source").display());
     sql(
         session,
@@ -98,7 +98,7 @@ fn view_over_source(dir: &Path, session: &Session, select: &str) -> String {
 }
 
 /// Runs a plain refresh and returns the reasons it recorded.
-fn refresh_reasons(session: &Session) -> Vec<String> {
+pub(super) fn refresh_reasons(session: &Session) -> Vec<String> {
     sql(session, "REFRESH MATERIALIZED VIEW v").unwrap();
     let store = &session.runtime().mvs.store;
     let history = store.history(&name(session)).unwrap();
