@@ -1295,18 +1295,18 @@ fn an_app_has_a_share_of_its_persons_sessions() {
     };
     // One app: a quarter of 8.
     for _ in 0..2 {
-        open(&alice_in("app:a")).expect("within the app's share");
+        open(&alice_in("a")).expect("within the app's share");
     }
-    let e = open(&alice_in("app:a")).unwrap_err();
+    let e = open(&alice_in("a")).unwrap_err();
     assert_eq!(class(&e), "KRISHIV_SESSION_LIMIT");
     // All apps: three quarters.
-    for app in ["app:b", "app:c"] {
+    for app in ["b", "c"] {
         for _ in 0..2 {
             open(&alice_in(app)).expect("within the apps' share");
         }
     }
     assert_eq!(
-        class(&open(&alice_in("app:d")).unwrap_err()),
+        class(&open(&alice_in("d")).unwrap_err()),
         "KRISHIV_SESSION_LIMIT"
     );
     // The rest is the person's.
@@ -1315,21 +1315,17 @@ fn an_app_has_a_share_of_its_persons_sessions() {
     }
     assert_eq!(class(&open(&alice()).unwrap_err()), "KRISHIV_SESSION_LIMIT");
     // An app's released session is its own to open again (the first two are app:a's).
-    m.release(&alice_in("app:a"), &session_id(1), false);
-    open(&alice_in("app:a")).expect("the slot came back");
+    m.release(&alice_in("a"), &session_id(1), false);
+    open(&alice_in("a")).expect("the slot came back");
 }
 
 #[test]
 fn an_app_never_reaches_its_persons_session() {
     let m = manager_as(SessionLimits::default());
     m.get_or_create(&alice(), ID, None, "u").expect("alice's");
-    m.get_or_create(&alice_in("app:a"), ID2, None, "u")
+    m.get_or_create(&alice_in("a"), ID2, None, "u")
         .expect("the app's");
-    for (who, id) in [
-        (alice_in("app:a"), ID),
-        (alice(), ID2),
-        (alice_in("app:b"), ID2),
-    ] {
+    for (who, id) in [(alice_in("a"), ID), (alice(), ID2), (alice_in("b"), ID2)] {
         assert!(m.get_or_create(&who, id, None, "u").is_err());
     }
 }

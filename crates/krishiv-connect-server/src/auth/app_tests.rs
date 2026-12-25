@@ -60,7 +60,7 @@ fn person_and_app() -> (Session, Session) {
     let base = Session::new().expect("session");
     let ana = Principal::new("ana", PrincipalKind::User);
     let person = base.new_session_as(ana.clone(), Arc::new(AllowAll));
-    let app = base.new_session_as(ana.with_acting_app("app:sales"), Arc::new(AllowAll));
+    let app = base.new_session_as(ana.with_acting_app("sales"), Arc::new(AllowAll));
     (person, app)
 }
 
@@ -183,7 +183,7 @@ fn a_factory_that_drops_the_app_opens_no_session() {
     let ana = Principal::new("ana", PrincipalKind::User);
     let caller = |p: Principal| Authenticated::new(p, None, Method::Oidc);
     let base = Session::new().expect("session");
-    let app = caller(ana.clone().with_acting_app("app:sales"));
+    let app = caller(ana.clone().with_acting_app("sales"));
     let e = ensure_kept(&app, &base).expect_err("dropped");
     assert_eq!(e.error_class().name(), MODE);
     let kept = base.new_session_as(app.principal.clone(), Arc::new(AllowAll));

@@ -620,20 +620,20 @@ mod tests {
         let r = Registry::new(5);
         let person = r.admit(owner("alice"), Format::ArrowStream).unwrap();
         let app = r
-            .admit(app_owner("alice", "app:a"), Format::ArrowStream)
+            .admit(app_owner("alice", "a"), Format::ArrowStream)
             .unwrap();
         assert!(r.get(&person.id, &owner("alice")).is_some());
-        assert!(r.get(&app.id, &app_owner("alice", "app:a")).is_some());
-        assert!(r.get(&person.id, &app_owner("alice", "app:a")).is_none());
+        assert!(r.get(&app.id, &app_owner("alice", "a")).is_some());
+        assert!(r.get(&person.id, &app_owner("alice", "a")).is_none());
         assert!(r.get(&app.id, &owner("alice")).is_none());
-        assert!(r.get(&app.id, &app_owner("alice", "app:b")).is_none());
+        assert!(r.get(&app.id, &app_owner("alice", "b")).is_none());
     }
 
     #[test]
     fn an_app_never_replays_its_persons_key() {
         let r = Registry::new(5);
         let now = Instant::now();
-        let app = || app_owner("alice", "app:a");
+        let app = || app_owner("alice", "a");
         assert!(matches!(keyed(&r, "alice", "k", 1, now), Admitted::New(_)));
         assert!(r.peek_keyed(&app(), "k", 1, now).is_none());
         // Another text under the same key is no conflict either: it would tell the app the key.

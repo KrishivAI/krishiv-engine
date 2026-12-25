@@ -198,7 +198,7 @@ mod tests {
                 )
                 .with_program(ConfirmedProgram::new("spiffe://i/p/r", b"leaf"))),
                 Some("app") => Ok(Authenticated::new(
-                    Principal::new("ana", PrincipalKind::User).with_acting_app("app:sales"),
+                    Principal::new("ana", PrincipalKind::User).with_acting_app("sales"),
                     Some(Role::Admin),
                     Method::Oidc,
                 )),

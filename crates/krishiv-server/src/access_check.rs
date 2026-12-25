@@ -98,7 +98,10 @@ impl AccessCheckConfig {
             token_file: PathBuf::from(token_file),
             ca_file,
             compute_id,
-            grants: config.get(&PLATFORM_ACCESS_CHECK_GRANTS) == Some(&ConfigValue::Bool(true)),
+            grants: matches!(
+                config.get(&PLATFORM_ACCESS_CHECK_GRANTS),
+                Some(ConfigValue::Bool(true))
+            ),
         }))
     }
 }
