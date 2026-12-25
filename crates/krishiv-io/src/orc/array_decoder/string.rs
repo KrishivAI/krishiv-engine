@@ -98,6 +98,9 @@ pub(crate) fn new_string_decoder(
                 dictionary_size,
                 stripe.bytes(),
             )?;
+            stripe
+                .bytes()
+                .add_dictionary(dictionary_bytes(&dictionary_strings), dictionary_size);
             let dictionary_strings = Arc::new(dictionary_strings);
 
             let indexes = stripe.stream_map().get(column, Kind::Data);

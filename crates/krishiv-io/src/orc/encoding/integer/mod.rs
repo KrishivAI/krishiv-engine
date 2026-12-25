@@ -31,11 +31,9 @@ use num_traits::{CheckedShl, WrappingAdd};
 use num_traits::{PrimInt, Signed};
 use rle_v1::RleV1Decoder;
 use rle_v2::RleV2Decoder;
-#[cfg(test)]
 use util::get_closest_aligned_bit_width;
 use util::signed_msb_decode;
 use util::signed_zigzag_decode;
-#[cfg(test)]
 use util::signed_zigzag_encode;
 
 use crate::orc::error::{IoSnafu, Result};
@@ -47,7 +45,7 @@ pub(crate) mod rle_v2;
 mod util;
 
 // TODO: consider having a separate varint.rs
-pub(crate) use util::read_varint_zigzagged;
+pub(crate) use util::{read_varint_zigzagged, write_varint_zigzagged};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RleVersion {
@@ -78,7 +76,6 @@ pub(crate) fn get_unsigned_int_decoder<N: NInt>(
 pub(crate) trait EncodingSign: Send + 'static {
     // TODO: have separate type/trait to represent Zigzag encoded NInt?
     fn zigzag_decode<N: VarintSerde>(v: N) -> N;
-    #[cfg(test)]
     fn zigzag_encode<N: VarintSerde>(v: N) -> N;
 
     fn decode_signed_msb<N: NInt>(v: N, encoded_byte_size: usize) -> N;
@@ -93,7 +90,6 @@ impl EncodingSign for SignedEncoding {
     }
 
     #[inline]
-    #[cfg(test)]
     fn zigzag_encode<N: VarintSerde>(v: N) -> N {
         signed_zigzag_encode(v)
     }
@@ -113,7 +109,6 @@ impl EncodingSign for UnsignedEncoding {
     }
 
     #[inline]
-    #[cfg(test)]
     fn zigzag_encode<N: VarintSerde>(v: N) -> N {
         v
     }
@@ -137,7 +132,6 @@ pub(crate) trait VarintSerde:
     }
 
     /// Feeds [`Self::bits_used`] into a mapping to get an aligned bit width.
-    #[cfg(test)]
     fn closest_aligned_bit_width(self) -> usize {
         get_closest_aligned_bit_width(self.bits_used())
     }

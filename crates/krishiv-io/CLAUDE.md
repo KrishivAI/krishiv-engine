@@ -61,7 +61,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/parquet/thrift_guard.rs` structural check of a footer before arrow-rs decodes it
 - `src/json/` JSON format: `utf8.rs` malformed UTF-8 of a line or whole file without an `encoding` as Jackson decodes it
 - Nanosecond timestamps in JSON/CSV: `csv/convert.rs` `Kind::TimestampNanos(p)`/`TimestampNtzNanos(p)`
-- `src/orc/` ORC read, forked from orc-rust 0.9.0
+- `src/orc/` ORC read, forked from orc-rust 0.9.0; `write/` the ORC writer
 - `src/excel/` the Excel reader, a Krishiv extension with Databricks Runtime 17.1's option names
 - `src/csv/mod.rs` CSV format; `src/text/codec.rs` the Hadoop codecs of CSV/JSON/text files and which suffixes name them per Spark line
 - `src/xml_format/` the Spark `xml` data source

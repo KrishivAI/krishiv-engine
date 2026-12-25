@@ -25,20 +25,13 @@ use std::io::Read;
 use crate::orc::error::Result;
 
 use super::PrimitiveValueDecoder;
-#[cfg(test)]
 use super::PrimitiveValueEncoder;
 use super::byte::ByteRleDecoder;
-#[cfg(test)]
 use super::byte::ByteRleEncoder;
-#[cfg(test)]
 use crate::orc::memory::EstimateMemory;
-#[cfg(test)]
 use arrow_buffer::BooleanBuffer;
-#[cfg(test)]
 use arrow_buffer::BooleanBufferBuilder;
-#[cfg(test)]
 use arrow_buffer::NullBuffer;
-#[cfg(test)]
 use bytes::Bytes;
 
 pub(crate) struct BooleanDecoder<R: Read> {
@@ -127,21 +120,18 @@ impl<R: Read> PrimitiveValueDecoder<bool> for BooleanDecoder<R> {
 /// ORC encodes validity starting from MSB, whilst Arrow encodes it
 /// from LSB. After bytes are filled with the present bits, they are
 /// further encoded via Byte RLE.
-#[cfg(test)]
 pub(crate) struct BooleanEncoder {
     // TODO: can we refactor to not need two separate buffers?
     byte_encoder: ByteRleEncoder,
     builder: BooleanBufferBuilder,
 }
 
-#[cfg(test)]
 impl EstimateMemory for BooleanEncoder {
     fn estimate_memory_size(&self) -> usize {
         self.builder.len() / 8
     }
 }
 
-#[cfg(test)]
 impl BooleanEncoder {
     pub(crate) fn new() -> Self {
         Self {

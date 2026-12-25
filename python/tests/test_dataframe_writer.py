@@ -161,7 +161,7 @@ def test_partition_by_with_bogus_mode_raises_invalid_save_mode(df: DataFrame, tm
 
 
 def test_unknown_format_raises_unsupported(df: DataFrame, tmp_path: Any) -> None:
-    for format in ("orc",):
+    for format in ("libsvm",):
         path = str(tmp_path / format)
         with pytest.raises(errors.UnsupportedOperationException) as bad:
             df.write.format(format).save(path)
@@ -422,15 +422,14 @@ def test_bucketing_is_refused_as_spark_refuses_it(df: DataFrame, tmp_path: Any) 
     assert error_class(partitioned.value) == "PARTITION_BY_NOT_ALLOWED_WITH_INSERT_INTO"
 
 
-def test_text_writes_one_column_and_orc_is_unsupported(spark: SparkSession, df: DataFrame, tmp_path: Any) -> None:
+def test_text_writes_one_column_and_orc_writes_the_table(spark: SparkSession, df: DataFrame, tmp_path: Any) -> None:
     path = str(tmp_path / "t")
     df.select("name").write.text(path)
     assert spark.read.format("text").load(path).count() == 3
     with pytest.raises(errors.PySparkException):
         df.write.text(str(tmp_path / "two"))  # two columns: Spark's text source takes one
-    with pytest.raises(errors.PySparkException) as orc:
-        df.write.format("orc").save(str(tmp_path / "o"))
-    assert error_class(orc.value) == "KRISHIV_UNSUPPORTED_FEATURE"
+    df.write.format("orc").save(str(tmp_path / "o"))
+    assert spark.read.format("orc").load(str(tmp_path / "o")).count() == 3
 
 
 def test_bucket_by_and_sort_by_reject_a_list_with_more_columns(df: DataFrame) -> None:

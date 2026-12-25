@@ -17,8 +17,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | JSON | supported |  |
 | Text | supported |  |
 | Avro | supported |  |
-| ORC | not yet |  |
-| Writing ORC (`df.write.orc`, `format("orc").save`) | not yet | Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist. |
+| ORC | supported | `lzo` and `brotli` are not written. |
 
 ## Lakehouse tables
 

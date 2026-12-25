@@ -58,7 +58,7 @@ const NANOSECOND_DIGITS: i8 = 9;
 
 /// Seconds from ORC epoch of 1 January 2015, which serves as the 0
 /// point for all timestamp values, to the UNIX epoch of 1 January 1970.
-const ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH: i64 = 1_420_070_400;
+pub(crate) const ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH: i64 = 1_420_070_400;
 
 fn get_inner_timestamp_decoder<T: ArrowTimestampType + Send>(
     column: &Column,

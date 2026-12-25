@@ -31,10 +31,15 @@ use crate::orc::{
 };
 
 use super::{EncodingSign, NInt, VarintSerde};
-#[cfg(test)]
 use bytes::BufMut;
-#[cfg(test)]
 use bytes::BytesMut;
+
+/// The lowest eight bits of `v`, whatever its sign and size.
+#[inline]
+fn low_byte<N: VarintSerde>(v: N) -> u8 {
+    // The mask leaves 0..=255, so the conversion always succeeds.
+    (v & N::from_u8(0xFF)).to_u8().unwrap_or_default()
+}
 
 /// Extracting run length from first two header bytes.
 ///
@@ -230,7 +235,6 @@ fn unrolled_unpack_byte_aligned<N: NInt>(
 
 /// Write bit packed integers, where we expect the `bit_width` to be aligned
 /// by [`get_closest_aligned_bit_width`], and we write the bytes as big endian.
-#[cfg(test)]
 pub(crate) fn write_aligned_packed_ints<N: NInt>(
     writer: &mut BytesMut,
     bit_width: usize,
@@ -250,7 +254,6 @@ pub(crate) fn write_aligned_packed_ints<N: NInt>(
 
 /// Similar to [`write_aligned_packed_ints`] but the `bit_width` allows any value
 /// in the range `[1, 64]`.
-#[cfg(test)]
 pub(crate) fn write_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize, values: &[N]) {
     debug_assert!(
         (1..=64).contains(&bit_width),
@@ -263,10 +266,9 @@ pub(crate) fn write_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize
     }
 }
 
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 fn write_unaligned_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize, values: &[N]) {
     debug_assert!(
@@ -287,7 +289,7 @@ fn write_unaligned_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize,
             // Shift so bits to write are in least significant 8 bits.
             // Masking out higher bits so conversion to u8 is safe.
             let bits = value.unsigned_shr(shift as u32) & N::from_u8(0xFF);
-            current_byte |= bits.to_u8().unwrap();
+            current_byte |= low_byte(bits);
             bits_to_write -= bits_left;
 
             writer.put_u8(current_byte);
@@ -298,7 +300,7 @@ fn write_unaligned_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize,
         // If there are trailing bits then include these into current_byte.
         bits_left -= bits_to_write;
         let bits = (value << bits_left) & N::from_u8(0xFF);
-        current_byte |= bits.to_u8().unwrap();
+        current_byte |= low_byte(bits);
 
         if bits_left == 0 {
             writer.put_u8(current_byte);
@@ -312,22 +314,21 @@ fn write_unaligned_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize,
     }
 }
 
-#[cfg(test)]
 #[expect(
     clippy::chunks_exact_to_as_chunks,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 fn unrolled_pack_1<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     let mut iter = values.chunks_exact(8);
     for chunk in &mut iter {
-        let n1 = chunk[0].to_u8().unwrap() & 0x01;
-        let n2 = chunk[1].to_u8().unwrap() & 0x01;
-        let n3 = chunk[2].to_u8().unwrap() & 0x01;
-        let n4 = chunk[3].to_u8().unwrap() & 0x01;
-        let n5 = chunk[4].to_u8().unwrap() & 0x01;
-        let n6 = chunk[5].to_u8().unwrap() & 0x01;
-        let n7 = chunk[6].to_u8().unwrap() & 0x01;
-        let n8 = chunk[7].to_u8().unwrap() & 0x01;
+        let n1 = low_byte(chunk[0]) & 0x01;
+        let n2 = low_byte(chunk[1]) & 0x01;
+        let n3 = low_byte(chunk[2]) & 0x01;
+        let n4 = low_byte(chunk[3]) & 0x01;
+        let n5 = low_byte(chunk[4]) & 0x01;
+        let n6 = low_byte(chunk[5]) & 0x01;
+        let n7 = low_byte(chunk[6]) & 0x01;
+        let n8 = low_byte(chunk[7]) & 0x01;
         let byte =
             (n1 << 7) | (n2 << 6) | (n3 << 5) | (n4 << 4) | (n5 << 3) | (n6 << 2) | (n7 << 1) | n8;
         writer.put_u8(byte);
@@ -336,25 +337,24 @@ fn unrolled_pack_1<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     if !remainder.is_empty() {
         let mut byte = 0;
         for (i, n) in remainder.iter().enumerate() {
-            let n = n.to_u8().unwrap();
-            byte |= (n & 0x03) << (7 - i);
+            let n = low_byte(*n);
+            byte |= (n & 0x01) << (7 - i);
         }
         writer.put_u8(byte);
     }
 }
 
-#[cfg(test)]
 #[expect(
     clippy::chunks_exact_to_as_chunks,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 fn unrolled_pack_2<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     let mut iter = values.chunks_exact(4);
     for chunk in &mut iter {
-        let n1 = chunk[0].to_u8().unwrap() & 0x03;
-        let n2 = chunk[1].to_u8().unwrap() & 0x03;
-        let n3 = chunk[2].to_u8().unwrap() & 0x03;
-        let n4 = chunk[3].to_u8().unwrap() & 0x03;
+        let n1 = low_byte(chunk[0]) & 0x03;
+        let n2 = low_byte(chunk[1]) & 0x03;
+        let n3 = low_byte(chunk[2]) & 0x03;
+        let n4 = low_byte(chunk[3]) & 0x03;
         let byte = (n1 << 6) | (n2 << 4) | (n3 << 2) | n4;
         writer.put_u8(byte);
     }
@@ -362,35 +362,33 @@ fn unrolled_pack_2<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     if !remainder.is_empty() {
         let mut byte = 0;
         for (i, n) in remainder.iter().enumerate() {
-            let n = n.to_u8().unwrap();
+            let n = low_byte(*n);
             byte |= (n & 0x03) << (6 - i * 2);
         }
         writer.put_u8(byte);
     }
 }
 
-#[cfg(test)]
 #[expect(
     clippy::chunks_exact_to_as_chunks,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 fn unrolled_pack_4<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     let mut iter = values.chunks_exact(2);
     for chunk in &mut iter {
-        let n1 = chunk[0].to_u8().unwrap() & 0x0F;
-        let n2 = chunk[1].to_u8().unwrap() & 0x0F;
+        let n1 = low_byte(chunk[0]) & 0x0F;
+        let n2 = low_byte(chunk[1]) & 0x0F;
         let byte = (n1 << 4) | n2;
         writer.put_u8(byte);
     }
     let remainder = iter.remainder();
     if !remainder.is_empty() {
-        let byte = remainder[0].to_u8().unwrap() & 0x0F;
+        let byte = low_byte(remainder[0]) & 0x0F;
         let byte = byte << 4;
         writer.put_u8(byte);
     }
 }
 
-#[cfg(test)]
 fn unrolled_pack_bytes<N: NInt>(writer: &mut BytesMut, byte_size: usize, values: &[N]) {
     for num in values {
         let bytes = num.to_be_bytes();
@@ -426,10 +424,9 @@ pub(crate) fn rle_v2_decode_bit_width(encoded: u8) -> usize {
 /// Assumes supported bit width is passed in. Will panic on invalid
 /// inputs that aren't defined in the ORC bit width encoding table
 /// (such as 50).
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 pub(crate) fn rle_v2_encode_bit_width(width: usize) -> u8 {
     debug_assert!(width <= 64, "bit width cannot exceed 64");
@@ -463,7 +460,6 @@ pub(crate) fn get_closest_fixed_bits(n: usize) -> usize {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn encode_bit_width(n: usize) -> usize {
     let n = get_closest_fixed_bits(n);
     match n {
@@ -497,7 +493,6 @@ fn decode_bit_width(n: usize) -> usize {
 
 /// Converts width of 64 bits or less to an aligned width, either rounding
 /// up to the nearest multiple of 8, or rounding up to 1, 2 or 4.
-#[cfg(test)]
 pub(crate) fn get_closest_aligned_bit_width(width: usize) -> usize {
     debug_assert!(width <= 64, "bit width cannot exceed 64");
     match width {
@@ -543,7 +538,6 @@ fn read_varint<N: VarintSerde, R: Read>(reader: &mut R) -> Result<N> {
 }
 
 /// Encode Base 128 Unsigned Varint
-#[cfg(test)]
 fn write_varint<N: VarintSerde>(writer: &mut BytesMut, value: N) {
     // Take max in case value = 0.
     // Divide by 7 as high bit is always used as continuation flag.
@@ -559,7 +553,7 @@ fn write_varint<N: VarintSerde>(writer: &mut BytesMut, value: N) {
     let mask = N::from_u8(0x7F);
     for (i, b) in bytes.iter_mut().enumerate() {
         let shift = i * 7;
-        *b |= ((value >> shift) & mask).to_u8().unwrap();
+        *b |= low_byte((value >> shift) & mask);
     }
 
     writer.put_slice(&bytes);
@@ -572,7 +566,6 @@ pub(crate) fn read_varint_zigzagged<N: VarintSerde, R: Read, S: EncodingSign>(
     Ok(S::zigzag_decode(unsigned))
 }
 
-#[cfg(test)]
 pub(crate) fn write_varint_zigzagged<N: VarintSerde, S: EncodingSign>(
     writer: &mut BytesMut,
     value: N,
@@ -597,7 +590,6 @@ pub(crate) fn signed_zigzag_decode<N: VarintSerde + Signed>(encoded: N) -> N {
 
 /// Opposite of [`signed_zigzag_decode`].
 #[inline]
-#[cfg(test)]
 pub(crate) fn signed_zigzag_encode<N: VarintSerde + Signed>(value: N) -> N {
     let l = N::BYTE_SIZE * 8 - 1;
     (value << 1_usize) ^ (value >> l)
@@ -618,7 +610,6 @@ pub(crate) fn signed_msb_decode<N: NInt + Signed>(encoded: N, encoded_byte_size:
 /// Inverse of [`signed_msb_decode`].
 #[inline]
 // TODO: bound this to only allow i64 input? might mess up for i32::MIN?
-#[cfg(test)]
 pub(crate) fn signed_msb_encode<N: NInt + Signed>(value: N, encoded_byte_size: usize) -> N {
     let is_signed = value.is_negative();
     // 0 if unsigned, 1 if signed
@@ -629,11 +620,10 @@ pub(crate) fn signed_msb_encode<N: NInt + Signed>(value: N, encoded_byte_size: u
 }
 
 /// Get the nth percentile, where input percentile must be in range (0.0, 1.0].
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 pub(crate) fn calculate_percentile_bits<N: VarintSerde>(values: &[N], percentile: f32) -> usize {
     debug_assert!(

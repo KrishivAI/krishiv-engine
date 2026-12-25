@@ -343,7 +343,7 @@ fn strict_options_accept_the_idempotency_key_on_a_file_table() {
 }
 
 #[test]
-fn text_writes_one_string_column_and_orc_is_unsupported() {
+fn text_writes_one_string_column_and_orc_writes_the_table() {
     let s = session();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("txt").to_str().unwrap().to_owned();
@@ -355,10 +355,9 @@ fn text_writes_one_string_column_and_orc_is_unsupported() {
     let two = dir.path().join("two").to_str().unwrap().to_owned();
     assert!(block_on(s.table("people").write().text(&two)).is_err());
     let orc = dir.path().join("orc").to_str().unwrap().to_owned();
-    assert_eq!(
-        class(block_on(s.table("people").write().format("orc").save(&orc))),
-        "KRISHIV_UNSUPPORTED_FEATURE"
-    );
+    block_on(s.table("people").write().format("orc").save(&orc)).unwrap();
+    let back = block_on(s.read().format("orc").load([orc.as_str()]).count()).unwrap();
+    assert_eq!(back, 3);
 }
 
 #[test]

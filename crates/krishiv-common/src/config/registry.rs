@@ -401,6 +401,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &LEGACY_VIEW_SCHEMA_COMPENSATION,
     &METRICS_ENABLED,
     &AVRO_COMPRESSION_CODEC,
+    &ORC_COMPRESSION_CODEC,
     &AVRO_DATETIME_REBASE_MODE_IN_READ,
     &BINARY_FILE_MAX_LENGTH,
     &AGENT_GATE_BYTES,
@@ -1464,6 +1465,29 @@ pub static AVRO_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.avro.compression.codec"),
+};
+
+/// `spark.sql.orc.compression.codec`.
+pub static ORC_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.orc.compression.codec",
+    // The order Spark prints (a Scala `Set`, so hash order), which the error text shows.
+    value_type: ValueType::Enum(&[
+        "brotli",
+        "uncompressed",
+        "lz4",
+        "lzo",
+        "snappy",
+        "zlib",
+        "none",
+        "zstd",
+    ]),
+    default: Some(ConfigValue::String(Cow::Borrowed("zstd"))),
+    doc: "The codec of ORC files written without a `compression` or `orc.compress` option. \
+          Writing with `lzo` or `brotli` is refused.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.orc.compression.codec"),
 };
 
 /// `spark.sql.avro.datetimeRebaseModeInRead`.

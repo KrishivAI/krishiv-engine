@@ -26,31 +26,23 @@ use crate::orc::error::OptionExt;
 
 use crate::orc::encoding::integer::EncodingSign;
 use crate::orc::encoding::integer::SignedEncoding;
-#[cfg(test)]
 use crate::orc::encoding::integer::VarintSerde;
 use crate::orc::encoding::integer::util::extract_run_length_from_header;
 use crate::orc::encoding::integer::util::read_ints;
 use crate::orc::encoding::integer::util::read_varint_zigzagged;
 use crate::orc::encoding::integer::util::rle_v2_decode_bit_width;
-#[cfg(test)]
 use crate::orc::encoding::integer::util::rle_v2_encode_bit_width;
-#[cfg(test)]
 use crate::orc::encoding::integer::util::write_aligned_packed_ints;
-#[cfg(test)]
 use crate::orc::encoding::integer::util::write_varint_zigzagged;
 use crate::orc::encoding::util::read_u8;
 use crate::orc::error::OrcError;
 use crate::orc::error::OutOfSpecSnafu;
 use crate::orc::error::Result;
-#[cfg(test)]
 use bytes::BufMut;
 
 use super::NInt;
-#[cfg(test)]
 use crate::orc::encoding::integer::rle_v2::EncodingType;
-#[cfg(test)]
 use crate::orc::encoding::integer::rle_v2::MAX_RUN_LENGTH;
-#[cfg(test)]
 use bytes::BytesMut;
 
 /// We use i64 and u64 for delta to make things easier and to avoid edge cases,
@@ -134,7 +126,6 @@ fn step<N: NInt>(acc: N, negative: bool, magnitude: u64) -> Result<N> {
         })
 }
 
-#[cfg(test)]
 pub(crate) fn write_varying_delta<N: NInt, S: EncodingSign>(
     writer: &mut BytesMut,
     base_value: N,
@@ -163,7 +154,6 @@ pub(crate) fn write_varying_delta<N: NInt, S: EncodingSign>(
     write_aligned_packed_ints(writer, bit_width, subsequent_deltas);
 }
 
-#[cfg(test)]
 pub(crate) fn write_fixed_delta<N: NInt, S: EncodingSign>(
     writer: &mut BytesMut,
     base_value: N,
@@ -179,10 +169,9 @@ pub(crate) fn write_fixed_delta<N: NInt, S: EncodingSign>(
     write_varint_zigzagged::<_, SignedEncoding>(writer, fixed_delta);
 }
 
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 fn derive_delta_header(delta_width: usize, run_length: usize) -> [u8; 2] {
     debug_assert!(

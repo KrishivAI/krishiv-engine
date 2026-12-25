@@ -25,23 +25,18 @@ use crate::orc::error::ResultExt;
 use crate::orc::error::{IoSnafu, OutOfSpecSnafu, Result};
 use std::io::Read;
 
-#[cfg(test)]
 use super::PrimitiveValueEncoder;
 use super::rle::GenericRle;
 use super::util::read_u8;
 use super::util::try_read_u8;
-#[cfg(test)]
 use crate::orc::memory::EstimateMemory;
-#[cfg(test)]
 use bytes::BufMut;
-#[cfg(test)]
 use bytes::BytesMut;
 
 const MAX_LITERAL_LENGTH: usize = 128;
 const MIN_REPEAT_LENGTH: usize = 3;
 const MAX_REPEAT_LENGTH: usize = 130;
 
-#[cfg(test)]
 pub(crate) struct ByteRleEncoder {
     writer: BytesMut,
     /// Literal values to encode.
@@ -56,7 +51,6 @@ pub(crate) struct ByteRleEncoder {
     run_value: Option<u8>,
 }
 
-#[cfg(test)]
 impl ByteRleEncoder {
     /// Incrementally encode bytes using Run Length Encoding, where the subencodings are:
     ///   - Run: at least 3 repeated values in sequence (up to `MAX_REPEAT_LENGTH`)
@@ -154,7 +148,6 @@ impl ByteRleEncoder {
     }
 }
 
-#[cfg(test)]
 impl EstimateMemory for ByteRleEncoder {
     fn estimate_memory_size(&self) -> usize {
         self.writer.len() + self.num_literals
@@ -162,7 +155,6 @@ impl EstimateMemory for ByteRleEncoder {
 }
 
 /// i8 to match with Arrow Int8 type.
-#[cfg(test)]
 impl PrimitiveValueEncoder<i8> for ByteRleEncoder {
     fn new() -> Self {
         Self {
@@ -184,10 +176,9 @@ impl PrimitiveValueEncoder<i8> for ByteRleEncoder {
     }
 }
 
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 fn write_run(writer: &mut BytesMut, value: u8, run_length: usize) {
     debug_assert!(
@@ -200,11 +191,10 @@ fn write_run(writer: &mut BytesMut, value: u8, run_length: usize) {
     writer.put_u8(value);
 }
 
-#[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+    reason = "ORC encoder forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
 )]
 fn write_literals(writer: &mut BytesMut, literals: &[u8]) {
     debug_assert!(

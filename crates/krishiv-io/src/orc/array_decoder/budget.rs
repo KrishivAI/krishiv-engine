@@ -33,6 +33,9 @@ pub(crate) const TARGET_BATCH_BYTES: usize = 32 << 20;
 pub(crate) struct BatchBytes {
     held: AtomicUsize,
     batch: AtomicUsize,
+    /// The bytes a row is expected to take in the dictionary-encoded columns, before any batch
+    /// was measured: the average entry of each dictionary, added up.
+    entries: AtomicUsize,
     /// [`MAX_BATCH_BYTES`]; tests lower it to read small files as large ones.
     limit: AtomicUsize,
 }
@@ -42,6 +45,7 @@ impl Default for BatchBytes {
         Self {
             held: AtomicUsize::new(0),
             batch: AtomicUsize::new(0),
+            entries: AtomicUsize::new(0),
             limit: AtomicUsize::new(MAX_BATCH_BYTES),
         }
     }
@@ -86,6 +90,7 @@ impl BatchBytes {
     pub(crate) fn reset(&self) {
         self.held.store(0, Ordering::Relaxed);
         self.batch.store(0, Ordering::Relaxed);
+        self.entries.store(0, Ordering::Relaxed);
     }
 
     /// Start a batch: nothing charged to it yet.
@@ -96,6 +101,19 @@ impl BatchBytes {
     /// The bytes charged to the current (or last) batch.
     pub(crate) fn batch(&self) -> usize {
         self.batch.load(Ordering::Relaxed)
+    }
+
+    /// A dictionary of `entries` entries and `bytes` bytes was read: a row repeats one of them.
+    pub(crate) fn add_dictionary(&self, bytes: usize, entries: usize) {
+        let row = self
+            .entry_bytes()
+            .saturating_add(bytes.div_ceil(entries.max(1)));
+        self.entries.store(row, Ordering::Relaxed);
+    }
+
+    /// The bytes per row the stripe's dictionaries suggest ([`add_dictionary`](Self::add_dictionary)).
+    pub(crate) fn entry_bytes(&self) -> usize {
+        self.entries.load(Ordering::Relaxed)
     }
 
     /// The bytes held for the stripe's life.
@@ -113,6 +131,66 @@ impl BatchBytes {
             .load(Ordering::Relaxed)
             .saturating_sub(self.held());
         rows_within(TARGET_BATCH_BYTES.min(free / 2), bytes_per_row, max)
+    }
+}
+
+/// The most rows a batch of a stripe asks for. A batch past the limit cuts it to half that
+/// batch's rows; after [`FIRST_WAIT`] batches that fit it doubles again, up to the batch size, so
+/// a few large rows do not leave the rest of the stripe in tiny batches. A cut that follows a
+/// rise doubles the wait: a stripe whose rows keep turning is read again ever more rarely. Every
+/// cut halves it at least, so there are at most log2(batch size) cuts more than rises.
+#[derive(Debug)]
+pub(crate) struct Ceiling {
+    max: usize,
+    now: usize,
+    /// Batches that fitted since the last cut or rise.
+    fitted: usize,
+    /// Batches that must fit before a rise.
+    wait: usize,
+    /// Raised since the last cut.
+    raised: bool,
+}
+
+/// Batches that fit before a cut [`Ceiling`] first rises.
+const FIRST_WAIT: usize = 4;
+
+impl Ceiling {
+    pub(crate) fn new(max: usize) -> Self {
+        Self {
+            max,
+            now: max,
+            fitted: 0,
+            wait: FIRST_WAIT,
+            raised: false,
+        }
+    }
+
+    /// The most rows of the next batch.
+    pub(crate) fn rows(&self) -> usize {
+        self.now
+    }
+
+    /// A batch passed the limit and is read again as `rows` rows.
+    pub(crate) fn cut(&mut self, rows: usize) {
+        self.now = self.now.min(rows);
+        self.fitted = 0;
+        if self.raised {
+            self.wait = self.wait.saturating_mul(2);
+            self.raised = false;
+        }
+    }
+
+    /// A batch fitted.
+    pub(crate) fn fit(&mut self) {
+        if self.now >= self.max {
+            return;
+        }
+        self.fitted += 1;
+        if self.fitted >= self.wait {
+            self.now = self.now.saturating_mul(2).min(self.max);
+            self.fitted = 0;
+            self.raised = true;
+        }
     }
 }
 
@@ -183,7 +261,10 @@ impl ArrayBatchDecoder for Charged {
 
 #[cfg(test)]
 mod tests {
-    use super::{BatchBytes, MAX_BATCH_BYTES, TARGET_BATCH_BYTES, next_rows, value_bytes};
+    use super::{
+        BatchBytes, Ceiling, FIRST_WAIT, MAX_BATCH_BYTES, TARGET_BATCH_BYTES, next_rows,
+        value_bytes,
+    };
     use arrow_schema::DataType;
 
     #[test]
@@ -196,6 +277,42 @@ mod tests {
         bytes.start_batch();
         assert_eq!(bytes.batch(), 0);
         bytes.charge(usize::MAX).unwrap_err();
+    }
+
+    /// A cut ceiling rises back to the batch size, and each cut after a rise doubles the wait.
+    #[test]
+    fn a_cut_ceiling_rises_again() {
+        let mut c = Ceiling::new(1000);
+        c.cut(250);
+        c.cut(125);
+        assert_eq!(c.rows(), 125);
+        for want in [250, 500, 1000] {
+            for _ in 0..FIRST_WAIT {
+                assert!(c.rows() < want);
+                c.fit();
+            }
+            assert_eq!(c.rows(), want);
+        }
+        c.cut(500);
+        for _ in 0..FIRST_WAIT * 2 - 1 {
+            c.fit();
+        }
+        assert_eq!(c.rows(), 500);
+        c.fit();
+        assert_eq!(c.rows(), 1000);
+    }
+
+    /// The average entries of the dictionaries add up, and a reset forgets them.
+    #[test]
+    fn dictionaries_give_the_bytes_of_a_row() {
+        let bytes = BatchBytes::default();
+        bytes.add_dictionary(0, 0);
+        assert_eq!(bytes.entry_bytes(), 0);
+        bytes.add_dictionary(1000, 10);
+        bytes.add_dictionary(11, 2);
+        assert_eq!(bytes.entry_bytes(), 106);
+        bytes.reset();
+        assert_eq!(bytes.entry_bytes(), 0);
     }
 
     #[test]

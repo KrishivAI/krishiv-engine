@@ -4,7 +4,7 @@
 //! `read_metadata` through a [`Window`] of the file, and each stripe is one [`ScanUnit`] whose
 //! bytes the decoder asks for with [`Step::NeedData`]. A stripe belongs to the split holding its
 //! byte midpoint. Selections and `_metadata.row_index` are honoured from the file row positions
-//! each stripe emits; no statistics pruning yet.
+//! each stripe emits; no statistics pruning yet. Files are written by [`write`].
 //!
 //! Types: Spark's `OrcUtils` names. TIMESTAMP and TIMESTAMP WITH LOCAL TIME ZONE are read as
 //! Spark's `timestamp` (microseconds, UTC instants); TIMESTAMP's writer wall time is taken in
@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use arrow_array::types::{
     Decimal64Type, DurationMicrosecondType, IntervalYearMonthType, Time64NanosecondType,
@@ -39,13 +39,14 @@ use super::reader::metadata::{FileMetadata as OrcFileMetadata, read_metadata};
 use super::row_selection::RowSelection as OrcSelection;
 use super::schema::{ArrowSchemaOptions, CATALYST_TYPE, RootDataType, TimestampPrecision};
 use super::stripe::Stripe;
+use super::write;
 use crate::error::{FormatError, FormatResult, unsupported};
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, ScanUnit,
     ScanUnitMetrics, Splittable, Step, UnitPlan,
 };
 use crate::io::{ByteRange, FileRef, IoContext};
-use crate::options::{FormatOptions, OptionSchema, OptionSpec};
+use crate::options::{FormatOptions, OptionSchema};
 use crate::request::{Projector, ROW_INDEX_COLUMN, ScanRequest};
 use crate::stats::{FileStatistics, Precision};
 
@@ -60,12 +61,6 @@ const MAX_TAIL: u64 = 256 << 20;
 
 /// The zone Spark's `timestamp` values are labelled with.
 const UTC: &str = "UTC";
-
-/// ORC's read options: none of its own yet (`mergeSchema` is the framework's).
-static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchema {
-    format: "orc",
-    options: &[] as &[OptionSpec],
-});
 
 fn corrupt_footer(reason: impl Into<String>) -> FormatError {
     FormatError::CorruptFooter(reason.into())
@@ -519,7 +514,7 @@ impl FileFormat for OrcFormat {
     }
 
     fn options(&self) -> &'static OptionSchema {
-        &OPTIONS
+        &write::options::OPTIONS
     }
 
     fn capabilities(&self, _o: &FormatOptions) -> Capabilities {
@@ -527,11 +522,12 @@ impl FileFormat for OrcFormat {
         c.self_describing = true;
         c.row_index = true;
         c.selection = true;
+        c.write = true;
         c
     }
 
-    fn file_suffix(&self, _o: &FormatOptions) -> String {
-        ".orc".to_owned()
+    fn file_suffix(&self, o: &FormatOptions) -> String {
+        write::options::file_suffix(o)
     }
 
     fn read_metadata<'a>(
@@ -594,16 +590,16 @@ impl FileFormat for OrcFormat {
     fn writer<'a>(
         &'a self,
         _io: &'a IoContext,
-        _schema: SchemaRef,
-        _o: &'a FormatOptions,
+        schema: SchemaRef,
+        o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
-        Box::pin(std::future::ready(Err(FormatError::Other(unsupported(
-            "writing the orc format",
-        )))))
+        Box::pin(std::future::ready(
+            write::OrcEncoder::new(&schema, o).map(|e| Box::new(e) as Box<dyn Encoder>),
+        ))
     }
 
-    fn check_write(&self, _schema: &SchemaRef, _o: &FormatOptions) -> FormatResult<()> {
-        Err(FormatError::Other(unsupported("writing the orc format")))
+    fn check_write(&self, schema: &SchemaRef, o: &FormatOptions) -> FormatResult<()> {
+        write::OrcEncoder::new(schema, o).map(drop)
     }
 }
 
