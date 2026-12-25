@@ -19,4 +19,16 @@ ANTHROPIC_API_KEY=... cargo run -p krishiv-assistant --example business_agent --
   not held by the cost limit; `BusinessAnswer::cost_unknown` says so.
 - It is checked that a query ran, not that the text repeats its numbers correctly. Show the SQL with the answer.
 
+## Ask why a query was slow
+
+`OpsAgent` explains the diagnosis of a query's profile in plain words. It names the causes the engine found, in the engine's
+order, with a fix for each. When the engine found no known cause, it says so.
+
+- You make the diagnosis with `krishiv_exec::profile::diagnose`. The question and the diagnosis go to the model provider you
+  choose: names of operators and tables, times, rows and sizes. The SQL text goes there only if you put it in the question.
+- It runs no query and changes no setting. You apply the fix.
+- Each question has limits on model calls and cost (`OpsLimits`); `OpsAnswer::cost_unknown` says when the provider reported no price.
+- It is checked that the causes are the engine's, not that the text repeats its numbers correctly. `OpsAnswer::numbers` lists
+  each number with the place the model says it came from.
+
 [Website](https://krishiv.ai) · [Documentation](https://krishiv.ai/docs) · [Source](https://github.com/KrishivAI/krishiv-engine) · Apache-2.0

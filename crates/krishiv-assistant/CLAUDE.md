@@ -1,7 +1,7 @@
 # krishiv-assistant
 
 **Layer:** L6 (may depend only on crates in L6 or lower; `cargo xtask layering`), beside `krishiv-mcp`.  
-**Status:** the read tools and the cost question; the adapter to the harness (Sarathi, from git until 0.1 is on crates.io); the Business agent as a Rust API; no feature wiring yet.
+**Status:** the read tools and the cost question; the adapter to the harness (Sarathi, from git until 0.1 is on crates.io); the Business agent and the Ops agent as Rust APIs; no feature wiring yet.
 
 ## Purpose
 The Krishiv side of the data assistant: data tools over the session, the cost-gate and `AccessPolicy` adapter, and the
@@ -17,12 +17,16 @@ Paths are relative to this crate.
 - `src/read_check.rs` one statement of a kind on the fixed list, a read by its parsed form and by its analysis
 - `src/agent.rs` `BusinessAgent`: a question to its answer, the limits per question, closing a question that was cut short
 - `src/business_prompt.md` the instructions of the Business agent
+- `src/ops_agent.rs` `OpsAgent`: a query's `Diagnosis` to an explanation; its two tools, and when a report is accepted
+- `src/ops_prompt.md` the instructions of the Ops agent
 - `src/question.rs` `Question`: the SQL that gave results, the reason to decline, whether the model may finish
 - `src/table_scope.rs` `TableScope`: the tables an agent may name, checked on the parsed query; tests in `table_scope/`
 - `src/args.rs` a call's arguments and their JSON schema
 - `tests/read_tools.rs` answers, limits, refusals, the gate; `tests/audit.rs` one audit record per refused statement
 - `tests/harness.rs` the adapter: what the host is asked, and what the model gets back
 - `tests/business_agent.rs` a scripted model: outcomes, each limit, resume, the provider's key in no log or error
+- `tests/ops_agent/` the 19 example questions with their keys (`cases.rs`), the check of an answer (`judge.rs`), and what
+  the agent refuses (`main.rs`); no model is called
 - `examples/business_agent.rs` one question to a real provider, over the data of `tests/evaluation/`
 - `tests/evaluation.rs` + `tests/evaluation/`: the example questions, their data, and the judge of an answer; no model is called
 - `tests/session_store.rs` who may use the directory, notes, a cut-off or newer log, removal
@@ -46,6 +50,13 @@ Paths are relative to this crate.
   Names are checked before the query is analyzed: an analysis error would tell which tables exist and list their columns.
 - An answer of the Business agent rests on a query that gave a result in the same question, and comes with its SQL. A
   model that has neither a result nor a reason to decline is sent back, then stopped.
+- The Ops agent has no session, runs nothing and changes nothing. The caller makes the diagnosis (`diagnose` in
+  `krishiv-exec`); only what `query_diagnosis` renders of it reaches the model, never the plan's literals, the principal
+  or the tags.
+- A report of the Ops agent is accepted only when its causes are the diagnosis' findings, in order. Its numbers, its fixes
+  and the `about` of a cause are not checked in the product, only in `tests/ops_agent/`.
+- The keys in `tests/ops_agent/cases.rs` are written by hand. When a rule of the diagnosis changes, decide the key; do not
+  copy the new output.
 - Each limit that stops a question is named in the answer.
 - A provider's key is in no log, answer, error or `Debug` text. The harness removes it from the provider's own words;
   `tests/business_agent.rs` checks that with a provider that repeats the key.

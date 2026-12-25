@@ -3313,6 +3313,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "futures",
  "krishiv-common",
+ "krishiv-exec",
  "krishiv-functions",
  "krishiv-plan",
  "krishiv-session",

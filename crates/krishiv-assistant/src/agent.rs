@@ -410,12 +410,7 @@ impl<C: ModelCaller> BusinessAgent<C> {
                 BusinessOutcome::Stopped,
                 "The model provider refused the question.".to_owned(),
             ),
-            _ => {
-                let reason = seen
-                    .error
-                    .map_or_else(|| "the model call failed".to_owned(), |(_, detail)| detail);
-                return Err(KrishivAssistantFailed { reason }.into());
-            }
+            _ => return Err(seen.failure()),
         };
         Ok(BusinessAnswer {
             outcome,
@@ -429,13 +424,8 @@ impl<C: ModelCaller> BusinessAgent<C> {
     /// Why a question ran out.
     fn limit_text(&self, state: &Question, seen: &Seen) -> String {
         let limits = &self.limits;
-        if matches!(seen.error, Some((ErrorKind::BudgetExceeded, _)))
-            || seen.cost_micros >= limits.max_cost_micros
-        {
-            return format!(
-                "Stopped at the limit on model cost, {} millionths of a dollar per question.",
-                limits.max_cost_micros
-            );
+        if let Some(text) = seen.cost_limit_text(limits.max_cost_micros) {
+            return text;
         }
         if let Some(limit) = state.scan_limit_hit() {
             return format!("Stopped at the limit on data read, {limit} bytes per question.");
@@ -468,7 +458,7 @@ fn declined_text(reply: &str) -> String {
     }
 }
 
-fn failed(error: &DriverError) -> KrishivError {
+pub(crate) fn failed(error: &DriverError) -> KrishivError {
     KrishivAssistantFailed {
         reason: error.to_string(),
     }
@@ -477,14 +467,14 @@ fn failed(error: &DriverError) -> KrishivError {
 
 /// What the events of a question say about its end.
 #[derive(Debug, Default)]
-struct Seen {
-    cost_micros: u64,
-    cost_unknown: bool,
+pub(crate) struct Seen {
+    pub(crate) cost_micros: u64,
+    pub(crate) cost_unknown: bool,
     error: Option<(ErrorKind, String)>,
 }
 
 impl Seen {
-    fn note(&mut self, event: &Event) {
+    pub(crate) fn note(&mut self, event: &Event) {
         match event {
             Event::Usage { cost_micros, .. } => match cost_micros {
                 Some(cost) => self.cost_micros = self.cost_micros.saturating_add(*cost),
@@ -493,6 +483,25 @@ impl Seen {
             Event::Error { kind, detail } => self.error = Some((*kind, detail.to_string())),
             _ => {}
         }
+    }
+
+    /// What to tell the user when the question ended at `max_cost_micros`.
+    pub(crate) fn cost_limit_text(&self, max_cost_micros: u64) -> Option<String> {
+        let refused = matches!(self.error, Some((ErrorKind::BudgetExceeded, _)));
+        (refused || self.cost_micros >= max_cost_micros).then(|| {
+            format!(
+                "Stopped at the limit on model cost, {max_cost_micros} millionths of a dollar per \
+                 question."
+            )
+        })
+    }
+
+    /// The error of a question whose model call failed.
+    pub(crate) fn failure(self) -> KrishivError {
+        let reason = self
+            .error
+            .map_or_else(|| "the model call failed".to_owned(), |(_, detail)| detail);
+        KrishivAssistantFailed { reason }.into()
     }
 }
 
