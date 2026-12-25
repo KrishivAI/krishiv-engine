@@ -33,6 +33,7 @@ use super::*;
 use crate::{LanceLocation, LanceReadOptions, LanceRef, LanceTable};
 
 mod alters;
+mod indexes;
 mod writes;
 
 struct Leaf(Arc<dyn Source>);

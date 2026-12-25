@@ -10,6 +10,7 @@
 //! `PATH_NOT_FOUND` (no table), `KRISHIV_TIME_TRAVEL_NOT_FOUND` (no such version, tag or branch),
 //! `MULTIPLE_TIME_TRAVEL_SPEC`, `KRISHIV_INVALID_FORMAT_OPTION_VALUE`,
 //! `UNSUPPORTED_FEATURE.TABLE_OPERATION` (a type or file version we do not read),
+//! `INDEX_NOT_FOUND`, `UNRESOLVED_COLUMN` (index and `ALTER TABLE` statements),
 //! `FAILED_READ_FILE.FILE_NOT_EXIST`, and `INTERNAL_ERROR` for any other failure inside Lance.
 //!
 //! The stores return `object_store` errors, as Lance expects. The Krishiv error that caused one is
@@ -20,6 +21,7 @@
 pub mod alter;
 mod blobs;
 mod error;
+pub mod index;
 mod matching;
 mod optimize;
 mod options;

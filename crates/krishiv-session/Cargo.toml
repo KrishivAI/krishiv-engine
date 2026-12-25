@@ -158,6 +158,10 @@ name = "lance_alter"
 required-features = ["lance"]
 
 [[test]]
+name = "lance_index"
+required-features = ["lance"]
+
+[[test]]
 name = "lance_tables"
 required-features = ["lance"]
 

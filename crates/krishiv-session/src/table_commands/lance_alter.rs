@@ -38,7 +38,7 @@ fn lance_alter_action(action: &AlterTableAction) -> bool {
             | AlterTableAction::SetComment(_)
             | AlterTableAction::SetTblProperties(_)
             | AlterTableAction::UnsetTblProperties { .. }
-    )
+    ) || super::lance_index::index_operation(action).is_some()
 }
 
 /// The refusal by name of an `operation` a Lance table does not take.
