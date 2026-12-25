@@ -86,6 +86,9 @@ pub struct RestConfig {
     pub uri: Url,
     /// The `warehouse` sent to `/v1/config`, if any.
     pub warehouse: Option<String>,
+    /// The client's own path prefix (`option.prefix`). A `prefix` in the server's `overrides` wins over it, and it
+    /// wins over one in the server's `defaults`, as Iceberg merges the two configs.
+    pub prefix: Option<String>,
     /// How requests are authenticated.
     pub auth: RestAuth,
     /// Ask the catalog for vended storage credentials (`X-Iceberg-Access-Delegation: vended-credentials`).
@@ -123,6 +126,7 @@ impl RestConfig {
         Ok(Self {
             uri,
             warehouse: None,
+            prefix: None,
             auth: RestAuth::None,
             vended_credentials: false,
             allow_http: false,

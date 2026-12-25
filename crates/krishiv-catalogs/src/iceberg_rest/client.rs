@@ -512,7 +512,12 @@ impl RestClient {
                     "the Iceberg REST catalog's config names a `uri`; it is ignored (requests go to the declared URI only)"
                 );
             }
-            let prefix = match config.get("prefix").filter(|p| !p.is_empty()) {
+            let declared = self.config.prefix.as_deref();
+            let merged = match declared {
+                Some(p) if !config.overrides.contains_key("prefix") => Some(p),
+                _ => config.get("prefix"),
+            };
+            let prefix = match merged.filter(|p| !p.is_empty()) {
                 Some(p) if prefix_is_safe(p) => Some(p.to_owned()),
                 Some(_) => {
                     return Err(RestError::Protocol(

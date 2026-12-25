@@ -25,6 +25,7 @@ use krishiv_session::catalog_registry::{
 use krishiv_store::{PolicyConnector, Redirects};
 use url::Url;
 
+use crate::iceberg_rest::encode::prefix_is_safe;
 use crate::iceberg_rest::{
     DelegationLimits, RestAuth, RestCaller, RestClient, RestConfig, SubjectToken,
 };
@@ -169,6 +170,19 @@ fn acts_as_user(decl: &CatalogDecl) -> Result<bool, KrishivError> {
     Ok(on)
 }
 
+/// `option.prefix`: the path segments after `v1/`, checked as the server's own `prefix` is.
+fn declared_prefix(decl: &CatalogDecl) -> Result<Option<String>, KrishivError> {
+    match decl.options.get("prefix") {
+        Some(p) if !prefix_is_safe(p) => Err(KrishivInvalidConfigValue {
+            value: "(not shown)".to_owned(),
+            key: format!("\"{}\"", key_of(decl, "option.prefix")),
+            reason: "it is not a relative path of plain segments".to_owned(),
+        }
+        .into()),
+        prefix => Ok(prefix.cloned()),
+    }
+}
+
 impl IcebergRestFactory {
     /// The client configuration `decl` declares; secrets are resolved only with `resolve`
     /// (startup validation checks the shape without reading them again).
@@ -179,13 +193,7 @@ impl IcebergRestFactory {
     ) -> Result<RestConfig, KrishivError> {
         writes(decl)?;
         let act_as_user = acts_as_user(decl)?;
-        if decl.options.contains_key("prefix") {
-            // The client takes the prefix from the catalog's `/v1/config` only.
-            return Err(unsupported(format!(
-                "option.prefix for the Iceberg REST catalog `{}`",
-                decl.name
-            )));
-        }
+        let prefix = declared_prefix(decl)?;
         let uri = decl.uri.as_deref().ok_or_else(|| -> KrishivError {
             KrishivInvalidConfigValue {
                 value: "''".to_owned(),
@@ -196,6 +204,7 @@ impl IcebergRestFactory {
         })?;
         let mut config = RestConfig::new(uri)?;
         config.warehouse.clone_from(&decl.warehouse);
+        config.prefix = prefix;
         config.auth = rest_auth(decl, deps, resolve)?;
         config.vended_credentials = decl.storage == CatalogStorage::Vended;
         config.act_as_user = act_as_user;

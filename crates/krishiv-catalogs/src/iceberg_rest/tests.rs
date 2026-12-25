@@ -265,6 +265,34 @@ fn a_uri_override_from_the_server_is_ignored() {
 }
 
 #[test]
+fn the_declared_prefix_is_between_the_servers_defaults_and_overrides() {
+    for (served, used) in [
+        (r#"{"defaults": {}, "overrides": {}}"#, "mine"),
+        (
+            r#"{"defaults": {"prefix": "theirs"}, "overrides": {}}"#,
+            "mine",
+        ),
+        (
+            r#"{"defaults": {}, "overrides": {"prefix": "theirs"}}"#,
+            "theirs",
+        ),
+    ] {
+        let server = serve(move |r| match path(r) {
+            "/v1/config" => Reply::Json(200, served.into()),
+            _ => Reply::Json(200, r#"{"namespaces": []}"#.into()),
+        });
+        let mut config = config_for(&server);
+        config.prefix = Some("mine".to_owned());
+        client_with(config).list_namespaces(&[]).unwrap();
+        assert_eq!(
+            path(&server.seen()[1]),
+            format!("/v1/{used}/namespaces"),
+            "{served}"
+        );
+    }
+}
+
+#[test]
 fn an_unsafe_prefix_or_separator_is_a_catalog_fault() {
     for overrides in [
         r#"{"prefix": "../admin"}"#,
