@@ -14,7 +14,7 @@ use crate::sink::Delivery;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 
 /// What a decoder does with a record it cannot parse: counts it, and keeps it when asked to.
-fn read_bad(bad: &BadRecords, raw: &str) {
+pub(super) fn read_bad(bad: &BadRecords, raw: &str) {
     bad.count(1);
     if bad.keeps() {
         let error = KrishivError::from(InternalError {
