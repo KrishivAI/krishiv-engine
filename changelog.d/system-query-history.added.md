@@ -1,1 +1,0 @@
-`system.query_history` lists every ended statement with its principal, masked text, outcome, error class, timings and usage; a principal sees its own rows, `MONITOR` on `system` shows all of them. The newest 10,000 rows are kept in memory.
