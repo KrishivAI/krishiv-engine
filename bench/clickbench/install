@@ -23,4 +23,5 @@ fi
 $PIP "${KRISHIV_WHEEL:-krishiv==${KRISHIV_VERSION:-0.3.1}}" pyarrow
 venv/bin/python -c "import krishiv, pyarrow; print('krishiv ready')"
 # queries.sql is generated, not committed (README "Licence"); here so that it stays out of the timed load.
-[ -f queries.sql ] || ./make-queries.py > queries.sql
+# Renamed into place only after success: a failed download must not leave an empty file that the next run accepts.
+[ -s queries.sql ] || { ./make-queries.py > queries.sql.tmp && mv queries.sql.tmp queries.sql; }

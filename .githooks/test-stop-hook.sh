@@ -30,7 +30,12 @@ commit() { # repo seconds_ago
   git -C "$1" add -A
   GIT_AUTHOR_DATE="$t +0000" GIT_COMMITTER_DATE="$t +0000" git -C "$1" -c commit.gpgsign=false commit -q -m x
 }
-touch_ago() { touch -d "@$(( now - $2 ))" "$1"; } # file seconds_ago
+# `touch -d @N` is GNU only: format the time first (GNU `date -d @N`, BSD and macOS `date -r N`).
+touch_ago() { # file seconds_ago
+  t=$(( now - $2 ))
+  iso=$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$t" +%Y-%m-%dT%H:%M:%SZ)
+  touch -d "$iso" "$1"
+}
 
 run() { CLAUDE_PROJECT_DIR="$tmp/engine" KRISHIV_INTERNAL="$tmp/internal" sh "$tmp/hooks/stop.sh"; }
 
