@@ -146,12 +146,16 @@ impl Session {
         // changes a table also needs the write privilege on it, and one that tells about a table
         // the read privilege, asked before it opens the table.
         if let (Some(id), Some(privilege)) = (&named, privilege) {
-            self.authorize_privilege(
-                &krishiv_plan::analyzer::Securable::Table(id.clone()),
-                privilege,
-                krishiv_sql::StatementClass::Admin,
-            )
-            .await?;
+            let table = krishiv_plan::analyzer::Securable::Table(id.clone());
+            self.authorize_privilege(&table, privilege, krishiv_sql::StatementClass::Admin)
+                .await?;
+            // The statement's own targets name the cluster only. With the table among its writes,
+            // each query a maintenance procedure runs reports the version it committed.
+            if privilege == krishiv_plan::analyzer::Privilege::Modify
+                && let Some(used) = crate::session::command_uses()
+            {
+                used.note_write(&table, privilege);
+            }
         }
         // The table whose cached state the call makes stale.
         let target = named.filter(|_| loaded.modifies_table());

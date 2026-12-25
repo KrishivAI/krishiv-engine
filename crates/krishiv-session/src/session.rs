@@ -1994,5 +1994,5 @@ mod search_path;
 mod tagging;
 pub(crate) use ran::{
     Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement, command_row,
-    command_statement, evaluation_failed,
+    command_statement, command_uses, evaluation_failed,
 };
