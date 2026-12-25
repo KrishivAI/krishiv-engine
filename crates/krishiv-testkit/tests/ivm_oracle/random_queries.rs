@@ -156,7 +156,7 @@ fn assert_unique(rows: &[Vec<String>], key: &[usize], at: &str) {
     let mut seen = BTreeSet::new();
     for row in rows {
         let values: Vec<&String> = key.iter().map(|&i| &row[i]).collect();
-        assert!(seen.insert(values), "{at}: key {key:?} repeats in {rows:?}");
+        assert!(seen.insert(values), "{at}: key {key:?} repeats");
     }
 }
 
