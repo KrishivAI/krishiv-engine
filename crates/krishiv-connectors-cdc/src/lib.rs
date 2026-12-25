@@ -14,6 +14,8 @@ pub mod mysql;
 pub mod position;
 #[cfg(feature = "postgres-cdc")]
 pub mod postgres;
+#[cfg(feature = "postgres-cdc")]
+pub mod progress;
 #[cfg(any(
     feature = "mysql-cdc",
     feature = "postgres-cdc",

@@ -256,6 +256,11 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   its files are deleted. Iceberg 1.12.0 has the same window: `UpdateRequirements` asserts nothing for
   `remove-snapshots`.
 - **Refs and snapshot procedures (W5a, PR-I2, `maintenance/refs.rs`, tests `refs_tests.rs`):** `change_refs` runs branch and tag `CREATE`/`REPLACE`/`DROP`, `fast_forward`, `set_current_snapshot` and the two `rollback_to_*` as one commit of ref updates: resolved once on the first load, the same operation applied to each reload after a conflict, within `commit.retry.*`. `CREATE BRANCH` on a table without a snapshot commits an empty append to the branch (`main` keeps none), one manifest list per attempt, the lists of attempts known not applied deleted. An unknown answer is never probed (`KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN`). When another writer creates the same branch during that empty append, the statement is refused ("Ref b already exists"); Java's transaction re-applies the append onto the other writer's branch (from memory of its source, neither read nor run for this: check before review). The ref DDL grammar and its session wiring are not here yet; `cherrypick_snapshot` is PR-I4.
+- **Expire and ingest streams (P4-T021):** `maintenance/expire.rs` `plan` keeps every ancestor of `main` down to the
+  oldest tag `krishiv_cdc_*` (`STREAM_TAG_PREFIX`) on that chain, because a starting stream walks the chain to its last
+  commit and answers a gap when a snapshot is missing. Such a tag never ages out, whatever its `max-ref-age-ms`, and an
+  explicit `snapshot_ids` entry on the kept chain is refused. A tag off `main` keeps its own snapshot only. The cost: a
+  stopped stream holds every file removed since its last commit until its tag is dropped (the platform does that).
 - **Expire and gzip metadata (review of #983):** `maintenance/expire.rs` `checked_load` parses the `metadata.json` an
   answer names as plain JSON, so a table written with `write.metadata.compression-codec=gzip` (`*.gz.metadata.json`) is
   refused with the "snapshot list that differs from its metadata file" text until gzip metadata is read. Refused at

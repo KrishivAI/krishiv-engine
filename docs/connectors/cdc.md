@@ -56,6 +56,11 @@ There are two kinds of publication:
   role must own those tables too, because PostgreSQL asks that of whoever adds a table to a publication.
 - **Provided** (`publication` names it). The source never changes it. If a table is missing, the error has the `ALTER PUBLICATION` statement to run.
 
+When a table leaves the pipeline, the source first records that the slot does not wait for it any more, and then takes it out of a managed
+publication. A provided publication keeps the table, and the source reports that; remove it there with
+`ALTER PUBLICATION <name> DROP TABLE ONLY <table>`, or the server goes on sending its changes. A table that comes back later is copied again.
+The target table and its rows stay as they are.
+
 ## The log on the server's disk
 
 While a pipeline is stopped or slow, its slot keeps the server's log, and the disk can fill. The source warns when:

@@ -17,6 +17,7 @@ use std::future::Future;
 
 use krishiv_common::error::{KrishivError, KrishivIngestHistoryGap, KrishivIngestTargetNotEmpty};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// The commit property that holds a [`Position`]: a snapshot summary key on Iceberg, a key of the
 /// commit info on Delta.
@@ -32,6 +33,25 @@ pub struct SourceKey {
     pub connection: String,
     /// The object read through it, for example `public.orders`.
     pub object: String,
+}
+
+impl SourceKey {
+    /// The name of the tag that keeps this source's last commit on an Iceberg table: `krishiv_cdc_`
+    /// and the first 16 hex digits of the SHA-256 of the connection, a NUL byte and the object. The
+    /// platform and the table's snapshot expiry look for the name, so it never changes.
+    #[must_use]
+    pub fn iceberg_tag(&self) -> String {
+        let hash = Sha256::new()
+            .chain_update(&self.connection)
+            .chain_update([0])
+            .chain_update(&self.object)
+            .finalize();
+        hash.iter()
+            .take(8)
+            .fold("krishiv_cdc_".to_owned(), |name, byte| {
+                format!("{name}{byte:02x}")
+            })
+    }
 }
 
 impl fmt::Display for SourceKey {

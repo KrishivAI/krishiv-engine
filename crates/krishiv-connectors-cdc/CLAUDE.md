@@ -41,6 +41,8 @@ yet) and SQL Server (feature `sqlserver-cdc`). `readStream` does not reach them 
   holds back, with its warnings and its present reader. It only reads.
 - `src/postgres/create.rs` (tests in `create_tests.rs`): makes the slot and the publication when the caller permits it,
   and checks those that exist; managed and provided publications.
+- `src/postgres/leave.rs` (tests in `leave_tests.rs`): takes tables out of the slot's record, then out of a managed
+  publication, and reports each step.
 - `src/postgres/options.rs` (tests in `options_tests.rs`): the options of a slot and of a table.
 - `src/postgres/partitions.rs` (tests in `partitions_tests.rs`): the partitions a table's copy has, and those that were
   attached with rows, detached or dropped since, which the stream does not tell. It only finds them.
@@ -60,6 +62,8 @@ yet) and SQL Server (feature `sqlserver-cdc`). `readStream` does not reach them 
 - `src/mysql/checks.rs` (tests in `checks_tests.rs`): the start checks, the server's log and its retention. It only
   reads.
 - `src/mysql/source.rs` (tests in `source_tests.rs`): one `StreamSource` per table over the server's one reader.
+- `src/progress.rs` (tests in `progress_tests.rs`): the progress event of a stream of any source, at most one in 10 s.
+  A view only: a start never reads it. Nothing sends it yet.
 - `src/sqlserver/mod.rs`: SQL Server's change tables, which its capture job fills and this polls; no spool.
 - `src/sqlserver/query.rs`: `Connect` and `Session`: queries over a stream the caller opened, each with a time limit.
 - `src/sqlserver/position.rs`: a commit's LSN with the database's recovery fork, as the stream's offset.
@@ -87,7 +91,9 @@ yet) and SQL Server (feature `sqlserver-cdc`). `readStream` does not reach them 
 - A target's history decides where a stream goes on, never a hint from outside. A position that cannot be read stops the
   start; passing it over would load rows twice.
 - Only `create.rs` makes the pipeline's own slot and publication, and only as `Permission` allows. A provided publication
-  is never changed. Nothing drops a slot to free the server's disk: that loses changes, so it is a warning.
+  is never changed. Only `leave.rs` takes a table out of the managed one, and only after the slot's record is durably
+  without it: a table that is attached but not published loses changes unseen. Nothing drops a slot to free the
+  server's disk: that loses changes, so it is a warning.
 - A change of the slot's tables counts only after its file is written; a damaged newest file is an error, never a
   reason to read the one before.
 - `Value::Unchanged` is not NULL, and the non-key values of `OldRow::Key` are not NULL either: both mean "not sent".
@@ -112,7 +118,8 @@ yet) and SQL Server (feature `sqlserver-cdc`). `readStream` does not reach them 
 - The crate opens no socket: address checks and TLS are the caller's (ADR 0068).
 - Of `postgres-protocol` only SCRAM and the client messages are used. Its `backend::Message` does not know
   `CopyBothResponse` and reserves the length a server claims, so `client.rs` frames messages itself, with a limit.
-- A decoder never panics and never allocates for a count the message cannot hold (fuzz target `pgoutput_decode`).
+- A decoder never panics and never allocates for a count the message cannot hold (fuzz targets
+  `pgoutput_decode` and, over the whole event loop, `mysql_binlog`).
 - Goldens come from a real server, never from memory.
 - MySQL: a position is the end of a transaction, never inside one. Past 4 GiB of a file nothing is a boundary until the
   file ends: the server cannot start there.
