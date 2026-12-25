@@ -156,3 +156,40 @@ fn connect_artifact_quotas_parse_and_default() {
         assert!(e.spark_alias.is_none(), "{}", e.key);
     }
 }
+
+#[test]
+fn connect_client_entries_default_and_take_sparks_names() {
+    let d = Config::new();
+    // The keys a Spark Connect client reads back from the server.
+    let keys = [
+        (
+            "krishiv.connect.session.planCompression.threshold",
+            "spark.connect.session.planCompression.threshold",
+            ConfigValue::Int(10 * 1024 * 1024),
+            "-1",
+            ConfigValue::Int(-1),
+        ),
+        (
+            "krishiv.connect.session.planCompression.defaultAlgorithm",
+            "spark.connect.session.planCompression.defaultAlgorithm",
+            ConfigValue::String("ZSTD".into()),
+            "NONE",
+            ConfigValue::String("NONE".into()),
+        ),
+        (
+            "krishiv.sql.connect.serverStacktrace.enabled",
+            "spark.sql.connect.serverStacktrace.enabled",
+            ConfigValue::Bool(true),
+            "false",
+            ConfigValue::Bool(false),
+        ),
+    ];
+    for (key, spark, default, text, set) in keys {
+        let entry = lookup(spark).unwrap_or_else(|| panic!("{spark}: not registered"));
+        assert_eq!(entry.key, key);
+        assert_eq!(d.get(entry), Some(&default), "{key}");
+        let mut c = Config::new();
+        c.set(spark, text).unwrap();
+        assert_eq!(c.get(entry), Some(&set), "{key}");
+    }
+}
