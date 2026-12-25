@@ -174,24 +174,35 @@ fn each_write_sends_one_commit_with_the_snapshot_its_event_names() {
     lake.commits("UPDATE lake.db.t SET name = 'z' WHERE id = 4", 1);
 }
 
+/// Spark commits a write that matches no row, as a snapshot with no files (`SparkTable.deleteWhere`
+/// skips only an always-false filter): the commit and the event name it like any other.
 #[test]
-fn a_write_that_changes_nothing_sends_no_commit() {
+fn a_write_that_matches_no_row_commits_as_spark_does() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();
     let (server, _state) = catalog(&table, &[]);
     let mut lake = Lake::new(server);
-    for sql in [
-        "DELETE FROM lake.db.t WHERE id = 99",
-        "UPDATE lake.db.t SET name = 'z' WHERE id = 99",
-    ] {
-        lake.run(sql).unwrap();
-        assert_eq!(lake.sent(), Vec::<Vec<String>>::new(), "{sql}");
-        let reported = lake.reported();
-        let [(outcome, _)] = reported.as_slice() else {
-            panic!("{sql}: {reported:?}");
-        };
-        assert_eq!(outcome, "skipped", "{sql}");
-    }
+    lake.commits("DELETE FROM lake.db.t WHERE id = 99", 1);
+    lake.commits("UPDATE lake.db.t SET name = 'z' WHERE id = 99", 1);
+}
+
+#[test]
+fn a_skipped_write_sends_no_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _state) = catalog(&table, &[]);
+    let mut lake = Lake::new(server);
+    lake.run("INSERT INTO lake.db.t VALUES (4, 'd')").unwrap();
+    let current = lake.sent().concat();
+    assert_eq!(current.len(), 1, "{current:?}");
+    lake.reported();
+    lake.run("DELETE FROM lake.db.t WHERE false").unwrap();
+    assert_eq!(lake.sent(), Vec::<Vec<String>>::new());
+    // The event names the version the table still has (docs/reference/events.md).
+    assert_eq!(
+        lake.reported(),
+        [("skipped".to_owned(), current.first().cloned())]
+    );
 }
 
 #[test]
