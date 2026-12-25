@@ -261,6 +261,10 @@ async fn a_failed_commit_counts_against_the_allowed_failures() {
         if max_failed == 0 {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("but 1 rewrite commits failed"), "{error}");
+            // Only an unanswered commit may have landed, and only then does the error say so.
+            let unknown = commit_error().error_class() == unknown_outcome().error_class();
+            let hint = "The outcome of 1 of them is unknown: they may have landed";
+            assert_eq!(error.contains(hint), unknown, "{error}");
         } else {
             let outcome = result.unwrap();
             assert_eq!((outcome.rewritten_files, outcome.added_files), (6, 3));
