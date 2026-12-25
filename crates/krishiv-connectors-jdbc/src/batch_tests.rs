@@ -27,8 +27,7 @@ fn read(
         .map(|i| Field::new(i.to_string(), Decoder::Int4.arrow_type(false), true))
         .collect();
     let schema = Arc::new(Schema::new(fields));
-    let mut batches =
-        Batches::new(schema, &vec![INT4; columns], false, max_rows, max_bytes).unwrap();
+    let mut batches = Batches::new(schema, &vec![INT4; columns], max_rows, max_bytes).unwrap();
 
     let mut stream = b"PGCOPY\n\xff\r\n\0".to_vec();
     stream.extend([0; 8]);
@@ -87,7 +86,7 @@ fn no_column_still_counts_the_rows() {
 #[test]
 fn a_decoder_for_each_column() {
     let schema = Arc::new(Schema::empty());
-    let error = Batches::new(schema, &[INT4], false, 1, 1).unwrap_err();
+    let error = Batches::new(schema, &[INT4], 1, 1).unwrap_err();
     assert!(matches!(
         error,
         BatchError::Width {
@@ -105,7 +104,7 @@ fn an_array_column_makes_a_list_of_the_schema() {
     };
     let data_type = crate::array::arrow_type(Decoder::Int4, false, 2);
     let schema = Arc::new(Schema::new(vec![Field::new("a", data_type, true)]));
-    let mut batches = Batches::new(schema, &[array], false, 1, usize::MAX).unwrap();
+    let mut batches = Batches::new(schema, &[array], 1, usize::MAX).unwrap();
     let zone = resolve_zone("UTC").unwrap();
     let clock = Clock::new(&zone, SparkLine::V4);
     let mut stream = b"PGCOPY\n\xff\r\n\0".to_vec();
@@ -113,6 +112,38 @@ fn an_array_column_makes_a_list_of_the_schema() {
     stream.extend(1_i16.to_be_bytes());
     stream.extend((-1_i32).to_be_bytes());
     stream.extend((-1_i16).to_be_bytes());
+    let mut out = Vec::new();
+    CopyRows::new(1, 1024)
+        .push::<CopyError>(&stream, |row| {
+            out.extend(batches.push(&row, &clock).unwrap());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(rows(&out), [1]);
+}
+
+#[test]
+fn bits_are_charged_as_they_are_held() {
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "b",
+        Decoder::Bits.arrow_type(false),
+        true,
+    )]));
+    let bits = ReadAs {
+        decoder: Decoder::Bits,
+        dimensions: 0,
+    };
+    let mut batches = Batches::new(schema, &[bits], 10, 600).unwrap();
+    // One row of `bit(800)`: the bit count, then 100 bytes.
+    let mut stream = b"PGCOPY\n\xff\r\n\0".to_vec();
+    stream.extend([0; 8]);
+    stream.extend(1_i16.to_be_bytes());
+    stream.extend(104_i32.to_be_bytes());
+    stream.extend(800_i32.to_be_bytes());
+    stream.extend([0xff; 100]);
+    stream.extend((-1_i16).to_be_bytes());
+    let zone = resolve_zone("UTC").unwrap();
+    let clock = Clock::new(&zone, SparkLine::V4);
     let mut out = Vec::new();
     CopyRows::new(1, 1024)
         .push::<CopyError>(&stream, |row| {

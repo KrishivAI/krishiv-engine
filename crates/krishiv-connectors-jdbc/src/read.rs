@@ -154,36 +154,40 @@ impl Reader {
         })
     }
 
-    /// The columns of the source `options` name. The statement is parsed and not executed.
+    /// The columns of the source `options` name. The statement is parsed and not executed, within
+    /// the `queryTimeout`.
     ///
     /// # Errors
     /// [`ReadError`].
     pub async fn describe(&mut self, options: &Options) -> Result<Vec<Described>, ReadError> {
-        let statement = self
-            .client
-            .prepare(Statement::schema(options).inner())
-            .await?;
-        if statement.columns().is_empty() {
-            return Err(ReadError::NotRows);
-        }
-        let mut columns = Vec::with_capacity(statement.columns().len());
-        for column in statement.columns() {
-            let kind = base(column.type_());
-            let (kind, dimensions) = match kind.kind() {
-                Kind::Array(element) => {
-                    let dimensions = self.dimensions(column.table_oid(), column.column_id());
-                    (base(element), dimensions.await?)
-                }
-                _ => (kind, 0),
-            };
-            columns.push(Described {
-                name: column.name().to_owned(),
-                type_oid: kind.oid(),
-                modifier: column.type_modifier(),
-                dimensions,
-            });
-        }
-        Ok(columns)
+        before(deadline(options), async {
+            let statement = self
+                .client
+                .prepare(Statement::schema(options).inner())
+                .await?;
+            if statement.columns().is_empty() {
+                return Err(ReadError::NotRows);
+            }
+            let mut columns = Vec::with_capacity(statement.columns().len());
+            for column in statement.columns() {
+                let kind = base(column.type_());
+                let (kind, dimensions) = match kind.kind() {
+                    Kind::Array(element) => {
+                        let dimensions = self.dimensions(column.table_oid(), column.column_id());
+                        (base(element), dimensions.await?)
+                    }
+                    _ => (kind, 0),
+                };
+                columns.push(Described {
+                    name: column.name().to_owned(),
+                    type_oid: kind.oid(),
+                    modifier: column.type_modifier(),
+                    dimensions,
+                });
+            }
+            Ok(columns)
+        })
+        .await
     }
 
     /// `attndims` of the table column an array comes from; 1 when the catalog says nothing.
@@ -229,14 +233,9 @@ impl Reader {
         if options.fetch_size < 0 {
             return Err(ReadError::FetchSize(options.fetch_size));
         }
-        let ntz = options.prefer_timestamp_ntz;
-        let batches = Batches::new(schema, columns, ntz, max_rows, max_bytes)?;
+        let batches = Batches::new(schema, columns, max_rows, max_bytes)?;
         let max_row = self.stop.as_ref().map_or(0, |stop| stop.target.max_message);
-        let limit = u64::try_from(options.query_timeout)
-            .ok()
-            .filter(|seconds| *seconds > 0)
-            .map(|seconds| (options.query_timeout, Duration::from_secs(seconds)));
-        let deadline = limit.map(|(seconds, time)| (seconds, Instant::now() + time));
+        let deadline = deadline(options);
         let started = before(deadline, async {
             if let Some(init) = &options.session_init_statement {
                 self.client.execute(init.as_str(), &[]).await?;
@@ -266,6 +265,15 @@ impl Reader {
             deadline,
         })
     }
+}
+
+/// When a statement of `options` begun now is given up, with its `queryTimeout`; none for 0.
+fn deadline(options: &Options) -> Option<(i32, Instant)> {
+    let seconds = u64::try_from(options.query_timeout).ok()?;
+    (seconds > 0).then(|| {
+        let at = Instant::now() + Duration::from_secs(seconds);
+        (options.query_timeout, at)
+    })
 }
 
 /// `work`, given up at the deadline.

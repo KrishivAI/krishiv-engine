@@ -251,9 +251,20 @@ impl<M> std::fmt::Debug for Session<M> {
     }
 }
 
-/// `name=value` settings as the startup packet's `options`, where a space or backslash is escaped.
+/// `name=value` settings as the startup packet's `options`, where the server splits on white space, so it
+/// and the backslash are escaped.
 fn options(settings: &[(String, String)]) -> String {
-    let escape = |text: &str| text.replace('\\', "\\\\").replace(' ', "\\ ");
+    let escape = |text: &str| {
+        let mut escaped = String::with_capacity(text.len());
+        for character in text.chars() {
+            // C's `isspace`, which has the vertical tab that `char::is_ascii_whitespace` lacks.
+            if matches!(character, ' ' | '\t'..='\r' | '\\') {
+                escaped.push('\\');
+            }
+            escaped.push(character);
+        }
+        escaped
+    };
     settings
         .iter()
         .map(|(name, value)| format!("-c {}={}", escape(name), escape(value)))

@@ -2,6 +2,7 @@
 //! Tests of the type mapping.
 
 use super::*;
+use crate::clock::SparkLine;
 
 /// The type modifier the server stores for `numeric(precision, scale)`.
 fn modifier(precision: i32, scale: i32) -> i32 {
@@ -37,15 +38,29 @@ fn unknown_types_are_read_as_the_servers_text() {
 }
 
 #[test]
-fn only_zoneless_types_can_be_timestamp_ntz() {
-    let utc = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
-    let ntz = DataType::Timestamp(TimeUnit::Microsecond, None);
-    for type_oid in [oid::TIMESTAMP, oid::TIME] {
+fn which_types_each_line_reads_as_timestamp_ntz() {
+    use SparkLine::{V3, V4};
+    for (type_oid, on_v3, on_v4) in [
+        (oid::TIMESTAMP, true, true),
+        (oid::TIMESTAMPTZ, true, false),
+        (oid::TIME, false, true),
+        (oid::TIMETZ, false, false),
+    ] {
         let decoder = Decoder::of(type_oid, -1, false);
-        assert_eq!(decoder.arrow_type(false), utc);
-        assert_eq!(decoder.arrow_type(true), ntz);
+        assert_eq!(decoder.is_ntz(true, V3, false), on_v3, "{type_oid}");
+        assert_eq!(decoder.is_ntz(true, V4, false), on_v4, "{type_oid}");
+        assert!(!decoder.is_ntz(true, V3, true), "{type_oid}");
+        assert!(!decoder.is_ntz(false, V3, false), "{type_oid}");
+        assert!(!decoder.is_ntz(false, V4, false), "{type_oid}");
     }
-    for type_oid in [oid::TIMESTAMPTZ, oid::TIMETZ] {
-        assert_eq!(Decoder::of(type_oid, -1, false).arrow_type(true), utc);
-    }
+}
+
+#[test]
+fn a_bit_without_a_length_is_bytes() {
+    assert_eq!(Decoder::of(oid::BIT, -1, false), Decoder::Bits);
+}
+
+#[test]
+fn a_char_is_read_as_the_server_writes_it() {
+    assert_eq!(Decoder::of(18, -1, false), Decoder::ServerText);
 }
