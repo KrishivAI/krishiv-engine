@@ -1,11 +1,11 @@
 # krishiv-connectors-cdc
 
 **Layer:** L5 (may depend only on crates in L5 or lower; `cargo xtask layering`).  
-**Plan:** P4-T021; design `../krishiv-internal/design/0.4-postgres-cdc.md`.
+**Plan:** P4-T021; designs `../krishiv-internal/design/0.4-postgres-cdc.md` and `0.4-mysql-cdc.md`.
 
 ## Purpose
-Change data capture source connectors. Today: the PostgreSQL source (feature `postgres-cdc`). `readStream` does not
-reach it yet, so no artifact links the crate.
+Change data capture source connectors: PostgreSQL (feature `postgres-cdc`) and MySQL (feature `mysql-cdc`; no first copy
+yet). `readStream` does not reach them yet, so no artifact links the crate.
 
 ## Layout
 - `src/position.rs` (tests in `position_tests.rs`): the position a stream leaves in its target's commits, for every kind
@@ -44,6 +44,21 @@ reach it yet, so no artifact links the crate.
 - `src/postgres/partitions.rs` (tests in `partitions_tests.rs`): the partitions a table's copy has, and those that were
   attached with rows, detached or dropped since, which the stream does not tell. It only finds them.
 - `src/postgres/progress.rs` (tests in `progress_tests.rs`): what each table of the slot is doing, and how far behind.
+- `src/mysql/wire.rs`, `src/mysql/bytes.rs`: packets with a limit on their size, and bounds-checked reads.
+- `src/mysql/client.rs` (tests in `client_tests.rs`): sign-in, text queries, the binary log stream, over any byte stream
+  the caller opened.
+- `src/mysql/position.rs`: a place in the log (file number and offset) as one `Lsn`, and the names of the files.
+- `src/mysql/event.rs` (tests in `event_tests.rs`): events, their checksums, and what is inside a compressed transaction.
+- `src/mysql/statement.rs` (tests in `statement_tests.rs`): what a statement in the log does to the watched tables.
+- `src/mysql/columns.rs`, `src/mysql/json.rs`, `src/mysql/rows.rs` (tests in `columns_tests.rs`, `rows_tests.rs`): a
+  table map's columns, their values, and changes to Arrow rows.
+- `src/mysql/boundary.rs` (tests in `boundary_tests.rs`): the places the log may be cut at; counts the offsets itself.
+- `src/mysql/feed.rs` (tests in `feed_tests.rs`): reads the log for all its tables into segments; stops single tables.
+- `src/mysql/segment.rs`, `src/mysql/log.rs`: the spool with MySQL's rows and reasons.
+- `src/mysql/record.rs` (tests in `record_tests.rs`): the reader's record in its state path: server, tables, files.
+- `src/mysql/checks.rs` (tests in `checks_tests.rs`): the start checks, the server's log and its retention. It only
+  reads.
+- `src/mysql/source.rs` (tests in `source_tests.rs`): one `StreamSource` per table over the server's one reader.
 - `tests/golden.rs` over `tests/data/pgoutput-<major>.txt`, written by `tests/data/generate.sh` (needs Docker).
 - `tests/live.rs`: the client against a real Postgres (ignored by default, needs Docker).
 - `tests/live/faults.rs`: the tables of one slot while a real server is written to: the process is killed, the server
@@ -86,6 +101,12 @@ reach it yet, so no artifact links the crate.
   `CopyBothResponse` and reserves the length a server claims, so `client.rs` frames messages itself, with a limit.
 - A decoder never panics and never allocates for a count the message cannot hold (fuzz target `pgoutput_decode`).
 - Goldens come from a real server, never from memory.
+- MySQL: a position is the end of a transaction, never inside one. Past 4 GiB of a file nothing is a boundary until the
+  file ends: the server cannot start there.
+- MySQL: an event that cannot be read stops the reader, and a statement that is not understood stops every table.
+  Neither is ever passed over. The log's statements are customer data: no error, log line or metric has their text.
+- MySQL deletes its log by its own clock, whatever Krishiv has read. A purged file is a gap error of its table alone;
+  another server, another file of the same name or missing GTID sets stop the reader.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in library code. `ProtocolError` is internal to the
   connector; the source maps it to a Spark error class + SQLSTATE.
 

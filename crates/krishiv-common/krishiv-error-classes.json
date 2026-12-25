@@ -532,6 +532,30 @@
     "sqlState" : "XX000",
     "audience" : "operator"
   },
+  "KRISHIV_MYSQL_CDC_FAILED" : {
+    "message" : [
+      "Reading changes from MySQL failed: <reason>. The query can be started again: it goes on from its last commit."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_MYSQL_CDC_GAP" : {
+    "message" : [
+      "The table <table> was read up to <position>, but the changes from MySQL start at <start>: those in between are lost to this query. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MYSQL_CDC_SCHEMA_CHANGED" : {
+    "message" : [
+      "The columns of the MySQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MYSQL_CDC_TABLE_STOPPED" : {
+    "message" : [
+      "The MySQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
     "message" : [
       "The embedded engine could not be loaded: <reason>."

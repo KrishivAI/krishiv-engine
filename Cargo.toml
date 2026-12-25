@@ -148,6 +148,11 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled"] 
 # SCRAM-SHA-256 sign-in and the client messages of the PostgreSQL protocol (P4-T021, `krishiv-connectors-cdc` feature
 # `postgres-cdc`): bytes only, no sockets and no TLS.
 postgres-protocol = { version = "0.6.13", default-features = false }
+# The events of the MySQL binary log (design 0.4-mysql-cdc). Only its decoders and password scrambles are used: the
+# connection, the limits and the checksum check are ours. Only under krishiv-connectors-cdc/mysql-cdc.
+mysql_common = { version = "0.37.3", default-features = false, features = ["binlog"] }
+# The checksum of a binary log event; already in the tree through flate2.
+crc32fast = { version = "1.5", default-features = false, features = ["std"] }
 tokio = { version = "1.53", default-features = false }
 tonic = { version = "0.14.6", default-features = false }
 # Test clients of the Connect server only (dev-dependency).

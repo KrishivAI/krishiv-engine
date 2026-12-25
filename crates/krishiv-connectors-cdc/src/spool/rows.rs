@@ -47,8 +47,42 @@ pub enum RowError {
         table: String,
         /// The column.
         column: String,
-        /// The type's id in `pg_type`.
+        /// The server's number for the type: its id in `pg_type`, or its code in MySQL's log.
         type_id: u32,
+    },
+    /// The log describes the table without the names of its columns.
+    #[error(
+        "the log has no column names for `{table}`: the server's binlog_row_metadata must be FULL"
+    )]
+    NoNames {
+        /// The table.
+        table: String,
+    },
+    /// The column's text is in a character set that is not read.
+    #[error(
+        "column `{column}` of `{table}` has a collation that is not supported (number {collation})"
+    )]
+    Charset {
+        /// The table.
+        table: String,
+        /// The column.
+        column: String,
+        /// The server's number for the collation.
+        collation: u32,
+    },
+    /// The log's description of the table, or a row of it, cannot be read.
+    #[error("the log's record of `{table}` cannot be read")]
+    Damaged {
+        /// The table.
+        table: String,
+    },
+    /// A row in the log does not have all columns.
+    #[error(
+        "the log lacks columns of a changed row of `{table}`: the server's binlog_row_image must be FULL"
+    )]
+    Partial {
+        /// The table.
+        table: String,
     },
     /// The table has a column with the name of one the source adds, in any case.
     #[error("column `{column}` of `{table}` has a name the source uses itself")]
