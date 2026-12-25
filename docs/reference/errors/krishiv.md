@@ -65,6 +65,14 @@ SQLSTATE `42501`.
 The caller may not act for this user. An administrator grants acting for others with "krishiv.auth.principals.CALLER.privileges" = impersonate and lists whom in "krishiv.auth.principals.CALLER.impersonates", where CALLER is the caller's principal name; the server's audit log has the reason.
 ~~~
 
+## KRISHIV_BAD_RECORDS_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The bad records that one task held for the dead-letter table grew past <limit> bytes, so the query stopped before one of them was lost. Check the input: this many bad records often mean a wrong schema or format. To leave the bad records out without a copy, set the option `onBadRecord` to `skip`.
+~~~
+
 ## KRISHIV_CATALOG_DELEGATION_UNAVAILABLE
 
 SQLSTATE `42501`.
@@ -1074,6 +1082,14 @@ SQLSTATE `22023`.
 
 ~~~text
 requirement failed: the batch duration should not be negative
+~~~
+
+## KRISHIV_STREAM_SOURCE_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`.
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT

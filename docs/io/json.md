@@ -58,6 +58,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `locale` | string | unset | — | The locale of decimals and dates (only en-US). |
 | `mode` | string | `PERMISSIVE` | — | How malformed records are handled. |
 | `multiLine` | boolean | `false` | — | Records may span lines (the file is read whole). |
+| `onBadRecord` | `fail`, `skip`, `dead_letter` | unset | — | What a read does with a malformed record: `fail` stops the query, `skip` drops the record and counts it in the scan's `scan_bad_records` metric, `dead_letter` drops and counts it too and writes it to the table `<target>__bad` with the reason (only for a query that writes a table). Not together with `mode`; unset, `mode` decides. |
 | `prefersDecimal` | boolean | `false` | — | Infer decimals instead of doubles. |
 | `pretty` | boolean | `false` | — | Write: indent records over several lines (refused when on: not implemented). |
 | `primitivesAsString` | boolean | `false` | — | Read every primitive value as a string. |

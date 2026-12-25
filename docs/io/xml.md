@@ -65,6 +65,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `nanValue` | string | unset | — | Accepted by Spark's XML source; not implemented. |
 | `negativeInf` | string | unset | — | Accepted by Spark's XML source; not implemented. |
 | `nullValue` | string | unset | — | Text read as NULL, and written for a NULL field. |
+| `onBadRecord` | `fail`, `skip`, `dead_letter` | unset | — | What a read does with a malformed record: `fail` stops the query, `skip` drops the record and counts it in the scan's `scan_bad_records` metric, `dead_letter` drops and counts it too and writes it to the table `<target>__bad` with the reason (only for a query that writes a table). Not together with `mode`; unset, `mode` decides. |
 | `positiveInf` | string | unset | — | Accepted by Spark's XML source; not implemented. |
 | `preferDate` | string | unset | — | Accepted and without effect. |
 | `prefersDecimal` | string | unset | — | Infer decimals for numbers with a fraction. |
