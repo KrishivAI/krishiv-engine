@@ -109,5 +109,7 @@ the password or the parameters of the URL.
   coalesces the rows to that number.
 - `numPartitions` below `1` is refused before the table is touched. Spark finds it after the table was emptied or created.
 - `partitionBy` is refused. Spark ignores it.
+- A write with an idempotency key (`krishiv.write.idempotencyKey`, as an option or in the session; Spark has none) is refused:
+  several transactions cannot promise that a second run writes nothing.
 - Column types are checked before `overwrite` drops the table.
 - `USING jdbc` tables and `saveAsTable` with `format("jdbc")` fail with `DATA_SOURCE_NOT_FOUND`.

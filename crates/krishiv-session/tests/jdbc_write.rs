@@ -78,6 +78,20 @@ fn what_a_jdbc_write_does_not_do_is_refused_before_dialling() {
     assert_eq!(class(&error), unsupported, "{error}");
 }
 
+/// A key promises that a second run writes nothing, which one transaction per partition cannot keep.
+#[test]
+fn a_keyed_write_is_refused_before_dialling() {
+    let server = Untouched::new();
+    let s = Session::new().unwrap();
+    let error = server.refuses(&s, |w| w.option("krishiv.write.idempotencyKey", "load-1"));
+    assert_eq!(class(&error), "KRISHIV_UNSUPPORTED_FEATURE", "{error}");
+    assert!(error.to_string().contains("idempotency key"), "{error}");
+    block_on(s.sql("SET krishiv.write.idempotencyKey=load-1")).unwrap();
+    let error = server.refuses(&s, |w| w);
+    assert_eq!(class(&error), "KRISHIV_UNSUPPORTED_FEATURE", "{error}");
+    assert!(error.to_string().contains("idempotency key"), "{error}");
+}
+
 #[test]
 fn a_bad_option_is_refused_before_dialling() {
     let server = Untouched::new();
