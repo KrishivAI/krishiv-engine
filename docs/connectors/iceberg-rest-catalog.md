@@ -7,7 +7,8 @@ description: "Declare an Iceberg REST catalog: every setting, authentication mod
 **Source: yes. Sink: appends, whole-table overwrites, `DELETE` and `UPDATE`, with `option.write = true` (see [Iceberg](iceberg.md)).** **Artifacts:** the Docker image; the Python wheel from 0.3.1 (on the session builder); in a
 server built with the `catalog-iceberg-rest` feature. The 0.3.0 release binary has it.
 
-A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session. The same keys under
+A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session, and the config of
+`krishiv.start_local` for a local Connect server. The same keys under
 Spark's `spark.sql.catalog.<name>` prefix are accepted. Declaring never connects: a catalog that is down does not stop the server.
 
 <!-- no-run: needs LAKE_TOKEN set and a running Iceberg REST catalog -->

@@ -151,7 +151,8 @@ def start_local(config: Mapping[str, str] | None = None) -> LocalConnect:
     The server listens on a free port of the loopback addresses ``127.0.0.1`` and ``[::1]``
     only. A stock ``pyspark-client`` connects with
     ``SparkSession.builder.remote(server.url).getOrCreate()``. ``config`` holds ``krishiv.*``
-    settings of the server's sessions.
+    settings of the server's sessions, and catalog declarations (``krishiv.catalog.<name>.*``,
+    ``spark.sql.catalog.<name>*``, ``spark.sql.defaultCatalog``), as on ``SparkSession.builder``.
 
     Stop the client (``spark.stop()``) before the server: ``pyspark-client`` runs a cleanup command
     when the interpreter exits, and against a server that is already stopped it retries for minutes.
