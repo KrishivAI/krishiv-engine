@@ -203,7 +203,7 @@ async fn a_sweep_deletes_only_what_nothing_can_apply() {
         .map(|(generation, epoch)| format!("root/q/{}", file(generation, epoch)))
         .into();
     assert_eq!(files(&stage).await, left);
-    stage.discard(&[keep.clone()]).await.unwrap();
+    stage.discard(std::slice::from_ref(&keep)).await.unwrap();
     stage.discard(&[keep]).await.unwrap();
     assert_eq!(files(&stage).await.len(), 3);
 }

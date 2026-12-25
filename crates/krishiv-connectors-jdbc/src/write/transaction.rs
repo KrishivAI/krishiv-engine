@@ -199,6 +199,7 @@ impl Transaction {
     }
 }
 
-#[cfg(all(test, feature = "postgres"))]
+#[cfg(test)]
+#[cfg(feature = "postgres")]
 #[path = "transaction_tests.rs"]
 mod tests;

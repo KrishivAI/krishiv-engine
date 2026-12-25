@@ -151,6 +151,7 @@ pub async fn prepare(
     })
 }
 
-#[cfg(all(test, feature = "postgres"))]
+#[cfg(test)]
+#[cfg(feature = "postgres")]
 #[path = "target_tests.rs"]
 mod tests;

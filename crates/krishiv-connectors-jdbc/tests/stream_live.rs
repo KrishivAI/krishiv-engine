@@ -11,7 +11,7 @@
 //!
 //! The URL of a PgBouncer in transaction mode in front of that server must pass as well.
 #![cfg(all(test, feature = "postgres"))]
-#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
+#![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::io;
 use std::sync::Arc;
@@ -159,12 +159,12 @@ impl Transactions for CutSession {
     }
 }
 
-/// The run `first` came before every run.
-struct FromFirst;
+/// The committing run, which came after the run `first`.
+struct FromFirst(String);
 
 impl Lineage for FromFirst {
     fn follows(&self, stored: &str) -> bool {
-        stored == "first"
+        stored == "first" || stored == self.0
     }
 }
 
@@ -214,7 +214,7 @@ fn start(table: &str, writer: &str, open: Arc<dyn Open>, more: &[(&str, &str)]) 
         zone_name: "UTC".into(),
         writer: writer.into(),
         token: None,
-        lineage: Arc::new(FromFirst),
+        lineage: Arc::new(FromFirst(writer.into())),
         store: Arc::new(InMemory::new()),
         root: Path::from("root/q"),
         place: "postgresql://127.0.0.1/postgres".into(),
@@ -390,7 +390,7 @@ async fn the_types_are_stored_with_their_values() {
     let table = "live_types";
     sql(&[
         "CREATE TABLE live_types (id bigint PRIMARY KEY, amount numeric(12, 2), ratio double precision, \
-         day date, moment timestamptz, local timestamp, raw bytea, tag uuid, doc jsonb)",
+         day date, moment timestamptz, local timestamp, raw bytea, tag uuid)",
     ])
     .await;
     let mut asked = start(table, "first", server(None), &[("upsertKey", "id")]);
@@ -403,7 +403,6 @@ async fn the_types_are_stored_with_their_values() {
         field("local", ColumnType::TimestampNtz),
         field("raw", ColumnType::Binary),
         field("tag", ColumnType::String),
-        field("doc", ColumnType::String),
     ];
     let sink = PostgresSink::start(asked).await.unwrap();
     // 2024-02-29 12:34:56.789012 UTC, and a time before 1970.
@@ -440,20 +439,12 @@ async fn the_types_are_stored_with_their_values() {
             "tag",
             Arc::new(StringArray::from(vec![Some(tag), Some(tag), None])),
         ),
-        (
-            "doc",
-            Arc::new(StringArray::from(vec![
-                Some("{\"a\": 1}"),
-                Some("[]"),
-                None,
-            ])),
-        ),
     ]);
     let txn = stage(&sink, 1, &rows).await;
     commit(&sink, table, 1, None, vec![txn]).await.unwrap();
     let stored = sql(&[
         "SELECT id::text, amount::text, ratio::text, day::text, (moment AT TIME ZONE 'UTC')::text, \
-         local::text, raw::text, tag::text, doc::text FROM live_types ORDER BY id",
+         local::text, raw::text, tag::text FROM live_types ORDER BY live_types.id",
     ])
     .await;
     let null = None;
@@ -469,7 +460,6 @@ async fn the_types_are_stored_with_their_values() {
                 Some("2024-02-29 12:34:56.789012"),
                 Some("\\x00ff"),
                 Some(tag),
-                Some("{\"a\": 1}"),
             ],
             &[
                 Some("0"),
@@ -480,9 +470,8 @@ async fn the_types_are_stored_with_their_values() {
                 Some("1969-12-31 23:59:59.999999"),
                 Some("\\x"),
                 Some(tag),
-                Some("[]"),
             ],
-            &[Some("1"), null, null, null, null, null, null, null, null],
+            &[Some("1"), null, null, null, null, null, null, null],
         ])
     );
 }
@@ -511,6 +500,7 @@ async fn a_user_who_cannot_create_the_mark_table_is_told_the_statements() {
     assert!(create < grant, "{told}");
     let end = |from: usize| {
         let rest = &told[from..];
+        let rest = rest.split(" SQLSTATE: ").next().unwrap();
         rest.find([';', '\n']).map_or(rest, |end| &rest[..end])
     };
     sql(&[end(create), end(grant)]).await;

@@ -29,22 +29,25 @@ const GOODBYE: Duration = Duration::from_secs(1);
 /// The driver's half of a session that moves its bytes.
 #[derive(Debug)]
 struct Link<C> {
-    connection: C,
-    ended: bool,
+    /// None once it has ended. It holds the channels of the answers that are still due, so only
+    /// dropping it makes the driver fail them.
+    connection: Option<C>,
 }
 
 impl<C, E> Link<C>
 where
     C: Future<Output = Result<(), E>> + Unpin,
 {
-    /// Runs `work` while moving the session's bytes. When the connection ends first, the driver
-    /// fails `work` with "connection closed", so nothing waits for ever.
+    /// Runs `work` while moving the session's bytes. When the connection ends first, it is
+    /// dropped and the driver fails `work` with "connection closed", so nothing waits for ever.
     async fn drive<T>(&mut self, work: impl Future<Output = T>) -> T {
         let mut work = pin!(work);
         poll_fn(|cx| {
             // The connection goes first: `work` wakes it when it queues a request.
-            if !self.ended && Pin::new(&mut self.connection).poll(cx).is_ready() {
-                self.ended = true;
+            if let Some(connection) = &mut self.connection
+                && Pin::new(connection).poll(cx).is_ready()
+            {
+                self.connection = None;
             }
             work.as_mut().poll(cx)
         })
@@ -52,9 +55,9 @@ where
     }
 
     /// Lets the driver say goodbye after its client was dropped. Nothing depends on it.
-    async fn close(mut self) {
-        if !self.ended {
-            let _ = tokio::time::timeout(GOODBYE, &mut self.connection).await;
+    async fn close(self) {
+        if let Some(connection) = self.connection {
+            let _ = tokio::time::timeout(GOODBYE, connection).await;
         }
     }
 }
@@ -133,8 +136,7 @@ impl<C> PgSession<C> {
         Self {
             client,
             link: Link {
-                connection,
-                ended: false,
+                connection: Some(connection),
             },
             declared: Vec::new(),
             statement: None,

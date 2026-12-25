@@ -368,7 +368,13 @@ async fn an_older_mark_than_the_checkpoint_is_a_lost_mark() {
     let server = Server::new();
     let sink = PostgresSink::start(start(&server, &KEYED)).await.unwrap();
     let txn = stage(&sink, 6, Some(rows(&[(1, None, None)]))).await;
-    let error = sink.commit(group(6, Some(5)), vec![txn]).await.unwrap_err();
+    // Only a recovered group can be lost: an earlier run may have stored a part of it.
+    let recovered = StreamCommit {
+        recovered: true,
+        recovered_set_has_files: true,
+        ..group(6, Some(5))
+    };
+    let error = sink.commit(recovered, vec![txn]).await.unwrap_err();
     assert!(
         told(&error).contains("KRISHIV_STREAM_COMMIT_MARK_LOST"),
         "{}",

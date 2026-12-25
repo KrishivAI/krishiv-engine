@@ -93,7 +93,7 @@ async fn serve(mut stream: DuplexStream, script: Script, log: Log) {
             _ => return,
         };
         let Some(run) = run else { continue };
-        let answer = script.iter().find(|(part, _)| run.contains(part));
+        let answer = script.iter().find(|(part, _)| run.starts_with(part));
         log.lock().unwrap().push(run);
         match answer {
             None => reply(&mut out, b'C', b"DONE 1\0"),

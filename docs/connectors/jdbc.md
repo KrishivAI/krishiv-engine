@@ -57,8 +57,9 @@ Any other option is a connection property, as in Spark.
 ### PostgreSQL connections
 
 `sslmode` takes `disable`, `allow`, `prefer`, `require`, `verify-ca` and `verify-full`; the default is `prefer`, or `verify-full` with `ssl=true`. **`prefer` accepts a connection without encryption: use
-`verify-full` for a server on another network.** `sslrootcert` is refused, because it would make the engine read a file of the
-machine it runs on.
+`verify-full` for a server on another network.** `sslrootcert` is refused with `verify-ca` and
+`verify-full`, because it would make the engine read a file of the machine it runs on; the other modes check no certificate and
+ignore it.
 
 ### MySQL connections
 

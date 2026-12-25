@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::*;
 
@@ -22,8 +22,8 @@ fn error(state: Option<&str>) -> ServerError {
 
 impl Fake {
     fn step(&self, text: &str) -> Result<(), ServerError> {
-        let mut store = self.0.lock().unwrap();
-        let word = text.split(' ').next().unwrap();
+        let mut store = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let word = text.split(' ').next().unwrap_or_default();
         store.log.push(word.to_owned());
         match store.fails {
             Some((fails, state)) if fails == word => Err(error(state)),

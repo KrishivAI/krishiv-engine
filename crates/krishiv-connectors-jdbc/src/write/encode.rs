@@ -287,6 +287,7 @@ fn bytes(array: &dyn Array, row: usize) -> Option<&[u8]> {
     Some(array.as_binary_opt::<i64>()?.value(row))
 }
 
-#[cfg(all(test, feature = "postgres"))]
+#[cfg(test)]
+#[cfg(feature = "postgres")]
 #[path = "encode_tests.rs"]
 mod tests;

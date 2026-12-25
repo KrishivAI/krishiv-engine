@@ -146,7 +146,7 @@ async fn a_transaction_with_a_failed_insert_is_never_committed() {
 
 #[tokio::test]
 async fn an_unknown_zone_matters_only_to_arrays_of_timestamps() {
-    let script: Script = &[("set_config", Answer::Refuse("22023"))];
+    let script: Script = &[("SELECT set_config", Answer::Refuse("22023"))];
     let (result, _) = write(script, settings(Isolation::ReadCommitted), &[1]).await;
     assert_eq!(result.unwrap(), 1);
 

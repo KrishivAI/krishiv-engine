@@ -7,7 +7,8 @@ pub mod commit;
 pub mod connection;
 #[cfg(feature = "driver")]
 pub mod encode;
-#[cfg(all(test, feature = "driver"))]
+#[cfg(test)]
+#[cfg(feature = "driver")]
 mod golden_tests;
 pub mod modes;
 pub mod options;

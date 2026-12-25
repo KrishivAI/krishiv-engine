@@ -70,7 +70,10 @@ fn what_a_jdbc_write_does_not_do_is_refused_before_dialling() {
     let error = server.refuses(&s, |w| w.partition_by(["a"]));
     assert_eq!(class(&error), unsupported, "{error}");
     assert!(error.to_string().contains("partitionBy"), "{error}");
-    let error = server.refuses(&s, |w| w.option("sslrootcert", "/etc/hosts"));
+    let error = server.refuses(&s, |w| {
+        w.option("sslmode", "verify-full")
+            .option("sslrootcert", "/etc/hosts")
+    });
     assert_eq!(class(&error), unsupported, "{error}");
     assert!(error.to_string().contains("sslrootcert"), "{error}");
     let other = format!("jdbc:oracle:thin:scott/{PASSWORD}@//h/d");

@@ -432,6 +432,7 @@ async fn commit(
     }
 }
 
-#[cfg(all(test, feature = "postgres"))]
+#[cfg(test)]
+#[cfg(feature = "postgres")]
 #[path = "sink_tests.rs"]
 mod tests;
