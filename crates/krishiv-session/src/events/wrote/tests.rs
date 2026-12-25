@@ -53,6 +53,7 @@ fn written(target: &str, outcome: TableWriteOutcome) -> Written {
         target: Wrote::of_request(target),
         outcome,
         table_uuid: Some("d-1".into()),
+        location: Some("s3://b/t".into()),
     }
 }
 
@@ -70,6 +71,7 @@ fn both_privileges_of_a_created_table_say_the_same_commit() {
     assert_eq!(row.writes.len(), 2);
     for r in row.writes.iter() {
         assert_eq!(r.outcome.as_deref(), Some("committed"));
+        assert_eq!(r.location.as_deref(), Some("s3://b/t"));
         assert_eq!(r.format.as_deref(), Some("iceberg"));
         assert_eq!(r.table_uuid.as_deref(), Some("u-1"));
         assert_eq!(r.reference.as_deref(), Some("main"));

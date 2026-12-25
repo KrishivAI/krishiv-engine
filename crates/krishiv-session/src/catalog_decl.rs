@@ -894,7 +894,7 @@ fn map_unity_auth(
 }
 
 /// Whether `uri` is `http(s)://` to `localhost` or a loopback address, with no credentials.
-fn is_loopback_uri(uri: &str) -> bool {
+pub(crate) fn is_loopback_uri(uri: &str) -> bool {
     let uri = uri.trim();
     let Some(rest) = strip_prefix_ci(uri, "http://").or_else(|| strip_prefix_ci(uri, "https://"))
     else {
