@@ -10,7 +10,7 @@ use crate::trust::{Signer, TrustPolicy, check_provided_name};
 /// The default of `krishiv.extensions.maxPackageBytes`: 256 MiB.
 pub const DEFAULT_MAX_PACKAGE_BYTES: usize = 256 << 20;
 
-const MANIFEST: &str = "krishiv-extension.toml";
+const MANIFEST: &str = "manifest.toml";
 const COMPONENT: &str = "extension.wasm";
 const MAX_MANIFEST_BYTES: usize = 64 << 10;
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `krishiv-extension.toml`, the manifest of a package.
+//! `manifest.toml`, the manifest of a package.
 
 use std::collections::HashSet;
 use std::fmt;

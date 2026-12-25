@@ -117,7 +117,7 @@ fn zip(parts: &[Part]) -> Vec<u8> {
 
 fn package_with(manifest: &str) -> Vec<u8> {
     zip(&[
-        deflated("krishiv-extension.toml", manifest.as_bytes()),
+        deflated("manifest.toml", manifest.as_bytes()),
         stored("extension.wasm", COMPONENT),
     ])
 }
@@ -379,7 +379,7 @@ fn malformed_manifests_are_refused() {
         let refused = refusal(check_signed(&package_with(&manifest)));
         assert!(matches!(refused, Refusal::Manifest(_)), "{to}: {refused:?}");
     }
-    let no_component = zip(&[stored("krishiv-extension.toml", MANIFEST.as_bytes())]);
+    let no_component = zip(&[stored("manifest.toml", MANIFEST.as_bytes())]);
     assert!(matches!(
         refusal(check_signed(&no_component)),
         Refusal::Manifest(_)

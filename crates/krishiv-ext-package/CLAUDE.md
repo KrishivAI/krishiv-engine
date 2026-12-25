@@ -10,7 +10,7 @@ Extension packages (ADR 0064): the `.kext` file, its manifest, the allow list of
 Paths are relative to this crate.
 - `src/check.rs` `check`: the one way from bytes to a `CheckedPackage`, in a fixed order; the trait `VerifyBundle`
 - `src/trust.rs` `TrustPolicy`, allow-list entries (`Publisher`) and `Signer`, the identity a bundle proves
-- `src/manifest.rs` `krishiv-extension.toml`, `HOST_API`, names, versions and capabilities
+- `src/manifest.rs` `manifest.toml`, `HOST_API`, names, versions and capabilities
 - `src/archive.rs` the strict in-memory ZIP reader
 - `src/store.rs` `Store`: `<home>/extensions/v1/wasm/<name>/<version>/<sha256>.kext` and its bundle
 - `src/error.rs` `ExtensionError` (`KRISHIV_EXTENSION_INVALID`, `KRISHIV_EXTENSION_NOT_AVAILABLE`), one `Refusal` per check
