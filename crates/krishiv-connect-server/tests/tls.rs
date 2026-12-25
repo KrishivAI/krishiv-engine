@@ -279,11 +279,15 @@ async fn a_tls_client_that_sends_no_preface_loses_its_slot() {
         .connect(name, tcp)
         .await
         .expect("handshake");
-    let channel = tls_channel(addr, None).await;
-    tokio::time::timeout(Duration::from_secs(20), release(&channel, Some(VIEWER)))
-        .await
-        .expect("the slot was freed")
-        .expect("release");
+    // The connect waits for the slot too, so it is under the timeout: a permit that is never
+    // freed fails the test instead of hanging it.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let channel = tls_channel(addr, None).await;
+        release(&channel, Some(VIEWER)).await
+    })
+    .await
+    .expect("the slot was freed")
+    .expect("release");
     assert!(
         started.elapsed() >= deadline,
         "the second client waited for the slot"
