@@ -513,6 +513,20 @@ impl DeltaReads {
         )
     }
 
+    /// The materialized view table at the location `source` names.
+    ///
+    /// # Errors
+    /// As [`Self::root_of`].
+    pub(crate) fn mv_table(
+        &self,
+        source: &ReadSource,
+    ) -> Result<krishiv_connectors_delta::mv::DeltaMvTable, KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        Ok(krishiv_connectors_delta::mv::DeltaMvTable::new(
+            self.engine(store, root)?,
+        ))
+    }
+
     /// Whether the location `source` names holds a Delta table.
     ///
     /// # Errors

@@ -659,6 +659,18 @@ impl Session {
                     self.refresh_function(name).await?;
                 }
             }
+            #[cfg(feature = "delta")]
+            RefreshKind::MaterializedView { name, full, .. } => {
+                // Only a view Krishiv recorded is refreshed; every other name stays refused.
+                let refreshed = match ddl_table_parts(name) {
+                    Some(parts) => self.refresh_materialized_view(&parts, *full).await?,
+                    None => false,
+                };
+                if !refreshed {
+                    return Err(unsupported("REFRESH MATERIALIZED VIEW"));
+                }
+            }
+            #[cfg(not(feature = "delta"))]
             RefreshKind::MaterializedView { .. } => {
                 return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }
