@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId};
+use krishiv_types::stream::{
+    EpochId, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+};
 use tokio::sync::{Notify, mpsc};
 
 use super::{ContinuousLoop, ContinuousStart};
@@ -439,7 +441,10 @@ fn config() -> LoopConfig {
     LoopConfig {
         generation: GEN,
         writer: WriterId([7; 16]),
-        sources: vec![SourceId(0)],
+        sources: vec![SourceEntry {
+            id: SourceId(0),
+            name: None,
+        }],
         tasks: vec![task(0), task(1)],
         limit: ReadLimit::All,
         conf: BTreeMap::new(),

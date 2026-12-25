@@ -7,8 +7,8 @@ description: "Start, watch and stop a streaming query from Python, and what the 
 The Python package has PySpark's `spark.readStream`, `df.writeStream` and `spark.streams`. The names, defaults, checks and
 error classes follow PySpark.
 
-This is a preview. A query runs in your process, with a temporary checkpoint: **after a restart it begins again from the
-start of its source.** Do not use it yet where a restart must lose or repeat nothing.
+This is a preview. A query runs in your process. **Without a checkpoint location, it begins again from the start of its
+source after a restart**; [with one](#go-on-after-a-restart), it goes on where it stopped.
 
 ## A first query
 
@@ -42,11 +42,11 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
-| Source | `rate-micro-batch` | every other source, and tables |
+| Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch` | files, `toTable`, and any sink with `partitionBy` |
 | Trigger | `processingTime`, `once`, `availableNow` | `continuous`, `realTime` |
-| Checkpoint | a temporary one | `checkpointLocation`, as an option or as `spark.sql.streaming.checkpointLocation` |
+| Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
 
 A query that Spark also refuses gives Spark's error. One that only Krishiv cannot run yet gives
 `KRISHIV_UNSUPPORTED_FEATURE`, which names the missing part. These methods raise `NOT_IMPLEMENTED` when you call them:
@@ -72,6 +72,23 @@ number, so write in a way that can be repeated, as the example does.
 `foreach` takes a function of one row, or an object with `process(row)` and, if you want them, `open(partition_id,
 epoch_id)` and `close(error)`. PySpark sends a copy of that object to a worker process. Here your own object is called, so
 what it stores is there after the query.
+
+## Go on after a restart
+
+Name a folder for the query's checkpoint, and start the same query with the same folder after a restart:
+
+```python
+query = (
+    ticks.writeStream.option("checkpointLocation", "/data/checkpoints/ticks")
+    .foreachBatch(save)
+    .start()
+)
+```
+
+The query goes on after the last batch it committed. It keeps its `id` and gets a new `runId`. A batch that was written
+but not committed comes again with the same number and the same rows. `spark.sql.streaming.checkpointLocation` names a
+parent folder for all queries instead; give each query a `queryName`, because a query without one gets a new folder at
+every start. The [Rust guide](streaming-queries-rust.md#go-on-after-a-restart) has the other rules.
 
 ## Watch and stop a query
 

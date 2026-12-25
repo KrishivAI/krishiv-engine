@@ -31,7 +31,7 @@ use tokio::sync::watch;
 
 pub use manager::StreamingQueryManager;
 pub(crate) use registry::{SessionStreams, close_timeout};
-pub(crate) use start::{Request, Target, start};
+pub(crate) use start::{Request, Target, plain, start};
 
 use crate::conf::ConfStore;
 use crate::runtime::EngineRuntime;

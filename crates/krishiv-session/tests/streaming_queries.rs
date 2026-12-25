@@ -3,11 +3,21 @@
 //! the rows a batch query then reads.
 #![cfg(test)]
 
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use futures::executor::block_on;
+use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
-use krishiv_session::{DataFrame, ForeachWriter, Session};
+use krishiv_session::auth::{Role, RolePolicy};
+use krishiv_session::stream::StreamingQuery;
+use krishiv_session::{
+    AccessDecision, AccessPolicy, BoxFuture, DataFrame, EngineRuntime, ForeachWriter,
+    PathPrefixPolicy, PolicyVersion, Principal, PrincipalKind, Privilege, Securable, Session,
+};
 
 /// Five rows an epoch: `value` 0, 1, 2 and so on, one timestamp for each epoch.
 fn ticks(s: &Session) -> DataFrame {
@@ -142,18 +152,238 @@ fn a_name_in_use_is_refused_and_the_first_query_goes_on() {
     .unwrap();
 }
 
+/// A started query over [`ticks`] with its checkpoint in `at`, telling of each batch its id, whether
+/// it holds its epoch's first value, and its row count.
+async fn told(
+    s: &Session,
+    at: &str,
+) -> Result<(StreamingQuery, Receiver<(u64, bool, u64)>), KrishivError> {
+    let (tell, told) = std::sync::mpsc::channel();
+    let query = ticks(s)
+        .write_stream()
+        .option("checkpointLocation", at)
+        .foreach_batch(move |batch, id| {
+            let rows = block_on(batch.count())?;
+            let first = format!("value = {}", id * 5);
+            let found = block_on(batch.filter_expr(&first)?.count())?;
+            let _ = tell.send((id, found == 1, rows));
+            Ok(())
+        })
+        .start()
+        .await?;
+    Ok((query, told))
+}
+
+/// The ids of the next `n` batches; each must hold the five rows of its epoch.
+fn batches(told: &Receiver<(u64, bool, u64)>, n: usize) -> Vec<u64> {
+    (0..n)
+        .map(|_| {
+            let (id, own, rows) = told.recv_timeout(Duration::from_secs(60)).unwrap();
+            assert_eq!((own, rows), (true, 5), "batch {id}");
+            id
+        })
+        .collect()
+}
+
+/// The session a server makes for an administrator who may touch the files below `root` only.
+fn confined(root: &Path) -> Session {
+    let pairs = [("krishiv.io.local.allowedRoots", root.to_str().unwrap())];
+    let config = Config::from_pairs(pairs).unwrap().0;
+    let roles = RolePolicy::new(Some(Role::Admin), Role::Admin, PolicyVersion(1));
+    let policy = PathPrefixPolicy::from_config(&config, Arc::new(roles)).unwrap();
+    Session::builder()
+        .principal(Principal::new("p", PrincipalKind::User))
+        .access_policy(Arc::new(policy))
+        .build()
+        .unwrap()
+}
+
 #[test]
-fn a_checkpoint_location_is_refused_and_starts_nothing() {
+fn a_restart_from_a_checkpoint_location_goes_on_as_the_same_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("checkpoint");
+    let at = at.to_str().unwrap();
+    block_on(async {
+        let s = Session::new()?;
+        let (first, batches_of_first) = told(&s, at).await?;
+        assert_eq!(batches(&batches_of_first, 3), [0, 1, 2]);
+        first.stop().await?;
+        let last = batches_of_first.try_iter().last().map_or(2, |b| b.0);
+        drop(s);
+
+        let s = Session::new()?;
+        let (second, batches_of_second) = told(&s, at).await?;
+        assert_eq!(second.id(), first.id());
+        assert_ne!(second.run_id(), first.run_id());
+        let ids = batches(&batches_of_second, 3);
+        // A batch written but not committed before the stop comes again, with its own id and rows.
+        assert!(ids[0] == last || ids[0] == last + 1, "{last} then {ids:?}");
+        assert_eq!(ids, [ids[0], ids[0] + 1, ids[0] + 2]);
+        second.stop().await
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_second_start_of_a_location_stops_the_run_of_another_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().to_str().unwrap();
+    block_on(async {
+        let (one, two) = (Session::new()?, Session::new()?);
+        let (first, batches_of_first) = told(&one, at).await?;
+        batches(&batches_of_first, 1);
+        two.conf()
+            .set("spark.sql.streaming.stopActiveRunOnRestart", "false")?;
+        let e = told(&two, at).await.err().unwrap();
+        assert_eq!(e.error_class().name(), "KRISHIV_STREAM_QUERY_ID_ACTIVE");
+        assert!(first.is_active());
+
+        two.conf()
+            .set("spark.sql.streaming.stopActiveRunOnRestart", "true")?;
+        let (second, batches_of_second) = told(&two, at).await?;
+        assert!(!first.is_active());
+        assert_eq!(second.id(), first.id());
+        batches(&batches_of_second, 1);
+        second.stop().await
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_configured_location_has_a_folder_for_each_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let folders = || std::fs::read_dir(dir.path()).unwrap().count();
+    block_on(async {
+        s.conf().set(
+            "spark.sql.streaming.checkpointLocation",
+            dir.path().to_str().unwrap(),
+        )?;
+        let writer = || ticks(&s).write_stream().format("noop");
+        let named = writer().query_name("mine").start().await?;
+        assert!(dir.path().join("mine/metadata").is_file());
+        assert_eq!(folders(), 1);
+        // A random folder for a query without a name, so two of them are two queries.
+        let (a, b) = (writer().start().await?, writer().start().await?);
+        assert_eq!(folders(), 3);
+        assert_ne!(a.id(), b.id());
+        for query in [named, a, b] {
+            query.stop().await?;
+        }
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// Spark's rule: the rows of an append were in the memory of the earlier run.
+#[test]
+fn a_memory_query_does_not_go_on_from_a_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().to_str().unwrap();
+    let s = Session::new().unwrap();
+    block_on(async {
+        let writer = |name| {
+            let writer = ticks(&s).write_stream().format("memory");
+            writer.query_name(name).option("checkpointLocation", at)
+        };
+        let first = writer("one").start().await?;
+        filled(&s, "one", 5).await?;
+        let e = writer("two").start().await.err().unwrap();
+        assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1299");
+        assert!(e.to_string().contains(&format!("{at}/offsets")), "{e}");
+        // The refused start leaves the running query of the same checkpoint alone.
+        assert!(first.is_active());
+        first.stop().await
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_location_outside_the_allowed_roots_is_refused_and_not_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let (allowed, other) = (dir.path().join("allowed"), dir.path().join("other"));
+    std::fs::create_dir(&allowed).unwrap();
+    let s = confined(&allowed);
+    block_on(async {
+        let start = |at: std::path::PathBuf| {
+            let writer = ticks(&s).write_stream().format("noop");
+            writer
+                .option("checkpointLocation", at.to_str().unwrap())
+                .start()
+        };
+        for at in [other.clone(), allowed.join("../other")] {
+            let e = start(at).await.err().unwrap();
+            assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+            assert_eq!(e.sql_state(), Some("42501"));
+        }
+        assert!(!other.exists());
+        assert!(s.streams().active().is_empty());
+        let query = start(allowed.join("c")).await?;
+        assert!(allowed.join("c/metadata").is_file());
+        query.stop().await
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_location_with_credentials_is_refused_without_showing_them() {
     let s = Session::new().unwrap();
     block_on(async {
         let writer = ticks(&s).write_stream().format("noop");
-        let started = writer
-            .option("checkpointLocation", "/nonexistent/c")
-            .start();
-        let e = started.await.unwrap_err();
-        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        let writer = writer.option("checkpointLocation", "s3://someone:hunter2@bucket/c");
+        let e = writer.start().await.err().unwrap();
+        assert!(!format!("{e} {e:?}").contains("hunter2"), "{e}");
         assert!(s.streams().active().is_empty());
     });
+}
+
+/// Allows everything until `closed`, then no path.
+#[derive(Debug, Default)]
+struct Paths {
+    closed: AtomicBool,
+}
+
+impl AccessPolicy for Paths {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1 + u64::from(self.closed.load(Ordering::SeqCst)))
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        _: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let closed = self.closed.load(Ordering::SeqCst);
+        let decision = if closed && matches!(securable, Securable::Path(_)) {
+            AccessDecision::Deny {
+                reason: "closed".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+#[test]
+fn a_query_that_loses_its_checkpoint_folder_ends_with_the_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = Arc::new(Paths::default());
+    let s = Session::builder()
+        .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+        .build()
+        .unwrap();
+    block_on(async {
+        let (query, batches_of_query) = told(&s, dir.path().to_str().unwrap()).await?;
+        batches(&batches_of_query, 1);
+        policy.closed.store(true, Ordering::SeqCst);
+        let e = query.await_termination().await.unwrap_err();
+        assert!(e.to_string().contains("closed"), "{e}");
+        assert!(!query.is_active());
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
 }
 
 #[test]
@@ -242,4 +472,91 @@ fn foreach_gets_every_row() {
         query.stop().await
     })
     .unwrap();
+}
+
+#[test]
+fn a_rate_query_runs() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        let ticks = s.read_stream().format("rate").option("rowsPerSecond", "50");
+        let writer = ticks.load()?.write_stream().format("memory");
+        let query = writer.query_name("rated").start().await?;
+        filled(&s, "rated", 5).await?;
+        query.stop().await
+    })
+    .unwrap();
+}
+
+/// A socket stream of `port` on this machine.
+fn lines(s: &Session, port: u16) -> DataFrame {
+    s.read_stream()
+        .format("socket")
+        .option("host", "127.0.0.1")
+        .option("port", &port.to_string())
+        .load()
+        .unwrap()
+}
+
+#[test]
+fn a_socket_query_reads_the_lines_of_a_server() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    // The connection stays open until the test ends: a closed one is the end of the source.
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let served = std::thread::spawn(move || {
+        let (mut client, _) = server.accept().unwrap();
+        std::io::Write::write_all(&mut client, b"a\nb\nc\n").unwrap();
+        let _ = wait.recv();
+    });
+    let s = Session::new().unwrap();
+    block_on(async {
+        let writer = lines(&s, port).write_stream().format("memory");
+        let query = writer.query_name("heard").start().await?;
+        filled(&s, "heard", 3).await?;
+        let abc = "SELECT * FROM heard WHERE value IN ('a', 'b', 'c')";
+        assert_eq!(s.sql(abc).await?.count().await?, 3);
+        query.stop().await
+    })
+    .unwrap();
+    drop(done);
+    served.join().unwrap();
+}
+
+#[test]
+fn a_socket_query_is_refused_where_an_egress_policy_is_enforced() {
+    let runtime = EngineRuntime::builder()
+        .config("krishiv.io.egress.privateAddresses", "deny")
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(runtime).build().unwrap();
+    let writer = lines(&s, 1).write_stream().format("noop");
+    let refused = block_on(writer.start()).unwrap_err();
+    assert_eq!(refused.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(
+        refused.to_string().contains("krishiv.io.egress"),
+        "{refused}"
+    );
+    assert!(s.streams().active().is_empty());
+}
+
+#[test]
+fn a_socket_stream_checks_its_options_and_schema_at_load() {
+    let s = Session::new().unwrap();
+    let class = |reader: krishiv_session::DataStreamReader| {
+        reader.load().unwrap_err().error_class().name().to_owned()
+    };
+    let socket = || s.read_stream().format("socket");
+    assert_eq!(class(socket()), "_LEGACY_ERROR_TEMP_1295");
+    let hosted = || socket().option("host", "localhost");
+    assert_eq!(class(hosted()), "_LEGACY_ERROR_TEMP_1296");
+    let full = || hosted().option("port", "9999");
+    let bad = full().option("includeTimestamp", "maybe");
+    assert_eq!(class(bad), "_LEGACY_ERROR_TEMP_1297");
+    // The schema is refused before the options are looked at.
+    let schema = socket().schema_ddl("a INT").unwrap();
+    assert_eq!(class(schema), "_LEGACY_ERROR_TEMP_2242");
+    let stamped = full().option("includeTimestamp", "true").load().unwrap();
+    let schema = block_on(stamped.schema()).unwrap();
+    let names: Vec<_> = schema.fields().iter().map(|f| f.name()).collect();
+    assert_eq!(names, ["value", "timestamp"]);
 }

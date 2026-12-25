@@ -121,8 +121,8 @@ impl std::fmt::Debug for QueryRun {
 ///
 /// # Errors
 /// A refused start (S0 §5.4), a source, sink, task or checkpoint failure, and
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous or real-time trigger or a start that would fall
-/// back past a damaged checkpoint.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous or real-time trigger, a bounded trigger with a
+/// source that refuses it, or a start that would fall back past a damaged checkpoint.
 pub async fn run_query<C: StartChecks + Sync>(
     run: QueryRun,
     checks: &C,
@@ -134,6 +134,16 @@ pub async fn run_query<C: StartChecks + Sync>(
     let profile = Profile::of_trigger(run.trigger, Duration::ZERO);
     if matches!(profile, Profile::Continuous { .. }) {
         return Err(unsupported("a continuous or real-time trigger"));
+    }
+    let bounded = matches!(
+        run.trigger,
+        StreamTrigger::Once | StreamTrigger::AvailableNow
+    );
+    if bounded && run.lowered.source().refuses_bounded_triggers() {
+        return Err(unsupported(&format!(
+            "Trigger.AvailableNow or Trigger.Once with the source {}, whose messages are still at the broker when the query starts",
+            run.source.name
+        )));
     }
     let writer = WriterId::random();
     let log = CheckpointLog::new(run.root.clone(), writer);
@@ -177,6 +187,21 @@ async fn run_generation(
     let restored = started.restored.as_ref();
     if restored.is_some_and(|m| !m.state.is_empty()) {
         return Err(unsupported("restoring operator state"));
+    }
+    // The source was built, with its id, before the start read the checkpoint.
+    if !matches!(started.sources.as_slice(), [s] if s.id == run.source.id) {
+        return Err(unsupported(
+            "a source whose id is not its place in the plan",
+        ));
+    }
+    for removed in &started.removed_sources {
+        env.warn(&format!(
+            "the checkpoint's source {} is no longer in the query; its id is not used again",
+            removed
+                .name
+                .as_deref()
+                .map_or_else(|| removed.id.to_string(), |n| format!("`{n}`"))
+        ));
     }
     if started.failed_starts.warn() {
         env.warn(&format!(
@@ -257,7 +282,7 @@ async fn run_generation(
     let config = LoopConfig {
         generation: started.generation,
         writer,
-        sources: vec![run.source.id],
+        sources: started.sources.clone(),
         tasks: task_ids,
         limit: run.limit.clone(),
         conf,

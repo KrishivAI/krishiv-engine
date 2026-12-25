@@ -9,6 +9,9 @@ use krishiv_common::error::{
     LegacyErrorTemp2048, LegacyErrorTemp2242,
 };
 use krishiv_plan::{AttrId, BoundColumn, LogicalPlan, PlanNode, ReadSource, StreamScan};
+use krishiv_stream::StreamSource;
+use krishiv_stream::sources::socket::SocketSource;
+use krishiv_types::stream::SourceId;
 use krishiv_types::{DataType, StructField, StructType};
 
 use super::{Options, STREAMS_READ, is_file_format, is_known, one_path, option, set_option};
@@ -34,7 +37,8 @@ impl DataStreamReader {
         }
     }
 
-    /// The source: `rate`, `rate-micro-batch` or a file format, ignoring case (default `parquet`).
+    /// The source: `rate`, `rate-micro-batch`, `socket` (for tests only: a restarted query cannot read its lines
+    /// again) or a file format, ignoring case (default `parquet`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -111,8 +115,8 @@ impl DataStreamReader {
     ///
     /// # Errors
     /// As Spark at `load`: `DATA_SOURCE_NOT_FOUND`; a file source with no path or no schema; a schema
-    /// for a source that has its own. `KRISHIV_UNSUPPORTED_FEATURE` for a source that cannot be
-    /// streamed yet.
+    /// for a source that has its own; `socket` without a `host` or `port`. `KRISHIV_UNSUPPORTED_FEATURE` for a source
+    /// that cannot be streamed yet.
     pub fn load(mut self) -> Result<DataFrame, KrishivError> {
         let name = super::provider(&self.format);
         if !is_known(&name) {
@@ -133,6 +137,22 @@ impl DataStreamReader {
                 StructField::new("value", DataType::Long, true),
             ]);
             (ReadSource::files(name, Vec::new(), self.options), schema)
+        } else if name == "socket" {
+            if self.schema.is_some() {
+                return Err(LegacyErrorTemp2242 {
+                    provider: "TextSocketSourceProvider".to_owned(),
+                }
+                .into());
+            }
+            // Checks the options, as Spark does at `load`. It connects only when a query runs.
+            let options = crate::stream::plain(&self.options)?;
+            let source = SocketSource::try_new(SourceId(0), &options)?;
+            let mut fields = vec![StructField::new("value", DataType::String, true)];
+            if source.schema().fields().len() > 1 {
+                fields.push(StructField::new("timestamp", DataType::Timestamp, true));
+            }
+            let source = ReadSource::files(name, Vec::new(), self.options);
+            (source, StructType::new(fields))
         } else if is_file_format(&name) {
             let Some(path) = option(&self.options, "path").cloned() else {
                 return Err(LegacyErrorTemp2047 {}.into());

@@ -12,6 +12,7 @@ import sys
 import threading
 import uuid
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -391,8 +392,35 @@ def test_calls_the_engine_lacks_are_not_implemented(
     assert condition(caught) == "NOT_IMPLEMENTED"
 
 
-def test_what_the_runtime_cannot_run_yet_is_refused_at_start(ticks: DataFrame, tmp_path) -> None:
-    writer = ticks.writeStream.format("noop").option("checkpointLocation", str(tmp_path / "ckpt"))
+def test_a_query_goes_on_from_its_checkpoint_location(ticks: DataFrame, tmp_path: Path) -> None:
+    def run(until: int) -> tuple[StreamingQuery, dict[int, list[int]]]:
+        batches: dict[int, list[int]] = {}
+        reached = threading.Event()
+
+        def save(batch: DataFrame, batch_id: int) -> None:
+            batches[batch_id] = sorted(row.value for row in batch.collect())
+            if batch_id >= until:
+                reached.set()
+
+        writer = ticks.writeStream.option("checkpointLocation", str(tmp_path / "ckpt"))
+        query = writer.foreachBatch(save).start()
+        assert reached.wait(WAIT)
+        query.stop()
+        return query, batches
+
+    first, before = run(2)
+    last = max(before)
+    second, after = run(last + 2)
+    assert second.id == first.id
+    assert second.runId != first.runId
+    # The last batch comes again when the first run stopped before its commit.
+    assert min(after) in (last, last + 1)
+    for batch_id, values in (before | after).items():
+        assert values == list(range(batch_id * 5, batch_id * 5 + 5))
+
+
+def test_what_the_runtime_cannot_run_yet_is_refused_at_start(ticks: DataFrame) -> None:
+    writer = ticks.writeStream.format("noop").partitionBy("value")
     with pytest.raises(errors.PySparkException) as caught:
         writer.start()
     assert condition(caught) == "KRISHIV_UNSUPPORTED_FEATURE"

@@ -55,6 +55,8 @@ fn restore() -> GenerationRestore {
     GenerationRestore {
         restored_from: Some(3),
         fall_back: None,
+        sources: Vec::new(),
+        next_source_id: 0,
     }
 }
 
@@ -324,4 +326,24 @@ async fn metadata_missing_beside_epochs_is_refused_and_not_made() {
         );
         assert!(!log.has_metadata().await.unwrap(), "{file}");
     }
+}
+
+#[tokio::test]
+async fn the_newest_restore_is_read_and_a_damaged_one_is_not_skipped() {
+    let (store, log) = log();
+    assert!(log.newest_restore().await.unwrap().is_none());
+    for g in [2, 10] {
+        let r = GenerationRestore {
+            next_source_id: g,
+            ..restore()
+        };
+        assert!(log.create_restore(g, &r).await.is_ok());
+    }
+    put_raw(&store, "generations/11", b"no restore yet").await;
+    let (g, r) = log.newest_restore().await.unwrap().unwrap();
+    assert_eq!((g, r.map(|r| r.next_source_id)), (10, Ok(10)));
+    put_raw(&store, "generations/12.restore", b"damaged").await;
+    let (g, r) = log.newest_restore().await.unwrap().unwrap();
+    assert_eq!(g, 12);
+    assert!(r.is_err_and(|e| e.is_corrupt()));
 }

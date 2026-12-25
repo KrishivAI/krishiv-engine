@@ -17,8 +17,8 @@ use krishiv_session::{
 };
 use serde_json::{Map, Value};
 
-/// What this engine answers where Spark starts the query: a checkpoint location, which these queries set, is not
-/// supported yet.
+/// What this engine answers where Spark starts the query and it cannot run it yet: these queries read `rate`, and
+/// most have an operator without a streaming form.
 const ACCEPTED: &str = "KRISHIV_UNSUPPORTED_FEATURE";
 
 fn cases(prefix: &str) -> Vec<(String, Value)> {
@@ -80,12 +80,13 @@ fn difference(want: &Value, got: &Result<(), KrishivError>) -> Option<String> {
     };
     if let Some(want) = want.as_str() {
         let same = match got {
-            Ok(()) => want == "ok",
+            Ok(()) => want == "ok" || want == "started",
             Err(e) => {
+                let text = e.to_string();
                 want == "started"
                     && e.error_class().name() == ACCEPTED
-                    && e.to_string()
-                        .contains("a streaming query with a checkpoint location")
+                    && (text.contains("running a streaming query over")
+                        || text.contains("in a streaming query"))
             }
         };
         return (!same).then(|| format!("Spark: {want}; got {shown}"));
@@ -131,6 +132,7 @@ fn report(differences: &[String]) {
 #[test]
 fn queries_start_or_are_refused_as_spark_does() {
     let mut differences = Vec::new();
+    let dir = tempfile::tempdir().unwrap();
     for (id, case) in cases("query-") {
         let started = block_on(async {
             let session = session().await?;
@@ -146,10 +148,11 @@ fn queries_start_or_are_refused_as_spark_does() {
             df.write_stream()
                 .format("noop")
                 .output_mode(case["mode"].as_str().unwrap())
-                .option("checkpointLocation", "/nonexistent/c")
+                .option("checkpointLocation", dir.path().join(&id).to_str().unwrap())
                 .start()
+                .await?
+                .stop()
                 .await
-                .map(drop)
         });
         if let Some(d) = difference(&case["result"], &started) {
             differences.push(format!("{id}: {d}"));

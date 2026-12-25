@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `DataStreamWriter::start` past its checks: from the analyzed frame to a running query.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
 use arrow_schema::SchemaRef;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
 use krishiv_plan::ReadSource;
-use krishiv_plan::analyzer::{OutputMode, SecurableUse, authorize};
+use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
+use krishiv_stream::checkpoint_log::CheckpointLog;
+use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
 use krishiv_stream::lower::{SourceBinding, lower};
 use krishiv_stream::sinks::console::ConsoleSink;
@@ -19,8 +21,10 @@ use krishiv_stream::sinks::foreach::{
 };
 use krishiv_stream::sinks::memory::{MemorySink, OutputMode as MemoryMode};
 use krishiv_stream::sources::rate::RateMicroBatchSource;
+use krishiv_stream::sources::rate_per_second::RateSource;
+use krishiv_stream::sources::socket::SocketSource;
 use krishiv_stream::trigger::StreamTrigger;
-use krishiv_stream::{ReadLimit, StreamSink};
+use krishiv_stream::{ReadLimit, StreamSink, StreamSource, WriterId};
 use krishiv_types::stream::{SinkId, SourceId};
 
 use super::StreamingQuery;
@@ -29,7 +33,7 @@ use super::run::{self, Checkpoint, SinkFactory, Starting};
 use crate::streams::DeliveryGuarantee;
 use crate::{DataFrame, Session};
 
-/// Where a query writes. Each of these takes a temporary checkpoint folder.
+/// Where a query writes. Each of these takes a temporary checkpoint folder when the query names none.
 #[derive(Clone)]
 pub(crate) enum Target {
     Memory,
@@ -72,6 +76,8 @@ pub(crate) struct Request {
     pub(crate) target: Target,
     pub(crate) options: BTreeMap<String, OptionValue>,
     pub(crate) trigger: StreamTrigger,
+    /// The checkpoint folder the user named.
+    pub(crate) checkpoint: Option<String>,
 }
 
 /// Starts the query of `df`. Runs on the session's executor.
@@ -81,13 +87,12 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
     let rights = Rights::of(&session.state, recheck(&df, &reads));
     let analysis = df.analysis().await?;
-    // Set once: `reads` was made above and nothing else fills it.
-    let _ = reads.set(analysis.analyzed.securables.clone());
+    let mut uses = analysis.analyzed.securables.clone();
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let mut facts = None;
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
-        let (binding, found) = source(scan)?;
+        let (binding, found) = source(&session, scan)?;
         facts = Some(found);
         Ok(binding)
     })?;
@@ -97,7 +102,21 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())
         .flatten();
-    let sink = sink(&session, &request, &schema)?;
+    let mut restoring = None;
+    let checkpoint = match &request.checkpoint {
+        Some(text) => {
+            let (root, location) = session.checkpoint_root(text, &analysis.env).await?;
+            uses.extend(location_uses(&location));
+            if matches!(request.target, Target::Memory) {
+                restoring = memory_restart(&session, &root, &location, request.mode).await?;
+            }
+            Checkpoint::At(root)
+        }
+        None => Checkpoint::Temporary,
+    };
+    // Set once: `reads` was made above and nothing else fills it.
+    let _ = reads.set(uses);
+    let sink = sink(&session, &request, &schema, restoring)?;
     let query = run::start(
         &session.state,
         Starting {
@@ -109,7 +128,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             guarantee: DeliveryGuarantee::AtLeastOnce,
             trigger: request.trigger,
             plan: plan.to_string(),
-            checkpoint: Checkpoint::Temporary,
+            checkpoint,
             rights,
         },
     )
@@ -133,7 +152,46 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     Ok(query)
 }
 
-/// Asks the policy again for what the query's analysis read. The query is not analyzed again: that would follow a
+/// The folder of epoch records a memory query goes on from, `None` for a new query. Only a complete result can go on
+/// from a checkpoint: the rows of the other modes were in the memory of the earlier run. Asked before the query is
+/// registered, so a refused start leaves a running query of the same checkpoint alone.
+async fn memory_restart(
+    session: &Session,
+    root: &CheckpointRoot,
+    location: &str,
+    mode: OutputMode,
+) -> Result<Option<String>, KrishivError> {
+    let log = CheckpointLog::new(root.clone(), WriterId::random());
+    let recorded = session
+        .state
+        .runtime
+        .executor()
+        .io_handle()
+        .spawn(async move { log.has_epoch_records().await })
+        .await
+        .map_err(|e| {
+            crate::partitions::internal(format!("reading a checkpoint did not end: {e}"))
+        })??;
+    if !recorded {
+        return Ok(None);
+    }
+    let checkpoint_path = format!("{location}/offsets");
+    if mode == OutputMode::Complete {
+        return Ok(Some(checkpoint_path));
+    }
+    Err(LegacyErrorTemp1299 { checkpoint_path }.into())
+}
+
+/// The rights a query needs on its checkpoint folder for as long as it runs: those its start asked for.
+fn location_uses(location: &str) -> [SecurableUse; 2] {
+    [Privilege::Modify, Privilege::Create].map(|privilege| SecurableUse {
+        securable: Securable::Path(OptionValue::from_user("path", location)),
+        privilege,
+        columns: BTreeSet::new(),
+    })
+}
+
+/// Asks the policy again for what the query's analysis read and for its checkpoint folder. The query is not analyzed again: that would follow a
 /// temporary view replaced since the start. Holds no session, and keeps what the frame must keep alive.
 fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck {
     let policy = Arc::clone(&df.session.state.policy);
@@ -157,25 +215,51 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
 }
 
 /// The running source of a scan. A source this build cannot run is refused by its name.
-fn source(scan: &StreamSourcePlan) -> Result<(SourceBinding, SourceFacts), KrishivError> {
+fn source(
+    session: &Session,
+    scan: &StreamSourcePlan,
+) -> Result<(SourceBinding, SourceFacts), KrishivError> {
     let id = SourceId(0);
+    let bound = |source: Arc<dyn StreamSource>, format: &str| {
+        (
+            SourceBinding {
+                source,
+                columns: (0..scan.output.len()).collect(),
+            },
+            SourceFacts {
+                id,
+                name: format.to_owned(),
+                supports_available_now: false,
+                read_limit: None,
+            },
+        )
+    };
     match &scan.source {
         ReadSource::Files {
             format, options, ..
         } if format == "rate-micro-batch" => {
             let source = RateMicroBatchSource::try_new(id, &plain(options)?)?;
-            Ok((
-                SourceBinding {
-                    source: Arc::new(source),
-                    columns: (0..scan.output.len()).collect(),
-                },
-                SourceFacts {
-                    id,
-                    name: format.clone(),
-                    supports_available_now: false,
-                    read_limit: None,
-                },
-            ))
+            Ok(bound(Arc::new(source), format))
+        }
+        ReadSource::Files {
+            format, options, ..
+        } if format == "rate" => {
+            let source = RateSource::try_new(id, &plain(options)?)?;
+            Ok(bound(Arc::new(source), format))
+        }
+        ReadSource::Files {
+            format, options, ..
+        } if format == "socket" => {
+            // The source opens a plain TCP connection, which the policy's connector never sees.
+            if session.state.runtime.egress_policy().enforced() {
+                return Err(crate::streaming::unsupported(
+                    "the `socket` source while an egress policy (krishiv.io.egress.*) is enforced: it connects to \
+                     its host directly and cannot follow the policy"
+                        .into(),
+                ));
+            }
+            let source = SocketSource::try_new(id, &plain(options)?)?;
+            Ok(bound(Arc::new(source), format))
         }
         ReadSource::Files { format, .. } => Err(crate::streaming::unsupported(format!(
             "running a streaming query over the `{format}` source"
@@ -194,6 +278,7 @@ fn sink(
     session: &Session,
     request: &Request,
     schema: &SchemaRef,
+    restoring: Option<String>,
 ) -> Result<SinkFactory, KrishivError> {
     let id = SinkId::default_single();
     Ok(match request.target.clone() {
@@ -206,7 +291,7 @@ fn sink(
                 OutputMode::Complete => MemoryMode::Complete,
             };
             Box::new(move |_| {
-                let sink = MemorySink::open(&tables, &name, id, mode, None)?;
+                let sink = MemorySink::open(&tables, &name, id, mode, restoring.as_deref())?;
                 Ok(Arc::new(sink) as Arc<dyn StreamSink>)
             })
         }
@@ -265,7 +350,7 @@ fn print(text: &str) {
 }
 
 /// Options as text. No source or sink here takes a secret, so one is refused, not shown.
-fn plain(
+pub(crate) fn plain(
     options: &BTreeMap<String, OptionValue>,
 ) -> Result<BTreeMap<String, String>, KrishivError> {
     options
