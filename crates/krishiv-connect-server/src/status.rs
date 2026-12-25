@@ -325,7 +325,7 @@ const ILLEGAL_ARGUMENT_CHAIN: &[&str] = classes!(
 /// (the `reason` parameter carries Java's message). Spark 4.2.0
 /// `buildStatusFromThrowable` sends such an exception's message alone and
 /// only `classes` in the metadata.
-fn java_exception(error: &KrishivError) -> Option<(Vec<&str>, String)> {
+pub(crate) fn java_exception(error: &KrishivError) -> Option<(Vec<&str>, String)> {
     let parameter = |name: &str| {
         error
             .message_parameters()

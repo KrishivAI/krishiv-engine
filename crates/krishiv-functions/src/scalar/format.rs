@@ -16,8 +16,10 @@
 //! raises as a `java.util.*Exception` (Spark gives it no error class) is
 //! `KRISHIV_INVALID_FORMAT_STRING` carrying that exception's class
 //! (`exception`) and its exact message (`reason`), which Spark Connect sends
-//! as Java's (`krishiv-connect-server` `status.rs`). `%0$` is Spark's own
-//! `INVALID_PARAMETER_VALUE.ZERO_INDEX`. Goldens: the Spark 4.2.0 grid
+//! as Java's (`krishiv-connect-server` `status.rs`). A literal format that
+//! contains `%0$` is Spark's own `INVALID_PARAMETER_VALUE.ZERO_INDEX`, raised
+//! when the call is bound, before Java parses anything; a format from a column
+//! goes to Java, whose exception it gets. Goldens: the Spark 4.2.0 grid
 //! `tests/fixtures/spark-4.2.0/format-string-grid.json` (`spark_grid`).
 
 use std::sync::Arc;
@@ -36,7 +38,7 @@ use krishiv_common::error::{
 use krishiv_kernels::hash::murmur3_bytes;
 use krishiv_kernels::text::{java_decimal_string, java_double_string, java_float_string32};
 
-use super::args::{Inputs, is_string, unsupported};
+use super::args::{Inputs, is_string, to_utf8, unsupported};
 use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
 
 /// Every name this family binds.
@@ -293,9 +295,14 @@ fn parse_spec(chars: &[char], at: &mut usize) -> Result<Spec, KrishivError> {
     } else {
         None
     };
-    let date_time = matches!(chars.get(*at), Some('t' | 'T'));
+    let mut date_time = matches!(chars.get(*at), Some('t' | 'T'));
     if date_time {
         *at += 1;
+        // With no conversion after it, Java reads the `t` as the conversion.
+        if !matches!(chars.get(*at), Some(&c) if c.is_ascii_alphabetic() || c == '%') {
+            *at -= 1;
+            date_time = false;
+        }
     }
     let conv = match chars.get(*at) {
         Some(&c) if c.is_ascii_alphabetic() || c == '%' => c,
@@ -311,14 +318,6 @@ fn parse_spec(chars: &[char], at: &mut usize) -> Result<Spec, KrishivError> {
                     "IllegalFormatArgumentIndexException",
                     "Format argument index: (not representable as int)",
                 ));
-            }
-            // Spark's own check finds `%0$` before Java sees it.
-            Some(0) if run.1 - run.0 == 1 => {
-                return Err(InvalidParameterValueZeroIndex {
-                    function_name: "`format_string`".to_owned(),
-                    parameter: "`strfmt`".to_owned(),
-                }
-                .into());
             }
             Some(0) => {
                 return Err(java(
@@ -543,17 +542,25 @@ impl Dec {
                 dp: 0,
             };
         }
-        let text = format!("{a:e}");
-        let (mantissa, exp) = text.split_once('e').unwrap_or((&text, "0"));
-        let digits = mantissa
+        // Java's shortest digits: it writes at least two, so the smallest
+        // subnormal is `4.9E-324` where one digit (`5e-324`) would round-trip.
+        let text = java_double_string(a);
+        let (mantissa, exp) = text.split_once('E').unwrap_or((&text, "0"));
+        let (whole, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let mut digits: Vec<u8> = whole
             .bytes()
-            .filter(u8::is_ascii_digit)
+            .chain(frac.bytes())
             .map(|b| b - b'0')
             .collect();
-        Self {
-            digits,
-            dp: exp.parse::<i32>().unwrap_or(0) + 1,
+        let zeros = digits.iter().take_while(|d| **d == 0).count();
+        digits.drain(..zeros);
+        while digits.last() == Some(&0) {
+            digits.pop();
         }
+        // Both counts are a few dozen digits at most.
+        let dp = exp.parse::<i32>().unwrap_or(0) + i32::try_from(whole.len()).unwrap_or(0)
+            - i32::try_from(zeros).unwrap_or(0);
+        Self { digits, dp }
     }
 
     /// Keeps `keep` digits, rounding half up.
@@ -918,7 +925,9 @@ fn java_double_digits(d: f64) -> Option<(i128, i32)> {
 fn scala_decimal_hash(unscaled: i128, scale: i8) -> u32 {
     let (u, s) = strip_zeros(unscaled, i32::from(scale));
     if s <= 0 {
-        // The whole value is no larger than `unscaled`, so it fits.
+        // With a scale of zero or more the whole value is no larger than
+        // `unscaled`. A negative scale (a legacy switch) can put it past
+        // `i128`: the hash then differs from Spark's.
         let whole = 10_i128
             .checked_pow(s.unsigned_abs())
             .and_then(|p| u.checked_mul(p))
@@ -1098,7 +1107,12 @@ fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
             };
             let c = u32::try_from(*n)
                 .ok()
-                .and_then(char::from_u32)
+                // A lone surrogate is a code point to Java, and Spark's UTF-8
+                // encoding of the result writes it as `?`.
+                .and_then(|u| match u {
+                    0xD800..=0xDFFF => Some('?'),
+                    _ => char::from_u32(u),
+                })
                 .ok_or_else(|| {
                     java(
                         "IllegalFormatCodePointException",
@@ -1120,31 +1134,45 @@ fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
     }
 }
 
-/// `format` over `args`: every specifier is parsed before any argument is
-/// formatted, as Java's `Formatter.format` does.
-fn format(fmt: &str, args: &[Val]) -> Result<String, KrishivError> {
-    enum Piece {
-        Text(char),
-        Spec(Spec),
-    }
+/// A format string parsed: the text between specifiers, and the specifiers.
+enum Piece {
+    Text(String),
+    Spec(Spec),
+}
+
+/// Parses every specifier of `fmt`, as Java's `Formatter.format` does before
+/// it formats any argument.
+fn parse(fmt: &str) -> Result<Vec<Piece>, KrishivError> {
     let chars: Vec<char> = fmt.chars().collect();
     let mut pieces = Vec::new();
+    let mut text = String::new();
     let mut at = 0usize;
     while at < chars.len() {
         let c = chars[at];
         at += 1;
-        pieces.push(if c == '%' {
-            Piece::Spec(parse_spec(&chars, &mut at)?)
-        } else {
-            Piece::Text(c)
-        });
+        if c != '%' {
+            text.push(c);
+            continue;
+        }
+        if !text.is_empty() {
+            pieces.push(Piece::Text(std::mem::take(&mut text)));
+        }
+        pieces.push(Piece::Spec(parse_spec(&chars, &mut at)?));
     }
-    let mut out = String::with_capacity(fmt.len() + 16);
+    if !text.is_empty() {
+        pieces.push(Piece::Text(text));
+    }
+    Ok(pieces)
+}
+
+/// A parsed format over `args`.
+fn apply(pieces: &[Piece], args: &[Val]) -> Result<String, KrishivError> {
+    let mut out = String::new();
     let (mut next, mut last) = (0usize, None::<usize>);
     for piece in pieces {
         let spec = match piece {
-            Piece::Text(c) => {
-                out.push(c);
+            Piece::Text(text) => {
+                out.push_str(text);
                 continue;
             }
             Piece::Spec(spec) => spec,
@@ -1160,7 +1188,7 @@ fn format(fmt: &str, args: &[Val]) -> Result<String, KrishivError> {
                 continue;
             }
             '%' => {
-                out.push_str(&pad("%".to_owned(), &spec));
+                out.push_str(&pad("%".to_owned(), spec));
                 continue;
             }
             _ => {}
@@ -1181,12 +1209,18 @@ fn format(fmt: &str, args: &[Val]) -> Result<String, KrishivError> {
         };
         let v = args.get(idx).ok_or_else(missing)?;
         last = Some(idx);
-        out.push_str(&format_one(v, &spec)?);
+        out.push_str(&format_one(v, spec)?);
         if out.len() > MAX_ROW {
             return Err(too_big(out.len()));
         }
     }
     Ok(out)
+}
+
+/// `format` over `args`.
+#[cfg(test)]
+fn format(fmt: &str, args: &[Val]) -> Result<String, KrishivError> {
+    apply(&parse(fmt)?, args)
 }
 
 // ---------------------------------------------------------------------------
@@ -1264,6 +1298,17 @@ fn bind_format(args: &[BindArg]) -> Result<Binding, KrishivError> {
     if !args[1..].iter().all(|a| supported(&a.data_type())) {
         return Err(bad_types("format_string", args));
     }
+    // Spark looks for `%0$` in a literal format when it builds the expression.
+    if let BindArg::Literal(literal) = &args[0] {
+        let text = to_utf8(literal.as_ref())?;
+        if text.is_valid(0) && text.value(0).contains("%0$") {
+            return Err(InvalidParameterValueZeroIndex {
+                function_name: "`format_string`".to_owned(),
+                parameter: "`strfmt`".to_owned(),
+            }
+            .into());
+        }
+    }
     let count = args.len();
     Ok(Binding::new(DataType::Utf8, move |x: &Inputs<'_>| {
         let cols: Vec<ArrayRef> = (0..count)
@@ -1273,6 +1318,8 @@ fn bind_format(args: &[BindArg]) -> Result<Binding, KrishivError> {
         let mut out = arrow_array::builder::StringBuilder::new();
         let mut total = 0usize;
         let mut vals = Vec::with_capacity(count - 1);
+        // A literal or repeated format is parsed once.
+        let mut parsed: Option<(&str, Vec<Piece>)> = None;
         for i in 0..x.rows() {
             if fmt.is_null(i) {
                 out.append_null();
@@ -1280,7 +1327,12 @@ fn bind_format(args: &[BindArg]) -> Result<Binding, KrishivError> {
             }
             vals.clear();
             vals.extend(cols[1..].iter().map(|c| value_at(c, i)));
-            let text = format(fmt.value(i), &vals)?;
+            let pattern = fmt.value(i);
+            let pieces = match &mut parsed {
+                Some((last, pieces)) if *last == pattern => pieces,
+                slot => &mut slot.insert((pattern, parse(pattern)?)).1,
+            };
+            let text = apply(pieces, &vals)?;
             // The builder's offsets are i32: report instead of panicking.
             total = total.saturating_add(text.len());
             if total > i32::MAX as usize {
@@ -1304,8 +1356,8 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
 #[cfg(test)]
 mod tests {
     use arrow_array::{
-        Date32Array, DurationMicrosecondArray, IntervalYearMonthArray, Time64MicrosecondArray,
-        Time64NanosecondArray, TimestampMicrosecondArray,
+        Date32Array, DurationMicrosecondArray, IntervalYearMonthArray, StringArray,
+        Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray,
     };
 
     use super::*;
@@ -1590,6 +1642,22 @@ mod tests {
     }
 
     #[test]
+    fn a_literal_format_with_a_zero_index_is_refused_when_bound() {
+        for text in ["%q %0$s", "%%0$s"] {
+            let literal: ArrayRef = Arc::new(StringArray::from(vec![text]));
+            let arg = BindArg::Column {
+                ty: DataType::Utf8,
+                nullable: true,
+            };
+            let got = bind_format(&[BindArg::Literal(literal), arg]).map(|_| ());
+            assert!(
+                got.is_err_and(|e| e.error_class().name() == "INVALID_PARAMETER_VALUE.ZERO_INDEX"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn errors() {
         for (fmt, args) in [
             ("Hello %s", vec![]),
@@ -1627,7 +1695,27 @@ mod tests {
         ] {
             assert!(f(fmt, &args).starts_with("ERR"), "{fmt}");
         }
-        assert!(format("%0$s", &[s("x")]).is_err());
+        assert!(
+            f("%0$s", &[s("x")]).contains("Illegal format argument index = 0"),
+            "a format from a column goes to Java"
+        );
+        // Every specifier is parsed before any argument is read.
+        assert!(f("%d %q", &[s("x")]).contains("Conversion = 'q'"));
+        assert!(f("%2$s %<s %s %s", &[s("x")]).contains("Format specifier '%2$s'"));
+        assert!(f("%5t", &[i(1)]).contains("Conversion = 't'"));
+        assert_eq!(f("%c%C", &[i(0xD800), i(0xDFFF)]), "??");
+        assert!(f("%c", &[i(0x11_0000)]).starts_with("ERR"));
+        assert_eq!(
+            f(
+                "%e|%g|%.3g",
+                &[
+                    Val::F64(f64::from_bits(1)),
+                    Val::F64(f64::from_bits(1)),
+                    Val::F64(f64::from_bits(1)),
+                ]
+            ),
+            "4.900000e-324|4.90000e-324|4.90e-324"
+        );
         assert_eq!(
             f("%E %G", &[Val::F64(f64::NAN), Val::F64(f64::INFINITY)]),
             "NAN INFINITY"
