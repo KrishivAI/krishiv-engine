@@ -24,13 +24,24 @@ struct ChangeMetadata {
     last_in_commit: bool,
 }
 
+fn create_with_feed(path: &str) -> String {
+    format!(
+        "CREATE TABLE delta.`{path}` (id INT) USING delta \
+         TBLPROPERTIES (delta.enableChangeDataFeed = true)"
+    )
+}
+
 /// The first message of a subscription to `relation` from the latest commit.
 fn subscribe_to(relation: String) -> FlightData {
+    subscribe_since(relation, "latest")
+}
+
+fn subscribe_since(relation: String, since: &str) -> FlightData {
     let command = Any {
         type_url: "type.googleapis.com/krishiv.subscribe.v1.Subscribe".to_owned(),
         value: Subscribe {
             relation,
-            since: "latest".to_owned(),
+            since: since.to_owned(),
         }
         .encode_to_vec()
         .into(),
@@ -44,14 +55,9 @@ async fn a_commit_is_delivered_with_its_position() {
     let mut h = start(FlightSqlConfig::default()).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("t").display().to_string();
-    update(
-        &mut h,
-        OPS,
-        None,
-        &format!("CREATE TABLE delta.`{path}` (id INT) USING delta"),
-    )
-    .await
-    .expect("create");
+    update(&mut h, OPS, None, &create_with_feed(&path))
+        .await
+        .expect("create");
     let request = authed(
         futures::stream::iter([subscribe_to(format!("delta.`{path}`"))]),
         OPS,
@@ -108,14 +114,9 @@ async fn closing_the_session_ends_its_subscription() {
         .await
         .expect("set");
     let cookie = cookie.expect("cookie");
-    update(
-        &mut h,
-        OPS,
-        Some(&cookie),
-        &format!("CREATE TABLE delta.`{path}` (id INT) USING delta"),
-    )
-    .await
-    .expect("create");
+    update(&mut h, OPS, Some(&cookie), &create_with_feed(&path))
+        .await
+        .expect("create");
     let request = authed(
         futures::stream::iter([subscribe_to(format!("delta.`{path}`"))]),
         OPS,
@@ -144,4 +145,58 @@ async fn closing_the_session_ends_its_subscription() {
         .expect("in time")
         .expect_err("the stream ends with an error");
     assert!(e.message().contains("SESSION_CLOSED"), "{e:?}");
+}
+
+/// With no `since`, the current rows arrive as inserts, then the commits after them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_current_rows_come_before_later_commits() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("t").display().to_string();
+    for sql in [
+        create_with_feed(&path),
+        format!("INSERT INTO delta.`{path}` VALUES (1), (2)"),
+    ] {
+        update(&mut h, OPS, None, &sql).await.expect("setup");
+    }
+    let request = authed(
+        futures::stream::iter([subscribe_since(format!("delta.`{path}`"), "")]),
+        OPS,
+        None,
+    );
+    let response = h.client.do_exchange(request).await.expect("subscribe");
+    assert!(
+        response
+            .metadata()
+            .get("x-krishiv-subscribe-position")
+            .is_none(),
+        "no position before the rows"
+    );
+    let mut messages = response.into_inner();
+    let mut next = async || {
+        timeout(Duration::from_secs(30), messages.message())
+            .await
+            .expect("in time")
+            .expect("ok")
+            .expect("a message")
+    };
+    let mut positions = Vec::new();
+    // Each commit is a schema once, then rows until the message that completes it.
+    for sql in [None, Some(format!("INSERT INTO delta.`{path}` VALUES (3)"))] {
+        if let Some(sql) = sql {
+            update(&mut h, OPS, None, &sql).await.expect("insert");
+        }
+        loop {
+            let message = next().await;
+            if message.app_metadata.is_empty() {
+                continue;
+            }
+            let change = ChangeMetadata::decode(message.app_metadata.as_ref()).expect("metadata");
+            if change.last_in_commit {
+                positions.push(change.position);
+                break;
+            }
+        }
+    }
+    assert_ne!(positions[0], positions[1]);
 }

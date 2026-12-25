@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use arrow_array::RecordBatch;
 use krishiv_common::config::{ConfigValue, SUBSCRIBE_RETENTION};
-use krishiv_connectors_delta::cdf::{Position, Since, Subscription};
+use krishiv_connectors_delta::cdf::{Position, Since, SnapshotChanges, Subscription};
 use krishiv_exec::CancellationToken;
 use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_sql::ast::{DdlName, DeltaTarget};
@@ -15,12 +15,16 @@ use krishiv_sql::ast::{DdlName, DeltaTarget};
 use super::delta_writes::is_delta_path;
 use super::*;
 use crate::delta::DELTA;
+use crate::session::RecordBatchStream;
 
 /// One commit of a subscribed table.
 #[derive(Debug)]
 pub struct ChangeCommit {
     /// The token to resume after once these rows are processed.
     pub position: String,
+    /// Whether this is the last part of the commit: only then may `position` be resumed from.
+    /// The current state of a table (`since = "full"`) arrives in parts.
+    pub complete: bool,
     /// The changed rows, in the change data feed's columns.
     pub batches: Vec<RecordBatch>,
 }
@@ -34,7 +38,38 @@ pub struct TableSubscription {
     /// whose root was checked when the subscription opened.
     table: Option<Securable>,
     inner: Subscription,
+    /// The current state still to deliver, before the commits after it.
+    snapshot: Option<Snapshot>,
     cancel: Arc<CancellationToken>,
+}
+
+/// The rows of the table at the subscription's first position, part by part.
+struct Snapshot {
+    changes: SnapshotChanges,
+    rows: RecordBatchStream,
+    /// Read ahead, so that the last part is known to be the last.
+    next: Option<RecordBatch>,
+}
+
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("changes", &self.changes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Snapshot {
+    /// The next part with rows.
+    async fn read(&mut self) -> Result<Option<RecordBatch>, KrishivError> {
+        while let Some(batch) = self.rows.next().await {
+            let batch = batch?;
+            if batch.num_rows() > 0 {
+                return self.changes.inserts(&batch).map(Some);
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl Drop for TableSubscription {
@@ -44,10 +79,13 @@ impl Drop for TableSubscription {
 }
 
 impl TableSubscription {
-    /// Where the subscription stands.
+    /// Where the subscription stands; `None` until the current state it started from has been
+    /// delivered.
     #[must_use]
-    pub fn position(&self) -> String {
-        self.inner.position().to_string()
+    pub fn position(&self) -> Option<String> {
+        self.snapshot
+            .is_none()
+            .then(|| self.inner.position().to_string())
     }
 
     /// The next commit that changed rows, or `None` when the consumer has caught up (ask again
@@ -65,8 +103,28 @@ impl TableSubscription {
                 .authorize_privilege(table, Privilege::Select, StatementClass::Read)
                 .await?;
         }
+        if let Some(snapshot) = &mut self.snapshot {
+            let part = match snapshot.next.take() {
+                Some(part) => Some(part),
+                None => snapshot.read().await?,
+            };
+            if let Some(part) = part {
+                snapshot.next = snapshot.read().await?;
+                let complete = snapshot.next.is_none();
+                if complete {
+                    self.snapshot = None;
+                }
+                return Ok(Some(ChangeCommit {
+                    position: self.inner.position().to_string(),
+                    complete,
+                    batches: vec![part],
+                }));
+            }
+            self.snapshot = None;
+        }
         Ok(self.inner.next().await?.map(|c| ChangeCommit {
             position: c.position.to_string(),
+            complete: true,
             batches: c.batches,
         }))
     }
@@ -74,7 +132,8 @@ impl TableSubscription {
 
 impl Session {
     /// Subscribes to the changelog of the Delta table `relation` (a table name, or
-    /// `` delta.`path` ``). `since` is `"latest"` (only later commits) or a position a previous
+    /// `` delta.`path` ``). `since` is `"full"` or empty (the current rows as inserts, then the
+    /// later commits), `"latest"` (only later commits) or a position a previous
     /// subscription returned. `retention` overrides `krishiv.subscribe.retention`.
     ///
     /// Delivery is at least once: a consumer that resumes from the last position it processed
@@ -91,10 +150,9 @@ impl Session {
         since: &str,
         retention: Option<Duration>,
     ) -> Result<TableSubscription, KrishivError> {
-        let since = if since.eq_ignore_ascii_case("latest") {
+        let full = since.is_empty() || since.eq_ignore_ascii_case("full");
+        let since = if full || since.eq_ignore_ascii_case("latest") {
             Since::Latest
-        } else if since.eq_ignore_ascii_case("full") {
-            return Err(unsupported("a changelog subscription since `full`"));
         } else {
             Since::Position(since.parse::<Position>()?)
         };
@@ -142,11 +200,43 @@ impl Session {
             .await?;
         let (engine, cancel) = env.catalog.delta.long_lived_engine(&found.source)?;
         let inner = Subscription::open(engine, since, retention).await?;
+        let snapshot = if full {
+            // Qualified, so that a temporary view of the same name does not stand in.
+            let from = if by_path {
+                relation.to_owned()
+            } else {
+                format!(
+                    "{}.{}.{}",
+                    quoted(crate::catalog::CATALOG),
+                    quoted(&name.namespace),
+                    quoted(&name.name)
+                )
+            };
+            let changes = inner.snapshot().await?;
+            let version = inner.position().version();
+            let rows = self
+                .sql(&format!("SELECT * FROM {from} VERSION AS OF {version}"))
+                .await?
+                .execute_stream()
+                .await?;
+            Some(Snapshot {
+                changes,
+                rows,
+                next: None,
+            })
+        } else {
+            None
+        };
         Ok(TableSubscription {
             session: self.clone(),
             table,
             inner,
+            snapshot,
             cancel,
         })
     }
+}
+
+fn quoted(part: &str) -> String {
+    format!("`{}`", part.replace('`', "``"))
 }

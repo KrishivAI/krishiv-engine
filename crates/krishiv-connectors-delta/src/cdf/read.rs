@@ -13,7 +13,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use arrow_array::RecordBatch;
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{Schema, SchemaRef};
 use delta_kernel::schema::{DataType, StructField, StructType};
 use delta_kernel::table_changes::TableChanges;
@@ -235,6 +235,14 @@ impl ChangeBatches {
 /// `batch` in `schema`'s types: the kernel's strings are `Utf8`, the engine's `Utf8View`; its
 /// change columns are non-null, Spark's nullable.
 fn conform(schema: &SchemaRef, batch: &RecordBatch) -> Result<RecordBatch, KrishivError> {
+    conform_columns(schema, batch.columns())
+}
+
+/// A batch of `columns`, in `schema`'s order, cast to its types.
+pub(super) fn conform_columns(
+    schema: &SchemaRef,
+    columns: &[ArrayRef],
+) -> Result<RecordBatch, KrishivError> {
     let fail = |e: arrow_schema::ArrowError| -> KrishivError {
         InternalError {
             message: format!("change feed batch: {e}"),
@@ -244,7 +252,7 @@ fn conform(schema: &SchemaRef, batch: &RecordBatch) -> Result<RecordBatch, Krish
     let columns = schema
         .fields()
         .iter()
-        .zip(batch.columns())
+        .zip(columns)
         .map(|(field, column)| {
             if column.data_type() == field.data_type() {
                 Ok(Arc::clone(column))

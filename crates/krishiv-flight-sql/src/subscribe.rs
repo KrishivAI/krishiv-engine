@@ -31,7 +31,8 @@ use crate::status::flight_status;
 /// The `Any` type URL of [`Subscribe`].
 pub(crate) const SUBSCRIBE_TYPE_URL: &str = "type.googleapis.com/krishiv.subscribe.v1.Subscribe";
 
-/// The response header naming the position the subscription starts after.
+/// The response header naming the position the subscription starts after; absent for a
+/// subscription from the current state, whose position arrives with its last rows.
 pub(crate) const POSITION_HEADER: &str = "x-krishiv-subscribe-position";
 
 /// How long to wait before looking for a new commit again.
@@ -46,7 +47,7 @@ pub(crate) struct Subscribe {
     /// The table: `[catalog.][schema.]name` or ``delta.`path` ``.
     #[prost(string, tag = "1")]
     pub relation: String,
-    /// `"latest"` or a position token.
+    /// `"full"` (the default, also when empty), `"latest"` or a position token.
     #[prost(string, tag = "2")]
     pub since: String,
     /// How long a subscriber may fall behind; `krishiv.subscribe.retention` when absent.
@@ -117,7 +118,8 @@ impl FlightSqlServer {
         };
         let position = subscription
             .position()
-            .parse()
+            .map(|p| p.parse())
+            .transpose()
             .map_err(|_| Status::internal("a position that is not a header value"))?;
         let mut acks = JoinSet::new();
         acks.spawn(async move {
@@ -135,7 +137,9 @@ impl FlightSqlServer {
             _acks: acks,
         };
         let mut response = Response::new(futures::stream::unfold(cursor, next_message).boxed());
-        response.metadata_mut().insert(POSITION_HEADER, position);
+        if let Some(position) = position {
+            response.metadata_mut().insert(POSITION_HEADER, position);
+        }
         Ok(response)
     }
 }
@@ -203,7 +207,7 @@ async fn encode(
     for (i, message) in messages.iter_mut().enumerate().skip(data) {
         message.app_metadata = ChangeMetadata {
             position: commit.position.clone(),
-            last_in_commit: i == last,
+            last_in_commit: commit.complete && i == last,
         }
         .encode_to_vec()
         .into();
