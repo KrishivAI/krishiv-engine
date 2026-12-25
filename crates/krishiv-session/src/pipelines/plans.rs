@@ -84,7 +84,8 @@ pub(crate) fn names(plan: &Arc<LogicalPlan>, lower: Lower<'_>) -> Result<Names, 
 }
 
 /// Whether `name` is one a client's unregistered Python function or table function is called
-/// under. Both hold a NUL, which no name written in SQL can.
+/// under. Both hold a NUL, which SQL text can write only in a backquoted identifier; such a name
+/// is client code too.
 fn is_client_code(name: &str) -> bool {
     name.contains('\0')
 }

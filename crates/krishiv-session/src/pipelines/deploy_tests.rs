@@ -664,3 +664,67 @@ async fn members_reading_each_other_in_a_circle_are_refused() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn client_code_is_refused_with_its_own_class_for_a_user_who_is_not_the_owner() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    // The name an unregistered Python function is called under.
+    let udf = crate::python_udfs::PythonUdfDef {
+        name: "mine".to_owned(),
+        eval_type: krishiv_plan::PythonEvalType::ArrowBatched,
+        return_type: krishiv_types::DataType::Integer,
+        deterministic: true,
+        thread_safe: false,
+    };
+    let version = crate::python_udfs::ANONYMOUS_VERSION_BIT | 1;
+    let call = crate::python_udfs::anonymous_call_name(&udf, version).unwrap();
+    let sql = format!("SELECT session.`{call}`(k) AS k FROM src");
+    let request = f.request("p", vec![mv("m", &sql)]);
+    let user = f.as_user("ann", &[]);
+    refused(
+        &user,
+        request.clone(),
+        "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER",
+    )
+    .await;
+    // No run can start client code yet, whoever deploys it.
+    refused(&f.session, request, "KRISHIV_UNSUPPORTED_FEATURE").await;
+}
+
+#[tokio::test]
+async fn versions_past_the_deployment_retention_are_dropped() {
+    let f = Fixture::new().await;
+    let versions = |plan: &DeployPlan| -> Vec<u64> {
+        let id = plan.pipeline_id.as_deref().unwrap();
+        let store = &f.session.state.runtime.catalog_store;
+        store.pipelines(|catalog| catalog.versions(id).collect())
+    };
+    let graph = |filter: u32| {
+        f.request(
+            "p",
+            vec![mv("m", &format!("SELECT k FROM src WHERE k > {filter}"))],
+        )
+    };
+    deploy(&f.session, graph(0)).await;
+    deploy(&f.session, graph(1)).await;
+    let plan = deploy(&f.session, graph(2)).await;
+    assert_eq!(versions(&plan), [1, 2, 3], "100 versions are kept unset");
+
+    f.sql("SET krishiv.pipeline.deploymentRetention=2").await;
+    let plan = deploy(&f.session, graph(3)).await;
+    assert_eq!(versions(&plan), [3, 4]);
+
+    // The pipeline's own configuration wins over the session's.
+    let mut own = graph(4);
+    own.analysis.conf.insert(
+        "krishiv.pipeline.deploymentRetention".to_owned(),
+        "1".to_owned(),
+    );
+    let plan = deploy(&f.session, own).await;
+    assert_eq!(versions(&plan), [5]);
+}

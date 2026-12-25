@@ -549,3 +549,30 @@ async fn transfer_cancels_run_in_flight() {
     assert_eq!(running.await.unwrap().unwrap().status, RunStatus::Cancelled);
     assert_eq!(gated.take().len(), 1, "no member starts after the transfer");
 }
+
+#[tokio::test]
+async fn runs_past_the_history_retention_are_dropped() {
+    const KEY: &str = "krishiv.pipeline.historyRetention";
+    let f = Fixture::new().await;
+    let (key, mut request) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    let history = async || -> Vec<String> {
+        let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
+        runs.into_iter().map(|run| run.run_id).collect()
+    };
+    let run = async || {
+        let run = start(&f.session, everything(&key), &recorder).await;
+        run.unwrap().run_id
+    };
+
+    f.sql(&format!("SET {KEY}=2")).await;
+    let _oldest = run().await;
+    let (second, third) = (run().await, run().await);
+    assert_eq!(history().await, [third, second], "newest first");
+
+    // The deployed configuration wins over the session's.
+    request.analysis.conf.insert(KEY.to_owned(), "1".to_owned());
+    deploy(&f.session, request).await;
+    let last = run().await;
+    assert_eq!(history().await, [last]);
+}
