@@ -496,6 +496,7 @@ fn reference(
                         | AggregateFunction::VarPop
                         | AggregateFunction::Skewness
                         | AggregateFunction::Kurtosis
+                        | AggregateFunction::Product
                         | AggregateFunction::Corr
                         | AggregateFunction::CovarSamp
                         | AggregateFunction::CovarPop

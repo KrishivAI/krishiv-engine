@@ -163,10 +163,20 @@ def test_aggregates_added(df: DataFrame) -> None:
     assert (row[0], row[1]) == (True, False)
 
 
+def test_product_is_a_dataframe_aggregate_only() -> None:
+    """Spark 4.2.0: ``F.product`` and the dict form give a double column ``product(x)``; SQL has none."""
+    df = SparkSession.builder.create().sql("select * from values (2), (3), (null), (-1) as t(x)")
+    for result in (df.agg(F.product("x")), df.groupBy().agg({"x": "product"})):
+        assert result.columns == ["product(x)"]
+        assert result.collect()[0][0] == -6.0
+    with pytest.raises(errors.AnalysisException) as error:
+        df.select(F.expr("product(x)")).collect()
+    assert error.value.getCondition() == "UNRESOLVED_ROUTINE"
+
+
 # What the engine lacks: a clear error, never an AttributeError.
 
 UNSUPPORTED = [
-    ("product", ("n",)),
     ("sum_distinct", ("n",)),
     ("sumDistinct", ("n",)),
     ("unwrap_udt", ("n",)),

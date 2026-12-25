@@ -535,13 +535,16 @@ def call_udf(udfName: str, *cols: ColumnOrName) -> Column:
     return _call(udfName, *[_named(c, "cols") for c in cols])
 
 
+def product(col: ColumnOrName) -> Column:
+    """The product of the non-NULL values of ``col`` as a double, as ``pyspark.sql.functions.product``.
+
+    SQL has no ``product``: the DataFrame call takes the engine's internal name.
+    """
+    return _call("__product", _named(col, "col"))
+
+
 # The functions below exist under PySpark's names and fail with ``PySparkNotImplementedError`` (a
 # ``NotImplementedError``) where the engine, or the Python mapping of a type, is missing.
-
-
-def product(col: ColumnOrName) -> Column:
-    """Not available: the engine has no `product` aggregate."""
-    raise not_implemented("F.product (the engine has no `product` aggregate)")
 
 
 def sum_distinct(col: ColumnOrName) -> Column:

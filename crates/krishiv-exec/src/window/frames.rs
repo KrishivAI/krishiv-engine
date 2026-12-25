@@ -23,7 +23,7 @@
 //!   row that counts; values are gathered as views, never copied.
 //! - **In order** for a floating-point `sum` or `avg`, an integer `sum`
 //!   under ANSI, the moment aggregates (`var_*`, `stddev_*`, `skewness`,
-//!   `kurtosis`, `corr`, `covar_*`, `regr_*`) and `max_by`/`min_by`:
+//!   `kurtosis`, `corr`, `covar_*`, `regr_*`), `product` and `max_by`/`min_by`:
 //!   rounding, overflow and ties depend on the order and grouping of the
 //!   rows, so each frame folds its rows from its start, as Spark's does
 //!   (O(rows × frame) like Spark's).

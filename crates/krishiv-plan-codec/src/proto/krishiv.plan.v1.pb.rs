@@ -2906,6 +2906,8 @@ pub enum AggregateFunction {
     /// `approx_top_k_combine(state, maxItemsTracked)`: its folded size is `top_k_max_items`, -1 when not given.
     /// feature: approx_top_k_aggregates
     ApproxTopKCombine = 73,
+    /// feature: product_aggregate
+    Product = 74,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2992,6 +2994,7 @@ impl AggregateFunction {
             Self::ApproxTopK => "AGGREGATE_FUNCTION_APPROX_TOP_K",
             Self::ApproxTopKAccumulate => "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE",
             Self::ApproxTopKCombine => "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE",
+            Self::Product => "AGGREGATE_FUNCTION_PRODUCT",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3087,6 +3090,7 @@ impl AggregateFunction {
                 Some(Self::ApproxTopKAccumulate)
             }
             "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE" => Some(Self::ApproxTopKCombine),
+            "AGGREGATE_FUNCTION_PRODUCT" => Some(Self::Product),
             _ => None,
         }
     }

@@ -975,3 +975,14 @@ fn lag_and_lead_without_an_offset_or_default_get_spark_s_constructors() {
         );
     }
 }
+
+#[test]
+fn product_takes_the_internal_name_of_the_aggregate() {
+    for name in ["product", "Product"] {
+        let e = translate_expression(&func(name, vec![attr("x")]), &conf()).unwrap();
+        assert_eq!(function(&e).name, "__product", "{name}");
+    }
+    // Any other argument count is left to resolve as written.
+    let e = translate_expression(&func("product", vec![attr("x"), attr("y")]), &conf()).unwrap();
+    assert_eq!(function(&e).name, "product");
+}

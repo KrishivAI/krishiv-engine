@@ -306,8 +306,14 @@ impl Translator<'_> {
                 collate
             }
             _ => {
-                let canonical = Builtin::from_name(name)
-                    .map_or_else(|| name.to_owned(), |b| b.name().to_owned());
+                // `F.product` and `agg({"x": "product"})`: SQL has no such function, so the DataFrame call
+                // takes the internal registry name (printed as `product`).
+                let canonical = if name.eq_ignore_ascii_case("product") && args.len() == 1 {
+                    "__product".to_owned()
+                } else {
+                    Builtin::from_name(name)
+                        .map_or_else(|| name.to_owned(), |b| b.name().to_owned())
+                };
                 ExprNode::Function(call(&canonical, args, f.is_distinct))
             }
         })

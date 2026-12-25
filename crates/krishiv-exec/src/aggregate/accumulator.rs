@@ -609,6 +609,7 @@ impl Accumulator {
                 | F::VarPop
                 | F::Skewness
                 | F::Kurtosis
+                | F::Product
                 | F::Corr
                 | F::CovarSamp
                 | F::CovarPop
