@@ -225,6 +225,8 @@ message Node {
     StreamDistinctNode stream_distinct = 41;
     // feature: ivm_v1
     StreamAggregateNode stream_recompute_groups = 42;
+    // feature: stream_source
+    StreamSourceNode stream_source = 43;
   }
 }
 
@@ -376,6 +378,15 @@ message SampleNode {
 message TailNode {
   uint32 input = 1;
   uint64 limit = 2;
+}
+
+// feature: stream_source
+// A streaming query's source, as `readStream` named it. No offsets: a query's
+// checkpoint holds them.
+message StreamSourceNode {
+  ReadSource source = 1;
+  // The source's columns, in its schema's order.
+  repeated BoundColumn output = 2;
 }
 
 // feature: ivm_v1

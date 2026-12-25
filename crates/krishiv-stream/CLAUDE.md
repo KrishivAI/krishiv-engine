@@ -23,9 +23,10 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   format version, length, `writer`, CRC32C over the header and the body, S0 r28); `WriterId` (design D6); a newer
   version is `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION`, damage is `is_corrupt` (D5).
 - `checkpoint_root.rs` (+ `checkpoint_root/tests.rs`): `CheckpointRoot`, create-if-absent with read-back (D6:
-  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`); becomes S2's store impl (D7).
+  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`); also the coordinator's `CheckpointStore` (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): manifests and
-  generation files created by one writer, listed and read back; the D5 check against the store.
+  generation files created by one writer, listed and read back; the D5 check against the store; `open_metadata` creates or reads `metadata` (missing beside epochs is refused).
+- `metadata.rs` (+ `metadata/tests.rs`): the `metadata` file, the query's id and creation time; `new_query_id`.
 - `generation.rs` (+ `generation/tests.rs`): `generations/<g>`, `.restore`, `.end` (S0 §5.1) and the downgrade
   check of S0 §5.4 step 3 (`check_downgrade`, design D5).
 - `recovery.rs` (+ `recovery/tests.rs`): the rules a start applies before it opens state (S0 §5.4, §5.5):
@@ -46,6 +47,13 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module.
 - `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it).
+- `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections and filters to a source and
+  stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::tasks`.
+- `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
+  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only.
+- `query.rs` (+ `query/tests.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
+  again, the replay, new epochs, `.end`. The session's only entry; `Stateless` is the
+  `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
   seam: `FrameInput::next` yields `(input index, frame)` and `barrier_cut`; `FrameStep::accept` then `next_output`
@@ -66,7 +74,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `EpochRunner` (`EpochBatchedLoop`) and a `DriverEnv` (clock, R8 view, `Progress` facts, Spark's WARN/INFO lines):
   the `next_batch_time` grid and `falling_behind` WARN, `pollingDelay`, the idle-progress throttle, `Once`
   (`CutBound::All`, or the stored record alone), `AvailableNow` (targets, `CutBound::UpTo`, the degrade to Once,
-  the wrapper key); `DriverConf::from_settings`. The loop's `CutBound` and `available_now_targets` are in `run.rs`;
+  the wrapper key); `DriverEnv::tick` / `idle` tell the caller of a trigger and of one without data, `before_epoch` may end the query between epochs (the open group is committed first); `DriverConf::from_settings`. The loop's `CutBound` and `available_now_targets` are in `run.rs`;
   `StreamSource::{supports_available_now, prepare_available_now, latest_offset_until}` (memory, file: true).
 - `coordinator/` (S2, S3-B): `adapt.rs` the adaptive epoch policy, pure (`EpochSizer`: doubles while the bottleneck's
   per-epoch work is over half the interval and a task is backpressured, halves back after 3 calm epochs under a tenth;

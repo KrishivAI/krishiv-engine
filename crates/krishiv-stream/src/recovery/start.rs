@@ -27,7 +27,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, InternalError, InvalidLogVersionMaxSupportedVersion,
     KrishivError, KrishivStreamCheckpointPlanFeatures, KrishivStreamStateAncestryLimit,
-    StreamingCheckpointMissingMetadataFile,
 };
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::StateSnapshot;
@@ -204,13 +203,8 @@ pub async fn start<C: StartChecks + Sync>(
     checks: &C,
 ) -> Result<Started, KrishivError> {
     // Step 1.
-    if !log.has_metadata().await?
-        && (log.has_epoch_records().await? || !log.manifest_epochs().await?.is_empty())
-    {
-        return Err(StreamingCheckpointMissingMetadataFile {
-            checkpoint_location: log.location(),
-        }
-        .into());
+    if !log.has_metadata().await? {
+        log.check_no_epochs().await?;
     }
 
     // Step 2.

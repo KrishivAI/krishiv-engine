@@ -8,12 +8,13 @@
 //! file that does not decode (a [`CheckpointFileError`], which recovery weighs: a damaged manifest
 //! may be fallen back from, an intact newer one may not).
 
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile};
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId};
 use crate::checkpoint_root::CheckpointRoot;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
 use crate::manifest::Manifest;
+use crate::metadata::{CheckpointMetadata, METADATA_PATH, decode_metadata, encode_metadata};
 
 /// A checkpoint root as one generation sees it: every file it creates carries `writer`.
 #[derive(Debug, Clone)]
@@ -182,7 +183,42 @@ impl CheckpointLog {
     /// # Errors
     /// The store's error.
     pub async fn has_metadata(&self) -> Result<bool, KrishivError> {
-        Ok(self.root.get("metadata").await?.is_some())
+        Ok(self.root.get(METADATA_PATH).await?.is_some())
+    }
+
+    /// The checkpoint's metadata; a new checkpoint gets `new`. Called before the first generation.
+    ///
+    /// # Errors
+    /// `STREAMING_CHECKPOINT_MISSING_METADATA_FILE` when the file is missing from a checkpoint that
+    /// holds epochs, `CONCURRENT_STREAM_LOG_UPDATE` when another start created it first, an
+    /// unreadable file, or the store's error.
+    pub async fn open_metadata(
+        &self,
+        new: CheckpointMetadata,
+    ) -> Result<CheckpointMetadata, KrishivError> {
+        if let Some(bytes) = self.root.get(METADATA_PATH).await? {
+            return Ok(decode_metadata(&bytes)?.body);
+        }
+        self.check_no_epochs().await?;
+        self.root
+            .create(METADATA_PATH, encode_metadata(&new, self.writer)?)
+            .await?;
+        Ok(new)
+    }
+
+    /// Refuses a checkpoint that holds epochs, for a caller that found no `metadata` (S0 §5.4
+    /// step 1).
+    ///
+    /// # Errors
+    /// `STREAMING_CHECKPOINT_MISSING_METADATA_FILE`, or the store's error.
+    pub(crate) async fn check_no_epochs(&self) -> Result<(), KrishivError> {
+        if self.has_epoch_records().await? || !self.manifest_epochs().await?.is_empty() {
+            return Err(StreamingCheckpointMissingMetadataFile {
+                checkpoint_location: self.location(),
+            }
+            .into());
+        }
+        Ok(())
     }
 
     /// Whether `epochs/` holds any file (S0 §5.4 step 1).

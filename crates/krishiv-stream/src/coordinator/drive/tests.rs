@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! S4 §10 T1-T7: the epoch-batched and triggered drivers on a fake clock and a scripted loop.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::future::{BoxFuture, FutureExt};
@@ -23,9 +23,26 @@ struct Env {
     progress: Mutex<Vec<Progress>>,
     warns: Mutex<Vec<String>>,
     infos: Mutex<Vec<String>>,
+    /// The first epoch, counted from 1, that is refused.
+    refuse_from: Option<u32>,
+    asked: AtomicU32,
 }
 
 impl DriverEnv for Env {
+    fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {
+        let asked = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let refused = self.refuse_from.is_some_and(|first| asked >= first);
+        std::future::ready(if refused {
+            Err(krishiv_common::error::InternalError {
+                message: "refused between epochs".to_owned(),
+            }
+            .into())
+        } else {
+            Ok(())
+        })
+        .boxed()
+    }
+
     fn now_ms(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
     }
@@ -439,6 +456,26 @@ fn a_cancel_ends_every_profile() {
         let end = run(profile, DriverConf::default(), &[], &mut script, &env);
         assert_eq!(end, Some(DriveEnd::Cancelled), "{profile:?}");
     }
+}
+
+#[test]
+fn a_refusal_between_epochs_ends_the_query_after_the_open_group_is_committed() {
+    let env = Env {
+        refuse_from: Some(2),
+        ..Env::at(0)
+    };
+    let mut script = Script::new(&env, vec![Step::Ran(10), Step::Ran(10)]);
+    let e = block_on(drive(
+        every(1_000),
+        DriverConf::default(),
+        &[],
+        &mut script,
+        &env,
+    ))
+    .unwrap_err();
+    assert!(e.message().contains("refused between epochs"), "{e}");
+    assert_eq!(script.starts_ms.len(), 1);
+    assert_eq!(script.closes, 1);
 }
 
 #[test]

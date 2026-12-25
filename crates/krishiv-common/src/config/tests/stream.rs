@@ -159,3 +159,51 @@ fn min_epochs_to_retain_aliases_spark_and_takes_any_int() {
     assert_eq!(int(&c), Some(-1));
     assert!(c.set("krishiv.stream.minEpochsToRetain", "many").is_err());
 }
+
+#[test]
+fn active_query_limits_and_authorization_interval_parse_and_default() {
+    use std::time::Duration;
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        (
+            c.get(&STREAM_MAX_ACTIVE_QUERIES).cloned(),
+            c.get(&STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL).cloned(),
+            c.get(&STREAM_AUTHORIZATION_INTERVAL).cloned(),
+        )
+    };
+    assert_eq!(
+        get(&c),
+        (
+            Some(ConfigValue::Int(64)),
+            Some(ConfigValue::Int(16)),
+            Some(ConfigValue::Duration(Duration::from_secs(60))),
+        )
+    );
+    for e in [
+        &STREAM_MAX_ACTIVE_QUERIES,
+        &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
+        &STREAM_AUTHORIZATION_INTERVAL,
+    ] {
+        assert_eq!(e.settable_by, SettableBy::Startup, "{}", e.key);
+        assert!(lookup(e.key).is_some(), "{}", e.key);
+        assert!(c.set(e.key, "many").is_err(), "{}", e.key);
+    }
+    for key in [
+        "krishiv.stream.maxActiveQueries",
+        "krishiv.stream.maxActiveQueriesPerPrincipal",
+    ] {
+        assert!(c.set(key, "0").is_err(), "{key}");
+    }
+    c.set("krishiv.stream.maxActiveQueries", "2").unwrap();
+    c.set("krishiv.stream.maxActiveQueriesPerPrincipal", "1")
+        .unwrap();
+    c.set("krishiv.stream.authorizationInterval", "5s").unwrap();
+    assert_eq!(
+        get(&c),
+        (
+            Some(ConfigValue::Int(2)),
+            Some(ConfigValue::Int(1)),
+            Some(ConfigValue::Duration(Duration::from_secs(5))),
+        )
+    );
+}

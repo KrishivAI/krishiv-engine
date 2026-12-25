@@ -32,7 +32,7 @@ use futures::future::{BoxFuture, LocalBoxFuture};
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_types::stream::{EpochId, SourceId};
 
-use super::cut::OperatorNoData;
+pub use super::cut::OperatorNoData;
 use super::io::Offsets;
 use super::run::{CutBound, EpochBatchedLoop, EpochOutcome};
 use crate::trigger::{Profile, TriggeredKind, spark_time};
@@ -95,6 +95,19 @@ pub trait DriverEnv: Send + Sync {
 
     /// One progress fact (S4 §7).
     fn progress(&self, progress: Progress);
+
+    /// An epoch-batched tick starts: what the sources hold from here on, this tick sees.
+    fn tick(&self) {}
+
+    /// The tick found no new data, called every time: [`Progress::Idle`] is throttled, and a
+    /// caller that waits until all available data is processed must see the first one.
+    fn idle(&self) {}
+
+    /// Asked before each epoch; an error ends the query, once the epochs that already ran are
+    /// committed. A cancel of the query does not wait for the answer.
+    fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 
     /// One of Spark's WARN lines, with its text.
     fn warn(&self, message: &str);
@@ -327,6 +340,29 @@ async fn one_epoch(
     runner: &mut dyn EpochRunner,
     env: &dyn DriverEnv,
 ) -> Result<(EpochOutcome, i64), KrishivError> {
+    let mut verdict = Ok(());
+    let asked = runner
+        .idle(Box::pin(async {
+            verdict = env.before_epoch().await;
+        }))
+        .await?;
+    if asked.is_none() {
+        return Ok((EpochOutcome::Cancelled, env.now_ms()));
+    }
+    if let Err(refused) = verdict {
+        // The epochs that ran were allowed, so their open commit group is closed first. A close
+        // that fails or is cancelled leaves the group to the next start, as any other failure.
+        return match runner.close_group().await {
+            Ok(None) => Ok((EpochOutcome::Cancelled, env.now_ms())),
+            Ok(Some(())) => Err(refused),
+            Err(failed) => {
+                env.warn(&format!(
+                    "The open commit group was not committed before the query ended: {failed}"
+                ));
+                Err(refused)
+            }
+        };
+    }
     let started_ms = env.now_ms();
     let operators = env.operators();
     let outcome = runner
@@ -354,6 +390,7 @@ async fn epoch_batched(
         last_ms: None,
     };
     loop {
+        env.tick();
         let trigger_ms = env.now_ms();
         let next_ms = next_batch_time(trigger_ms, interval_ms);
         let (outcome, _) = one_epoch(runner, env).await?;
@@ -361,6 +398,7 @@ async fn epoch_batched(
             EpochOutcome::Cancelled => return Ok(DriveEnd::Cancelled),
             EpochOutcome::Ran(_) => idle.executed(env.now_ms()),
             EpochOutcome::NoData => {
+                env.idle();
                 let now = env.now_ms();
                 if idle.idle(now) {
                     env.progress(Progress::Idle {
