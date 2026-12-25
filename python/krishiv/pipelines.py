@@ -591,6 +591,8 @@ class MemberPlan:
     refresh_reasons: list[str]
     lints: list[str]
     schema: StructType | None
+    #: Not one of the datasets asked for: a run updates it because it reads one of them.
+    downstream: bool
 
 
 @dataclass(frozen=True)
@@ -650,6 +652,9 @@ class MemberRun:
     status: str
     refresh_id: str | None
     error_class: str | None
+    #: Not one of the datasets asked for: the run updated it because it reads one of them, or because an
+    #: earlier run left it behind.
+    downstream: bool
 
 
 @dataclass(frozen=True)

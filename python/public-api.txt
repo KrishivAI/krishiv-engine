@@ -291,11 +291,13 @@ def unsupported_module(feature: str) -> UnsupportedFeatureImportError
 @overload def temporary_view(query_function: QueryFunction) -> None
 MemberPlan.change: str
 MemberPlan.decision: str | None
+MemberPlan.downstream: bool
 MemberPlan.effect: str
 MemberPlan.lints: list[str]
 MemberPlan.name: str
 MemberPlan.refresh_reasons: list[str]
 MemberPlan.schema: StructType | None
+MemberRun.downstream: bool
 MemberRun.error_class: str | None
 MemberRun.member: str
 MemberRun.refresh_id: str | None
@@ -313,7 +315,7 @@ PipelineEvent.member: str | None
 PipelineEvent.message: str
 PipelinePlan.members: list[MemberPlan]
 PipelinePlan.pipeline_id: str | None
-PipelinePlan.version: int
+PipelinePlan.version: int | None
 PipelineRun.plan: PipelinePlan
 PipelineRun.run_id: str
 PipelineRun.status: str

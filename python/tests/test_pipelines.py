@@ -129,6 +129,13 @@ def test_selections_are_checked(spark: SparkSession, project: Path) -> None:
         pipeline.dry_run(refresh="shared_counts")
 
 
+def test_a_selection_marks_what_it_adds(spark: SparkSession, project: Path) -> None:
+    pipeline = spark.pipelines.load(project)
+    assert not any(member.downstream for member in pipeline.dry_run().members)
+    plan = pipeline.dry_run(refresh=["shared_counts"])
+    assert [member.name.split(".")[-1] for member in plan.members if member.downstream] == ["shared_total"]
+
+
 def test_only_python_and_sql_files_hold_definitions(spark: SparkSession, tmp_path: Path) -> None:
     other = tmp_path / "definitions.txt"
     other.write_text("")

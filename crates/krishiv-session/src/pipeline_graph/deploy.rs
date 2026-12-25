@@ -52,22 +52,28 @@ impl PipelineStart {
         let key = PipelineKey::Storage(storage);
         let mut deploy = DeployRequest::new(key.clone(), Surface::Sdp, members(graph)?);
         deploy.dry_run = dry;
-        let run = (!dry).then(|| {
-            let mut run = RunRequest::new(key, RunTrigger::Sdp);
-            match selection {
-                RunSelection::Refresh => {}
-                RunSelection::FullRefresh => run.full_refresh_all = true,
-                RunSelection::Datasets {
-                    refresh,
-                    full_refresh,
-                } => {
-                    run.refresh_selection = refresh.iter().map(dataset).collect();
-                    run.full_refresh_selection = full_refresh.iter().map(dataset).collect();
-                }
+        let mut run = RunRequest::new(key, RunTrigger::Sdp);
+        match selection {
+            RunSelection::Refresh => {}
+            RunSelection::FullRefresh => run.full_refresh_all = true,
+            RunSelection::Datasets {
+                refresh,
+                full_refresh,
+            } => {
+                run.refresh_selection = refresh.iter().map(dataset).collect();
+                run.full_refresh_selection = full_refresh.iter().map(dataset).collect();
             }
-            run
-        });
-        Ok(Self { deploy, run })
+        }
+        deploy.selection = run
+            .refresh_selection
+            .iter()
+            .chain(&run.full_refresh_selection)
+            .cloned()
+            .collect();
+        Ok(Self {
+            deploy,
+            run: (!dry).then_some(run),
+        })
     }
 
     /// The start of a client in this process: a deploy of the surface [`Surface::Api`] and a run

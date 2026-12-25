@@ -329,6 +329,9 @@ pub struct DeployRequest {
     pub analysis: AnalysisInputs,
     /// Explicit decisions for changed members.
     pub decisions: BTreeMap<DatasetName, Decision>,
+    /// The datasets the run after this deploy is asked to refresh, fully or not; empty means all. It
+    /// only marks the plan ([`MemberPlan::downstream`]): the run takes its own from [`RunRequest`].
+    pub selection: Vec<DatasetName>,
     /// Return the plan and write nothing.
     pub dry_run: bool,
     /// Allow a full refresh that can lose data.
@@ -348,6 +351,7 @@ impl DeployRequest {
             graph,
             analysis: AnalysisInputs::default(),
             decisions: BTreeMap::new(),
+            selection: Vec::new(),
             dry_run: false,
             force: false,
             adopt: false,
@@ -407,6 +411,9 @@ pub struct MemberPlan {
     pub lints: Vec<String>,
     /// The schema of the dataset in the new graph, `None` when it is removed.
     pub schema: Option<StructType>,
+    /// Whether the run refreshes it only because it reads a selected dataset, directly or not.
+    /// Always false without a [selection](DeployRequest::selection).
+    pub downstream: bool,
 }
 
 /// What a deploy did, or would do.

@@ -135,6 +135,9 @@ pub struct MemberRun {
     pub refresh_id: Option<String>,
     /// The error class of a failed refresh.
     pub error_class: Option<String>,
+    /// Whether the run was asked for other datasets only, and refreshed this one because it reads
+    /// one of them or was left out of step by an earlier run.
+    pub downstream: bool,
 }
 
 impl From<&StoredRun> for RunRecord {
@@ -160,6 +163,7 @@ impl From<&StoredRun> for RunRecord {
                     status: member.status,
                     refresh_id: member.refresh_id.clone(),
                     error_class: member.error.as_ref().map(|e| e.class.clone()),
+                    downstream: run.selections.adds(&member.member),
                 })
                 .collect(),
         }

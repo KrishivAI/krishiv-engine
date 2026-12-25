@@ -506,6 +506,7 @@ fn plan_dict<'py>(py: Python<'py>, plan: &DeployPlan) -> PyResult<Bound<'py, PyD
         row.set_item("lints", member.lints.clone())?;
         let schema = member.schema.clone().map(|s| DataType::Struct(s).json());
         row.set_item("schema", schema)?;
+        row.set_item("downstream", member.downstream)?;
         members.append(row)?;
     }
     let dict = PyDict::new(py);
@@ -547,6 +548,7 @@ fn run_dict<'py>(py: Python<'py>, run: &RunRecord) -> PyResult<Bound<'py, PyDict
         row.set_item("status", member.status.as_str())?;
         row.set_item("refresh_id", member.refresh_id.as_deref())?;
         row.set_item("error_class", member.error_class.as_deref())?;
+        row.set_item("downstream", member.downstream)?;
         members.append(row)?;
     }
     let dict = PyDict::new(py);

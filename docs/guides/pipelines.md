@@ -86,7 +86,12 @@ pipeline.sql("CREATE MATERIALIZED VIEW counts AS SELECT k, count(*) AS n FROM ev
 | `run(full_refresh_all=True)` | Every dataset, reset and recomputed |
 
 Spark updates only the datasets you name. Krishiv also updates the ones downstream, so the tables of a pipeline always
-agree with each other.
+agree with each other. Those have `downstream` set in the plan of `dry_run` and in the members of the run's record:
+
+```python
+plan = pipeline.dry_run(refresh=["counts"])
+[member.name for member in plan.members if member.downstream]
+```
 
 ## Manage a pipeline
 
