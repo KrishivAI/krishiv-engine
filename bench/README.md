@@ -203,6 +203,9 @@ on generated TPC-H-shaped data, is `crates/krishiv-bench-runner/tests/spill_oper
 RUSTFLAGS='-C target-cpu=x86-64-v3 -C force-frame-pointers=yes' CARGO_PROFILE_DIST_STRIP=none \
   CARGO_PROFILE_DIST_DEBUG=line-tables-only cargo build --profile dist -p krishiv-bench-runner
 uv run krishiv-bench ledger --suite tpch --sf 10 --dataset tpch-duckdb --runner ../target/dist/krishiv-bench-runner
+```
+For the PGO release runner of the gate, `cargo xtask pgo runner --keep-symbols` builds it with symbols, line tables and frame pointers (a plain `pgo runner` is stripped and `ledger` refuses it).
+```bash
 uv run krishiv-bench ledger --suite clickbench --queries q01,q02 --previous <earlier ledger>.json
 ```
 Needs `perf` and permission to use it: `perf record -g --call-graph fp -k CLOCK_MONOTONIC` requires `kernel.perf_event_paranoid` of 1 or lower (some distributions default to 3 or 4) or `CAP_PERFMON`/root. Without it the runner never prints `READY` and each query is reported as a Krishiv failure. Per query: Krishiv on a plain process (3 `PROFILE` runs, the 2nd is the wall
@@ -560,8 +563,13 @@ The harness test checks that every twin a case names is listed here and that eac
 
 ## Reference engines, two methods (`reproduce`, P2-T156)
 ```bash
+uv run krishiv-datasets tpch --sf 10      # once: the data
+RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries' \
+  cargo build --profile dist -p krishiv-bench-runner      # once: Krishiv's runner
 uv run krishiv-bench reproduce --suite tpch --sf 10 --reps 3        # tpch | tpcds | clickbench; --engines, --methods ours,theirs
 ```
+For TPC-H, `reproduce` reads `tpch-duckdb/sf<N>` when it exists, else `tpch/sf<N>`; `--dataset` names another one.
+
 Every engine runs in its own worker process (12 threads, 32 GiB where the engine has a knob; recorded per engine). Correctness first:
 each engine's rows are compared with DuckDB's (and Krishiv's); a mismatch, error or timeout is recorded for that query and never timed.
 * `ours`: `--reps` blocks, each engine in list order then reversed (`2 * reps` samples), medians, bootstrap CIs, geomean of ratios to DuckDB.
