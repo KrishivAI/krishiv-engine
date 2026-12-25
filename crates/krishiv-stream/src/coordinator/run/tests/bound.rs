@@ -34,7 +34,7 @@ async fn once_cuts_with_everything_available_and_records_its_profile() {
     assert_eq!(ranges(&io), [(0, 5)]);
     let record = store
         .get(&record_path(EpochId(0)))
-        .map(|b| decode_record(&b));
+        .map(|b| decode_record(EpochId(0), &b));
     let Some(Ok(record)) = record else {
         panic!("record 0 missing or unreadable");
     };
@@ -51,7 +51,7 @@ async fn by_default_the_cut_takes_the_read_limit() {
     assert_eq!(limits(&io), [ReadLimit::MaxRows(2)]);
     let record = store
         .get(&record_path(EpochId(0)))
-        .map(|b| decode_record(&b));
+        .map(|b| decode_record(EpochId(0), &b));
     let Some(Ok(record)) = record else {
         panic!("record 0 missing or unreadable");
     };
@@ -67,7 +67,7 @@ async fn available_now_reads_by_the_limit_up_to_its_targets() {
     let store = MemoryCheckpointStore::new();
     let mut run = new_loop_with(&io, &store, limited(ReadLimit::MaxRows(2)));
     let targets = run.available_now_targets(&BTreeSet::new()).await;
-    let Ok(targets) = targets else {
+    let Ok(Some(targets)) = targets else {
         panic!("targets: {targets:?}");
     };
     assert_eq!(targets.get(&split()), Some(&off(5)));
@@ -111,7 +111,7 @@ async fn a_wrapped_source_is_cut_to_its_targets_in_one_step() {
     let mut run = new_loop_with(&io, &store, limited(ReadLimit::MaxRows(2)));
     let wrapped = BTreeSet::from([SourceId(0)]);
     let targets = run.available_now_targets(&wrapped).await;
-    let Ok(targets) = targets else {
+    let Ok(Some(targets)) = targets else {
         panic!("targets: {targets:?}");
     };
     assert_eq!(io.prepared.load(Ordering::SeqCst), 0);
@@ -158,7 +158,7 @@ async fn available_now_runs_the_no_data_epoch_r8_asks_for() {
     let store = MemoryCheckpointStore::new();
     let mut run = new_loop_with(&io, &store, limited(ReadLimit::MaxRows(2)));
     let targets = run.available_now_targets(&BTreeSet::new()).await;
-    let Ok(targets) = targets else {
+    let Ok(Some(targets)) = targets else {
         panic!("targets: {targets:?}");
     };
     run.set_bound(CutBound::UpTo {
@@ -199,7 +199,7 @@ async fn a_restart_mid_available_now_replays_the_record_then_takes_new_targets()
         resumed(&io, &store, GEN + 1, Some(EpochId(0))).with_profile(ProfileKind::Triggered);
     assert!(run.has_replay());
     let targets = run.available_now_targets(&BTreeSet::new()).await;
-    let Ok(targets) = targets else {
+    let Ok(Some(targets)) = targets else {
         panic!("targets: {targets:?}");
     };
     assert_eq!(targets.get(&split()), Some(&off(12)));
@@ -231,4 +231,23 @@ async fn a_restart_mid_available_now_replays_the_record_then_takes_new_targets()
     };
     assert_eq!(profile(1), Some(ProfileKind::EpochBatched));
     assert_eq!(profile(2), Some(ProfileKind::Triggered));
+}
+
+/// R12: a `Cancel` is read while a source call of the targets or of a bounded cut runs.
+#[tokio::test]
+async fn a_cancel_during_the_targets_or_a_bounded_cut_ends_the_run() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    io.hang_latest.store(true, Ordering::SeqCst);
+    let mut run = new_loop(&io, &store);
+    assert!(io.tx.send(CoordinatorEvent::Cancel).is_ok());
+    let wrapped = BTreeSet::from([SourceId(0)]);
+    assert_eq!(run.available_now_targets(&wrapped).await.ok(), Some(None));
+    assert!(run.run_epoch(10, &[]).await.is_err());
+
+    let mut run = new_loop(&io, &store);
+    run.set_bound(CutBound::All);
+    assert!(io.tx.send(CoordinatorEvent::Cancel).is_ok());
+    let cut = run.run_epoch(10, &[]).await;
+    assert_eq!(cut.ok(), Some(EpochOutcome::Cancelled));
 }

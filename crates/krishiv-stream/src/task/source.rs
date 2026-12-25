@@ -363,12 +363,20 @@ impl<C: ControlInput> EpochSourceInput<C> {
                     reader,
                 } => {
                     let Some((split, unit, open)) = reader else {
-                        let Some((split, unit)) = units.pop_front() else {
+                        let Some((_, unit)) = units.front() else {
                             let barrier = *barrier;
                             self.state = EpochState::Between;
                             return Ok(Some(StreamFrame::Barrier(barrier)));
                         };
+                        // The unit leaves the queue only once its reader is open, so a dropped
+                        // `next` (a cancel) loses no unit.
                         let open = self.source.reader(unit.clone()).await?;
+                        let Some((split, unit)) = units.pop_front() else {
+                            return Err(InternalError {
+                                message: "the epoch's next unit vanished".to_owned(),
+                            }
+                            .into());
+                        };
                         *reader = Some((split, unit, open));
                         continue;
                     };
@@ -495,6 +503,7 @@ pub struct ContinuousControl<C> {
     released_through: Option<EpochId>,
     assigned: Vec<(SourceSplit, ReadUnit)>,
     at_units_end: bool,
+    ended: bool,
 }
 
 impl<C> std::fmt::Debug for ContinuousControl<C> {
@@ -517,6 +526,7 @@ impl<C: ControlInput> ContinuousControl<C> {
             released_through: None,
             assigned: Vec::new(),
             at_units_end: false,
+            ended: false,
         }
     }
 
@@ -550,16 +560,27 @@ impl<C: ControlInput> ContinuousControl<C> {
         if let Some(next) = self.pending.take() {
             return Ok(Some(StreamFrame::EpochStart(next)));
         }
+        if self.ended {
+            return Ok(None);
+        }
         loop {
             let Some(message) = self.control.next().await? else {
-                return Ok(None);
+                // Only `End` ends the task: read as an end, a lost coordinator would let it
+                // finish as if every row had been read.
+                return Err(InternalError {
+                    message: "stream source: the control input closed before End".to_owned(),
+                }
+                .into());
             };
             return match message {
                 SourceControl::Release { epoch } => {
                     release(&mut self.released_through, epoch);
                     continue;
                 }
-                SourceControl::End => Ok(Some(StreamFrame::End)),
+                SourceControl::End => {
+                    self.ended = true;
+                    Ok(Some(StreamFrame::End))
+                }
                 SourceControl::StartEpoch { context, .. } => Err(InternalError {
                     message: format!(
                         "stream source: StartEpoch {:?} in the continuous profile",

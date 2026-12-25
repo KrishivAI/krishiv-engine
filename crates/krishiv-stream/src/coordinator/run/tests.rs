@@ -13,7 +13,7 @@ use krishiv_types::stream::{
 };
 use tokio::sync::mpsc;
 
-use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, Resume};
+use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, PreviousGeneration, Resume};
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
 use crate::coordinator::cut::{NoDataRule, OperatorNoData};
@@ -77,7 +77,12 @@ struct FakeWriter {
 }
 
 impl CheckpointWriter for FakeWriter {
-    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+    fn manifest(
+        &self,
+        epoch: EpochId,
+        acks: &[&BarrierAck],
+        _ended_splits: &BTreeSet<SourceSplit>,
+    ) -> Result<Vec<u8>, KrishivError> {
         Ok(format!("manifest {} of {} acks", epoch.0, acks.len()).into_bytes())
     }
 
@@ -97,6 +102,10 @@ struct FakeIo {
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<CoordinatorEvent>>,
     end: AtomicU8,
     lose: AtomicBool,
+    /// `latest_offset` never returns (a slow source).
+    hang_latest: AtomicBool,
+    /// Tasks past the sources that ack each epoch once task 0 got its `StartEpoch` (R4).
+    downstream: Mutex<Vec<TaskId>>,
     initial_calls: AtomicUsize,
     /// `startingOffsets = latest`: a split's start is the source's end when it is asked.
     latest_start: AtomicBool,
@@ -213,6 +222,8 @@ impl FakeIo {
             rx: tokio::sync::Mutex::new(rx),
             end: AtomicU8::new(end),
             lose: AtomicBool::new(false),
+            hang_latest: AtomicBool::new(false),
+            downstream: Mutex::new(Vec::new()),
             initial_calls: AtomicUsize::new(0),
             latest_start: AtomicBool::new(false),
             generation: AtomicU32::new(GEN),
@@ -257,6 +268,19 @@ impl CoordinatorIo for FakeIo {
                 })
             };
             let _sent = self.tx.send(event);
+            if task.partition == 0 {
+                for down in self
+                    .downstream
+                    .lock()
+                    .map(|d| d.clone())
+                    .unwrap_or_default()
+                {
+                    let _sent = self.tx.send(CoordinatorEvent::Ack(BarrierAck {
+                        generation: self.generation.load(Ordering::SeqCst),
+                        ..ack(context.epoch, down)
+                    }));
+                }
+            }
         }
         if let Ok(mut sent) = self.sent.lock() {
             sent.push((task, msg));
@@ -297,6 +321,9 @@ impl CoordinatorIo for FakeIo {
             limits.push(limit.clone());
         }
         let end = self.end.load(Ordering::SeqCst);
+        if self.hang_latest.load(Ordering::SeqCst) {
+            return Box::pin(std::future::pending());
+        }
         Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), off(end))).collect()) })
     }
 
@@ -392,11 +419,12 @@ fn config(writer: WriterId) -> LoopConfig {
         writer,
         sources: vec![SourceId(0)],
         tasks: vec![task(0), task(1)],
+        aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
-        previous_tasks: Vec::new(),
+        previous: None,
         cancel_grace_period: Duration::from_secs(30),
     }
 }
@@ -440,7 +468,7 @@ async fn epochs_run_from_record_to_commit_and_every_task_gets_start_epoch() {
     assert_eq!(io.initial_calls.load(Ordering::SeqCst), 1);
     let record0 = store
         .get(&record_path(EpochId(0)))
-        .map(|b| decode_record(&b));
+        .map(|b| decode_record(EpochId(0), &b));
     let Some(Ok(record0)) = record0 else {
         panic!("record 0 missing or unreadable");
     };
@@ -454,7 +482,7 @@ async fn epochs_run_from_record_to_commit_and_every_task_gets_start_epoch() {
     );
     let record1 = store
         .get(&record_path(EpochId(1)))
-        .map(|b| decode_record(&b));
+        .map(|b| decode_record(EpochId(1), &b));
     let Some(Ok(record1)) = record1 else {
         panic!("record 1 missing or unreadable");
     };
@@ -508,6 +536,58 @@ async fn markers_are_written_only_for_epochs_that_close_a_commit_group() {
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
     assert!(store.get(&marker_path(EpochId(0))).is_none());
     assert!(store.get(&marker_path(EpochId(1))).is_some());
+}
+
+/// A stop read during an epoch lets it finish; `stop` then commits the open group once, with its
+/// marker, and every later call is refused.
+#[tokio::test]
+async fn a_stop_commits_the_open_group_with_its_marker() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut cfg = config(WriterId([7; 16]));
+    cfg.commit_every = 3;
+    let mut run = new_loop_with(&io, &store, cfg);
+    next_epoch(&mut run, &io, 0).await;
+    assert!(!run.stop_requested());
+    assert!(io.tx.send(CoordinatorEvent::Stop).is_ok());
+    next_epoch(&mut run, &io, 1).await;
+    assert!(run.stop_requested());
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
+    assert_eq!(run.stop().await.ok(), Some(EpochOutcome::Stopped));
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+    assert!(store.get(&marker_path(EpochId(0))).is_none());
+    assert!(store.get(&marker_path(EpochId(1))).is_some());
+    assert!(run.run_epoch(30, &[]).await.is_err());
+    assert!(run.stop().await.is_err());
+}
+
+/// A stop with no open group commits nothing.
+#[tokio::test]
+async fn a_stop_without_an_open_group_commits_nothing() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    next_epoch(&mut run, &io, 0).await;
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+    assert_eq!(run.stop().await.ok(), Some(EpochOutcome::Stopped));
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+}
+
+/// A failed marker write fails the stop.
+#[tokio::test]
+async fn a_stop_whose_marker_is_another_writers_fails() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let theirs = store
+        .put_if_absent(&marker_path(EpochId(0)), b"not ours")
+        .await;
+    assert!(theirs.is_ok());
+    let mut cfg = config(WriterId([7; 16]));
+    cfg.commit_every = 2;
+    let mut run = new_loop_with(&io, &store, cfg);
+    next_epoch(&mut run, &io, 0).await;
+    assert!(run.stop().await.is_err());
+    assert!(run.run_epoch(10, &[]).await.is_err());
 }
 
 #[tokio::test]
@@ -711,6 +791,10 @@ async fn a_call_still_running_after_its_grace_fails_the_query_and_is_kept_until_
     assert_eq!(hook_log(&io), vec!["call 0", "cancel 0"]);
     assert!(store.get(&Manifest::path(EpochId(0))).is_none());
 
+    // A dropped wait keeps the call.
+    let dropped = tokio::time::timeout(Duration::from_secs(1), run.wait_straggler()).await;
+    assert!(dropped.is_err());
+    assert!(!run.retryable());
     if let Some(hook) = io.hook.as_ref() {
         hook.released.notify_one();
     }
@@ -773,7 +857,10 @@ fn closed(task: TaskId, generation: u32) -> CoordinatorEvent {
 
 fn after_failure(previous_tasks: Vec<TaskId>) -> LoopConfig {
     LoopConfig {
-        previous_tasks,
+        previous: Some(PreviousGeneration {
+            generation: GEN - 1,
+            tasks: previous_tasks,
+        }),
         ..config(WriterId([7; 16]))
     }
 }
@@ -836,6 +923,28 @@ async fn a_task_that_never_closes_holds_the_manifest_until_the_timeout_then_it_g
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_close_of_a_later_generation_does_not_end_the_wait() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop_with(&io, &store, after_failure(vec![task(0)]));
+    let _sent = io.tx.send(closed(task(0), GEN + 5));
+    let started = tokio::time::Instant::now();
+
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    assert_eq!(
+        run.close_outcome(),
+        CloseOutcome {
+            tried: true,
+            all_closed: Some(false)
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_query_waits_for_no_close() {
     let io = FakeIo::new(5);
     let store = MemoryCheckpointStore::new();
@@ -861,12 +970,14 @@ async fn a_cancel_during_the_close_wait_sends_no_manifest_and_is_not_tried() {
     let io = FakeIo::new(5);
     let store = MemoryCheckpointStore::new();
     let mut run = new_loop_with(&io, &store, after_failure(vec![task(0)]));
-    let _sent = io.tx.send(CoordinatorEvent::Cancel);
+    let started = tokio::time::Instant::now();
 
-    assert_eq!(
-        run.run_epoch(10, &[]).await.ok(),
-        Some(EpochOutcome::Cancelled)
-    );
+    let (outcome, ()) = tokio::join!(run.run_epoch(10, &[]), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let _sent = io.tx.send(CoordinatorEvent::Cancel);
+    });
+    assert_eq!(outcome.ok(), Some(EpochOutcome::Cancelled));
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
     assert!(!run.close_outcome().tried);
     assert!(store.get(&Manifest::path(EpochId(0))).is_none());
 }
@@ -1185,7 +1296,7 @@ async fn a_no_data_epoch_starts_every_task_with_no_units_and_runs_to_its_commit(
     assert!(store.get(&marker_path(EpochId(1))).is_some());
     let record = store
         .get(&record_path(EpochId(1)))
-        .and_then(|b| decode_record(&b).ok());
+        .and_then(|b| decode_record(EpochId(1), &b).ok());
     assert!(record.is_some_and(|r| r.body.start_offsets.is_empty()));
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 2);
     // A `Never` operator asks for none.
@@ -1222,8 +1333,8 @@ async fn no_data_epoch_is_off_by_conf_and_after_once() {
 /// The records `store` holds for epochs `0..=newest`, decoded.
 fn stored_records(store: &MemoryCheckpointStore, newest: u64) -> Vec<EpochRecord> {
     (0..=newest)
-        .filter_map(|e| store.get(&record_path(EpochId(e))))
-        .filter_map(|b| decode_record(&b).ok().map(|r| r.body))
+        .filter_map(|e| store.get(&record_path(EpochId(e))).map(|b| (e, b)))
+        .filter_map(|(e, b)| decode_record(EpochId(e), &b).ok().map(|r| r.body))
         .collect()
 }
 
@@ -1440,6 +1551,114 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         panic!("a record without ends is refused");
     };
     assert!(message(&e).contains("no end offsets"), "{}", message(&e));
+}
+
+/// R8 after a retry in place: the resumed loop compares with the durable record's eviction
+/// value, so `OnWatermarkAdvance` runs no no-data epoch for a watermark it already evicted at.
+#[tokio::test]
+async fn a_resumed_loop_takes_the_last_eviction_value_from_the_durable_record() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    let mut records = stored_records(&store, 0);
+    records[0].context.watermark.for_eviction_us = 50;
+    let mut rule = NoDataRule::new(true, false);
+    rule.ran();
+    let advance = |us| {
+        [OperatorNoData {
+            policy: NoDataEpoch::OnWatermarkAdvance,
+            input_watermark_us: us,
+        }]
+    };
+    let resume = || Resume {
+        records: records.clone(),
+        durable: Some(EpochId(0)),
+        ..Resume::default()
+    };
+    let mut retry = loop_with_rule(&io, &store, rule.clone())
+        .resume(resume())
+        .unwrap_or_else(|e| panic!("{}", message(&e)));
+    assert_eq!(
+        retry.run_epoch(20, &advance(40)).await.ok(),
+        Some(EpochOutcome::NoData),
+        "40 is not above the evicted 50"
+    );
+    assert_eq!(
+        retry.run_epoch(20, &advance(60)).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+}
+
+/// A committed epoch's acks are not kept for the rest of the run.
+#[tokio::test]
+async fn committed_epochs_are_forgotten() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    io.end.store(7, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(20, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+    assert_eq!(run.core.tracker.phase(EpochId(0)), None);
+    assert_eq!(run.core.tracker.phase(EpochId(1)), None);
+}
+
+/// R12: a `Cancel` or a lost task is read while a source call runs, not after it returns.
+#[tokio::test]
+async fn events_are_read_while_a_source_call_runs() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    io.hang_latest.store(true, Ordering::SeqCst);
+    let mut run = new_loop(&io, &store);
+    let _sent = io.tx.send(CoordinatorEvent::Cancel);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Cancelled)
+    );
+    assert!(store.get(&record_path(EpochId(0))).is_none());
+
+    let mut run = new_loop(&io, &store);
+    let _sent = io.tx.send(lost(task(0)));
+    let failed = run.run_epoch(10, &[]).await;
+    assert!(failed.is_err_and(|e| message(&e).contains("worker lost")));
+}
+
+/// R4: an epoch waits for the acks of the tasks past the sources too.
+#[tokio::test(start_paused = true)]
+async fn an_epoch_waits_for_the_aligned_tasks_acks() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let cfg = LoopConfig {
+        aligned_tasks: vec![task(9)],
+        ..config(WriterId([7; 16]))
+    };
+    let mut run = new_loop_with(&io, &store, cfg.clone());
+    let waiting = tokio::time::timeout(Duration::from_secs(5), run.run_epoch(10, &[])).await;
+    assert!(waiting.is_err(), "no ack from task 9 yet");
+    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+
+    let store = MemoryCheckpointStore::new();
+    if let Ok(mut down) = io.downstream.lock() {
+        down.push(task(9));
+    }
+    let mut run = new_loop_with(&io, &store, cfg);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    assert_eq!(
+        store.get(&Manifest::path(EpochId(0))),
+        Some(b"manifest 0 of 3 acks".to_vec())
+    );
 }
 
 mod bound;

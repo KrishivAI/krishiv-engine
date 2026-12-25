@@ -218,6 +218,7 @@ pub(crate) fn unhex(s: &str) -> Result<std::sync::Arc<[u8]>, String> {
         .step_by(2)
         .map(|i| {
             s.get(i..i + 2)
+                .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
                 .and_then(|d| u8::from_str_radix(d, 16).ok())
                 .ok_or_else(|| format!("bad hex {s:?}"))
         })

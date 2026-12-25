@@ -176,10 +176,20 @@ struct FakeWriter {
     commit_takes: Duration,
     /// Per manifest built: its epoch and, per ack, the task partition and its positions' splits.
     manifests: Mutex<Vec<(u64, Vec<ManifestAck>)>>,
+    /// Per manifest built, by epoch: the ended splits it was given (S0 §5.5).
+    ended: Mutex<BTreeMap<u64, BTreeSet<SourceSplit>>>,
 }
 
 impl CheckpointWriter for FakeWriter {
-    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+    fn manifest(
+        &self,
+        epoch: EpochId,
+        acks: &[&BarrierAck],
+        ended_splits: &BTreeSet<SourceSplit>,
+    ) -> Result<Vec<u8>, KrishivError> {
+        if let Ok(mut ended) = self.ended.lock() {
+            let _old = ended.insert(epoch.0, ended_splits.clone());
+        }
         if let Ok(mut manifests) = self.manifests.lock() {
             let tasks = acks
                 .iter()
@@ -268,6 +278,7 @@ impl FakeIo {
                 log: Arc::clone(log),
                 commit_takes: Duration::ZERO,
                 manifests: Mutex::new(Vec::new()),
+                ended: Mutex::new(BTreeMap::new()),
             },
             hook: None,
         }
@@ -297,15 +308,6 @@ impl CoordinatorIo for FakeIo {
         } = &msg
         {
             let _n = self.requests.fetch_add(1, Ordering::SeqCst);
-            if let (Ok(mut assigned), Ok(mut owned)) = (self.assigned.lock(), self.owned.lock()) {
-                for (s, _) in units {
-                    assigned.push((epoch.0, task.partition, s.clone()));
-                    let owned = owned.entry(task).or_default();
-                    if !owned.contains(s) {
-                        owned.push(s.clone());
-                    }
-                }
-            }
             note(
                 &self.log,
                 format!(
@@ -355,6 +357,16 @@ impl CoordinatorIo for FakeIo {
                     CoordinatorEvent::Ack(acked)
                 };
                 let _sent = self.tx.send(event);
+            }
+            // As the real task: `Barrier(epoch)` is cut first, the new units open after it.
+            if let (Ok(mut assigned), Ok(mut owned)) = (self.assigned.lock(), self.owned.lock()) {
+                for (s, _) in units {
+                    assigned.push((epoch.0, task.partition, s.clone()));
+                    let owned = owned.entry(task).or_default();
+                    if !owned.contains(s) {
+                        owned.push(s.clone());
+                    }
+                }
             }
         }
         Box::pin(async { Ok(()) })
@@ -441,11 +453,12 @@ fn config() -> LoopConfig {
         writer: WriterId([7; 16]),
         sources: vec![SourceId(0)],
         tasks: vec![task(0), task(1)],
+        aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
-        previous_tasks: Vec::new(),
+        previous: None,
         cancel_grace_period: Duration::from_secs(30),
     }
 }
@@ -509,7 +522,7 @@ async fn the_start_creates_e0s_record_and_hands_each_task_an_open_ended_unit() {
         "each task reads one of the two splits"
     );
     let bytes = store.inner.get(&record_path(EpochId::FIRST));
-    let record = decode_record(&bytes.unwrap_or_default()).map(|d| d.body);
+    let record = decode_record(EpochId::FIRST, &bytes.unwrap_or_default()).map(|d| d.body);
     let record = record.unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(record.end_offsets, None, "a continuous record has no end");
     assert_eq!(
@@ -554,7 +567,7 @@ async fn the_cut_file_holds_each_splits_barrier_position() {
     let _start = started(&mut lp, &io).await;
     run_for(&mut lp, Duration::from_millis(2_500)).await;
     let bytes = store.inner.get(&cut_path(EpochId(1))).unwrap_or_default();
-    let cut = EpochCut::decode(&bytes).map(|d| d.body);
+    let cut = EpochCut::decode(EpochId(1), &bytes).map(|d| d.body);
     let cut = cut.unwrap_or_else(|e| panic!("{e}"));
     let expected: BTreeMap<SourceSplit, SourceOffset> =
         [(split(0), off(2)), (split(1), off(2))].into();
@@ -676,7 +689,7 @@ async fn a_split_found_in_epoch_e_starts_in_record_e_plus_2_and_goes_to_one_task
             .inner
             .get(&record_path(EpochId(e)))
             .unwrap_or_default();
-        let record = decode_record(&bytes).unwrap_or_else(|e| panic!("{e}"));
+        let record = decode_record(EpochId(e), &bytes).unwrap_or_else(|e| panic!("{e}"));
         record
             .body
             .start_offsets
@@ -712,7 +725,12 @@ async fn a_split_the_source_lists_later_starts_once_in_the_next_record_opened() 
     let records = |store: &LogStore| {
         (0..16)
             .filter_map(|e| store.inner.get(&record_path(EpochId(e))).map(|b| (e, b)))
-            .map(|(e, b)| (e, decode_record(&b).unwrap_or_else(|e| panic!("{e}"))))
+            .map(|(e, b)| {
+                (
+                    e,
+                    decode_record(EpochId(e), &b).unwrap_or_else(|e| panic!("{e}")),
+                )
+            })
             .collect::<Vec<_>>()
     };
     if let Ok(mut added) = io.added.lock() {
@@ -781,7 +799,7 @@ async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried(
             .inner
             .get(&record_path(EpochId(e)))
             .unwrap_or_default();
-        let record = decode_record(&bytes).unwrap_or_else(|e| panic!("{e}"));
+        let record = decode_record(EpochId(e), &bytes).unwrap_or_else(|e| panic!("{e}"));
         assert!(record.body.start_offsets.is_empty(), "no new start in e{e}");
     }
     let manifests = io
@@ -791,7 +809,7 @@ async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried(
         .map(|m| m.clone())
         .unwrap_or_default();
     let later: Vec<_> = manifests.iter().filter(|(e, _)| *e >= 2).collect();
-    assert!(!later.is_empty(), "{manifests:?}");
+    assert!(later.len() >= 2, "{manifests:?}");
     for (epoch, acks) in later {
         let tasks: Vec<u32> = acks.iter().map(|(t, _)| *t).collect();
         assert_eq!(
@@ -799,14 +817,250 @@ async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried(
             [0, 1],
             "e{epoch}: its ack and the ended task's carried one"
         );
-        let s1 = acks
+        let s1: Vec<u32> = acks
             .iter()
-            .flat_map(|(_, splits)| splits)
-            .filter(|s| **s == split(1))
-            .count();
-        assert!(s1 <= 1, "e{epoch}: s1 has one position at most: {acks:?}");
-        assert!(acks[1].1.is_empty(), "e{epoch}: s1 is read by task 0 now");
+            .filter(|(_, splits)| splits.contains(&split(1)))
+            .map(|(t, _)| *t)
+            .collect();
+        // R15: task 0 opens s1's unit after `Barrier(2)`, so e2 still carries task 1's position;
+        // from e3 on task 0 reports it.
+        let holder = if *epoch == 2 { 1 } else { 0 };
+        assert_eq!(
+            s1,
+            [holder],
+            "e{epoch}: s1 has exactly one position: {acks:?}"
+        );
     }
+    for (e, at) in [(2, off(2)), (3, off(4))] {
+        let bytes = store.inner.get(&cut_path(EpochId(e))).unwrap_or_default();
+        let cut = EpochCut::decode(EpochId(e), &bytes).map_or_else(|e| panic!("{e}"), |d| d.body);
+        assert_eq!(cut.positions.get(&split(1)), Some(&at), "cut {e}: {cut:?}");
+    }
+}
+
+/// R15: a split handed over twice before the first handover's epoch aligns is read on from
+/// where the first ended task left it, not from its start: the second task ended before it
+/// reported the split, so only the handover knows the position.
+#[tokio::test(start_paused = true)]
+async fn a_second_handover_before_the_epoch_aligns_keeps_the_handed_position() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    // No task acks a barrier, so e0 never aligns.
+    io.auto_ack.store(false, Ordering::SeqCst);
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut config = config();
+    config.tasks = vec![task(0), task(1), task(2)];
+    let mut lp = ContinuousLoop::new(
+        &io,
+        &store,
+        config,
+        &cadence,
+        WatermarkTracker::continuous([]),
+        EpochId::FIRST,
+    );
+    let start = started(&mut lp, &io).await;
+    let owner = |s: &SourceSplit| {
+        start
+            .units
+            .iter()
+            .find(|(_, units)| units.iter().any(|(u, _)| u == s))
+            .map(|(t, _)| t.partition)
+    };
+    assert_eq!(owner(&split(1)), Some(1), "{:?}", start.units);
+    // s1's owner ends in the open e0 at position 9.
+    let first = ack(
+        EpochId(0),
+        task(1),
+        vec![(split(1), unit(&split(1), 0), off(9))],
+    );
+    let _sent = io.tx.send(CoordinatorEvent::Ended(first));
+    // `run` runs once per loop (a dropped run poisons it), so the second end is sent while it runs.
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let assigned = io.assigned.lock().map(|a| a.clone()).unwrap_or_default();
+        assert_eq!(
+            assigned
+                .iter()
+                .map(|(_, t, s)| (*t, s.clone()))
+                .collect::<Vec<_>>(),
+            [(2, split(1))],
+            "to the task with the fewest splits"
+        );
+        // Task 2 ends in e0 too, before it opened s1's unit: its ack has no position for s1.
+        let _sent = io.tx.send(CoordinatorEvent::Ended(ack(
+            EpochId(0),
+            task(2),
+            Vec::new(),
+        )));
+    };
+    let ((), ()) = tokio::join!(run_for(&mut lp, Duration::from_millis(3_500)), second);
+    let assigned = io.assigned.lock().map(|a| a.clone()).unwrap_or_default();
+    assert_eq!(
+        assigned
+            .iter()
+            .map(|(_, t, s)| (*t, s.clone()))
+            .collect::<Vec<_>>(),
+        [(2, split(1)), (0, split(1))],
+        "then to the last live task"
+    );
+    let reads: Vec<_> = io
+        .reads
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(s, _, _)| s == &split(1))
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            (split(1), off(0), None),
+            (split(1), off(9), None),
+            (split(1), off(9), None)
+        ],
+        "the start reads s1 from 0, then both handovers read on from 9"
+    );
+}
+
+/// R15: once a moved split's new owner reported it, the ended task's old position never comes
+/// back, also after the split ends and has no owner.
+#[tokio::test(start_paused = true)]
+async fn a_moved_split_that_ends_drops_the_ended_tasks_position_for_good() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    // Task 1 ends at e1's barrier still holding s1; s1 moves to task 0, whose e4 ack ends it.
+    if let (Ok(mut ends), Ok(mut split_ends)) = (io.ends.lock(), io.split_ends.lock()) {
+        let _e1 = ends.insert(1, 1);
+        let _e4 = split_ends.insert(4, split(1));
+    }
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(8_500)).await;
+    let manifests = io
+        .writer
+        .manifests
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    assert!(manifests.iter().any(|(e, _)| *e >= 7), "{manifests:?}");
+    for (epoch, acks) in &manifests {
+        let s1: Vec<u32> = acks
+            .iter()
+            .filter(|(_, splits)| splits.contains(&split(1)))
+            .map(|(t, _)| *t)
+            .collect();
+        // One position at most, task 0's from e3 on (it reports s1 then), none after the end.
+        assert!(
+            s1.len() <= 1,
+            "e{epoch}: s1 from more than one task: {acks:?}"
+        );
+        if *epoch >= 3 {
+            assert!(
+                !s1.contains(&1),
+                "e{epoch}: the ended task's position is back: {acks:?}"
+            );
+        }
+        if *epoch >= 5 {
+            assert!(s1.is_empty(), "e{epoch}: s1 ended in e4: {acks:?}");
+        }
+    }
+}
+
+/// S0 §5.5: a split that ends in an `EpochOnly` epoch is in every later manifest's ended splits.
+#[tokio::test(start_paused = true)]
+async fn a_split_ended_in_an_epoch_only_epoch_is_in_every_later_manifest() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    if let Ok(mut ends) = io.split_ends.lock() {
+        let _e0 = ends.insert(0, split(0));
+    }
+    let cadence = cadence(Duration::from_secs(3), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(7_500)).await;
+    assert!(
+        store.inner.get(&Manifest::path(EpochId(0))).is_none(),
+        "e0 is EpochOnly"
+    );
+    let bytes = store.inner.get(&cut_path(EpochId(0))).unwrap_or_default();
+    let cut = EpochCut::decode(EpochId(0), &bytes).map_or_else(|e| panic!("{e}"), |d| d.body);
+    assert_eq!(cut.ended, [split(0)].into(), "{cut:?}");
+    let ended = io
+        .writer
+        .ended
+        .lock()
+        .map(|e| e.clone())
+        .unwrap_or_default();
+    assert!(ended.len() >= 2, "{ended:?}");
+    for (epoch, splits) in &ended {
+        assert_eq!(splits, &BTreeSet::from([split(0)]), "manifest {epoch}");
+    }
+}
+
+/// S0 §5.5: a resumed loop's manifests keep the ended splits the restored manifest listed.
+#[tokio::test(start_paused = true)]
+async fn a_resumed_loop_keeps_the_restored_ended_splits_in_its_manifests() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence)
+        .resume(Resume {
+            ended_splits: [split(1)].into(),
+            ..Resume::default()
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(2_500)).await;
+    let ended = io
+        .writer
+        .ended
+        .lock()
+        .map(|e| e.clone())
+        .unwrap_or_default();
+    assert!(!ended.is_empty(), "{ended:?}");
+    for (epoch, splits) in &ended {
+        assert_eq!(splits, &BTreeSet::from([split(1)]), "manifest {epoch}");
+    }
+}
+
+/// A source task that ends between two barriers acks `End` for the open epoch it is in: the
+/// epoch is injected without waiting for it, and the query goes on.
+#[tokio::test(start_paused = true)]
+async fn an_end_in_an_open_epoch_is_its_ack_of_that_epoch() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    // e0 is open (its barrier is requested at the first tick): task 1 ends in it first.
+    let ended = ack(
+        EpochId(0),
+        task(1),
+        vec![(split(1), unit(&split(1), 0), off(1))],
+    );
+    let _sent = io.tx.send(CoordinatorEvent::Ended(ended));
+    run_for(&mut lp, Duration::from_millis(3_500)).await;
+    let lines = lines(&log);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("request 0 ") && l.ends_with(" to 0")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("request ") && l.ends_with(" to 1")),
+        "no request to the ended task: {lines:?}"
+    );
+    let bytes = store.inner.get(&cut_path(EpochId(0))).unwrap_or_default();
+    let cut = EpochCut::decode(EpochId(0), &bytes).map_or_else(|e| panic!("{e}"), |d| d.body);
+    assert_eq!(cut.positions.get(&split(1)), Some(&off(1)), "{cut:?}");
+    assert!(
+        store.inner.get(&cut_path(EpochId(2))).is_some(),
+        "{lines:?}"
+    );
 }
 
 /// What a restart reads back from `store`: every record and cut, the newest manifest's epoch,
@@ -816,9 +1070,14 @@ async fn read_back(store: &LogStore) -> (Resume, Offsets) {
     for path in store.list("epochs/").await.unwrap_or_default() {
         let bytes = store.inner.get(&path).unwrap_or_default();
         if path.ends_with(".cut.json") {
-            cuts.push(EpochCut::decode(&bytes).map_or_else(|e| panic!("{e}"), |d| d.body));
+            cuts.push(
+                EpochCut::decode(epoch_of(&path), &bytes)
+                    .map_or_else(|e| panic!("{e}"), |d| d.body),
+            );
         } else {
-            records.push(decode_record(&bytes).map_or_else(|e| panic!("{e}"), |d| d.body));
+            records.push(
+                decode_record(epoch_of(&path), &bytes).map_or_else(|e| panic!("{e}"), |d| d.body),
+            );
         }
     }
     let durable = (0..64_u64)
@@ -1003,11 +1262,16 @@ async fn a_split_ended_in_a_replayed_cut_gets_no_later_unit() {
         d < 4 && 4 < c,
         "epoch 4 is replayed, and one after it: d {d}, c {c}"
     );
-    let s1: Vec<&Read> = reads.iter().filter(|r| r.0 == split(1)).collect();
-    assert!(
-        s1.iter()
-            .all(|r| r.2.as_ref().is_some_and(|to| to.bytes[0] <= 5)),
-        "s1 is read only up to its end in cut 4: {s1:?}"
+    let s1: Vec<Read> = reads.iter().filter(|r| r.0 == split(1)).cloned().collect();
+    let expected: Vec<Read> = (d + 1..=4)
+        .map(|e| {
+            let from = u8::try_from(e).unwrap();
+            (split(1), off(from), Some(off(from + 1)))
+        })
+        .collect();
+    assert_eq!(
+        s1, expected,
+        "s1 is read up to its end in cut 4, then never"
     );
     assert!(
         reads.iter().any(|r| r.0 == split(0) && r.2.is_none()),
@@ -1037,4 +1301,198 @@ async fn a_resume_refuses_a_gap_in_the_cuts_or_a_missing_replayed_record() {
     missing.records.retain(|r| r.context.epoch.0 != c + 1);
     let err = new_loop(&io, &store, &cadence).resume(missing).err();
     assert!(err.is_some_and(|e| e.to_string().contains("record of the replayed epoch")));
+}
+
+/// The epoch an `epochs/<e>.json` or `epochs/<e>.cut.json` path names.
+fn epoch_of(path: &str) -> EpochId {
+    let name = path.trim_start_matches("epochs/");
+    let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
+    EpochId(digits.parse().unwrap_or_else(|e| panic!("{path}: {e}")))
+}
+
+/// A split that finished in e0's barrier ack is not handed over, nor read again, when its task
+/// ends in e1 before e0 aligned (#1464 review at 9e883f08b): the end does not list it, since a
+/// source reports a finished split once.
+#[tokio::test(start_paused = true)]
+async fn a_split_finished_in_an_unaligned_barrier_is_not_handed_over() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    io.auto_ack.store(false, Ordering::SeqCst);
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    let acks = async {
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let mut finished = ack(
+            EpochId(0),
+            task(1),
+            vec![(split(1), unit(&split(1), 0), off(9))],
+        );
+        finished.ended_splits.push(split(1));
+        let _sent = io.tx.send(CoordinatorEvent::Ack(finished));
+        let _sent = io.tx.send(CoordinatorEvent::Ended(ack(
+            EpochId(1),
+            task(1),
+            Vec::new(),
+        )));
+        let _sent = io.tx.send(CoordinatorEvent::Ack(ack(
+            EpochId(0),
+            task(0),
+            vec![(split(0), unit(&split(0), 0), off(9))],
+        )));
+    };
+    let ((), ()) = tokio::join!(run_for(&mut lp, Duration::from_millis(5_500)), acks);
+    let assigned = io.assigned.lock().map(|a| a.clone()).unwrap_or_default();
+    let reads = io.reads.lock().map(|r| r.clone()).unwrap_or_default();
+    assert!(io.requests() > 2, "e0 aligned and e1 was requested");
+    assert!(
+        assigned.iter().all(|(_, _, s)| s != &split(1)),
+        "s1 finished in e0, yet it was handed over: {assigned:?}, reads {reads:?}"
+    );
+}
+
+/// Manifests written and commits started, by the log.
+fn manifests_and_commits(log: &Log) -> (usize, usize) {
+    let log = lines(log);
+    let manifests: Vec<_> = (0..200)
+        .map(|e| format!("put {}", Manifest::path(EpochId(e))))
+        .collect();
+    (
+        log.iter().filter(|l| manifests.contains(l)).count(),
+        log.iter().filter(|l| l.starts_with("commit start")).count(),
+    )
+}
+
+/// A sink commit that never returns bounds the checkpoints behind it: one group commits and
+/// `maxInFlightCheckpoints` groups wait; barriers of epoch-only kind are not held by it.
+#[tokio::test(start_paused = true)]
+async fn checkpoints_wait_while_the_sink_commits_are_behind() {
+    for (max, every, manifests) in [(2, 1, 3), (1, 3, 6)] {
+        let log = Log::default();
+        let mut io = FakeIo::new(&log);
+        io.writer.commit_takes = Duration::from_secs(3_600);
+        let store = LogStore::new(Arc::clone(&log));
+        let cadence = cadence(Duration::from_secs(1), max, every);
+        let mut lp = new_loop(&io, &store, &cadence);
+        let _start = started(&mut lp, &io).await;
+        run_for(&mut lp, Duration::from_secs(60)).await;
+        assert_eq!(
+            manifests_and_commits(&log),
+            (manifests, 1),
+            "max {max}, every {every}"
+        );
+    }
+}
+
+/// The marker that lands lets the held checkpoint go.
+#[tokio::test(start_paused = true)]
+async fn a_landed_commit_resumes_the_held_checkpoints() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.commit_takes = Duration::from_secs(20);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_secs(50)).await;
+    assert_eq!(manifests_and_commits(&log), (4, 3));
+}
+
+/// Sends `event` to the loop `after` this long.
+fn send_after(io: &FakeIo, after: Duration, event: CoordinatorEvent) {
+    let tx = io.tx.clone();
+    let _send = tokio::spawn(async move {
+        tokio::time::sleep(after).await;
+        let _sent = tx.send(event);
+    });
+}
+
+/// A stop commits the open group at its newest durable checkpoint, waits for a slow sink and the
+/// marker, then ends; later calls are refused.
+#[tokio::test(start_paused = true)]
+async fn a_stop_commits_the_open_group_then_ends() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.commit_takes = Duration::from_secs(5);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(1), 1, 100);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    send_after(&io, Duration::from_millis(3_500), CoordinatorEvent::Stop);
+    let outcome = lp.run().await.map_err(|e| e.to_string());
+    assert_eq!(outcome, Ok(EpochOutcome::Stopped));
+    let (manifests, commits) = manifests_and_commits(&log);
+    assert!(manifests > 1, "several checkpoints in the open group");
+    assert_eq!(commits, 1);
+    let log = lines(&log);
+    let last = (0..200)
+        .rev()
+        .map(EpochId)
+        .find(|e| log.contains(&format!("put {}", Manifest::path(*e))))
+        .unwrap();
+    let end = index_of(&log, &format!("commit end {}", last.0));
+    assert!(end < index_of(&log, &format!("put {}", marker_path(last))));
+    assert!(lp.run().await.is_err(), "a run after its end is refused");
+}
+
+/// A stop read while the sink commits waits for that commit, then commits the checkpoints that
+/// became durable behind it.
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_a_commit_waits_for_it_and_the_ones_behind_it() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.commit_takes = Duration::from_secs(10);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(1), 2, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    send_after(&io, Duration::from_millis(5_500), CoordinatorEvent::Stop);
+    let outcome = lp.run().await.map_err(|e| e.to_string());
+    assert_eq!(outcome, Ok(EpochOutcome::Stopped));
+    let (manifests, commits) = manifests_and_commits(&log);
+    assert!(manifests > 1, "checkpoints waited behind the commit");
+    assert_eq!(manifests, commits, "one commit per checkpoint");
+}
+
+/// A stop read while a manifest is pending, with the next barrier held back by
+/// `maxInFlightCheckpoints`, waits for the manifest, commits it and requests no barrier.
+#[tokio::test(start_paused = true)]
+async fn a_stop_with_a_held_back_barrier_commits_the_pending_checkpoint() {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    let store = Arc::new(LogStore::new(Arc::clone(&log)));
+    store.hold(Manifest::path(EpochId(1)));
+    let cadence = cadence(Duration::from_secs(1), 1, 3);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    send_after(&io, Duration::from_millis(4_500), CoordinatorEvent::Stop);
+    let (held, held_log) = (Arc::clone(&store), Arc::clone(&log));
+    let _release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(5_500)).await;
+        note(&held_log, "released".to_owned());
+        held.release_all();
+    });
+    let outcome = lp.run().await.map_err(|e| e.to_string());
+    assert_eq!(outcome, Ok(EpochOutcome::Stopped));
+    let log = lines(&log);
+    let released = index_of(&log, "released");
+    let _marker = index_of(&log, &format!("put {}", marker_path(EpochId(1))));
+    let later = log[released..].iter().filter(|l| l.starts_with("request"));
+    assert_eq!(later.count(), 0, "{log:?}");
+}
+
+/// A stop with every checkpoint committed commits nothing again.
+#[tokio::test(start_paused = true)]
+async fn a_stop_without_an_open_group_commits_nothing_more() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    send_after(&io, Duration::from_millis(3_500), CoordinatorEvent::Stop);
+    let outcome = lp.run().await.map_err(|e| e.to_string());
+    assert_eq!(outcome, Ok(EpochOutcome::Stopped));
+    let (manifests, commits) = manifests_and_commits(&log);
+    assert!(manifests > 1);
+    assert_eq!(manifests, commits, "one commit per checkpoint");
 }

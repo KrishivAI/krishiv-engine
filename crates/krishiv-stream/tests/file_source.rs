@@ -13,6 +13,7 @@ use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::Result as ExecResult;
 use krishiv_stream::sources::file::{
     FileDecoder, FileEntry, FileSource, FileSourceOptions, FileStore,
@@ -77,6 +78,14 @@ fn golden_message(id: &str) -> TestResult<String> {
         .to_owned())
 }
 
+/// A read of a file that is gone, which fails as in a real store.
+fn missing(path: &str) -> KrishivError {
+    InternalError {
+        message: format!("no file {path}"),
+    }
+    .into()
+}
+
 #[derive(Debug, Default)]
 struct MemStore {
     /// path -> (size, modified ms, value).
@@ -120,7 +129,11 @@ impl FileStore for MemStore {
             .lock()
             .ok()
             .and_then(|f| f.get(path).map(|v| v.2));
-        ready(Ok(value.unwrap_or(-1).to_string().into_bytes())).boxed()
+        ready(match value {
+            Some(v) => Ok(v.to_string().into_bytes()),
+            None => Err(missing(path)),
+        })
+        .boxed()
     }
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<()>> {
         if let Ok(mut f) = self.files.lock() {
@@ -609,8 +622,8 @@ fn available_now_reads_the_files_listed_at_the_start_by_the_limit() -> TestResul
 }
 
 /// The cuts of an `AvailableNow` run come from the files listed at its start, as Spark's
-/// `allFilesForTriggerAvailableNow`: a file deleted meanwhile is still cut, so its read decides (a
-/// real store fails it), and is not dropped without a word.
+/// `allFilesForTriggerAvailableNow`: a file deleted meanwhile is still cut and its read fails, so
+/// it is not dropped without a word.
 #[test]
 fn available_now_still_cuts_a_listed_file_that_vanished() -> TestResult {
     let store = Arc::new(MemStore::default());
@@ -626,6 +639,7 @@ fn available_now_still_cuts_a_listed_file_that_vanished() -> TestResult {
     let targets = now(source.prepare_available_now(&offsets))?;
     now(store.delete("in/f1.json"))?;
     let mut batches = Vec::new();
+    let mut failed = Vec::new();
     while batches.len() <= 3 {
         let end = now(source.latest_offset_until(&offsets, &ReadLimit::MaxFiles(1), &targets))?;
         if end == offsets {
@@ -637,8 +651,13 @@ fn available_now_still_cuts_a_listed_file_that_vanished() -> TestResult {
             Some(end[&split].clone()),
         ))?;
         batches.push(units.len());
+        for unit in units {
+            let mut reader = now(source.reader(unit))?;
+            failed.push(now(reader.next()).is_err());
+        }
         offsets = end;
     }
     assert_eq!(batches, [1, 1, 1]);
+    assert_eq!(failed, [false, true, false]);
     Ok(())
 }

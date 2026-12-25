@@ -1240,6 +1240,12 @@ impl MemoryHandle {
         self.consumer.join_cohort(name)
     }
 
+    /// The retry a grant was for has ended (a stream task's barrier step, as the batch driver
+    /// does): unused credit goes back to the pool.
+    pub fn settle_grant(&self) {
+        self.consumer.settle_grant();
+    }
+
     pub(crate) fn consumer(&self) -> &Arc<ConsumerHandle> {
         &self.consumer
     }

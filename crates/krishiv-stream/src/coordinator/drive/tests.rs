@@ -100,6 +100,9 @@ struct Script {
     wrapped_asked: Vec<BTreeSet<SourceId>>,
     /// How many times the run closed its lake-commit group.
     closes: u32,
+    /// A `Stop` is read during the step with this index.
+    stop_at: Option<usize>,
+    stops: u32,
 }
 
 impl Script {
@@ -114,6 +117,8 @@ impl Script {
             bounds: Vec::new(),
             wrapped_asked: Vec::new(),
             closes: 0,
+            stop_at: None,
+            stops: 0,
         }
     }
 }
@@ -152,9 +157,9 @@ impl EpochRunner for Script {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
-    ) -> LocalBoxFuture<'a, Result<Offsets, KrishivError>> {
+    ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>> {
         self.wrapped_asked.push(wrapped.clone());
-        std::future::ready(Ok(Offsets::new())).boxed_local()
+        std::future::ready(Ok(Some(Offsets::new()))).boxed_local()
     }
 
     fn next_epoch(&self) -> EpochId {
@@ -174,6 +179,15 @@ impl EpochRunner for Script {
     fn close_group(&mut self) -> LocalBoxFuture<'_, Result<Option<()>, KrishivError>> {
         self.closes += 1;
         std::future::ready(Ok(Some(()))).boxed_local()
+    }
+
+    fn stop_requested(&self) -> bool {
+        self.stop_at.is_some_and(|at| self.at > at)
+    }
+
+    fn stop(&mut self) -> LocalBoxFuture<'_, Result<EpochOutcome, KrishivError>> {
+        self.stops += 1;
+        std::future::ready(Ok(EpochOutcome::Stopped)).boxed_local()
     }
 }
 
@@ -452,6 +466,25 @@ fn a_cancel_ends_every_profile() {
         let mut script = Script::new(&env, vec![Step::Cancelled]);
         let end = run(profile, DriverConf::default(), &[], &mut script, &env);
         assert_eq!(end, Some(DriveEnd::Cancelled), "{profile:?}");
+    }
+}
+
+/// A `Stop` read during an epoch or a tick with no data: no later epoch runs, and the loop is
+/// stopped once.
+#[test]
+fn a_stop_ends_the_run_after_the_step_that_read_it() {
+    let available_now = Profile::Triggered(TriggeredKind::AvailableNow);
+    for (profile, step) in [
+        (every(0), Step::Ran(0)),
+        (every(10_000), Step::NoData),
+        (available_now, Step::Ran(0)),
+    ] {
+        let env = Env::at(0);
+        let mut script = Script::new(&env, vec![Step::Ran(0), step, Step::Ran(0)]);
+        script.stop_at = Some(1);
+        let end = run(profile, DriverConf::default(), &[], &mut script, &env);
+        assert_eq!(end, Some(DriveEnd::Stopped));
+        assert_eq!((script.at, script.stops, script.closes), (2, 1, 0));
     }
 }
 

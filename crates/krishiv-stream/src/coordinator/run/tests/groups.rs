@@ -97,6 +97,37 @@ async fn a_restarts_open_group_is_closed_at_its_newest_durable_epoch() {
     assert!(marker.is_some());
 }
 
+/// A `Stop` read during a restart's first wait ends the wait and commits the group the last run
+/// left open, whose epochs this process did not run.
+#[tokio::test]
+async fn a_stop_during_a_restarts_wait_commits_the_open_group() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    drop(with_open_group(&io, &store, 3, 2).await);
+    let mut cfg = config(WriterId([8; 16]));
+    cfg.commit_every = 3;
+    let resumed = new_loop_with(&io, &store, cfg).resume(Resume {
+        records: stored_records(&store, 10),
+        durable: Some(EpochId(1)),
+        ended_splits: BTreeSet::new(),
+        cuts: Vec::new(),
+        committed: None,
+    });
+    let Ok(mut run) = resumed else {
+        panic!("resume");
+    };
+    assert!(io.tx.send(CoordinatorEvent::Stop).is_ok());
+    let waited = run.idle(futures::future::pending().boxed()).await;
+    assert_eq!(waited.ok(), Some(Some(())));
+    assert!(run.stop_requested());
+    // A later wait ends at once.
+    let again = run.idle(futures::future::pending().boxed()).await;
+    assert_eq!(again.ok(), Some(Some(())));
+    assert_eq!(run.stop().await.ok(), Some(EpochOutcome::Stopped));
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+    assert!(store.get(&marker_path(EpochId(1))).is_some());
+}
+
 /// A restart after the last marker has nothing open.
 #[tokio::test]
 async fn a_restart_at_its_last_marker_has_no_group_to_close() {

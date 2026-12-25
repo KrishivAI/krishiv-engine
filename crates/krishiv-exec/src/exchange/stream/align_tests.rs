@@ -141,11 +141,15 @@ fn t4_frames_outside_an_epoch_and_mixed_kinds_are_internal_errors() {
         .unwrap_err();
     assert!(internal_text(&e).contains("another input's"), "{e}");
 
-    let mut a = EpochAligner::new("test", 1).unwrap();
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    a.accept(0, start(3)).unwrap();
+    a.accept(1, start(3)).unwrap();
     a.accept(0, barrier(3, BarrierKind::EpochOnly)).unwrap();
-    a.release();
-    let e = a.accept(0, barrier(5, BarrierKind::EpochOnly)).unwrap_err();
-    assert!(internal_text(&e).contains("barrier 5 after 3"), "{e}");
+    let e = a.accept(1, barrier(4, BarrierKind::EpochOnly)).unwrap_err();
+    assert!(
+        internal_text(&e).contains("barrier 4 of input 1 outside"),
+        "{e}"
+    );
 
     let mut a = EpochAligner::new("test", 2).unwrap();
     let e = a.accept(2, start(0)).unwrap_err();
@@ -235,5 +239,84 @@ proptest! {
                 forwarded = Some((w.event_time_us, w.state));
             }
         }
+    }
+}
+
+/// S0 §1.2 rule 5: a barrier with no `EpochStart`, an `EpochStart` that skips epochs, one inside
+/// an open epoch and one of another epoch than the started one are refused.
+#[test]
+fn epochs_out_of_order_are_internal_errors() {
+    let k = BarrierKind::EpochOnly;
+    let mut a = EpochAligner::new("test", 1).unwrap();
+    let e = a.accept(0, barrier(0, k)).unwrap_err();
+    assert!(
+        internal_text(&e).contains("barrier 0 of input 0 outside"),
+        "{e}"
+    );
+
+    let mut a = EpochAligner::new("test", 1).unwrap();
+    a.accept(0, start(0)).unwrap();
+    a.accept(0, barrier(0, k)).unwrap();
+    a.release();
+    let e = a.accept(0, start(7)).unwrap_err();
+    assert!(
+        internal_text(&e).contains("EpochStart 7 of input 0 where epoch 1"),
+        "{e}"
+    );
+
+    let mut a = EpochAligner::new("test", 1).unwrap();
+    a.accept(0, start(0)).unwrap();
+    let e = a.accept(0, start(3)).unwrap_err();
+    assert!(internal_text(&e).contains("inside its open epoch"), "{e}");
+
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    a.accept(0, start(2)).unwrap();
+    let e = a.accept(1, start(5)).unwrap_err();
+    assert!(
+        internal_text(&e).contains("EpochStart 5 of input 1 where epoch 2"),
+        "{e}"
+    );
+}
+
+/// An input that ends between two epochs changes the merged watermark; the change is held until
+/// the next `EpochStart` is queued, so a second aligner fed the output accepts it.
+#[test]
+fn a_watermark_change_between_epochs_waits_for_the_next_epoch_start() {
+    let k = BarrierKind::Checkpoint;
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    a.accept(0, start(0)).unwrap();
+    a.accept(1, start(0)).unwrap();
+    a.accept(0, wm(5, InputState::Active)).unwrap();
+    a.accept(1, wm(9, InputState::Active)).unwrap();
+    a.accept(0, barrier(0, k)).unwrap();
+    a.accept(1, barrier(0, k)).unwrap();
+    assert_eq!(a.release(), [0, 1]);
+    a.accept(0, StreamFrame::End).unwrap();
+    let mut out: Vec<StreamFrame> = std::iter::from_fn(|| a.pop()).map(|(_, f)| f).collect();
+    a.accept(1, start(1)).unwrap();
+    let after: Vec<StreamFrame> = std::iter::from_fn(|| a.pop()).map(|(_, f)| f).collect();
+    let names = |fs: &[StreamFrame]| -> Vec<String> {
+        fs.iter()
+            .map(|f| match f {
+                StreamFrame::EpochStart(c) => format!("start{}", c.epoch.0),
+                StreamFrame::Barrier(b) => format!("barrier{}", b.epoch.0),
+                StreamFrame::Watermark(w) => format!("wm{}:{:?}", w.event_time_us, w.state),
+                StreamFrame::Data(_) => "data".to_owned(),
+                StreamFrame::End => "end".to_owned(),
+            })
+            .collect()
+    };
+    let tail = names(&out);
+    assert_eq!(
+        tail.last().map(String::as_str),
+        Some("barrier0"),
+        "{tail:?}"
+    );
+    assert_eq!(names(&after), ["start1", "wm9:Active"]);
+    out.extend(after);
+    let mut next = EpochAligner::new("next", 1).unwrap();
+    for f in out {
+        next.accept(0, f).unwrap();
+        next.release();
     }
 }

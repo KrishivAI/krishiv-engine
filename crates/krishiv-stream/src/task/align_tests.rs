@@ -137,6 +137,20 @@ async fn t1_two_edges_align_once_and_hold_the_early_edge() {
     for r in ["e0:100", "e0:101", "e1:200"] {
         assert!(at("start1") < at(r) && at(r) < at("barrier1"), "{got:?}");
     }
+    // Each epoch has exactly the rows sent in it: none lost, repeated or in the other epoch.
+    let rows = |frames: &[String]| {
+        let mut rows: Vec<String> = frames
+            .iter()
+            .filter(|f| f.starts_with('e') && f.contains(':'))
+            .cloned()
+            .collect();
+        rows.sort();
+        rows
+    };
+    let mut epoch0: Vec<String> = (0..20).map(|v| format!("e1:{v}")).collect();
+    epoch0.sort();
+    assert_eq!(rows(&got[..at("barrier0")]), epoch0);
+    assert_eq!(rows(&got[at("barrier0")..]), ["e0:100", "e0:101", "e1:200"]);
     assert_eq!(got.last().map(String::as_str), Some("end"));
     assert!(within(task.next()).await.unwrap().is_none());
 }
@@ -193,7 +207,11 @@ async fn ended_edges_align_and_broken_edges_fail() {
             Err(e) => break e,
         }
     };
-    assert!(e.to_string().contains("while aligning 0"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("barrier 1 of input 1 outside its epoch"),
+        "{e}"
+    );
 
     let e = TaskAligner::new(Vec::new()).unwrap_err();
     assert_eq!(e.error_class().name(), "INTERNAL_ERROR", "{e}");
