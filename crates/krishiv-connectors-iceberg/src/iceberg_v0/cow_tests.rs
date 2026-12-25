@@ -659,7 +659,7 @@ fn an_empty_delete_commits_an_overwrite_snapshot() {
 
 /// Commits a snapshot adding `deletes` (built by `make` from the data file
 /// paths of the current snapshot) on top of the current one, as a foreign
-/// `RowDelta` would.
+/// `RowDelta` would. Data files among them are added by the same snapshot.
 pub(super) fn add_deletes(
     env: &Env,
     catalog: &Arc<Catalog>,
@@ -685,7 +685,9 @@ fn foreign_deletes(
     let io = env.reg.file_io();
     let parent = m.current_snapshot().unwrap();
     let files: Vec<String> = iceberg_rust_files(env, &m, &catalog.location());
-    let deletes = make(&files);
+    let (data, deletes): (Vec<_>, Vec<_>) = make(&files)
+        .into_iter()
+        .partition(|f| f.content_type() == iceberg::spec::DataContentType::Data);
     let seq = m.last_sequence_number() + 1;
     // Unique per commit, so one history may hold several of them.
     let id = 555 + seq;
@@ -733,6 +735,14 @@ fn foreign_deletes(
             base = kept;
         }
         base.push(w.write_manifest_file().await.unwrap());
+        if !data.is_empty() {
+            let path = env.at(&format!("rowdelta-d0-{seq}.avro"));
+            let mut w = manifest_writer(&io, &path, &m, id, 0, ManifestContentType::Data).unwrap();
+            for d in data {
+                w.add_file(d, UNASSIGNED_SEQUENCE_NUMBER).unwrap();
+            }
+            base.push(w.write_manifest_file().await.unwrap());
+        }
         let list = env.at(&format!("snap-rowdelta-{seq}.avro"));
         let out = io.new_output(&list).unwrap().writer().await.unwrap();
         let mut lw = if m.format_version() == FormatVersion::V3 {

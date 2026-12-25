@@ -176,6 +176,7 @@ table that asks for remote signing is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
 CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);
 CALL lake.system.rewrite_data_files(table => 'sales.orders');
 CALL lake.system.rewrite_position_delete_files(table => 'sales.orders', options => map('rewrite-all', 'true'));
+CALL lake.system.convert_equality_deletes(table => 'sales.orders');
 CALL lake.system.rewrite_manifests('sales.orders');
 CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('customer_id', 'day'));
@@ -186,6 +187,7 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `expire_snapshots` | `older_than`, `retain_last`, `max_concurrent_deletes`, `stream_results`, `snapshot_ids`, `clean_expired_metadata` | none |
 | `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | `branch` |
 | `rewrite_position_delete_files` | `options`, `where` | none |
+| `convert_equality_deletes` | `options` | none |
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
 | `compute_table_stats` | `snapshot_id`, `columns` | none |
@@ -222,6 +224,22 @@ On a format version 3 table the call differs from Iceberg's Java library in two 
   together, even when `max-file-group-size-bytes` would split them.
 - If another writer adds a deletion vector to one of those data files while the call runs, the commit is refused with
   `KRISHIV_ICEBERG_COMMIT_CONFLICT`. Run the call again.
+
+`convert_equality_deletes` turns the equality delete files of a table, which streaming writers such as Flink write, into
+deletion vectors. It is a Krishiv extension: Iceberg's Spark procedures have no counterpart. It needs a format version 3
+table and refuses a version 2 table. Each data file that loses rows gets one deletion vector, which also takes in the
+file's older deletion vector and position deletes. Data files are not rewritten and queries return the same rows. The
+answer is one row: the equality delete files converted, the deletion vectors added, the older delete files they replace,
+the rows deleted and the commits that failed. A table without equality deletes gets no commit.
+
+With `partial-progress.enabled` the work lands in up to `partial-progress.max-commits` commits, and a commit that fails
+is logged and counted while the others go on. Without it, everything lands in one commit or none.
+`max-concurrent-file-group-rewrites` limits the deletion vector files written at a time. The size options of
+`rewrite_position_delete_files` are accepted and have no effect. Appends and new
+equality deletes by other writers do not stop the call. If another writer removes, rewrites or adds a deletion vector to
+one of the data files concerned, the commit is refused with `KRISHIV_ICEBERG_COMMIT_CONFLICT`: run the call again. The
+commit is a `delete` snapshot, so a Spark streaming read of the table needs `streaming-skip-delete-snapshots` set to
+`true` to pass it.
 
 Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does

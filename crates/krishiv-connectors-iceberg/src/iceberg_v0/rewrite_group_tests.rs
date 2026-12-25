@@ -34,7 +34,7 @@ use super::sink_tests::{Catalog, PerDriver, expected, range, read_back, rows, ru
 /// The golden case whose answer Krishiv does not copy: Iceberg brings a deleted row back.
 const DIVERGES: &str = "true_equality_delete_then_append";
 
-fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(super) fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -47,7 +47,7 @@ fn run_group(dml: &Dml<'_>, group: &RewriteGroup) {
 }
 
 /// [`run_group`] with the call's `use-starting-sequence-number`, when given; the commit's error.
-fn run_group_with(
+pub(super) fn run_group_with(
     dml: &Dml<'_>,
     group: &RewriteGroup,
     starting: Option<&str>,
@@ -336,12 +336,12 @@ fn position_deletes_scoped_by_their_bounds_count_in_the_delete_ratio() {
 }
 
 /// An equality delete file on `id` deleting the rows with `id`.
-fn equality_delete(env: &Env, name: &str, id: i64) -> DataFile {
+pub(super) fn equality_delete(env: &Env, name: &str, id: i64) -> DataFile {
     equality_delete_in(env, name, id, Struct::empty())
 }
 
 /// [`equality_delete`] of one partition.
-fn equality_delete_in(env: &Env, name: &str, id: i64, partition: Struct) -> DataFile {
+pub(super) fn equality_delete_in(env: &Env, name: &str, id: i64, partition: Struct) -> DataFile {
     let path = env.at(name);
     let rows = batch(
         vec![id_field("id", arrow_schema::DataType::Int64, 1)],

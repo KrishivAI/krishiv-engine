@@ -60,6 +60,8 @@ mod baseline_tests;
 #[cfg(test)]
 mod commit_tests;
 #[cfg(test)]
+mod convert_race_tests;
+#[cfg(test)]
 mod cow_fault_tests;
 #[cfg(test)]
 mod cow_tests;
