@@ -84,6 +84,7 @@ pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOp
     ParserOptions {
         spark_4_3,
         spark_4_3_grammar: spark_4_3,
+        spark_4_1_grammar: profile < SparkProfile::V4_2,
         spark_3_5_grammar: profile < SparkProfile::V4_0,
         table_constraints: profile >= SparkProfile::V4_1,
         qualified_temp_functions: profile >= SparkProfile::V4_2,

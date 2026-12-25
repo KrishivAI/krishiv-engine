@@ -243,6 +243,8 @@ For `ALTER TABLE ... ADD ... CHECK` Spark 4.1 fails without an error class. Kris
 ## Errors without Spark's position or class
 
 - `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
+- `INSERT INTO t REPLACE ON <condition> SELECT 1 AS a AS s`, an alias on a query without parentheses, is a syntax
+  error in both. Spark 4.2 and 4.3 report it near `ON`, Krishiv near the second `AS`.
 - A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
@@ -815,10 +817,6 @@ any other DataFrame is refused as in Spark. The differences:
   one of these refusals, Krishiv raises the class of Spark 4.2.
 - **Views `USING` Delta, Iceberg, Avro, JDBC or an SDK connector** are not written.
 - **`CREATE GLOBAL TEMPORARY VIEW .. USING`** needs a `path`, and is refused for Delta.
-- **`REPLACE ON` with an aliased query.** `INSERT INTO v REPLACE ON <condition> (SELECT ..) AS s` is a parse error, for
-  tables as well as views; Spark 4.2 reads it.
-- **`REPLACE USING` under the 3.5 and 4.1 profiles.** Krishiv reads the clause under every profile; Spark has it since
-  4.2 and reports a parse error before that.
 - **An unknown column in `UPDATE`, `DELETE` or `MERGE` on a view.** Krishiv refuses the statement before it resolves its
   columns, with the error it gives for known columns (`UNSUPPORTED_FEATURE.TABLE_OPERATION`, or the `DELETE` error
   above); Spark reports `UNRESOLVED_COLUMN.WITH_SUGGESTION`.

@@ -64,10 +64,10 @@ use self::analyze::analyze_option;
 use self::keys::{duplicate_key, key_text, misvalued_keys, reserved_namespace_properties};
 use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
-    AlterTableColumnDescriptorDuplicate, CreateTableColumnDescriptorDuplicate,
-    DescribeJsonNotExtended, DuplicateClauses, DuplicatedCteNames, FeatureNotEnabled,
-    IdentityColumnsDuplicatedSequenceGeneratorOption, IdentityColumnsIllegalStep,
-    IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
+    AlterTableColumnDescriptorDuplicate, ColumnAliasesNotAllowed,
+    CreateTableColumnDescriptorDuplicate, DescribeJsonNotExtended, DuplicateClauses,
+    DuplicatedCteNames, FeatureNotEnabled, IdentityColumnsDuplicatedSequenceGeneratorOption,
+    IdentityColumnsIllegalStep, IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
     InsertReplaceWhereTableAliasNotAllowed, InvalidBucketCount,
     InvalidInlineTableNumColumnsMismatch, InvalidParameterValueDatetimeUnit, InvalidSetSyntax,
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
@@ -919,6 +919,16 @@ impl Checker<'_> {
             return Err(at(
                 InsertReplaceOnColumnListNotAllowed {},
                 c.columns_span.unwrap_or(c.head_span),
+            ));
+        }
+        let has_columns =
+            |a: &Option<TableAlias>| a.as_ref().is_some_and(|a| !a.columns.is_empty());
+        if c.replace_on.is_some() && (has_columns(&c.target_alias) || has_columns(&c.query_alias)) {
+            return Err(at(
+                ColumnAliasesNotAllowed {
+                    op: "INSERT REPLACE ON".into(),
+                },
+                c.span,
             ));
         }
         // Spark rejects a `REPLACE WHERE` alias before it reads the options.

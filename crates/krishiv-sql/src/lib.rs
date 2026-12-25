@@ -189,6 +189,10 @@ pub struct ParserOptions {
     /// Off (Spark 4.2), the list is the insert's own and the statement fails at `REPLACE` with
     /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
     pub spark_4_3_grammar: bool,
+    /// The `INSERT` grammar of Spark 4.1 and before: no alias on the target or after the rows, no
+    /// `REPLACE ON` or `REPLACE USING`, no `BY NAME` before `REPLACE`, no `WITH SCHEMA EVOLUTION`; each is
+    /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
+    pub spark_4_1_grammar: bool,
     /// Spark 4.2 names of temporary functions: one may be qualified with `session` or
     /// `system.session`, and any other qualifier is `INVALID_TEMP_OBJ_QUALIFIER`. Off, a
     /// temporary function's name has one part. `CREATE TEMPORARY VIEW` takes the same two
@@ -256,6 +260,7 @@ impl ParserOptions {
             operator_pipe_syntax: on("spark.sql.operatorPipeSyntaxEnabled", true),
             named_function_arguments: on("spark.sql.allowNamedFunctionArguments", true),
             spark_4_3_grammar: false,
+            spark_4_1_grammar: false,
             qualified_temp_functions: true,
         }
     }
