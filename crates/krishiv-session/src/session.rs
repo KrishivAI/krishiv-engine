@@ -1141,24 +1141,8 @@ impl Session {
             )
             .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
         );
-        let declared_paths = Arc::clone(&paths);
-        let lance = Arc::new(crate::lance::LanceReads::new(crate::lance::LanceInputs {
-            io: io.clone(),
-            paths: Arc::clone(&paths),
-            stores,
-            runtime: self.state.runtime.executor.io_handle().clone(),
-            config: Arc::clone(&config),
-            cache: Arc::clone(&self.state.runtime.lance),
-            confine: self.declared_catalogs().confines(),
-        }));
-        let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
-            io: io.clone(),
-            paths,
-            runtime: self.state.runtime.executor.io_handle().clone(),
-            config: Arc::clone(&config),
-            cache: Arc::clone(&self.state.runtime.delta),
-            credential: self.state.principal.id(),
-        }));
+        let lance = self.lance_reads(&io, &paths, stores, &config);
+        let delta = self.delta_reads(&io, &paths, &config);
         let scans = FileScans {
             io: io.clone(),
             config: Arc::clone(&config),
@@ -1182,7 +1166,7 @@ impl Session {
         let declared = self.declared_catalogs().for_query(
             crate::catalog_registry::ScanInputs::new(
                 io.clone(),
-                declared_paths,
+                paths,
                 Arc::clone(&config),
                 scans.slots,
                 self.declared_stores(&config),

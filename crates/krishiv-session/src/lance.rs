@@ -9,7 +9,8 @@
 //!
 //! A Lance table's own metadata may name files outside its folder. In a server they are read
 //! only where the path settings (`krishiv.io.local.allowedRoots`,
-//! `krishiv.io.objectStore.allowedPrefixes`) allow a user's own path (ADR 0046).
+//! `krishiv.io.objectStore.allowedPrefixes`) allow a user's own path (ADR 0046); elsewhere,
+//! only where the session's access policy allows that path.
 //!
 //! Without the feature, `lance` is not a data source (`DATA_SOURCE_NOT_FOUND`), and
 //! [`LanceReads`] is an empty stand-in that nothing reaches.
@@ -69,6 +70,10 @@ pub(crate) struct LanceInputs {
     pub(crate) cache: Arc<LanceCache>,
     /// Whether files outside a table's folder need the path settings' permission (a server).
     pub(crate) confine: bool,
+    /// The session's access policy, asked about those files outside a server.
+    pub(crate) policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+    /// Who the query runs as.
+    pub(crate) principal: Arc<krishiv_plan::analyzer::Principal>,
 }
 
 #[cfg(not(feature = "lance"))]

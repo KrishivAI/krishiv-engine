@@ -430,7 +430,7 @@ mod tests {
         let id = StoreId::new("memory://t");
         sched.register_store(id.clone(), Arc::clone(&inner) as Arc<dyn ObjectStore>);
         let url = "s3://b/t".parse().unwrap();
-        let places = Places::new(&url, Some(Path::from("t")), Arc::new(|_| false));
+        let places = Places::new(&url, Some(Path::from("t")), Arc::new(|_, _| false));
         (IoStore::new(sched.context(), id, places), inner)
     }
 
