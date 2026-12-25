@@ -289,10 +289,11 @@ impl Session {
         }
         let hit =
             condition.map_or_else(|| "true".to_owned(), |c| format!("coalesce(({c}), false)"));
-        let value_types = self
+        let (value_types, conflict) = self
             .check_assignments(
                 quoted,
                 alias,
+                condition,
                 &hit,
                 &columns,
                 &with_row_id,
@@ -328,6 +329,8 @@ impl Session {
                     assignments,
                     parser,
                     &key_options,
+                    conflict,
+                    &scan.source,
                 )
                 .await;
         }
@@ -410,6 +413,7 @@ impl Session {
                     quoted,
                     alias,
                     condition,
+                    conflict,
                     rewrite,
                     touched,
                     affected,
@@ -459,6 +463,7 @@ impl Session {
             quoted,
             alias,
             condition,
+            conflict,
             rewrite,
             touched,
             affected,
@@ -486,6 +491,7 @@ impl Session {
             quoted,
             alias,
             condition,
+            conflict,
             rewrite,
             touched,
             affected,
@@ -519,11 +525,6 @@ impl Session {
         #[cfg(not(feature = "delta"))]
         let rereads_target = crate::catalog::reads_source(analysis.analyzed.plan.root(), source);
         let read_filter = read_filter(condition, rereads_target, parser)?;
-        #[cfg(test)]
-        tests::READ_FILTERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((quoted.to_string(), read_filter.is_some()));
         let mut request = RowLevelWrite::new(
             op,
             quoted,
@@ -534,6 +535,16 @@ impl Session {
         // Every scan of the target reads at most what the condition selects (a re-read of it
         // widened the filter to the whole table above); the files are not listed yet.
         .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
+        request = conflict.on(request, rereads_target);
+        #[cfg(test)]
+        tests::READ_FILTERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                quoted.to_string(),
+                request.read_filter.is_some(),
+                request.conflict_filter.is_some(),
+            ));
         request.write_id = Some(crate::session::job_uuid());
         request
             .options
@@ -700,12 +711,88 @@ fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::E
     }
 }
 
+/// A row-level statement's condition as its table's conflict check takes it
+/// ([`RowLevelWrite::conflict_filter`]); the default is a statement that may read any row.
+#[derive(Default)]
+pub(super) struct ConflictFilter {
+    filter: Option<Arc<krishiv_plan::Expr>>,
+    /// The target's columns, matched by id, under the table's own names.
+    columns: Vec<krishiv_plan::BoundColumn>,
+}
+
+impl ConflictFilter {
+    /// The last expression of the analysed projection `plan`, over the target's `columns` as the
+    /// first scan below it reads them. The conjuncts that hold a subquery are left out (it reads
+    /// another table, and a plan carries no subquery expression): the filter still keeps every
+    /// row the condition holds for.
+    pub(super) fn of(plan: &krishiv_plan::LogicalPlan, columns: &[TableColumn]) -> Self {
+        let krishiv_plan::PlanNode::Project { exprs, .. } = &plan.node else {
+            return Self::default();
+        };
+        let Some(scan) = logical_scan(plan) else {
+            return Self::default();
+        };
+        let Some(filter) = exprs.last().and_then(|e| without_subqueries(unaliased(e))) else {
+            return Self::default();
+        };
+        Self {
+            filter: Some(filter),
+            columns: scan
+                .output
+                .into_iter()
+                .filter(|o| columns.iter().any(|c| c.name == o.name))
+                .collect(),
+        }
+    }
+
+    /// `request` with this filter, or with none when the statement reads its target again
+    /// (`read_filter`) or may read any row of it.
+    pub(super) fn on(self, request: RowLevelWrite, reads_all: bool) -> RowLevelWrite {
+        request.with_conflict_filter(self.filter.filter(|_| !reads_all), self.columns)
+    }
+}
+
+/// `e` without the names given to it.
+fn unaliased(e: &Arc<krishiv_plan::Expr>) -> &Arc<krishiv_plan::Expr> {
+    match &e.node {
+        krishiv_plan::ExprNode::Resolved(krishiv_plan::ResolvedExpr::Alias { expr, .. }) => {
+            unaliased(expr)
+        }
+        _ => e,
+    }
+}
+
+/// The resolved condition `e` without its conjuncts that hold a subquery; `None`: all of them do.
+fn without_subqueries(e: &Arc<krishiv_plan::Expr>) -> Option<Arc<krishiv_plan::Expr>> {
+    use krishiv_plan::{Builtin, ExprNode, FunctionId, ResolvedExpr};
+    if !has_subquery(e) {
+        return Some(Arc::clone(e));
+    }
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node else {
+        return None;
+    };
+    if f.id != FunctionId::Builtin(Builtin::And) {
+        return None;
+    }
+    let mut kept: Vec<_> = f.args.iter().filter_map(without_subqueries).collect();
+    if kept.len() < 2 {
+        return kept.pop();
+    }
+    let mut and = f.clone();
+    and.args = kept;
+    Some(Arc::new(krishiv_plan::Expr::new(ExprNode::Resolved(
+        ResolvedExpr::Function(and),
+    ))))
+}
+
 /// The rewrite of a `DELETE` or `UPDATE` and what its request and result need.
 struct RowLevelRun<'a> {
     op: RowLevelOperation,
     quoted: &'a str,
     alias: &'a str,
     condition: Option<&'a str>,
+    /// The condition as the conflict check takes it.
+    conflict: ConflictFilter,
     rewrite: DataFrame,
     touched: Vec<Vec<u8>>,
     affected: u64,
@@ -743,6 +830,8 @@ impl Session {
         assignments: &[Assignment],
         parser: &krishiv_sql::ParserOptions,
         key_options: &std::collections::BTreeMap<String, String>,
+        conflict: ConflictFilter,
+        source: &krishiv_plan::ReadSource,
     ) -> Result<Option<DataFrame>, KrishivError> {
         let (whole, whole_entry) = self.state.catalog.put_hidden_provider(
             with_row_id.to_vec(),
@@ -784,6 +873,11 @@ impl Session {
         let mut request =
             RowLevelWrite::new(op, quoted, Arc::clone(physical.schema()), Vec::new(), None)
                 .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
+        // The query's own read is the hidden provider: a scan of the target in it is a subquery's.
+        request = conflict.on(
+            request,
+            crate::catalog::reads_source(analysis.analyzed.plan.root(), source),
+        );
         request.write_id = Some(crate::session::job_uuid());
         request
             .options
@@ -810,7 +904,8 @@ impl Session {
     /// The checks of the statement's condition and new values before anything runs: the
     /// condition is deterministic (the find and the rewrite each evaluate it), and each new
     /// value's type may be stored in its column (Spark's ANSI store assignment, as an `INSERT`
-    /// checks it: `INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST`).
+    /// checks it: `INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST`). Returns the assigned columns
+    /// with their new values' types, and the condition as the table's conflict check takes it.
     #[expect(
         clippy::too_many_arguments,
         reason = "the statement's parts, each read once"
@@ -819,13 +914,14 @@ impl Session {
         &self,
         quoted: &str,
         alias: &str,
+        condition: Option<&str>,
         hit: &str,
         columns: &[TableColumn],
         with_row_id: &[TableColumn],
         table: &Arc<dyn RowLevelTable>,
         op: RowLevelOperation,
         assignments: &[Assignment],
-    ) -> Result<Vec<(String, DataType)>, KrishivError> {
+    ) -> Result<(Vec<(String, DataType)>, ConflictFilter), KrishivError> {
         let (name, entry) = self.state.catalog.put_hidden_provider(
             with_row_id.to_vec(),
             Arc::new(Target {
@@ -839,6 +935,8 @@ impl Session {
             .map(|a| a.value.clone().unwrap_or_else(|| "NULL".to_owned()))
             .collect();
         texts.push(hit.to_owned());
+        // The condition itself too: the conflict check's filter, resolved against the target.
+        texts.extend(condition.map(|c| format!("({c})")));
         let probe = self
             .hidden_frame(&name, entry, with_row_id)
             .alias(alias)
@@ -846,8 +944,9 @@ impl Session {
         let analysis = probe.action_analysis().await?;
         let deterministic = match &analysis.analyzed.plan.root().node {
             krishiv_plan::PlanNode::Project { exprs, .. } => exprs
-                .last()
-                .is_none_or(|e| krishiv_plan::is_deterministic(e)),
+                .iter()
+                .skip(assignments.len())
+                .all(|e| krishiv_plan::is_deterministic(e)),
             _ => true,
         };
         if !deterministic {
@@ -878,7 +977,12 @@ impl Session {
                 .into());
             }
         }
-        Ok(value_types)
+        let conflict = if condition.is_some() {
+            ConflictFilter::of(analysis.analyzed.plan.root(), columns)
+        } else {
+            ConflictFilter::default()
+        };
+        Ok((value_types, conflict))
     }
 
     /// A frame reading the hidden table `name` (`columns`), which owns `entry`: a resolved

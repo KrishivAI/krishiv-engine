@@ -445,6 +445,7 @@ impl MergeOnReadWrite {
             isolation: self.isolation,
             filter: self.filter.clone(),
             filter_text: self.filter_text.clone(),
+            planned_schema_id: Some(self.target.base.current_schema_id()),
             references,
             references_skip_deletes: !row_change,
             dvs_for,
@@ -455,6 +456,8 @@ impl MergeOnReadWrite {
             // The MV table keeps every field optional (`mv_sink.rs`'s `data_changed_since`).
             no_required_fields: mv.is_some(),
             staged_schema_id: mv.map(|_| t.base.current_schema_id()),
+            // An MV sink checked a freshly loaded head already.
+            load_first: mv.is_none(),
             ..Validation::none()
         };
         // From here the commit loop owns cleanup (design note §7.4).

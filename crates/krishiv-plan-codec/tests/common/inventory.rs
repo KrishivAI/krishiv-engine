@@ -1480,6 +1480,23 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_write_conflict",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::RowLevel(
+                    RowLevelWrite::new(
+                        RowLevelOperation::Delete,
+                        "`t`",
+                        written_schema(),
+                        vec![b"part-0.parquet".to_vec()],
+                        Some(predicate()),
+                    )
+                    .with_conflict_filter(Some(predicate()), table_scan().scan.output),
+                ),
+            },
+        ),
+        (
             "table_delete_where",
             PhysNode::TableWrite {
                 input: boxed(scan()),

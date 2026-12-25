@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A write's pinned base and read context to and from their wire form (codec feature `table_write_base`; kept out of
+//! A write's pinned base and read context (codec feature `table_write_base`) and a rewrite's conflict filter
+//! (`table_write_conflict`) to and from their wire form (kept out of
 //! `encode.rs` and `decode.rs`, which are at the file-size cap).
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use krishiv_exec::planner::{
     Isolation, ReadContext, ReadFiles, TableBase, TableVersion as BaseVersion,
 };
-use krishiv_plan::Expr;
+use krishiv_plan::{BoundColumn, Expr};
 
 use crate::error::{CodecError, Result, corrupt};
 use crate::proto as pb;
@@ -130,4 +132,35 @@ pub(crate) fn decode_read(
     };
     let filter = read.filter.map(expr).transpose()?;
     Ok(Some(ReadContext::new(filter, files)))
+}
+
+/// Columns in order, as a written table's output and a conflict filter's columns are written.
+pub(crate) fn bound_columns(
+    columns: &[BoundColumn],
+    nested: &Cell<bool>,
+) -> Result<Vec<pb::BoundColumn>> {
+    columns
+        .iter()
+        .map(|c| crate::encode::bound_column(c, nested))
+        .collect()
+}
+
+/// A rewrite's conflict filter and the columns it reads; `expr` resolves the filter. One without the other is
+/// refused: the writer never makes such a plan, and every row read is written as neither.
+pub(crate) fn decode_conflict(
+    r: &pb::RowLevelWriteRequest,
+    expr: impl FnOnce(u32) -> Result<Arc<Expr>>,
+) -> Result<(Option<Arc<Expr>>, Vec<BoundColumn>)> {
+    if r.conflict_filter.is_some() == r.conflict_columns.is_empty() {
+        return Err(corrupt(
+            "a conflict filter and its columns, one without the other",
+        ));
+    }
+    Ok((
+        r.conflict_filter.map(expr).transpose()?,
+        r.conflict_columns
+            .iter()
+            .map(crate::decode::bound_column)
+            .collect::<Result<_>>()?,
+    ))
 }

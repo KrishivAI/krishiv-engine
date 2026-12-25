@@ -42,7 +42,7 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
 use super::merge::{ClauseAction, ClauseKind, MergeClause, Resolved};
-use super::row_level::{Assignment, ident};
+use super::row_level::{Assignment, ConflictFilter, ident};
 use crate::dataframe::{DataFrame, JoinType};
 use crate::functions::{expr, expr_with};
 
@@ -229,23 +229,15 @@ impl Checks<'_> {
         if texts.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
-        let columns = texts
-            .iter()
-            .map(|t| expr_with(t, self.parser))
-            .collect::<Result<Vec<_>, _>>()?;
-        let probe = frame.select(columns);
-        let analysis = probe
-            .action_analysis()
-            .await
-            .map_err(|e| self.unresolved(e))?;
-        let exprs = match &analysis.analyzed.plan.root().node {
+        let analysis = self.analyse_plan(frame, texts).await?;
+        let analyzed = &analysis.analyzed;
+        let exprs = match &analyzed.plan.root().node {
             krishiv_plan::PlanNode::Project { exprs, .. } => {
                 exprs.iter().map(|e| (**e).clone()).collect()
             }
             _ => Vec::new(),
         };
-        let types = analysis
-            .analyzed
+        let types = analyzed
             .output
             .iter()
             .map(|c| c.data_type.clone())
@@ -253,19 +245,43 @@ impl Checks<'_> {
         Ok((exprs, types))
     }
 
-    /// The `ON` condition over the target and the source; the join the clauses of both read.
+    /// The analysed projection of `texts` over `frame`.
+    async fn analyse_plan(
+        &self,
+        frame: &DataFrame,
+        texts: &[String],
+    ) -> Result<Arc<crate::dataframe::Analysis>, KrishivError> {
+        let columns = texts
+            .iter()
+            .map(|t| expr_with(t, self.parser))
+            .collect::<Result<Vec<_>, _>>()?;
+        let probe = frame.select(columns);
+        probe
+            .action_analysis()
+            .await
+            .map_err(|e| self.unresolved(e))
+    }
+
+    /// The `ON` condition over the target and the source: the join the clauses of both read, and
+    /// the condition as the table's conflict check takes it (its conjuncts over the target).
     pub(super) async fn on(
         &self,
         target: &DataFrame,
         source: &DataFrame,
         on: &str,
-    ) -> Result<DataFrame, KrishivError> {
+    ) -> Result<(DataFrame, ConflictFilter), KrishivError> {
         let both = target.join(source, expr("true")?, JoinType::Inner);
-        let (exprs, _) = self.analyse(&both, &[on.to_owned()]).await?;
-        if let Some(e) = exprs.first() {
+        let analysis = self.analyse_plan(&both, &[on.to_owned()]).await?;
+        let plan = analysis.analyzed.plan.root();
+        if let krishiv_plan::PlanNode::Project { exprs, .. } = &plan.node
+            && let Some(e) = exprs.first()
+        {
             self.condition(on, e, "search condition")?;
         }
-        Ok(target.join(source, expr_with(on, self.parser)?, JoinType::Inner))
+        Ok((
+            target.join(source, expr_with(on, self.parser)?, JoinType::Inner),
+            ConflictFilter::of(plan, self.columns),
+        ))
     }
 
     /// Each clause resolved: its condition checked, its values per target column.

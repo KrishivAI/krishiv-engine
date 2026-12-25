@@ -1222,6 +1222,74 @@ fn a_rebase_onto_v3_refuses_position_delete_files() {
     assert!(files_ending(&env, "-deletes.parquet").is_empty());
 }
 
+/// The upgrade alone, between the read and the first attempt: the table is
+/// loaded once before that attempt, so the statement fails as a retry would
+/// and leaves no file or snapshot.
+#[test]
+fn an_upgrade_before_the_first_attempt_refuses_position_delete_files() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 5));
+    let mor = Mor::open(&env, &catalog, RowLevelOperation::Delete);
+    let ids = mor.ids("id = 2");
+    upgrade(&env, &catalog);
+    let snapshots = catalog.metadata().snapshots().count();
+    let err = mor
+        .run(vec![Task {
+            deletes: ids,
+            ..Task::default()
+        }])
+        .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{err}"
+    );
+    assert!(
+        err.to_string()
+            .contains("Must use DVs for position deletes in V3"),
+        "{err}"
+    );
+    assert!(files_ending(&env, "-deletes.parquet").is_empty());
+    assert_eq!(catalog.metadata().snapshots().count(), snapshots);
+    assert_eq!(read_back(&env, &catalog), expected(0..5));
+}
+
+/// A `MERGE` that only inserts writes no delete file for the version check to
+/// refuse: the changed format version itself refuses it.
+#[test]
+fn an_upgrade_before_the_first_attempt_refuses_an_insert_only_merge() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 5));
+    let mor = Mor::open(&env, &catalog, RowLevelOperation::Merge);
+    let inserts = vec![mor.new_rows(10, 12)];
+    upgrade(&env, &catalog);
+    let snapshots = catalog.metadata().snapshots().count();
+    let data = sorted(files_ending(&env, ".parquet"));
+    let err = mor
+        .run(vec![Task {
+            inserts,
+            ..Task::default()
+        }])
+        .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{err}"
+    );
+    assert!(
+        err.to_string()
+            .contains("the table's format version changed from 2 to 3"),
+        "{err}"
+    );
+    assert_eq!(sorted(files_ending(&env, ".parquet")), data);
+    assert_eq!(catalog.metadata().snapshots().count(), snapshots);
+    assert_eq!(read_back(&env, &catalog), expected(0..5));
+}
+
 /// On v3 an `UPDATE`'s rows must carry the lineage columns.
 #[test]
 fn a_v3_update_without_lineage_is_refused() {

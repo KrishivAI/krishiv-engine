@@ -26,9 +26,9 @@ use krishiv_types::batch::Batch;
 use super::Assignment;
 use crate::session::Session;
 
-/// Each rewrite's target and whether its request kept a `read_filter` (the partitions read), in
-/// order: the end-to-end side of the re-read rule (review 681c2e038 nit 1).
-pub(crate) static READ_FILTERS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+/// Each rewrite's target and whether its request kept a `read_filter` (the partitions read) and a
+/// `conflict_filter`, in order: the end-to-end side of the re-read rule (review 681c2e038 nit 1).
+pub(crate) static READ_FILTERS: Mutex<Vec<(String, bool, bool)>> = Mutex::new(Vec::new());
 
 /// The table's files: name and rows (`id BIGINT, s STRING`).
 #[derive(Debug)]
@@ -1057,8 +1057,12 @@ fn a_delta_update_reads_the_whole_table_only_when_a_subquery_reads_the_target() 
         let seen = READ_FILTERS.lock().unwrap_or_else(PoisonError::into_inner);
         seen[before..]
             .iter()
-            .filter(|(name, _)| name.contains(target))
-            .map(|(_, kept)| *kept)
+            .filter(|(name, ..)| name.contains(target))
+            .map(|(name, read, conflict)| {
+                // These conditions hold no subquery: the check's filter follows the same rule.
+                assert_eq!(read, conflict, "{name}: {update}");
+                *read
+            })
             .collect::<Vec<_>>()
     };
     let filters = |update: &str| filters_of(update, &t);

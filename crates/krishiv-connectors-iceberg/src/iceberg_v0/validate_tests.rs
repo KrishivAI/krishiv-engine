@@ -337,6 +337,26 @@ fn added_data_files_matching_the_filter_conflict() {
     assert!(check(&h, &all, &judge()).is_some());
 }
 
+/// Under another current schema than the one the filter was resolved in, the
+/// filter is dropped: every added file counts (r3 §4.2).
+#[test]
+fn another_schema_drops_the_filter() {
+    let h = history(vec![added(2, Operation::Append, "a.parquet", 2)]);
+    let v = Validation {
+        planned_schema_id: Some(4),
+        ..validation(ADDED_DATA)
+    };
+    assert_eq!(check(&h, &v.under(4), &judge()), None);
+    let fired = check(&h, &v.under(5), &judge()).unwrap();
+    assert_eq!(
+        fired.message,
+        "Found conflicting files that can contain records matching true: [a.parquet]"
+    );
+    // Without a planned schema the filter stays.
+    let v = validation(ADDED_DATA);
+    assert_eq!(check(&h, &v.under(5), &judge()), None);
+}
+
 #[test]
 fn added_data_files_elsewhere_do_not_conflict() {
     let v = validation(ADDED_DATA);
@@ -1159,6 +1179,33 @@ fn a_validated_commit_conflicts_and_removes_its_files() {
     assert!(text.contains("removed"), "{text}");
     assert_eq!(c.cat.requests(), 1);
     assert!(!exists(&c.list(1)) && !exists(&c.manifest()) && !exists(&c.data()));
+    c.check(&[INIT, "900|1|f.parquet"]);
+}
+
+/// `load_first` checks the table's state before the first request: a foreign
+/// file that landed since the read conflicts without a request being sent.
+#[test]
+fn a_first_load_validates_before_any_request() {
+    let mut c = case();
+    c.cat.on(
+        When::BeforeRequest(1),
+        foreign_op(&c, "f.parquet", 1, 900, "overwrite"),
+    );
+    // The write's own first request is refused, which leaves 900 in place.
+    c.run_validated(&loop_validation()).unwrap_err();
+    let sent = c.cat.requests();
+    let v = Validation {
+        load_first: true,
+        ..loop_validation()
+    };
+    let e = c.run_validated(&v).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{e}"
+    );
+    assert!(e.message().contains("snapshot 900"), "{e}");
+    assert_eq!(c.cat.requests(), sent);
     c.check(&[INIT, "900|1|f.parquet"]);
 }
 

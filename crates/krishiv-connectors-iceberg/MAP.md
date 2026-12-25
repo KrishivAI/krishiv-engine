@@ -82,12 +82,12 @@ check reads, as Java's `DeleteFileIndex`), `check`: added data files (`append`,
 S0's; an equality delete judged only by its `equality_ids` columns' metrics), added
 DVs (`overwrite`, `delete`, `replace`), removed files by path (`overwrite`, `replace`, `delete`, `delete` skippable
 for references), through `Pruner` in conservative mode (every unknown a match), Java's message texts; run by
-`commit.rs`'s `commit_validated` on every rebase (`commit_append` passes `Validation::none()`, no walk); new deletes
+`commit.rs`'s `commit_validated` on every rebase, and before the first attempt with `load_first` (merge-on-read; `commit_append` passes `Validation::none()`, no walk); `Validation::under` drops the conflict filter when the head's current schema id is not `planned_schema_id`, the one the statement was planned with (a filter bound by name could prune a matching file); new deletes
 for replaced data files (`validateNoNewDeletesForDataFiles`, part 2a: per intervening `overwrite`/`delete` snapshot a
 `DeleteIndex` of its live delete files above S0's sequence number, each replaced file judged at S0's). Tests `validate_tests.rs` (the walk, each check over a hand-built history,
 the conservative evaluator, histories written by iceberg-rust's writers, the loop with `commit_tests`' catalog: a
 validation read error with outcomes known, after an unknown answer and while unresolved, a second rebase, a stale
-answer). Open items (filter bound by name to Sn's schema, the CoW check set, two unverified texts) in `validate.rs`'s
+answer). Open items (`INSERT OVERWRITE`'s filter bound by name to Sn's schema, two unverified texts) in `validate.rs`'s
 module docs
 · `write.rs` (PR-36a) `DataFileWriter`, one task's data files for an append (distribution `none`): batches of the
 table's Arrow schema (nested types retyped onto the field-id schema; another shape is `INTERNAL_ERROR`), each row's
@@ -228,14 +228,13 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `delete_write.rs` still builds each file whole in memory and writes it with one `put` (no multipart upload), so the
   charge is an estimate, not the allocator's count.
 - **Row-level DML through merge-on-read (PR-36c part 2):** the statement reports a hit count of 0 (the count is not known
-  before the commit; Iceberg's `output` is `None`); its conflict filter is every row (`RowLevelWrite::new(.., None)`);
+  before the commit; Iceberg's `output` is `None`); its conflict filter is the statement's resolved condition (`RowLevelWrite::conflict_filter`), every row without one;
   an `UPDATE` of a v3 table through SQL is refused up front (the session does not select the lineage columns).
-- **Merge-on-read v2 → v3 first attempt (pre-existing, shared with 36a appends; review 36c1 m5):** the first commit
-  attempt is built on the base pinned at open and `check_rebase` runs only on a rebase, so an upgrade to v3 that does
-  not move the branch lets a v2 position delete file (or, for UPDATE/MERGE, data files without lineage) land on a v3
-  table, a spec "must not" (spec.md:1357). Rows stay correct: v3 readers apply existing position deletes and the next
-  v3 merge-on-read absorbs the file-scoped ones. Java narrows the window by refreshing before every attempt. Follow-up:
-  load and check the format version before the first attempt (the commit-loop backlog).
+- **Format upgrade v2 → v3 during a write:** a merge-on-read statement loads the table once before its first attempt
+  (`Validation::load_first`) and passes `check_rebase` as a rebase does, so an upgrade it can see is a conflict and its
+  files are removed. What stays: an upgrade between that load and the commit request that does not move the branch (the
+  REST requirements name no format version), and appends and copy-on-write commits, whose first attempt is built on the
+  base pinned at open (copy-on-write across the upgrade is W2b's). Rows stay correct in both.
 - **Merge-on-read drops (review 36c1 M3):** a `MorTask::finish` dropped midway deletes its delete files and finished
   data files in the background, and a `put` dropped in flight deletes its file once the store is done; a data file
   whose close is dropped after the store completed it is `write.rs`'s documented limit (an unreferenced file).
