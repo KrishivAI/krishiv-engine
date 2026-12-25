@@ -20,6 +20,20 @@ use crate::data_loss::SourceLoss;
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::propagate::StatefulOpId;
 use crate::sink::{PreparedTxn, TxnPayload};
+use crate::ttl::{StateTtl, TtlClock};
+
+/// The plan feature of a checkpoint whose state was ever written with a TTL (S14). It is a
+/// feature of the checkpoint and not of a plan, so the plan codec does not know it: a build
+/// without state TTL refuses the checkpoint by this id.
+pub const STATE_TTL_FEATURE: &str = "state-ttl";
+
+/// The ids of `features` this build lacks: neither `reader` has them nor the checkpoint format.
+pub(crate) fn missing_features<'a>(
+    reader: &ReaderFeatures,
+    features: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    reader.missing(features.into_iter().filter(|f| *f != STATE_TTL_FEATURE))
+}
 
 /// The manifest format version this build writes; it reads this one and the one before (ADR 0026).
 pub const MANIFEST_FORMAT_VERSION: u16 = 1;
@@ -93,7 +107,7 @@ impl Manifest {
     /// The plan features of this manifest that `reader` does not implement, sorted (E22).
     #[must_use]
     pub fn missing_plan_features(&self, reader: &ReaderFeatures) -> Vec<String> {
-        reader.missing(self.plan_features.iter().map(String::as_str))
+        missing_features(reader, self.plan_features.iter().map(String::as_str))
     }
 }
 
@@ -289,6 +303,16 @@ mod wire {
         lineage: String,
         lineage_version: u16,
         states: Vec<StateJson>,
+        /// Absent without a TTL, so such a manifest reads the same to a build without S14.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl: Option<TtlJson>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TtlJson {
+        duration_us: i64,
+        clock: String,
     }
 
     /// A schema is Spark's JSON form of its struct type (`DataType.json`), kept as that string so
@@ -497,6 +521,10 @@ mod wire {
                         })
                     })
                     .collect::<Parse<_>>()?,
+                ttl: op.ttl.map(|t| TtlJson {
+                    duration_us: t.duration_us,
+                    clock: t.clock.name().to_owned(),
+                }),
             })
         }
 
@@ -519,6 +547,20 @@ mod wire {
                     ));
                 }
             }
+            let ttl = match self.ttl {
+                None => None,
+                Some(t) if t.duration_us <= 0 => {
+                    return Err(format!(
+                        "operator {} has a TTL of {} us",
+                        self.id, t.duration_us
+                    ));
+                }
+                Some(t) => Some(StateTtl {
+                    duration_us: t.duration_us,
+                    clock: TtlClock::from_name(&t.clock)
+                        .ok_or_else(|| format!("unknown TTL clock {:?}", t.clock))?,
+                }),
+            };
             Ok((
                 StateOperatorId(self.id),
                 StoredOperator {
@@ -529,6 +571,7 @@ mod wire {
                         lineage,
                         states,
                     },
+                    ttl,
                 },
             ))
         }
@@ -816,6 +859,13 @@ mod wire {
             }
             if self.plan_features.iter().any(String::is_empty) {
                 return Err("a plan feature id is empty".to_owned());
+            }
+            if operators.values().any(|op| op.ttl.is_some())
+                && !self.plan_features.iter().any(|f| f == STATE_TTL_FEATURE)
+            {
+                return Err(format!(
+                    "an operator has a TTL without the plan feature {STATE_TTL_FEATURE}"
+                ));
             }
             let sinks = unique(
                 "sinks",
