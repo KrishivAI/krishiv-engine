@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use krishiv_common::error::ErrorClass;
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, CheckOutcome, CompareOp, Connector, ConnectorError, ConnectorVersion,
-    Filter, FilterSupport, Literal, MANIFEST_VERSION, OpenRequest, Partition, PlanContext,
-    PushdownResult, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
+    Filter, FilterSupport, Literal, MANIFEST_VERSION, OpenRequest, OptionValue, Partition,
+    PlanContext, PushdownResult, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
 };
 use krishiv_session::Session;
 
@@ -1457,4 +1457,146 @@ fn the_key_gates_a_connector_test() {
         ErrorClass::KrishivExperimentalFeatureDisabled,
         "{e}"
     );
+}
+
+/// Fails every open, quoting its `host` option, as a careless connector would.
+struct Echo;
+
+impl Connector for Echo {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("echo")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn open<'a>(
+        &'a self,
+        req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let host = match req.options.get("host") {
+            Some(OptionValue::Secret(value)) => value.expose().to_owned(),
+            Some(OptionValue::Plain(value)) => value.clone(),
+            _ => String::new(),
+        };
+        Box::pin(async move { Err(ConnectorError::io(format!("cannot reach {host}"))) })
+    }
+}
+
+/// A connector without an option schema: an error that quotes a value does not show it, from a
+/// statement, a read and a write.
+#[test]
+fn an_error_of_a_connector_hides_every_option_value() {
+    let s = Session::new().unwrap();
+    s.with_connector(Echo).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    let statement = run(&s, "CREATE TABLE t USING echo OPTIONS (host 'zz7041qq')").unwrap_err();
+    let df = s
+        .read()
+        .format("echo")
+        .option("host", "zz7041qq")
+        .load(Vec::<String>::new());
+    let read = block_on(df.collect()).unwrap_err();
+    let rows = block_on(s.sql("SELECT 1 AS id")).unwrap();
+    let write = block_on(
+        rows.write()
+            .format("echo")
+            .option("host", "zz7041qq")
+            .save(""),
+    )
+    .unwrap_err();
+    for error in [statement, read, write] {
+        let shown = format!("{error} {error:?}");
+        assert!(shown.contains("cannot reach ***"), "{shown}");
+        assert!(!shown.contains("zz7041qq"), "{shown}");
+    }
+}
+
+/// `EXPLAIN` and the statement text of the query history show no option value.
+#[test]
+fn explain_and_the_query_history_hide_every_option_value() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '7041')").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW v USING range OPTIONS (n '7043')").unwrap();
+    for sql in [
+        "EXPLAIN EXTENDED SELECT * FROM t",
+        "EXPLAIN EXTENDED SELECT * FROM v",
+        "EXPLAIN CREATE TABLE u USING range OPTIONS (n '7047')",
+        "SELECT query_text FROM system.queries",
+    ] {
+        let shown = text(&s, sql);
+        for value in ["7041", "7043", "7047"] {
+            assert!(!shown.contains(value), "{sql}: {shown}");
+        }
+    }
+    assert!(text(&s, "SELECT query_text FROM system.queries").contains("USING range"));
+}
+
+/// Every name of an engine source is refused at registration, whatever its case.
+#[test]
+fn a_connector_may_not_take_the_name_of_an_engine_source() {
+    struct Named(&'static str);
+    impl Connector for Named {
+        fn name(&self) -> Cow<'_, str> {
+            Cow::Borrowed(self.0)
+        }
+        fn version(&self) -> ConnectorVersion {
+            ConnectorVersion::new(0, 1)
+        }
+        fn open<'a>(
+            &'a self,
+            _req: &'a OpenRequest,
+        ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+            Box::pin(async { Err(ConnectorError::unsupported("never")) })
+        }
+    }
+    let s = Session::new().unwrap();
+    for name in [
+        "Delta",
+        "ICEBERG",
+        "jdbc",
+        "Kafka",
+        "rate-micro-batch",
+        "Rate",
+        "socket",
+        "hive",
+        "org.apache.spark.sql.jdbc",
+        "ORG.apache.spark.sql.JSON",
+    ] {
+        let err = s.with_connector(Named(name)).unwrap_err();
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::DataSourceAlreadyExists,
+            "{name}"
+        );
+    }
+}
+
+/// A stored table of a connector this session does not have is described and dropped, and a read
+/// of it says the source is not found.
+#[test]
+fn a_session_without_the_connector_describes_and_drops_its_table() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
+    let other = s.new_session();
+    other.conf().set(KEY, "true").unwrap();
+    assert!(text(&other, "DESCRIBE TABLE EXTENDED t").contains("range"));
+    assert!(text(&other, "SHOW TABLES").contains('t'));
+    assert_eq!(
+        refused(&other, "SELECT * FROM t"),
+        ErrorClass::DataSourceNotFound
+    );
+    run(&other, "DROP TABLE t").unwrap();
+    assert_eq!(
+        refused(&s, "SELECT * FROM t"),
+        ErrorClass::TableOrViewNotFound
+    );
+}
+
+/// A cloned session has the connector and the tables that name it.
+#[test]
+fn a_cloned_session_reads_a_connector_table() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '4')").unwrap();
+    let c = s.clone_session().unwrap();
+    assert_eq!(scalar(&c, "SELECT count(*) FROM t"), 4);
 }

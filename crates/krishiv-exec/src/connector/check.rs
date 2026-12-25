@@ -15,7 +15,7 @@ use krishiv_connector_sdk::{
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{krishiv_error, scrub, url_secret_parts};
+use super::{error_redactions, krishiv_error, scrub, url_secret_parts};
 use crate::Executor;
 use crate::error::internal;
 use crate::executor::run_blocking;
@@ -133,20 +133,7 @@ pub async fn discover_connector(
 /// sensitive (every option of a connector that declares none, as [`Connector::options`] says),
 /// and the secret parts of a path that is a URL.
 fn redactions(connector: &dyn Connector, request: &CheckRequest) -> Options {
-    let specs = connector.options();
-    let mut out = request.options.clone();
-    for key in request.options.keys() {
-        let sensitive = specs.as_deref().is_none_or(|specs| {
-            specs
-                .iter()
-                .any(|spec| spec.sensitive && spec.name.eq_ignore_ascii_case(key))
-        });
-        if let Some(SdkValue::Plain(value)) = request.options.get(key)
-            && sensitive
-        {
-            out.insert(key, SdkValue::Secret(Secret::new(value)));
-        }
-    }
+    let mut out = error_redactions(connector, request.options.clone());
     let parts = request.paths.iter().flat_map(|path| url_secret_parts(path));
     for (i, part) in parts.enumerate() {
         // A key no option can have: options are named by the user in SQL or the API.

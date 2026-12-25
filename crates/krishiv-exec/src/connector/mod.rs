@@ -208,6 +208,32 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
     }
 }
 
+/// `options` as error text hides them: every value of a connector without an option schema is
+/// sensitive (ADR 0065), and so is each one its schema flags.
+#[must_use]
+pub fn error_redactions(connector: &dyn Connector, mut options: Options) -> Options {
+    let specs = connector.options();
+    let plain: Vec<(String, String)> = options
+        .keys()
+        .filter_map(|key| match options.get(key) {
+            Some(SdkValue::Plain(value))
+                if specs.as_deref().is_none_or(|specs| {
+                    specs
+                        .iter()
+                        .any(|spec| spec.sensitive && spec.name.eq_ignore_ascii_case(key))
+                }) =>
+            {
+                Some((key.to_owned(), value.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    for (key, value) in plain {
+        options.insert(&key, SdkValue::Secret(Secret::new(value)));
+    }
+    options
+}
+
 /// `text` with each non-empty secret option value replaced by `***` (a short secret may also hide
 /// matching text that is not the secret: over-redaction is the safe side). An empty value is
 /// skipped: replacing it would put `***` between every character.
@@ -289,7 +315,7 @@ impl ConnectorResolver for ConnectorSchemas {
                 .into());
             }
             let connector = self.registry.get(name)?;
-            let opts = sdk_options(name, options)?;
+            let opts = error_redactions(&*connector, sdk_options(name, options)?);
             let user_schema = schema.map(|s| {
                 let fields: Vec<_> = s
                     .fields()

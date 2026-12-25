@@ -112,7 +112,9 @@ pub(crate) fn short_provider(written: &str) -> String {
 /// looks it up in the session's connectors.
 pub(crate) fn is_reserved_source(written: &str) -> bool {
     let lower = written.to_lowercase();
-    PROVIDER_CLASSES.iter().any(|(class, _)| *class == written)
+    PROVIDER_CLASSES
+        .iter()
+        .any(|(class, _)| class.eq_ignore_ascii_case(written))
         || SHORT_NAMES.contains(&lower.as_str())
         || PROVIDERS.contains(&lower.as_str())
         || lower == "rate-micro-batch"
