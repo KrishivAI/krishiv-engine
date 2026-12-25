@@ -21,7 +21,8 @@ The ``sql_*`` tables (``sql_plain``, ``sql_part``, ``sql_dv``, made like ``plain
 SQL instead of direct commits (krishiv-session ``tests/delta_roundtrip.rs``, between steps 2 and 3, and after step 4):
 an ``INSERT`` through Krishiv's Delta writer (its data files and statistics), a copy-on-write ``DELETE`` and
 ``UPDATE`` of rows in Spark's and Krishiv's files (on ``sql_dv`` a Spark file with a deletion vector), on
-``sql_part`` a whole-file ``DELETE`` of a partition, and a second ``INSERT``, recorded in ``KRISHIV-SQL.json``. Step
+``sql_part`` a whole-file ``DELETE`` of a partition, a ``MERGE`` that updates, deletes and inserts, and a second
+``INSERT``, recorded in ``KRISHIV-SQL.json``. Step
 3 reads them as it reads the others, with each Krishiv commit's ``operationMetrics``.
 
 ``race_k`` and ``race_s`` (partitioned by ``x``) are the concurrent-writer cases: on ``race_k`` two Krishiv commits

@@ -54,8 +54,8 @@ use std::sync::Arc;
 use iceberg::spec::FormatVersion;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
-    CardinalityRule, RowIdScan, RowLevelCapabilities, RowLevelOperation, RowLevelTable,
-    RowLevelWrite,
+    CardinalityRule, INSERT_ONLY_OPTION, RowIdScan, RowLevelCapabilities, RowLevelOperation,
+    RowLevelTable, RowLevelWrite,
 };
 use krishiv_exec::{ScanPushdown, Sink};
 
@@ -182,6 +182,17 @@ impl RowLevelTable for IcebergRowLevel {
         c
     }
 
+    fn has_idempotency_key<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_exec::Result<bool>> {
+        let found = self
+            .provider
+            .write_target()
+            .is_some_and(|t| super::append::records_idempotency_key(&t.base, key));
+        Box::pin(std::future::ready(Ok(found)))
+    }
+
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.check_mode()?;
         let inner = self.provider.row_level_scan(self.lineage, None)?;
@@ -217,6 +228,24 @@ impl RowLevelTable for IcebergRowLevel {
                 message: "a row-level Iceberg table without a write target".to_owned(),
             })
         })?);
+        // An insert-only `MERGE` is an append, as Spark plans it: it conflicts with no commit.
+        // Only the statement's own mark selects it; any other request is checked.
+        if request.op == RowLevelOperation::Merge
+            && request
+                .options
+                .get(INSERT_ONLY_OPTION)
+                .is_some_and(|v| v == "true")
+        {
+            self.require_lineage(request)?;
+            if !request.touched.is_empty() {
+                return Err(krishiv_common::error::InternalError {
+                    message: "an insert-only MERGE that replaces files".to_owned(),
+                }
+                .into());
+            }
+            let sink = IcebergWriteSink::try_new_append(target, request)?;
+            return Ok(Arc::new(sink));
+        }
         Ok(Arc::new(self.cow_sink(request, target, false)?))
     }
 
