@@ -6669,9 +6669,8 @@ pub use store::MemoryGrantStore;
 
 Declarative pipelines: the deploy and run entry points every surface shares.
 
-The types and signatures are fixed here so that the surfaces can be built on
-them; [`Pipelines::deploy`] and [`Pipelines::run`] do not work yet and return
-`KRISHIV_UNSUPPORTED_FEATURE`, writing nothing.
+[`Pipelines::deploy`] records a graph as the next version of a pipeline;
+[`Pipelines::run`] refreshes its members.
 
 Every type is `#[non_exhaustive]`, because parts of the design are still to come: flow
 `AUTO CDC` details, the `incremental` option of a member, the cause of a change and whether
@@ -6679,8 +6678,8 @@ client code was accepted, artifact bytes on a deploy, a key for a run without `s
 a `storage` of its own for a named pipeline. Build a request with its `new` or `default` and
 set the fields.
 
-A request names no principal: the one asking is the session's own, so that building a request
-never names somebody else. Nothing is checked against it yet.
+The caller of a deploy or a run is always the session's own principal, so a request never names
+somebody else.
 
 ```rust
 pub mod pipelines { /* ... */ }
@@ -6704,16 +6703,11 @@ pub type DatasetName = Vec<String>;
 
 What identifies a pipeline, by the surface that deploys it.
 
-It has no equality: two spellings of one `storage` URI name one pipeline,
-so keys are compared only in their parsed form.
-
-`Debug` writes the scheme and length of a `storage` URI, which can hold a
-password or a signature.
-
 ```rust
 pub enum PipelineKey {
     Storage(String),
-    Name(DatasetName),
+    Name(String),
+    Id(String),
 }
 ```
 
@@ -6721,7 +6715,7 @@ pub enum PipelineKey {
 
 ###### `Storage`
 
-The `storage` URI of a Spark Declarative Pipelines run, as sent.
+The `storage` URI of a Spark Declarative Pipelines run.
 
 Fields:
 
@@ -6737,7 +6731,17 @@ Fields:
 
 | Index | Type | Documentation |
 |-------|------|---------------|
-| 0 | `DatasetName` |  |
+| 0 | `String` |  |
+
+###### `Id`
+
+The id of a pipeline that exists, as its status shows it. A deploy takes one of the others.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `String` |  |
 
 ##### Implementations
 
@@ -6772,7 +6776,17 @@ Fields:
 
 - **Debug**
   - ```rust
-    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
 - **ErasedDestructor**
@@ -6790,10 +6804,16 @@ Fields:
     ```
     Calls `U::from(self)`.
 
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &PipelineKey) -> bool { /* ... */ }
+    ```
+
 - **Read**
 - **RefUnwindSafe**
 - **Same**
 - **Send**
+- **StructuralPartialEq**
 - **Sync**
 - **ToOwned**
   - ```rust
@@ -8630,6 +8650,137 @@ pub struct DeployPlan {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Enum `RunTrigger`
+
+**Attributes:**
+
+- `NonExhaustive`
+
+What started a run. It is recorded only: a run always executes as the pipeline's owner.
+
+```rust
+pub enum RunTrigger {
+    Schedule,
+    Manual,
+    Sdp,
+    Admin,
+}
+```
+
+##### Variants
+
+###### `Schedule`
+
+The pipeline's schedule.
+
+###### `Manual`
+
+A person or a program asked for it.
+
+###### `Sdp`
+
+A Spark Declarative Pipelines client.
+
+###### `Admin`
+
+An administrator who is not the pipeline's owner asked for it.
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> RunTrigger { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &RunTrigger) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Struct `RunRequest`
 
 **Attributes:**
@@ -8644,6 +8795,7 @@ pub struct RunRequest {
     pub refresh_selection: Vec<DatasetName>,
     pub full_refresh_selection: Vec<DatasetName>,
     pub full_refresh_all: bool,
+    pub trigger: RunTrigger,
 }
 ```
 
@@ -8655,13 +8807,14 @@ pub struct RunRequest {
 | `refresh_selection` | `Vec<DatasetName>` | Members to refresh; empty with no other selection means all. A run<br>also refreshes the members downstream of a selected one, so that readers see one state;<br>Spark runs only the named datasets. |
 | `full_refresh_selection` | `Vec<DatasetName>` | Members to fully refresh. |
 | `full_refresh_all` | `bool` | Fully refresh every member. |
+| `trigger` | `RunTrigger` | What started the run. Recorded with it; the run itself executes as the pipeline's owner. |
 
 ##### Implementations
 
 ###### Methods
 
 - ```rust
-  pub fn new(key: PipelineKey) -> Self { /* ... */ }
+  pub fn new(key: PipelineKey, trigger: RunTrigger) -> Self { /* ... */ }
   ```
   A run of every member.
 
@@ -9133,15 +9286,44 @@ pub struct Pipelines<'s> {
 ###### Methods
 
 - ```rust
-  pub async fn deploy(self: &Self, _request: DeployRequest) -> Result<DeployPlan, KrishivError> { /* ... */ }
+  pub async fn deploy(self: &Self, request: DeployRequest) -> Result<DeployPlan, KrishivError> { /* ... */ }
   ```
   Deploys a pipeline, or plans it when `dry_run` is set.
 
 - ```rust
-  pub async fn run(self: &Self, _request: RunRequest, _events: &mut dyn FnMut(RunEvent) + Send) -> Result<PipelineRun, KrishivError> { /* ... */ }
+  pub async fn run(self: &Self, request: RunRequest, events: &mut dyn FnMut(RunEvent) + Send) -> Result<PipelineRun, KrishivError> { /* ... */ }
   ```
-  Runs a deployed pipeline to its end, reporting progress to `events`.
-  The run executes as the pipeline's owner, not as this session.
+  Runs a deployed pipeline to its end as its owner, reporting progress to `events`.
+
+- ```rust
+  pub async fn stop(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
+  ```
+  Stops a pipeline: no run starts, and one at work ends before its next member.
+
+- ```rust
+  pub async fn pause(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
+  ```
+  Pauses a pipeline: no run starts, and one at work goes on to its end.
+
+- ```rust
+  pub async fn resume(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
+  ```
+  Lets a paused or stopped pipeline run again. After a transfer only the new owner can.
+
+- ```rust
+  pub async fn status(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
+  ```
+  The state of one pipeline.
+
+- ```rust
+  pub async fn list(self: &Self) -> Result<Vec<PipelineStatus>, KrishivError> { /* ... */ }
+  ```
+  The pipelines the caller owns or manages.
+
+- ```rust
+  pub async fn runs(self: &Self, key: &PipelineKey, limit: usize) -> Result<Vec<RunRecord>, KrishivError> { /* ... */ }
+  ```
+  The last `limit` runs of a pipeline, newest first.
 
 ###### Trait Implementations
 
@@ -9200,6 +9382,32 @@ pub struct Pipelines<'s> {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+### Re-exports
+
+#### Re-export `LifecycleState`
+
+```rust
+pub use lifecycle::LifecycleState;
+```
+
+#### Re-export `MemberRun`
+
+```rust
+pub use lifecycle::MemberRun;
+```
+
+#### Re-export `PipelineStatus`
+
+```rust
+pub use lifecycle::PipelineStatus;
+```
+
+#### Re-export `RunRecord`
+
+```rust
+pub use lifecycle::RunRecord;
+```
+
 ## Module `resource_groups`
 
 Resource groups: an [`AdmissionController`] that routes each query to a leaf group by selector, runs it when the
