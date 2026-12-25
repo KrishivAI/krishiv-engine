@@ -13,6 +13,9 @@ pub mod options;
 pub mod partition;
 #[cfg(test)]
 #[cfg(feature = "postgres")]
+mod postgres_golden_tests;
+#[cfg(test)]
+#[cfg(feature = "postgres")]
 pub(crate) mod scripted;
 #[cfg(feature = "postgres")]
 pub mod sink;

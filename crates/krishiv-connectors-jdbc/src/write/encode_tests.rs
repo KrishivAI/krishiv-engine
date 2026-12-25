@@ -6,7 +6,7 @@ use crate::clock::SparkLine;
 use arrow_array::builder::{Int32Builder, ListBuilder};
 use arrow_array::{
     BinaryArray, Date32Array, Decimal128Array, Int8Array, Int64Array, ListArray, StringArray,
-    StringViewArray, TimestampMicrosecondArray,
+    StringViewArray, Time64NanosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
 };
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 
@@ -119,12 +119,39 @@ fn arrays_are_quoted_text_of_the_element_type() {
 #[test]
 fn unwritable_types_fail_only_for_values() {
     let array = Int64Array::from(vec![Some(1), None]);
-    let time = ColumnType::Time(6);
+    let zone = berlin();
+    let clock = Clock::new(&zone, SparkLine::V4);
     let unsupported = EncodeError::Unsupported { position: 3 };
-    assert_eq!(encoded(&array, &time, 0), Err(unsupported));
-    assert_eq!(encoded(&array, &time, 1), Ok(Parameter::Null));
+    assert_eq!(parameter(&array, None, 0, 3, &clock), Err(unsupported));
+    assert_eq!(parameter(&array, None, 1, 3, &clock), Ok(Parameter::Null));
     assert_eq!(
         encoded(&array, &ColumnType::Int, 0),
+        Err(EncodeError::Mismatch { position: 3 })
+    );
+}
+
+#[test]
+fn times_and_nanoseconds_are_rounded_to_microseconds() {
+    let time = ColumnType::Time(9);
+    let times = Time64NanosecondArray::from(vec![3_723_120_000_499, 86_399_999_999_500]);
+    assert_eq!(encoded(&times, &time, 0), Ok(text("01:02:03.12")));
+    assert_eq!(encoded(&times, &time, 1), Ok(text("24:00:00")));
+
+    // Half a microsecond before 1970, a wall time or an instant.
+    let nanos = ColumnType::TimestampNanos(9);
+    let wall = TimestampNanosecondArray::from(vec![-500, -501]);
+    assert_eq!(encoded(&wall, &nanos, 0), Ok(text("1970-01-01 00:00:00")));
+    assert_eq!(
+        encoded(&wall, &nanos, 1),
+        Ok(text("1969-12-31 23:59:59.999999"))
+    );
+    let instant = wall.with_timezone("UTC");
+    assert_eq!(
+        encoded(&instant, &nanos, 0),
+        Ok(text("1970-01-01 01:00:00"))
+    );
+    assert_eq!(
+        encoded(&times, &nanos, 0),
         Err(EncodeError::Mismatch { position: 3 })
     );
 }

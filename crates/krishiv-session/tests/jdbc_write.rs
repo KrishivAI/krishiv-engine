@@ -111,6 +111,15 @@ fn a_jdbc_table_is_not_a_catalog_table() {
     let error = block_on(writer.save_as_table("t")).unwrap_err();
     server.check(&error);
     assert_eq!(class(&error), "DATA_SOURCE_NOT_FOUND", "{error}");
+    for (what, columns) in [("TABLE", " (a INT)"), ("TEMPORARY VIEW", "")] {
+        let url = server.url();
+        let sql =
+            format!("CREATE {what} t2{columns} USING jdbc OPTIONS (url '{url}', dbtable 't2')");
+        let run = async { s.sql(&sql).await?.collect().await };
+        let error = block_on(run).unwrap_err();
+        server.check(&error);
+        assert_eq!(class(&error), "DATA_SOURCE_NOT_FOUND", "{what}: {error}");
+    }
 }
 
 /// Refuses `denied` on every path and allows the rest.

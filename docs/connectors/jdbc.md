@@ -73,7 +73,7 @@ A table that the write creates has these types:
 | `BINARY` | `BYTEA` |
 | `DATE` | `DATE` |
 | `TIMESTAMP`, `TIMESTAMP_NTZ` | `TIMESTAMP WITH TIME ZONE`, `TIMESTAMP` |
-| `TIME(p)` and nanosecond timestamps | only with the Spark 4.3 profile |
+| `TIME(p)`; `TIMESTAMP_NTZ(p)` and `TIMESTAMP_LTZ(p)` with `p` above 6 | `TIME(p)`; `TIMESTAMP(p)`. Only with the Spark 4.3 profile. Values are rounded to six fraction digits. A `TIMESTAMP_LTZ(p)` is written as the wall time of the session time zone, but inside an array as the wall time of UTC, as Spark does |
 | `ARRAY<T>` | `T[]` |
 
 Any other type, such as a struct or a map, fails before the server is contacted.
@@ -107,6 +107,7 @@ the password or the parameters of the URL.
 - Only PostgreSQL URLs are accepted; other databases are refused with `KRISHIV_UNSUPPORTED_FEATURE`.
 - `numPartitions` above `1` does not limit the connections: a write opens at most one per thread of the engine that has rows. Spark
   coalesces the rows to that number.
+- An array of `TIMESTAMP_NTZ` is written. Spark fails on it with a `NullPointerException`.
 - `numPartitions` below `1` is refused before the table is touched. Spark finds it after the table was emptied or created.
 - `partitionBy` is refused. Spark ignores it.
 - A write with an idempotency key (`krishiv.write.idempotencyKey`, as an option or in the session; Spark has none) is refused:

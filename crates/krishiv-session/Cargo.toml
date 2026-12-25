@@ -144,6 +144,10 @@ name = "otlp_collector"
 required-features = ["telemetry-otlp"]
 
 [[test]]
+name = "jdbc_write_live"
+required-features = ["jdbc"]
+
+[[test]]
 name = "log_records"
 required-features = ["telemetry-logs"]
 

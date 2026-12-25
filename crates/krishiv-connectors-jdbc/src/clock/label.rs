@@ -68,6 +68,14 @@ impl Clock<'_> {
         self.wall_label(wall).bare()
     }
 
+    /// A `TIMESTAMP_LTZ(p)` with `p` above 6 (nanoseconds since the epoch) as a parameter: Spark sends
+    /// the session's wall time, on today's calendar and without an offset.
+    #[must_use]
+    pub fn timestamp_nanos_text(&self, nanos: i64) -> String {
+        let wall = rounded_micros(nanos) + self.offset_at(nanos.div_euclid(1_000));
+        timestamp_ntz_micros_text(wall)
+    }
+
     fn legacy_offset(&self, instant: i64) -> i32 {
         self.zone.legacy_offset_at_utc(instant.div_euclid(SECOND))
     }
@@ -108,6 +116,48 @@ impl Clock<'_> {
     }
 }
 
+/// A `TIMESTAMP_NTZ(p)` with `p` above 6 (nanoseconds of wall time) as a parameter.
+#[must_use]
+pub fn timestamp_ntz_nanos_text(wall: i64) -> String {
+    timestamp_ntz_micros_text(rounded_micros(wall))
+}
+
+/// A `TIME` (nanoseconds since midnight) as a parameter. The last half microsecond of a day is
+/// `24:00:00`, which the server takes.
+#[must_use]
+pub fn time_text(nanos: i64) -> String {
+    let mut text = String::new();
+    push_time(&mut text, rounded_micros(nanos));
+    text
+}
+
+/// pgjdbc rounds to the microseconds the server keeps, half up.
+fn rounded_micros(nanos: i64) -> i64 {
+    nanos.div_euclid(1_000) + i64::from(nanos.rem_euclid(1_000) >= 500)
+}
+
+fn timestamp_ntz_micros_text(wall: i64) -> String {
+    let mut text = String::new();
+    Label { wall, offset: 0 }.push_wall(&mut text);
+    text
+}
+
+/// `of_day` microseconds as a time, without the zeros that end a fraction.
+fn push_time(text: &mut String, of_day: i64) {
+    let seconds = of_day / SECOND;
+    let _ = write!(
+        text,
+        "{:02}:{:02}:{:02}",
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    if of_day % SECOND != 0 {
+        let fraction = format!(".{:06}", of_day % SECOND);
+        text.push_str(fraction.trim_end_matches('0'));
+    }
+}
+
 impl Label {
     fn with_offset(self) -> String {
         let mut text = String::new();
@@ -131,19 +181,8 @@ impl Label {
 
     fn push_wall(self, text: &mut String) {
         push_day(text, self.wall.div_euclid(DAY));
-        let of_day = self.wall.rem_euclid(DAY);
-        let seconds = of_day / SECOND;
-        let _ = write!(
-            text,
-            " {:02}:{:02}:{:02}",
-            seconds / 3_600,
-            seconds / 60 % 60,
-            seconds % 60
-        );
-        if of_day % SECOND != 0 {
-            let fraction = format!(".{:06}", of_day % SECOND);
-            text.push_str(fraction.trim_end_matches('0'));
-        }
+        text.push(' ');
+        push_time(text, self.wall.rem_euclid(DAY));
     }
 }
 
