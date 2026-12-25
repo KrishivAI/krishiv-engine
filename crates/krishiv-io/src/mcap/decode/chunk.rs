@@ -10,7 +10,7 @@ use bytes::Bytes;
 use super::{Linear, corrupt};
 use crate::error::{FormatError, FormatResult};
 use crate::mcap::check;
-use crate::mcap::meta::ChunkUnit;
+use crate::mcap::meta::{Catalog, ChunkUnit};
 
 /// Where the data of an uncompressed chunk record starts: opcode, length,
 /// start and end times, size, CRC, an empty compression string and the
@@ -275,11 +275,13 @@ pub(super) struct Checked {
 /// any needed more (and went unchecked). With `Some(listed)`, the
 /// messages of each channel, as the chunk's message indexes list them
 /// (sorted by channel), must be exactly those the records hold: each is
-/// counted off, and none may be left.
+/// counted off, and none may be left. With `Some(known)`, a Schema or
+/// Channel record of an id it has must say what it says ([`check::agrees`]).
 pub(super) fn check_records(
     records: &[u8],
     scratch: Option<usize>,
     mut listed: Option<&mut [(u16, u64)]>,
+    known: Option<&Catalog>,
 ) -> Result<Checked, String> {
     const DIFFER: &str = "a chunk whose messages differ from its message indexes";
     let mut pos = 0usize;
@@ -312,6 +314,9 @@ pub(super) fn check_records(
             if need <= reserved {
                 check::distinct_keys(body)?;
             }
+        }
+        if let Some(known) = known {
+            check::agrees(known, head[0], body)?;
         }
         if head[0] == 0x05 {
             c.messages += 1;

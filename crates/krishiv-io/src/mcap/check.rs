@@ -11,6 +11,8 @@
 //! String fields must also be UTF-8, as the spec requires, so a record is
 //! refused the same way whether a reader parses it or only skips it.
 
+use super::meta::Catalog;
+
 /// A cursor over one record body.
 struct Body<'a> {
     b: &'a [u8],
@@ -44,6 +46,12 @@ impl<'a> Body<'a> {
         let mut v = [0; 4];
         v.copy_from_slice(raw);
         usize::try_from(u32::from_le_bytes(v)).map_err(|_| "a length too large".to_owned())
+    }
+
+    /// A field of a `u32` length and that many bytes.
+    fn prefixed(&mut self) -> Result<&'a [u8], String> {
+        let n = self.u32()?;
+        self.take(n)
     }
 
     fn u64(&mut self) -> Result<usize, String> {
@@ -341,6 +349,59 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<usize, String> {
         ));
     }
     Ok(map)
+}
+
+/// Refuses a Schema or Channel record, its fields checked by [`record`] and
+/// a Channel's keys distinct ([`distinct_keys`]), that defines an id of
+/// `catalog` differently, as a linear read refuses a second definition. An
+/// indexed read labels messages with the summary's `catalog`. Nothing is
+/// copied.
+pub(crate) fn agrees(catalog: &Catalog, opcode: u8, body: &[u8]) -> Result<(), String> {
+    let mut b = Body { b: body, at: 0 };
+    let id = match opcode {
+        0x03 | 0x04 => {
+            let id = b.take(2)?;
+            u16::from_le_bytes([id[0], id[1]])
+        }
+        _ => return Ok(()),
+    };
+    if opcode == 0x03 {
+        let Some(s) = catalog.schemas.get(&id) else {
+            return Ok(());
+        };
+        let (name, encoding) = (b.prefixed()?, b.prefixed()?);
+        let data = b.prefixed()?;
+        if name != s.name.as_bytes() || encoding != s.encoding.as_bytes() || data != &s.data[..] {
+            return Err(format!("the schema {id} defined twice, differently"));
+        }
+        return Ok(());
+    }
+    let Some(c) = catalog.channels.get(&id) else {
+        return Ok(());
+    };
+    let schema = b.take(2)?;
+    let schema = u16::from_le_bytes([schema[0], schema[1]]);
+    let (topic, encoding) = (b.prefixed()?, b.prefixed()?);
+    let mut map = Body {
+        b: b.prefixed()?,
+        at: 0,
+    };
+    let mut entries = 0_usize;
+    let mut same = schema == c.schema_id
+        && topic == c.topic.as_bytes()
+        && encoding == c.message_encoding.as_bytes();
+    while same && map.left() > 0 {
+        let (key, value) = (map.prefixed()?, map.prefixed()?);
+        entries += 1;
+        same = std::str::from_utf8(key)
+            .ok()
+            .and_then(|k| c.metadata.get(k))
+            .is_some_and(|v| v.as_bytes() == value);
+    }
+    if !same || entries != c.metadata.len() {
+        return Err(format!("the channel {id} defined twice, differently"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

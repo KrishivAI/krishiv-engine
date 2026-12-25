@@ -2,7 +2,8 @@
 
 //! Tests of the record checks.
 
-use super::record;
+use super::{agrees, record};
+use crate::mcap::meta::Catalog;
 
 #[test]
 fn length_prefixes_must_fit_in_the_record() {
@@ -128,4 +129,49 @@ fn a_records_map_memory_counts_its_entries_and_text() {
     // entry takes at least 8 bytes.
     assert!(map_bound(meta.len() as u64) >= 3 * MAP_ENTRY_BYTES + 33);
     assert_eq!(map_bound(0), 0);
+}
+
+#[test]
+fn a_chunk_definition_must_agree_with_the_catalog() {
+    let field = |out: &mut Vec<u8>, f: &[u8]| {
+        out.extend_from_slice(&u32::try_from(f.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(f);
+    };
+    let channel = |id: u16, topic: &str, map: &[(&str, &str)]| {
+        let mut body = id.to_le_bytes().to_vec();
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        field(&mut body, topic.as_bytes());
+        field(&mut body, b"json");
+        let mut entries = Vec::new();
+        for (k, v) in map {
+            field(&mut entries, k.as_bytes());
+            field(&mut entries, v.as_bytes());
+        }
+        field(&mut body, &entries);
+        body
+    };
+    let mut catalog = Catalog::default();
+    catalog
+        .add_channel(mcap::records::Channel {
+            id: 1,
+            schema_id: 0,
+            topic: "/imu".to_owned(),
+            message_encoding: "json".to_owned(),
+            metadata: [("a".to_owned(), "b".to_owned())].into(),
+        })
+        .unwrap();
+    assert_eq!(
+        agrees(&catalog, 0x04, &channel(1, "/imu", &[("a", "b")])),
+        Ok(())
+    );
+    // An id the catalog lacks has nothing to differ from.
+    assert_eq!(agrees(&catalog, 0x04, &channel(2, "/x", &[])), Ok(()));
+    let differs = Err("the channel 1 defined twice, differently".to_owned());
+    for body in [
+        channel(1, "/other", &[("a", "b")]),
+        channel(1, "/imu", &[("a", "c")]),
+        channel(1, "/imu", &[]),
+    ] {
+        assert_eq!(agrees(&catalog, 0x04, &body), differs);
+    }
 }

@@ -31,7 +31,7 @@ use mcap::sans_io::{
 
 use super::check;
 use super::codec::{Lz4Chunk, ZstdChunk, crc32, decompressors, inflate, scratch_bytes};
-use super::meta::{Catalog, ChunkUnit, McapMetadata, per_channel_total};
+use super::meta::{Catalog, ChannelInfo, ChunkUnit, McapMetadata, SchemaInfo, per_channel_total};
 use super::options::Table;
 use super::typed::{Typed, message_column};
 use crate::error::{FormatError, FormatResult, internal, unsupported};
@@ -402,6 +402,60 @@ impl RecordRows {
 /// id the next batch starts at.
 type CatalogBatch = (Vec<(&'static str, ArrayRef)>, usize, Option<u32>);
 
+/// The value bytes of a schemas-table row.
+fn schema_row_bytes(s: &SchemaInfo) -> usize {
+    s.name.len() + s.encoding.len() + s.data.len()
+}
+
+/// The value bytes of a channels-table row.
+fn channel_row_bytes(catalog: &Catalog, c: &ChannelInfo) -> usize {
+    c.topic.len()
+        + c.message_encoding.len()
+        + catalog.schema_of(c).map_or(0, |s| s.name.len())
+        + c.metadata
+            .iter()
+            .map(|(k, v)| k.len() + v.len())
+            .sum::<usize>()
+}
+
+/// What building the batch [`catalog_columns`] makes from row `from` on may
+/// take: its value bytes, offsets and fixed columns, twice over for the
+/// builders' growth.
+fn catalog_batch_need(table: Table, catalog: &Catalog, from: u32) -> usize {
+    let Ok(from) = u16::try_from(from) else {
+        return 0;
+    };
+    // Per row: value bytes, and the offsets of a map's entries.
+    let rows: Box<dyn Iterator<Item = (usize, usize)> + '_> = if table == Table::Schemas {
+        Box::new(
+            catalog
+                .schemas
+                .range(from..)
+                .map(|(_, s)| (schema_row_bytes(s), 0)),
+        )
+    } else {
+        Box::new(
+            catalog
+                .channels
+                .range(from..)
+                .map(|(_, c)| (channel_row_bytes(catalog, c), c.metadata.len())),
+        )
+    };
+    let (mut n, mut bytes, mut entries) = (0_usize, 0_usize, 0_usize);
+    for (size, map) in rows {
+        if n >= BATCH_ROWS || (n > 0 && bytes.saturating_add(size) > BATCH_BYTES) {
+            break;
+        }
+        n += 1;
+        bytes = bytes.saturating_add(size);
+        entries = entries.saturating_add(map);
+    }
+    bytes
+        .saturating_add(n * 64)
+        .saturating_add(entries.saturating_mul(16))
+        .saturating_mul(2)
+}
+
 /// Rows `from` (a channel or schema id) on of the channels or schemas table
 /// of `catalog`, up to [`BATCH_ROWS`] rows and [`BATCH_BYTES`] of values,
 /// and the id the next batch starts at, if any rows are left.
@@ -423,7 +477,7 @@ fn catalog_columns(
             BinaryBuilder::new(),
         );
         for (k, s) in from.into_iter().flat_map(|f| catalog.schemas.range(f..)) {
-            let size = s.name.len() + s.encoding.len() + s.data.len();
+            let size = schema_row_bytes(s);
             if rows >= BATCH_ROWS || (rows > 0 && bytes.saturating_add(size) > BATCH_BYTES) {
                 next = Some(u32::from(*k));
                 break;
@@ -456,13 +510,7 @@ fn catalog_columns(
     );
     for (k, c) in from.into_iter().flat_map(|f| catalog.channels.range(f..)) {
         let schema = catalog.schema_of(c).map(|s| &*s.name);
-        let size = c.topic.len()
-            + c.message_encoding.len()
-            + schema.map_or(0, str::len)
-            + c.metadata
-                .iter()
-                .map(|(k, v)| k.len() + v.len())
-                .sum::<usize>();
+        let size = channel_row_bytes(catalog, c);
         if rows >= BATCH_ROWS || (rows > 0 && bytes.saturating_add(size) > BATCH_BYTES) {
             next = Some(u32::from(*k));
             break;
@@ -986,6 +1034,10 @@ impl McapDecoder {
 
     /// The next batch of the channels or schemas table.
     fn step_catalog(&mut self) -> FormatResult<Step> {
+        if self.typed_pending {
+            // The batch's ask, not granted yet.
+            return Ok(Step::NeedData(Vec::new()));
+        }
         let State::Catalog {
             catalog,
             counts,
@@ -995,11 +1047,20 @@ impl McapDecoder {
             return Err(corrupt("a catalog read out of order"));
         };
         let catalog = catalog.as_deref().unwrap_or(&self.meta.catalog);
-        let (columns, rows, more) = catalog_columns(self.meta.opts.table, catalog, counts, *next)?;
+        let table = self.meta.opts.table;
+        let need = catalog_batch_need(table, catalog, *next);
+        if need > self.typed_held {
+            self.typed_held = need;
+            self.typed_pending = true;
+            return Ok(Step::NeedData(Vec::new()));
+        }
+        let (columns, rows, more) = catalog_columns(table, catalog, counts, *next)?;
         match more {
             Some(n) => *next = n,
             None => self.state = State::Done,
         }
+        // The columns are the batch's now.
+        self.typed_held = 0;
         self.emit(&columns, rows)
     }
 
@@ -1130,9 +1191,13 @@ impl McapDecoder {
                     if crc != 0 && crc32(&plain) != crc {
                         return Err(corrupt("a chunk whose CRC does not match its data"));
                     }
-                    let checked =
-                        check_records(&plain, Some(self.distinct), by_channel.as_deref_mut())
-                            .map_err(corrupt)?;
+                    let checked = check_records(
+                        &plain,
+                        Some(self.distinct),
+                        by_channel.as_deref_mut(),
+                        Some(&self.meta.catalog),
+                    )
+                    .map_err(corrupt)?;
                     if checked.scratch > self.distinct {
                         // A Channel record whose keys take more scratch to
                         // check than is reserved: reserve it and read the
@@ -1378,8 +1443,9 @@ impl McapDecoder {
                                                     "a chunk whose CRC does not match its data",
                                                 ));
                                             }
-                                            let checked = check_records(head.records, None, None)
-                                                .map_err(corrupt)?;
+                                            let checked =
+                                                check_records(head.records, None, None, None)
+                                                    .map_err(corrupt)?;
                                             let most = checked.most;
                                             // Bytes after the records (fields
                                             // a later version adds), which the
@@ -1418,7 +1484,7 @@ impl McapDecoder {
                                                     "a chunk whose CRC does not match its data",
                                                 ));
                                             }
-                                            let checked = check_records(&records, None, None)
+                                            let checked = check_records(&records, None, None, None)
                                                 .map_err(corrupt)?;
                                             let most = checked.most;
                                             let end = start + record.end as u64;
