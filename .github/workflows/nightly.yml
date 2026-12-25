@@ -210,6 +210,55 @@ jobs:
           path: ${{ runner.temp }}/diff
           retention-days: 30
 
+  # AUDIT-F17: TPC-DS SF1 through Spark Connect against DuckDB's stored answers, and the per-rule differential of
+  # design P2-T072b through the executor at TPC-H and TPC-DS SF1.
+  tpcds-sf1:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      KRISHIV_DATA: ${{ github.workspace }}/krishiv-data
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/free-disk
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: $/.github/actions/setup-mold
+      - uses: $/.github/actions/setup-uv
+      - name: Generate TPC-H and TPC-DS SF1 (DuckDB)
+        working-directory: bench
+        run: |
+          uv sync --frozen
+          uv run krishiv-datasets tpch-dbgen --sf 1
+          uv run krishiv-datasets tpcds --sf 1
+      - name: Build the server
+        run: cargo build --release -p krishiv-cli --features server --locked
+      - name: TPC-DS answers through Spark Connect
+        run: |
+          tests/connect-clients/run.sh --server-bin target/release/krishiv --clients tpcds \
+            --tpcds-data "$KRISHIV_DATA/tpcds/sf1" --tpcds-answers 1 --out target/tpcds-sf1
+      - name: Rules on and off return the same rows (SF1)
+        if: ${{ !cancelled() }}
+        run: |
+          KRISHIV_TPCH_SF1_DIR="$KRISHIV_DATA/tpch-dbgen/sf1" KRISHIV_TPCDS_SF1_DIR="$KRISHIV_DATA/tpcds/sf1" \
+            cargo test --release -p krishiv-exec --locked --test planner rule_differential -- --ignored
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tpcds-sf1
+          path: target/tpcds-sf1
+          if-no-files-found: warn
+
   # P2-T151: Rust code reached through the Python API. The extension is built
   # under cargo-llvm-cov instrumentation, the Python tests run against it, and the
   # profile data is reported as lcov. Report only (Codecov is informational).
@@ -1006,7 +1055,7 @@ jobs:
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, all-features, differential, tpcds-sf1, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1024,7 +1073,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, all-features, differential, tpcds-sf1, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

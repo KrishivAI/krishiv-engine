@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Smoke runs of the Apache Spark Connect Go and Scala clients against a Spark Connect server.
-# Report-only: the exit status is 0 whenever the runs happened; failures are in the report.
+# Report-only: the exit status is 0 whenever the runs happened; failures are in the report. The exception is
+# `--tpcds-answers SF`: a TPC-DS query that does not return the stored answer then fails the run.
 #
 #   tests/connect-clients/run.sh --server-bin target/debug/krishiv       # start `krishiv server`
 #   tests/connect-clients/run.sh --remote sc://localhost:15002           # an already running server
 #
 # Options: --clients go,scala,delta,tpcds (default go,scala,delta)   --out DIR (default target/connect-clients)
 #          --tpcds-data DIR   the TPC-DS Parquet files (<table>.parquet) for the `tpcds` run
+#          --tpcds-answers SF check the `tpcds` rows against DuckDB's stored answers for that scale factor
 # `delta` and `tpcds` drive the pinned pyspark client of bench/ (uv); `delta` reads the Spark-written tables of
 # tests/fixtures/delta-4.4.1 (the server needs the `delta` cargo feature).
 # The clients run in containers (golang, virtuslab/scala-cli) on the host network, so Docker is
@@ -24,6 +26,8 @@ SCALA_IMAGE="virtuslab/scala-cli:1.19.0@sha256:d1715b5c5085db2d461a293757561f240
 here="$(cd "$(dirname "$0")" && pwd)"
 clients="go,scala,delta"
 tpcds_data=""
+tpcds_answers=""
+failed=0
 out="target/connect-clients"
 remote=""
 server_bin=""
@@ -34,6 +38,7 @@ while [ $# -gt 0 ]; do
     --clients) clients="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --tpcds-data) tpcds_data="$2"; shift 2 ;;
+    --tpcds-answers) tpcds_answers="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -94,11 +99,13 @@ for c in ${clients//,/ }; do
       ;;
     tpcds)
       [ -n "$tpcds_data" ] || { echo "tpcds needs --tpcds-data DIR" >&2; continue; }
-      (cd "$here/../../bench" && uv run python "$here/tpcds_connect.py" --remote "$remote" --data "$tpcds_data" --out "$out") \
-        || echo "tpcds run failed" >&2
+      (cd "$here/../../bench" && uv run python "$here/tpcds_connect.py" --remote "$remote" --data "$tpcds_data" --out "$out" \
+        ${tpcds_answers:+--answers "$tpcds_answers"}) \
+        || { echo "tpcds run failed" >&2; if [ -n "$tpcds_answers" ]; then failed=1; fi; }
       ;;
     *) echo "unknown client: $c" >&2 ;;
   esac
 done
 
 python3 "$here/report.py" "$out" || true
+exit "$failed"
