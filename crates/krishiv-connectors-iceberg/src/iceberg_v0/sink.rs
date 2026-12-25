@@ -1172,6 +1172,10 @@ pub(crate) async fn commit_overwrite(
 ) -> Result<(), KrishivError> {
     let snapshot_id = snapshot_id(base);
     let commit_uuid = random_uuid();
+    // `t.base` and not `base`, on purpose: the files were written with the planned schema and
+    // partition spec. The metadata directory and the manifest properties (target size, partition
+    // summary limit) come from it too, so a later partial commit of a rewrite does not see a
+    // change to them made since the plan. Read a value that must be current from `base`.
     let manifests = write_manifests_at(
         &t.file_io,
         &t.base,
