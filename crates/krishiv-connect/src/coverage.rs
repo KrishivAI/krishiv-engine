@@ -20,7 +20,7 @@ pub enum Status {
     /// Not translated yet: answers `INVALID_ONE_OF_FIELD_NOT_SUPPORTED`, unless the row's
     /// [`Coverage::refused`] names the arm's own `KRISHIV_UNSUPPORTED_FEATURE` refusal.
     Missing,
-    /// Never translated (decision 11 or a later phase): the same answer.
+    /// Never translated (decision 11 or a later phase): the same answers.
     OutOfScope,
 }
 
@@ -48,7 +48,7 @@ pub struct Coverage {
     pub number: u32,
     /// The status.
     pub status: Status,
-    /// The fields refused, for `Partial`; for `Missing`, the refusal that names the feature.
+    /// The fields refused, for `Partial`; for `Missing` and `OutOfScope`, the refusal that names the feature.
     pub refused: &'static str,
     /// What the arm lowers to in the IR.
     pub target: &'static str,
@@ -192,12 +192,12 @@ oneof! { command, COMMAND_ROWS, command::CommandType, "Command.command_type";
     CreateDataframeView => ("create_dataframe_view", 3, Done, "", "DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`)", "P3-T012", 4),
     WriteOperationV2 => ("write_operation_v2", 4, Partial, "with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session)", "krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check", "P3-T012", 11),
     SqlCommand => ("sql_command", 5, Partial, "a command (not a query) over DataFrame arguments", "spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL or WithRelations relation of a query; the server binds parameters and runs commands (execute.rs)", "P3-T012", 1),
-    WriteStreamOperationStart => ("write_stream_operation_start", 6, OutOfScope, "", "P4", "", 0),
-    StreamingQueryCommand => ("streaming_query_command", 7, OutOfScope, "", "P4", "", 0),
+    WriteStreamOperationStart => ("write_stream_operation_start", 6, OutOfScope, "streaming queries (KRISHIV_UNSUPPORTED_FEATURE)", "P4", "", 0),
+    StreamingQueryCommand => ("streaming_query_command", 7, OutOfScope, "streaming queries (KRISHIV_UNSUPPORTED_FEATURE)", "P4", "", 0),
     GetResourcesCommand => ("get_resources_command", 8, Missing, "", "an empty resource map (single node, no executors)", "P3-T012", 4),
-    StreamingQueryManagerCommand => ("streaming_query_manager_command", 9, OutOfScope, "", "P4", "", 0),
+    StreamingQueryManagerCommand => ("streaming_query_manager_command", 9, OutOfScope, "streaming queries (KRISHIV_UNSUPPORTED_FEATURE)", "P4", "", 0),
     RegisterTableFunction => ("register_table_function", 10, Partial, "eval types other than 300/301/302 (Spark passes any to its worker)", "Session::register_python_udtf (the eval type as sent; no return type = analyze) plus the payload on the session's UDF workers (translate_command; run by the server)", "P3-T014", 6),
-    StreamingQueryListenerBusCommand => ("streaming_query_listener_bus_command", 11, OutOfScope, "", "P4", "", 0),
+    StreamingQueryListenerBusCommand => ("streaming_query_listener_bus_command", 11, OutOfScope, "streaming queries (KRISHIV_UNSUPPORTED_FEATURE)", "P4", "", 0),
     RegisterDataSource => ("register_data_source", 12, Missing, "", "T040", "P3-T040", 6),
     CreateResourceProfileCommand => ("create_resource_profile_command", 13, Missing, "", "refusal: Krishiv has no stage-level resource profiles (an unsupported row; no IR)", "P3-T012", 4),
     CheckpointCommand => ("checkpoint_command", 14, Done, "", "`DataFrame::checkpoint` / `local_checkpoint` (translate_command reads the flags; the server runs it and answers `checkpoint_command_result` with the id it holds the frame under; the operator floor of ADR 0046 §3b applies; the query carries no operation id or tags: an interrupt by operation id ends the command, one by tag does not reach it); tests/cache.rs, tests/auth.rs", "P3-T083", 7),

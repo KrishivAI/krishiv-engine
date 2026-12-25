@@ -43,8 +43,9 @@ fn refused(answer: &Result<(), KrishivError>, row: &Coverage) {
     let is_56k00 = got.is_some_and(|e| {
         e.error_class() == ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported
     });
-    // A `missing` arm with a refusal of its own answers that, not the 56K00.
-    let named = row.status == Status::Missing && !row.refused.is_empty();
+    // An arm with a refusal of its own answers that, not the 56K00.
+    let named =
+        matches!(row.status, Status::Missing | Status::OutOfScope) && !row.refused.is_empty();
     if named {
         assert_eq!(
             got.map(KrishivError::error_class),

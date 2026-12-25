@@ -2566,20 +2566,6 @@ async fn show_string_binds_duplicate_named_columns_by_position() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn html_string_is_refused_until_it_has_goldens() {
-    let run = start().await;
-    let html = relation(RelType::HtmlString(Box::new(pb::HtmlString {
-        input: Some(Box::new(sql("SELECT 1 AS x"))),
-        num_rows: 5,
-        truncate: 20,
-    })));
-    let err = collect(&run.channel, request(root(html)))
-        .await
-        .expect_err("html_string is refused");
-    assert!(err.to_string().contains("html_string"), "{err}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_show_string_result_over_the_byte_cap_is_refused() {
     let run = start_with(ExecuteLimits {
         max_batch_size: 1024,

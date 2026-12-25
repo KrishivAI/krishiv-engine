@@ -4,6 +4,39 @@
 use super::*;
 
 impl Resolver<'_> {
+    /// Whether `f` passes its named arguments to a Python UDF, with their order checked. A Python UDF gets the
+    /// names as they are: Python matches them to its parameters when it is called. Never inlined: its temporaries
+    /// would grow the frame of the recursive resolver, which a deep plan must fit on a worker's stack.
+    #[inline(never)]
+    fn named_to_python(
+        &self,
+        f: &FunctionCall,
+        parts: &[String],
+        lookup_name: &str,
+        session_qualified: bool,
+        origin: crate::Origin,
+    ) -> Result<bool, AnalysisError> {
+        if f.arg_names.iter().all(Option::is_none) {
+            return Ok(false);
+        }
+        let found = if session_qualified {
+            self.ctx.functions.lookup(parts, self.ctx.profile)
+        } else {
+            self.ctx.functions.lookup(
+                std::slice::from_ref(&lookup_name.to_owned()),
+                self.ctx.profile,
+            )
+        };
+        if !passes_names(&found, self.ctx.profile) {
+            return Ok(false);
+        }
+        // Spark 4.0 compares the names exactly; later releases as the session resolves names.
+        let exact =
+            self.ctx.conf.case_sensitive || self.ctx.profile < crate::analyzer::SparkProfile::V4_1;
+        check_argument_order(parts, &f.arg_names, exact, origin)?;
+        Ok(true)
+    }
+
     pub(super) fn expr_node_inner(
         &mut self,
         e: &Arc<Expr>,
@@ -322,26 +355,8 @@ impl Resolver<'_> {
                 // rearranged into positional order (Spark's
                 // `FunctionBuilderBase` rearrangement), filling defaults; any
                 // other call with named arguments is unsupported.
-                // A Python UDF gets the names as they are: Python matches
-                // them to its parameters when it is called.
-                let by_name = f.arg_names.iter().any(Option::is_some) && {
-                    let found = if session_qualified {
-                        self.ctx.functions.lookup(&parts, self.ctx.profile)
-                    } else {
-                        self.ctx.functions.lookup(
-                            std::slice::from_ref(&lookup_name.to_owned()),
-                            self.ctx.profile,
-                        )
-                    };
-                    passes_names(&found, self.ctx.profile)
-                };
-                if by_name {
-                    // Spark 4.0 compares the names exactly; later releases as
-                    // the session resolves names.
-                    let exact = self.ctx.conf.case_sensitive
-                        || self.ctx.profile < crate::analyzer::SparkProfile::V4_1;
-                    check_argument_order(&parts, &f.arg_names, exact, e.origin)?;
-                }
+                let by_name =
+                    self.named_to_python(f, &parts, lookup_name, session_qualified, e.origin)?;
                 let signature = if session_qualified || by_name {
                     None
                 } else {
