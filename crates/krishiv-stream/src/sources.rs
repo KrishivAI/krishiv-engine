@@ -6,6 +6,7 @@ pub mod clean_policy;
 pub mod cleaner;
 pub mod cloud_files;
 pub mod file;
+pub mod fingerprint;
 pub mod memory;
 pub mod path_glob;
 pub mod rate;

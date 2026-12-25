@@ -49,6 +49,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `sources/clean_policy.rs`, `clean_log.rs`, `cleaner.rs`, `path_glob.rs`: `cloudFiles.cleanSource` and the loose path
   patterns: the options and the move target; commit times and progress beside the source log; the deletes and moves
   (best effort: a failed file is tried again at the next start). `FileSource` runs them from its `committed` hook.
+- `sources/fingerprint.rs`: `Fingerprints`, `krishiv.fileSource.skipDuplicateContent`: a file with the size, partition
+  values and SHA-256 of a loaded one is skipped, in doubt it is loaded; hashes in `sources/<id>/<k>.hashes`, the
+  decision in the log entry (`SourceLogEntry::skipped`); a file is hashed before `cleanSource` removes it.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
   seam: `FrameInput::next` yields `(input index, frame)` and `barrier_positions`; `FrameStep::accept` then `next_output`

@@ -17,6 +17,7 @@ use krishiv_exec::Result;
 
 use super::clean_policy::CleanPolicy;
 use super::file::{CleanSource, FileSourceOptions, invalid_for, parse_duration_ms};
+use super::fingerprint::{self, SKIP_DUPLICATE_CONTENT};
 
 const FORMAT: &str = "cloudFiles";
 const PREFIX: &str = "cloudfiles.";
@@ -91,6 +92,7 @@ impl CloudFilesOptions {
                 allow_overwrites: false,
                 path_glob: None,
                 include_existing_files: Some(true),
+                skip_duplicate_content: fingerprint::parse_option(FORMAT, options)?,
             },
             input_dir: String::new(),
             format_options: BTreeMap::new(),
@@ -111,7 +113,7 @@ impl CloudFilesOptions {
                 ));
             } else if GENERIC_NOT_YET.iter().any(|o| o.eq_ignore_ascii_case(name)) {
                 return Err(invalid(name, value, "the option is not supported yet"));
-            } else if lower != "path" {
+            } else if lower != "path" && !name.eq_ignore_ascii_case(SKIP_DUPLICATE_CONTENT) {
                 parsed.format_options.insert(name.clone(), value.clone());
             }
         }

@@ -16,6 +16,9 @@
 //! `cloudFiles.cleanSource` ([`CleanSource::Policy`]) needs the durable log: its [`Cleaner`] runs
 //! from the `committed` hook, by the time each entry was committed.
 //!
+//! `krishiv.fileSource.skipDuplicateContent` leaves out files with the content of a loaded one, see
+//! [`super::fingerprint`].
+//!
 //! Limits: the store reads a whole file into memory, and the set of seen files is never pruned.
 
 use std::collections::{BTreeMap, HashSet};
@@ -37,8 +40,9 @@ use serde::{Deserialize, Serialize};
 use super::clean_log::CleanLog;
 use super::clean_policy::{CleanPolicy, split_location};
 use super::cleaner::Cleaner;
+use super::fingerprint::{self, ContentDigest, Fingerprints};
 use super::path_glob::PathGlob;
-use super::source_log::{SourceLog, SourceLogEntry};
+use super::source_log::{SkippedCopy, SourceLog, SourceLogEntry};
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
@@ -51,7 +55,7 @@ const UNIT_VERSION: u16 = 1;
 const DEFAULT_MAX_FILE_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
 
 /// One file of the input directory. Part of the source log's format.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileEntry {
     /// The path (or key) as the store names it.
@@ -68,6 +72,11 @@ pub trait FileStore: Send + Sync + std::fmt::Debug {
     fn list(&self) -> BoxFuture<'_, Result<Vec<FileEntry>>>;
     /// A file's bytes.
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
+    /// The digest of a file's bytes. A store that can hash without holding the whole file in
+    /// memory, or away from the driver, replaces this.
+    fn digest<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<ContentDigest>> {
+        async move { Ok(ContentDigest::of(&self.read(path).await?)) }.boxed()
+    }
     /// The file at `path` as it is now, or `None` when there is none. `path` may lie outside the
     /// input path: a move looks at its target.
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>>>;
@@ -122,6 +131,9 @@ pub struct FileSourceOptions {
     /// The pattern the files must match, from [`FileSourceOptions::glob_of`]; `None` when the
     /// store does the matching. The store then lists everything under the pattern's base.
     pub path_glob: Option<PathGlob>,
+    /// `krishiv.fileSource.skipDuplicateContent`: whether a file with the content of a loaded one
+    /// is left out. With `allow_overwrites`, also a file written again with the same content.
+    pub skip_duplicate_content: bool,
 }
 
 impl FileSourceOptions {
@@ -222,6 +234,7 @@ impl FileSourceOptions {
             include_existing_files: None,
             allow_overwrites: false,
             path_glob: None,
+            skip_duplicate_content: fingerprint::parse_option(FORMAT, options)?,
         })
     }
 }
@@ -339,6 +352,8 @@ pub struct FileSource {
     /// Built by [`Self::open`] for a [`CleanSource::Policy`]; out of its place while it runs.
     cleaner: Mutex<Option<Cleaner>>,
     clock: WallClock,
+    /// Present when copies are skipped.
+    fingerprints: Option<Arc<Fingerprints>>,
     log: Mutex<Log>,
 }
 
@@ -373,6 +388,9 @@ impl FileSource {
             Some(glob) => path_parts(glob.base()),
             None => path_parts(input_path),
         };
+        let fingerprints = options
+            .skip_duplicate_content
+            .then(|| Arc::new(Fingerprints::new(Arc::clone(&store))));
         Ok(Self {
             id,
             schema,
@@ -385,6 +403,7 @@ impl FileSource {
             clean_log: None,
             cleaner: Mutex::new(None),
             clock: Arc::new(system_time_ms),
+            fingerprints,
             log: Mutex::new(Log::new()),
         })
     }
@@ -394,6 +413,11 @@ impl FileSource {
     #[must_use]
     pub fn with_log(mut self, root: CheckpointRoot, writer: WriterId) -> Self {
         self.durable = Some(SourceLog::new(root.clone(), self.id, writer));
+        if self.fingerprints.is_some() {
+            let hashes = Fingerprints::new(Arc::clone(&self.store));
+            let hashes = hashes.with_log(root.clone(), self.id, writer);
+            self.fingerprints = Some(Arc::new(hashes));
+        }
         self.clean_log = Some((root, writer));
         self
     }
@@ -418,6 +442,9 @@ impl FileSource {
             .as_ref()
             .ok_or_else(|| internal("the file source has no durable log to open"))?;
         let entries = durable.read_all().await?;
+        if let Some(fingerprints) = &self.fingerprints {
+            fingerprints.open().await?;
+        }
         let mut log = self.rebuild(entries, position);
         if position > log.last() {
             return Err(internal(&format!(
@@ -440,7 +467,8 @@ impl FileSource {
             (&self.options.clean_source, &self.clean_log)
         {
             let progress = CleanLog::open(root.clone(), self.id, *writer).await?;
-            let cleaner = Cleaner::new(policy.clone(), Arc::clone(&self.store), progress);
+            let cleaner = Cleaner::new(policy.clone(), Arc::clone(&self.store), progress)
+                .with_fingerprints(self.fingerprints.clone());
             *self.lock_cleaner() = Some(cleaner);
         }
         log.opened = true;
@@ -455,11 +483,23 @@ impl FileSource {
         log.entries.iter().map(|e| e.files.clone()).collect()
     }
 
+    /// The files left out as copies of loaded ones, oldest first; without those of void entries.
+    #[must_use]
+    pub fn skipped_copies(&self) -> Vec<SkippedCopy> {
+        let log = self.lock();
+        let entries = log.entries.iter().enumerate();
+        entries
+            .filter(|(i, _)| !log.voided.contains(i))
+            .flat_map(|(_, entry)| entry.skipped.clone())
+            .collect()
+    }
+
     /// Replaces the in-memory log with `batches`, `committed` being the newest batch known
     /// durable (`-1` for none). The identities of the files, and the newest time, are rebuilt.
     pub fn restore(&self, batches: Vec<Vec<FileEntry>>, committed: i64) {
         let entries = batches.into_iter().map(|files| SourceLogEntry {
             files,
+            fingerprint: self.fingerprints.is_some(),
             options_hash: self.options_hash.clone(),
             ..SourceLogEntry::default()
         });
@@ -468,6 +508,9 @@ impl FileSource {
     }
 
     fn rebuild(&self, entries: Vec<SourceLogEntry>, committed: i64) -> Log {
+        if let Some(fingerprints) = &self.fingerprints {
+            fingerprints.clear_loaded();
+        }
         let mut log = Log::new();
         log.voided = entries
             .iter()
@@ -476,7 +519,7 @@ impl FileSource {
             .collect();
         for (i, entry) in entries.into_iter().enumerate() {
             if !log.voided.contains(&i) {
-                self.mark_seen(&mut log, &entry.files);
+                self.mark_seen(&mut log, &entry);
             }
             log.entries.push(entry);
         }
@@ -485,10 +528,18 @@ impl FileSource {
         log
     }
 
-    fn mark_seen(&self, log: &mut Log, files: &[FileEntry]) {
-        for file in files {
+    /// Records the files of an entry that is not void.
+    fn mark_seen(&self, log: &mut Log, entry: &SourceLogEntry) {
+        for file in entry
+            .files
+            .iter()
+            .chain(entry.skipped.iter().map(|s| &s.file))
+        {
             log.seen.insert(self.identity(file));
             log.newest_ms = log.newest_ms.max(Some(file.modified_ms));
+        }
+        if let Some(fingerprints) = self.fingerprints.as_ref().filter(|_| entry.fingerprint) {
+            fingerprints.add_loaded(&entry.files);
         }
     }
 
@@ -609,18 +660,30 @@ impl FileSource {
             return Ok(last);
         }
         let listed = self.store.list().await?;
-        let Some((number, entry)) = self.select(listed, limit) else {
+        let Some((number, mut entry)) = self.select(listed, limit) else {
             return Ok(last);
         };
+        // The files an entry 0 only names are not loaded, so nothing is a copy of them.
+        let fingerprints = self.fingerprints.as_ref();
+        let fingerprints = fingerprints.filter(|_| entry.include_existing_files != Some(false));
+        if let Some(fingerprints) = fingerprints {
+            let (files, skipped) = fingerprints.split(std::mem::take(&mut entry.files)).await;
+            (entry.files, entry.skipped, entry.fingerprint) = (files, skipped, true);
+        }
         // Durable first: no task may read a batch that a restart would select differently.
         if let Some(durable) = &self.durable {
             durable.create(number as u64, &entry).await?;
+        }
+        if let Some(fingerprints) = fingerprints {
+            // Not an error: they are kept for the next call, and a hash that is lost in a crash
+            // is made again from the file.
+            drop(fingerprints.save().await);
         }
         let mut log = self.lock();
         if log.entries.len() != number {
             return Err(internal("two cuts of one file source ran at the same time"));
         }
-        self.mark_seen(&mut log, &entry.files);
+        self.mark_seen(&mut log, &entry);
         log.entries.push(entry);
         Ok(log.last())
     }
@@ -686,14 +749,18 @@ impl FileSource {
             let prior = log.committed;
             log.committed = log.committed.max(newest_committed);
             let from = log.cleaned + 1;
-            let files: Vec<String> = (from..=prior)
+            let files: Vec<FileEntry> = (from..=prior)
                 .filter_map(|i| log.read_files(i))
                 .flatten()
-                .map(|f| f.path.clone())
+                .cloned()
                 .collect();
             (files, prior)
         };
-        for path in &files {
+        let removes = self.options.clean_source != CleanSource::Off;
+        if let Some(fingerprints) = self.fingerprints.as_ref().filter(|_| removes) {
+            fingerprints.before_removal(&files).await?;
+        }
+        for FileEntry { path, .. } in &files {
             let outcome = match &self.options.clean_source {
                 CleanSource::Off | CleanSource::Policy(_) => Ok(()),
                 CleanSource::Delete => self.store.delete(path).await,
@@ -726,7 +793,7 @@ fn path_key(path: &str) -> String {
 }
 
 /// The parts of `path`, without empty parts and `.`.
-fn path_parts(path: &str) -> Vec<String> {
+pub(super) fn path_parts(path: &str) -> Vec<String> {
     path.split('/')
         .filter(|p| !p.is_empty() && *p != ".")
         .map(str::to_owned)
