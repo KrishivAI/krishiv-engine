@@ -90,7 +90,7 @@ pub use optimizer::{
     GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
     METADATA_ANSWERS, PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FINALIZE_PER_SET,
     ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN, SHARE_FILTERED_SCANS,
-    SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW, TOPN_BELOW_PROJECT,
 };
 pub use result_cache::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
 pub use runtime_filter::{
@@ -270,6 +270,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &GROUP_KEY_CODE,
     &GROUP_KEY_CODE_MULTI_DIMENSION,
     &DERIVED_KEYS_ABOVE,
+    &TOPN_BELOW_PROJECT,
     &EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     &SHARE_REPEATED_SUBTREES,
     &SHARE_FILTERED_SCANS,
@@ -298,6 +299,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_RECOVERY_MAX_ANCESTORS,
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
     &EXPERIMENTAL_IVM,
+    &EXPERIMENTAL_CONNECTOR_SDK,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &EXPERIMENTAL_TEMPORAL_JOIN,
     &EXPERIMENTAL_LOOKUP_JOIN,
@@ -1117,6 +1119,22 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.1.0",
+    spark_alias: None,
+};
+
+/// Experimental: the connector SDK.
+pub static EXPERIMENTAL_CONNECTOR_SDK: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.connectorSdk",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: read tables through connectors written against the connector SDK \
+          (`krishiv-connector-sdk`) and registered with `with_connector`. Off, a name that \
+          resolves to a registered connector fails with `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`. \
+          The SDK has no stability promise in 0.4 and runs in embedded and single-process \
+          server mode only.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

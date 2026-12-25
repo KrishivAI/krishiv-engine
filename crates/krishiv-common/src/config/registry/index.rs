@@ -296,6 +296,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ),
     ("krishiv.exec.targetPartitionBytes", &TARGET_PARTITION_BYTES),
     (
+        "krishiv.experimental.connectorSdk",
+        &EXPERIMENTAL_CONNECTOR_SDK,
+    ),
+    (
         "krishiv.flightSql.maxSchemaTables",
         &FLIGHT_SQL_MAX_SCHEMA_TABLES,
     ),
@@ -416,6 +420,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.optimizer.ndvSampling.rows", &NDV_SAMPLING_ROWS),
     ("krishiv.optimizer.rollupFromParent", &ROLLUP_FROM_PARENT),
     ("krishiv.optimizer.subqueryAsWindow", &SUBQUERY_AS_WINDOW),
+    ("krishiv.optimizer.topNBelowProject", &TOPN_BELOW_PROJECT),
     (
         "krishiv.python.worker.maxPerTenant",
         &PYTHON_WORKER_MAX_PER_TENANT,
