@@ -58,7 +58,8 @@ use krishiv_plan::analyzer::{
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerWrite, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared,
+    ScanInputs,
 };
 
 use super::vended::{
@@ -121,6 +122,10 @@ struct Loaded {
     /// The answer's vended credentials (`storage = vended` only; module docs of `vended.rs`).
     vended: Option<Arc<VendedAnswer>>,
 }
+
+mod create;
+mod ddl;
+mod staged;
 
 /// A `loadTable` cache key: the identity, the namespace and the table as asked.
 type Key = (IdentityKey, Vec<String>, String);
@@ -407,6 +412,10 @@ fn named_store_endpoint(t: &LoadedTable) -> Option<String> {
 }
 
 impl CallerCatalog for RestCatalog {
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        self.writes.then_some(self)
+    }
+
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }
@@ -481,6 +490,7 @@ impl CallerCatalog for RestCatalog {
                 relation: relation.clone(),
                 cache: Arc::clone(&self.cache),
                 epoch: Arc::clone(&self.epoch),
+                staged: None,
             });
             let vended_write = committer.as_ref().and_then(|_| {
                 self.vended_access(
@@ -708,6 +718,7 @@ impl ProcedureTables for RestProcedureTables {
                 relation,
                 cache: Arc::clone(&catalog.cache),
                 epoch: Arc::clone(&catalog.epoch),
+                staged: None,
             });
             let registration = StorageRegistration::new(self.inputs.io.clone(), paths);
             let built = IcebergTable::from_metadata(
@@ -937,6 +948,8 @@ pub(crate) struct RestCommitter {
     /// (as `REFRESH TABLE` does) so the session's next read and write start from the new metadata.
     cache: SharedCache,
     epoch: Arc<AtomicU64>,
+    /// The staged metadata of a table the catalog does not hold yet: the commit creates it.
+    pub(super) staged: Option<Arc<serde_json::Value>>,
 }
 
 impl std::fmt::Debug for RestCommitter {
@@ -980,6 +993,12 @@ impl RestCommitTransport for RestCommitter {
     }
 
     async fn post_commit(&self, body: Vec<u8>) -> Result<TransportReply, TransportFailure> {
+        let body = match &self.staged {
+            Some(metadata) => staged::create_commit(&body, metadata).ok_or_else(|| {
+                TransportFailure::new(false, "the staged table's metadata is incomplete")
+            })?,
+            None => body,
+        };
         let client = Arc::clone(&self.client);
         let (caller, ns, table) = (
             self.caller.clone(),

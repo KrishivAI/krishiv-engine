@@ -158,7 +158,7 @@ fn can_partition_on(t: &DataType) -> bool {
 }
 
 /// `COLUMN_ALREADY_EXISTS` when `names` repeat one (`SchemaUtils.checkColumnNameDuplication`).
-fn check_duplicates(names: &[String], case_sensitive: bool) -> Result<(), KrishivError> {
+pub(crate) fn check_duplicates(names: &[String], case_sensitive: bool) -> Result<(), KrishivError> {
     check_column_name_duplication(names.iter().map(String::as_str), case_sensitive)
 }
 
