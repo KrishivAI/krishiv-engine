@@ -27,6 +27,10 @@ humantime = { workspace = true, optional = true }
 object_store.workspace = true
 # The WHATWG host parser of egress literal checks (already in the tree through object_store).
 url.workspace = true
+# The HDFS client (ADR 0080); `chrono` and `whoami` are already in the tree through it and object_store.
+hdfs-native = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+whoami = { workspace = true, optional = true }
 async-trait.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc", "std"] }
@@ -34,6 +38,9 @@ futures = { workspace = true, features = ["alloc", "std"] }
 tokio = { workspace = true, features = ["sync"] }
 
 [features]
+# `hdfs://` in embedded sessions (ADR 0080): refused unless the registry's owner calls `with_local_hdfs`. Needs
+# `cloud` for the settings helpers and the second check, against the shared clients' egress policy.
+hdfs = ["cloud", "dep:hdfs-native", "dep:chrono", "dep:whoami", "tokio/rt"]
 # The S3, GCS, Azure and web builders (reqwest over rustls). Opt-in so the default build stays inside the
 # dependency and binary-size budgets; `krishiv-io/cloud` turns it on. Without it, cloud URLs parse but no
 # store is built (`KRISHIV_UNSUPPORTED_FEATURE`).

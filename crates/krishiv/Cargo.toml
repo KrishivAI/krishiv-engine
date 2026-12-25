@@ -55,6 +55,8 @@ collations-icu = ["krishiv-session/collations-icu"]
 # Cloud object stores (S3, GCS, Azure) via `krishiv-session/cloud`. Opt-in so
 # the default build stays inside the dependency and binary-size budgets.
 cloud = ["krishiv-session/cloud"]
+# `hdfs://` in embedded sessions; a server refuses it (ADR 0080). Not in `full`.
+hdfs = ["cloud", "krishiv-session/hdfs"]
 # The logical-plan IR (`Session::from_plan`, `DataFrame::plan`): for embedders
 # that build plans themselves; not covered by semver.
 unstable-ir = ["krishiv-session/unstable-ir"]

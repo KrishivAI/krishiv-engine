@@ -1200,7 +1200,9 @@ impl Session {
     /// A store registry reading with this session's credential scope (E15).
     fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
         Arc::new(
-            krishiv_io::query_registry(Arc::clone(config), &self.state.io)
+            self.state
+                .runtime
+                .query_stores(Arc::clone(config))
                 .with_cache_scope(self.credential_scope()),
         )
     }

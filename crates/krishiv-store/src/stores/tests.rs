@@ -145,7 +145,7 @@ fn urls_parse_for_every_scheme() {
 fn unknown_schemes_and_bad_urls_are_unsupported() {
     for input in [
         "ftp://x/y",
-        "hdfs://namenode/k",
+        "hdfs:///k",
         "file:///a",
         "s3:bucket/k",
         "s3:///k",
@@ -164,6 +164,17 @@ fn unknown_schemes_and_bad_urls_are_unsupported() {
             "{input}"
         );
     }
+}
+
+#[cfg(not(feature = "hdfs"))]
+#[test]
+fn a_build_without_hdfs_names_the_feature() {
+    let settings = Arc::new(BTreeMap::<String, String>::new());
+    let error = StoreRegistry::new(settings)
+        .open("hdfs://namenode/k")
+        .unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(error.to_string().contains("`hdfs`"), "{error}");
 }
 
 #[cfg(feature = "cloud")]

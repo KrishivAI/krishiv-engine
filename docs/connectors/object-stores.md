@@ -15,6 +15,7 @@ did not have it; 0.3 does).
 | `az://`, `abfs://`, `abfss://` | Azure Blob Storage | yes | yes |
 | `hf://` | Hugging Face datasets | yes, one named file | no |
 | `http://`, `https://` | a web server (range requests) | limited, see below | no |
+| `hdfs://` | HDFS, in builds with the `hdfs` feature; not on a server, see below | yes | yes |
 | `file://` or a plain path | local disk | yes | yes |
 
 <!-- no-run: needs object-store credentials for s3://my-bucket -->
@@ -86,6 +87,24 @@ refuses it with `FAILED_READ_FILE.UNSUPPORTED_FILE_SYSTEM`, the error Spark give
 refused by that check and goes to the HTTP object store, which needs a server that supports range requests; do not rely on
 it. On the server, `http://` and `https://` locations also need an entry in `allowedPrefixes`.
 Download the file, or use an object store or `hf://`.
+
+### HDFS (`hdfs://`)
+
+`hdfs://namenode:8020/path` or `hdfs://<name service>/path`, without a JVM. No released artifact has it: build the command
+line with `cargo install krishiv-cli --features hdfs`, or the `krishiv` crate with the same feature.
+
+**Embedded sessions only.** `krishiv server` refuses `hdfs://`, and so does a session with
+`krishiv.io.egress.privateAddresses=deny`: the namenode tells the client which data nodes to connect to, and Krishiv cannot
+check those addresses against an egress policy yet. No setting turns this off.
+
+| Option | Meaning |
+|---|---|
+| `fs.hdfs.conf.dir` | directory with the cluster's `core-site.xml` and `hdfs-site.xml` (a Krishiv option) |
+| `fs.hdfs.user` | the HDFS user; the default is your operating-system user (a Krishiv option) |
+| `dfs.*`, `hadoop.*`, `ipc.*`, `fs.permissions.umask-mode` | Hadoop client settings of the session; they win over the files |
+
+`HADOOP_CONF_DIR`, `HADOOP_HOME` and `HADOOP_USER_NAME` are not read: set the options above. Not supported: Kerberos,
+encryption zones, `viewfs://`, and `hdfs:///` without a namenode.
 
 ## Try it without a cloud account
 

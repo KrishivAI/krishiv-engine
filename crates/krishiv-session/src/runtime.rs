@@ -282,6 +282,25 @@ impl EngineRuntime {
         }
     }
 
+    /// The store registry of one query over `config`. The only place that lets a registry open
+    /// `hdfs://`: an embedded runtime, whose one caller is the process owner. A server
+    /// ([`DeclMode::Server`](crate::catalog_decl::DeclMode)) refuses it whatever its egress
+    /// settings say (ADR 0080).
+    pub(crate) fn query_stores(&self, config: Arc<Config>) -> krishiv_io::StoreRegistry {
+        let registry = krishiv_io::query_registry(config, &self.io);
+        #[cfg(feature = "hdfs")]
+        if self.opens_hdfs() {
+            return registry.with_local_hdfs();
+        }
+        registry
+    }
+
+    /// Whether this runtime's registries may open `hdfs://` (see [`Self::query_stores`]).
+    #[cfg(feature = "hdfs")]
+    pub(crate) fn opens_hdfs(&self) -> bool {
+        self.catalogs.mode() == crate::catalog_decl::DeclMode::Embedded
+    }
+
     /// The egress policy fixed at startup (design P3-T067 §5): catalog clients scope it to
     /// their own declared hosts.
     #[must_use]

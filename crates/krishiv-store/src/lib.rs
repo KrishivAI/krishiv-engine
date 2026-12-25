@@ -65,6 +65,8 @@ pub use policy::StorePolicy;
 pub use refreshing::RefreshingStore;
 pub use scope::CacheScope;
 pub use settings::{SettingValue, StoreSettings};
+#[cfg(feature = "hdfs")]
+pub use stores::hdfs::{HDFS_CONF_DIR, HDFS_USER};
 pub use stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_AUTH_TYPE, AZURE_ENDPOINT,
     AZURE_OAUTH_ACCESS_TOKEN, AZURE_OAUTH_CLIENT_ENDPOINT, AZURE_OAUTH_CLIENT_ID,

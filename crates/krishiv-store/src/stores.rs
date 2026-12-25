@@ -21,7 +21,8 @@
 //! `HF_TOKEN` as a bearer header, `fs.hf.endpoint` for the host; with an
 //! endpoint override a token is sent only when the same per-read options
 //! carry it, and only over https or to a loopback host). Both are
-//! byte-range reads and `HEAD` only; no listing or globs. Anything else with a scheme is
+//! byte-range reads and `HEAD` only; no listing or globs. `hdfs://host[:port]/key` is read and written
+//! through the `hdfs` feature, in embedded sessions only (see `stores/hdfs.rs`). Anything else with a scheme is
 //! `KRISHIV_UNSUPPORTED_FEATURE`, as are paths that smuggle credentials in
 //! the URL itself (user info): like the rest of the engine, this layer only
 //! accepts credentials from configuration, never from paths (plans stay
@@ -219,6 +220,9 @@ pub enum ObjectScheme {
     /// `hf://datasets/<org>/<name>[@revision]/<path>`: a Krishiv extension
     /// over the Hugging Face `resolve` endpoint (read-only, ranges).
     HuggingFace,
+    /// `hdfs://namenode[:port]/<path>` or `hdfs://<name service>/<path>` (feature `hdfs`,
+    /// embedded sessions only). The "bucket" is the authority.
+    Hdfs,
 }
 
 impl fmt::Display for ObjectScheme {
@@ -229,6 +233,7 @@ impl fmt::Display for ObjectScheme {
             Self::Azure => f.write_str("abfss"),
             Self::Http => f.write_str("https"),
             Self::HuggingFace => f.write_str("hf"),
+            Self::Hdfs => f.write_str("hdfs"),
         }
     }
 }
@@ -309,6 +314,7 @@ pub fn parse_object_url(text: &str) -> Result<ParsedUrl> {
         "abfs" | "abfss" | "az" => ObjectScheme::Azure,
         "https" | "http" => ObjectScheme::Http,
         "hf" => ObjectScheme::HuggingFace,
+        "hdfs" => ObjectScheme::Hdfs,
         _ => {
             return Err(unsupported(format!("paths with the scheme {scheme}")));
         }
@@ -329,10 +335,19 @@ pub fn parse_object_url(text: &str) -> Result<ParsedUrl> {
         None => (rest, ""),
     };
     if authority.is_empty() {
+        if kind == ObjectScheme::Hdfs {
+            return Err(unsupported(
+                "hdfs paths without a namenode or name service (write hdfs://<host>/<path>)",
+            ));
+        }
         return Err(unsupported(format!("{scheme} paths without a bucket")));
     }
     let (bucket, account, host) = match kind {
-        ObjectScheme::S3 | ObjectScheme::Gcs | ObjectScheme::Http | ObjectScheme::HuggingFace => {
+        ObjectScheme::S3
+        | ObjectScheme::Gcs
+        | ObjectScheme::Http
+        | ObjectScheme::HuggingFace
+        | ObjectScheme::Hdfs => {
             if authority.contains('@') {
                 return Err(unsupported("paths with credentials".to_owned()));
             }
@@ -365,7 +380,7 @@ pub fn parse_object_url(text: &str) -> Result<ParsedUrl> {
             StoreId::new(format!("abfss://{bucket}@{}", AzureHost::store_host(host)))
         }
         (ObjectScheme::Azure, _, _) => StoreId::new(format!("abfss://{bucket}")),
-        (ObjectScheme::Http | ObjectScheme::HuggingFace, _, _) => {
+        (ObjectScheme::Http | ObjectScheme::HuggingFace | ObjectScheme::Hdfs, _, _) => {
             StoreId::new(format!("{lower}://{bucket}"))
         }
     };
@@ -606,6 +621,9 @@ pub struct StoreRegistry {
     /// The hash of every `fs.*` setting of [`Self::config`], computed once:
     /// `None` when there is none.
     settings_hash: std::sync::OnceLock<Option<u64>>,
+    /// Whether `hdfs://` stores may be built (see [`Self::with_local_hdfs`]).
+    #[cfg(feature = "hdfs")]
+    local_hdfs: bool,
     /// The HTTP clients the S3, GCS, Azure and https stores connect through, when shared
     /// (see [`Self::with_http_clients`]); else each store builds its own.
     clients: Option<SharedHttpClients>,
@@ -657,6 +675,8 @@ impl StoreRegistry {
             release: Mutex::new(Vec::new()),
             settings_hash: std::sync::OnceLock::new(),
             cache_scope: CacheScope::Isolated,
+            #[cfg(feature = "hdfs")]
+            local_hdfs: false,
             clients: None,
         }
     }
@@ -668,6 +688,17 @@ impl StoreRegistry {
     #[must_use]
     pub fn with_http_clients(mut self, clients: SharedHttpClients) -> Self {
         self.clients = Some(clients);
+        self
+    }
+
+    /// Lets this registry build `hdfs://` stores. Only for a registry of an embedded, single-user
+    /// session: the HDFS client opens its own connections, to addresses the namenode names, which
+    /// no egress policy sees (ADR 0080). Without this call `hdfs://` is refused, so a server is
+    /// safe whatever its egress settings say.
+    #[cfg(feature = "hdfs")]
+    #[must_use]
+    pub fn with_local_hdfs(mut self) -> Self {
+        self.local_hdfs = true;
         self
     }
 
@@ -785,6 +816,10 @@ impl StoreRegistry {
         {
             return Ok(store);
         }
+        #[cfg(feature = "hdfs")]
+        if url.scheme == ObjectScheme::Hdfs && !self.local_hdfs {
+            return Err(unsupported(hdfs::EMBEDDED_ONLY));
+        }
         let store = build(
             self.config.as_ref(),
             options,
@@ -832,6 +867,13 @@ impl StoreRegistry {
                 if let Some(hash) = self.settings_hash() {
                     key.push_str(&format!("#cfg:{hash:016x}"));
                 }
+                // An HDFS client also reads settings outside `fs.*` (`dfs.ha.*`, ...).
+                #[cfg(feature = "hdfs")]
+                if url.scheme == ObjectScheme::Hdfs
+                    && let Some(hash) = self.hash_settings(hdfs::is_client_setting)
+                {
+                    key.push_str(&format!("#hdfs:{hash:016x}"));
+                }
                 // One scheduler serves many principals (an engine runtime): a principal's
                 // registration must never replace another's, whose block-cache scope differs.
                 if let CacheScope::Principal(p) = &self.cache_scope {
@@ -848,26 +890,31 @@ impl StoreRegistry {
 
     /// The hash of every `fs.*` setting this registry builds from, or `None` without one.
     fn settings_hash(&self) -> Option<u64> {
-        *self.settings_hash.get_or_init(|| {
-            let mut settings: Vec<(String, OptionValue)> = self
-                .config
-                .keys()
-                .into_iter()
-                .filter(|k| is_store_option(k))
-                .filter_map(|k| self.config.get(&k).map(|v| (k, v)))
-                .collect();
-            if settings.is_empty() {
-                return None;
-            }
-            settings.sort_by(|a, b| {
-                a.0.to_ascii_lowercase()
-                    .cmp(&b.0.to_ascii_lowercase())
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-            let relevant: Vec<(&str, &OptionValue)> =
-                settings.iter().map(|(k, v)| (k.as_str(), v)).collect();
-            Some(options_hash(&relevant))
-        })
+        *self
+            .settings_hash
+            .get_or_init(|| self.hash_settings(is_store_option))
+    }
+
+    /// The hash of the settings `wanted` selects, or `None` without one.
+    fn hash_settings(&self, wanted: impl Fn(&str) -> bool) -> Option<u64> {
+        let mut settings: Vec<(String, OptionValue)> = self
+            .config
+            .keys()
+            .into_iter()
+            .filter(|k| wanted(k))
+            .filter_map(|k| self.config.get(&k).map(|v| (k, v)))
+            .collect();
+        if settings.is_empty() {
+            return None;
+        }
+        settings.sort_by(|a, b| {
+            a.0.to_ascii_lowercase()
+                .cmp(&b.0.to_ascii_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let relevant: Vec<(&str, &OptionValue)> =
+            settings.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        Some(options_hash(&relevant))
     }
 
     /// Parses `text` and builds its store: the id to register it under, the store, the key within
@@ -1000,8 +1047,9 @@ fn policy_for(scheme: ObjectScheme) -> StorePolicy {
         ObjectScheme::S3 => StorePolicy::S3,
         ObjectScheme::Gcs => StorePolicy::GCS,
         ObjectScheme::Azure => StorePolicy::AZURE,
-        // A plain web server publishes no per-prefix budget.
-        ObjectScheme::Http | ObjectScheme::HuggingFace => StorePolicy::UNPACED,
+        // A plain web server publishes no per-prefix budget; an HDFS namenode answers for the whole cluster, with
+        // its own back-off.
+        ObjectScheme::Http | ObjectScheme::HuggingFace | ObjectScheme::Hdfs => StorePolicy::UNPACED,
     }
 }
 
@@ -1070,6 +1118,10 @@ fn build(
             url,
             clients.filter(|c| c.enforces_egress()),
         ),
+        #[cfg(feature = "hdfs")]
+        ObjectScheme::Hdfs => hdfs::hdfs_store(config, options, url, clients),
+        #[cfg(not(feature = "hdfs"))]
+        ObjectScheme::Hdfs => Err(hdfs_not_built(url)),
     }
 }
 
@@ -1197,6 +1249,15 @@ fn http_store(
         .map_err(|e| store_failed(&url.display, 1, &e.to_string()))
 }
 
+/// The refusal of an `hdfs://` path by a build without the `hdfs` feature.
+#[cfg(not(feature = "hdfs"))]
+fn hdfs_not_built(url: &ParsedUrl) -> krishiv_common::error::KrishivError {
+    unsupported(format!(
+        "hdfs paths are not enabled in this build (enable the `hdfs` feature): {}",
+        url.display
+    ))
+}
+
 /// Without the `cloud` feature there are no builders: cloud URLs parse (so
 /// plans still qualify paths) but no store is built.
 #[cfg(not(feature = "cloud"))]
@@ -1207,6 +1268,9 @@ fn build(
     _scope: Option<&Arc<CredentialCache>>,
     _clients: Option<&SharedHttpClients>,
 ) -> Result<Arc<dyn ObjectStore>> {
+    if url.scheme == ObjectScheme::Hdfs {
+        return Err(hdfs_not_built(url));
+    }
     Err(unsupported(format!(
         "cloud object stores are not enabled in this build (enable the `cloud` feature): {}",
         url.display
@@ -1672,6 +1736,8 @@ fn gcs_store(
 
 #[cfg(feature = "cloud")]
 mod azure;
+#[cfg(feature = "hdfs")]
+pub(crate) mod hdfs;
 #[cfg(feature = "cloud")]
 mod instance_role;
 #[cfg(test)]

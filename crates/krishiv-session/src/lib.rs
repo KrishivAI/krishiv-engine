@@ -73,6 +73,9 @@ mod explain_graph;
 mod function_commands;
 pub mod functions;
 pub mod grants;
+#[cfg(test)]
+#[cfg(feature = "hdfs")]
+mod hdfs_tests;
 mod history;
 mod identifier_clause;
 mod introspection;

@@ -64,11 +64,16 @@ impl Session {
         &self,
         config: &Arc<krishiv_common::config::Config>,
     ) -> crate::catalog_registry::ScopedStores {
-        crate::catalog_registry::ScopedStores::new(
+        let stores = crate::catalog_registry::ScopedStores::new(
             Arc::clone(config),
             Arc::clone(&self.state.io),
             self.state.cwd.clone(),
-        )
+        );
+        #[cfg(feature = "hdfs")]
+        if self.state.runtime.opens_hdfs() {
+            return stores.with_local_hdfs();
+        }
+        stores
     }
 
     /// A query that reads something besides `system.*` is refused with `KRISHIV_SERVER_DRAINING`
