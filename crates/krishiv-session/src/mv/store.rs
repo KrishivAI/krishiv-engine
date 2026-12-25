@@ -101,6 +101,14 @@ pub struct MvState {
     /// The fingerprint of the analyzed definition the last refresh ran.
     #[serde(default)]
     pub plan_fp: Option<String>,
+    /// The view's data time, in microseconds since the Unix epoch: its rows hold every commit
+    /// of its sources up to then. `None` when unknown. A refresh that finds nothing new moves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_time_us: Option<i64>,
+    /// When the newest source commit it read was made, in microseconds since the Unix epoch;
+    /// `None` when no source tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit_time_us: Option<i64>,
 }
 
 /// One materialized view.
@@ -216,6 +224,12 @@ pub struct RefreshRecord {
     pub source_versions: BTreeMap<String, String>,
     /// How it ended.
     pub outcome: RefreshOutcome,
+    /// The view's data time before it, in microseconds since the Unix epoch; `None` when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_time_before_us: Option<i64>,
+    /// The view's data time after it; as before when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_time_after_us: Option<i64>,
 }
 
 impl RefreshRecord {

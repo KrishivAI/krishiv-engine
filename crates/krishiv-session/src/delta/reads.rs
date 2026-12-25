@@ -344,6 +344,22 @@ impl DeltaReads {
         Ok((root.as_str().to_owned(), at))
     }
 
+    /// The root `source` reads, and when the version this query reads there was committed;
+    /// `None` when that cannot be read. The time is only shown, so it never fails a query.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) async fn root_commit_time(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+    ) -> Result<(String, Option<i64>), KrishivError> {
+        let (_, root) = self.root_of(source)?;
+        let table = self.open(source, name).await?;
+        let at = table.commit_time_us().await.ok();
+        Ok((root.as_str().to_owned(), at))
+    }
+
     fn find(&self, root: &str) -> Option<Arc<DeltaTable>> {
         self.lock()
             .iter()

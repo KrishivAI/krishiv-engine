@@ -45,6 +45,8 @@ fn entry() -> MvEntry {
             refreshed_def: None,
             epoch: 2,
             plan_fp: Some("0f".to_owned()),
+            data_time_us: None,
+            source_commit_time_us: None,
         },
     }
 }
@@ -57,6 +59,8 @@ fn record(started_us: i64) -> RefreshRecord {
         reasons: vec!["full_requested".to_owned()],
         source_versions: BTreeMap::new(),
         outcome: RefreshOutcome::Skipped,
+        data_time_before_us: None,
+        data_time_after_us: None,
     }
 }
 
@@ -88,6 +92,27 @@ fn a_newer_format_and_an_unknown_kind_are_refused_by_name() {
 #[test]
 fn a_history_record_round_trips() {
     let r = record(1);
+    let bytes = r.encode().expect("encode");
+    assert_eq!(RefreshRecord::decode(&bytes).expect("decode"), r);
+}
+
+#[test]
+fn data_times_round_trip_and_are_absent_in_older_bytes() {
+    let mut e = entry();
+    let old = e.encode().expect("encode");
+    assert!(!String::from_utf8_lossy(&old).contains("time_us"));
+    assert_eq!(MvEntry::decode(&old).expect("decode"), e);
+    e.state.data_time_us = Some(8);
+    e.state.source_commit_time_us = Some(6);
+    let bytes = e.encode().expect("encode");
+    assert_eq!(MvEntry::decode(&bytes).expect("decode"), e);
+
+    let mut r = record(1);
+    let old = r.encode().expect("encode");
+    assert!(!String::from_utf8_lossy(&old).contains("data_time"));
+    assert_eq!(RefreshRecord::decode(&old).expect("decode"), r);
+    r.data_time_before_us = Some(8);
+    r.data_time_after_us = Some(9);
     let bytes = r.encode().expect("encode");
     assert_eq!(RefreshRecord::decode(&bytes).expect("decode"), r);
 }

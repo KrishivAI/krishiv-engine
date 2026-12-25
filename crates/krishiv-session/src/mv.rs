@@ -2,6 +2,8 @@
 //! Materialized views (design `0.4-M3-lake-mvs`): where they are recorded, and their refreshes.
 
 #[cfg(feature = "delta")]
+mod data_time;
+#[cfg(feature = "delta")]
 mod refresh;
 pub mod store;
 
