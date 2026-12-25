@@ -1,11 +1,11 @@
 ---
-description: "Read MCAP robot logs (ROS 2, Foxglove): the message envelope, the side tables, topic and time filters, and the options Krishiv accepts. Preview."
+description: "Read and write MCAP robot logs (ROS 2, Foxglove): the message envelope, the side tables, topic and time filters, and the options Krishiv accepts. Preview."
 ---
 
 # MCAP (preview)
 
-**Source (read): yes. Sink (write): no.** Batch only. Every wheel, binary and image. **Preview:** the format name and every
-option below are a Krishiv extension, since Spark has no MCAP source, and they may change before the reader is stable.
+**Source (read): yes. Sink (write): yes, message rows.** Batch only. Every wheel, binary and image. **Preview:** the format name and every
+option below are a Krishiv extension, since Spark has no MCAP source, and they may change before the format is stable.
 
 [MCAP](https://mcap.dev/spec) is the container format ROS 2 and Foxglove use for robot logs. A file holds schemas, channels
 (each with a topic; several channels may share one) and messages, usually in `zstd` or `lz4` compressed chunks, and an optional summary section at the end that
@@ -68,6 +68,38 @@ definition must be the same, and a file that defines one id two ways fails with 
 `attachments` and `metadata` tables list theirs in the order the file holds them.
 
 
+## Writing
+
+A write takes message rows, the columns of the `messages` table, and copies each `payload` into the file unchanged:
+
+```python
+(spark.read.format("mcap").option("includeSchema", "true").load("run-42.mcap")
+      .where("topic = '/imu'")
+      .coalesce(1)
+      .sortWithinPartitions("log_time")
+      .write.format("mcap").save("imu-slice"))
+```
+
+Read with `includeSchema` = `true` when the output must be decodable: it adds the `schema_encoding` and `schema_data`
+columns, and a row that names a schema (`schema_name` not NULL) is refused without them.
+
+| Column | Required | Written as |
+|---|---|---|
+| `topic` | yes | the channel's topic |
+| `log_time` | yes | `bigint` nanoseconds, or a `timestamp`; negative values are refused |
+| `message_encoding` | yes | the channel's message encoding |
+| `payload` | yes | the message bytes |
+| `publish_time` | no | as `log_time`; `log_time` when absent or NULL |
+| `sequence` | no | 0 when absent or NULL; 0 to 4294967295 |
+| `schema_name`, `schema_encoding`, `schema_data` | no | the channel's schema; no schema when `schema_name` is NULL |
+| `channel_id` | no | ignored: the writer numbers channels itself |
+
+Any other column is refused. Rows with the same topic, message encoding and schema share one channel.
+
+Each task writes one file, in the order its rows arrive, and there is no order across files: use `coalesce(1)` and
+`sortWithinPartitions("log_time")` for one time-ordered file. Chunks are compressed with `zstd` (`compression` =
+`none` turns that off), and every file has a summary section with chunk indexes.
+
 ## Filters and splits
 
 - `topics` and `WHERE topic = ...` or `topic IN (...)` skip the chunks that hold none of those topics.
@@ -115,11 +147,11 @@ whole, so its map is measured before it is parsed rather than bounded from the r
 | no MCAP magic, a truncated file, or a damaged footer or summary | `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` |
 | a chunk or record that does not decode, such as a bad checksum or a message on an unknown channel | `FAILED_READ_FILE.NO_HINT` |
 | a chunk or record larger than `krishiv.mcap.maxChunkBytes`, refused before it is read | `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` |
-| a chunk compression other than none, `zstd` or `lz4`, a time that does not fit in `bigint`, or a write | `KRISHIV_UNSUPPORTED_FEATURE` |
+| a chunk compression other than none, `zstd` or `lz4`, a time that does not fit in `bigint`, or a write of a column the format does not take | `KRISHIV_UNSUPPORTED_FEATURE` |
 | an option value that is not valid, such as `startTime` after `endTime` | `KRISHIV_INVALID_FORMAT_OPTION_VALUE` |
 
-**Not available yet:** writing MCAP, and decoding ROS 2 CDR, `ros1msg`, FlatBuffers, CBOR or MessagePack payloads (read them
-as bytes from `payload`).
+**Not available yet:** building messages from struct columns on write, and decoding ROS 2 CDR, `ros1msg`, FlatBuffers, CBOR or MessagePack payloads (read them
+as bytes from `payload`). The side tables cannot be written.
 
 ## Options
 
@@ -130,7 +162,9 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 
 | Option | Type | Default | Session setting used when the option is not given | Meaning |
 |---|---|---|---|---|
+| `compression` | `zstd`, `none` | `zstd` | — | How a write compresses its chunks. |
 | `endTime` | string | unset | — | The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that start at or after it are skipped. |
+| `includeSchema` | boolean | `false` | — | Adds the `schema_encoding` and `schema_data` columns to the messages table. |
 | `krishiv.mcap.maxChunkBytes` | integer 1 to 1073741824 | `268435456` | — | The most bytes one chunk (its records, compressed and uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before it is inflated. |
 | `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |

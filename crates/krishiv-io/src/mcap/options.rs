@@ -53,6 +53,22 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             doc: "What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata.",
         },
         OptionSpec {
+            name: "includeSchema",
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: None,
+            metadata_key: true,
+            doc: "Whether the messages table also has `schema_encoding` and `schema_data`, the channel's schema as stored. A write needs them for a channel with a schema.",
+        },
+        OptionSpec {
+            name: "compression",
+            kind: OptionKind::Enum(&["zstd", "none"]),
+            default: OptionDefault::Str("zstd"),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "The chunk compression of a write. A read takes each chunk's own.",
+        },
+        OptionSpec {
             name: "krishiv.mcap.maxChunkBytes",
             kind: OptionKind::Int {
                 min: 1,
@@ -91,6 +107,8 @@ pub(crate) struct McapOptions {
     /// The `log_time` to stop before.
     pub end: Option<u64>,
     pub table: Table,
+    /// Whether messages have `schema_encoding` and `schema_data`.
+    pub include_schema: bool,
     /// The most bytes a chunk or record may hold.
     pub max_chunk: usize,
 }
@@ -187,6 +205,7 @@ impl McapOptions {
             start,
             end,
             table,
+            include_schema: o.bool("includeSchema").unwrap_or(false),
             max_chunk: usize::try_from(max_chunk).unwrap_or(usize::MAX),
         })
     }

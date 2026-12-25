@@ -164,10 +164,16 @@ struct MessageRows {
     payload: BinaryBuilder,
     /// Whether `payload` is read at all.
     with_payload: bool,
+    schema_encoding: StringBuilder,
+    schema_data: BinaryBuilder,
+    /// Whether the rows have `schema_encoding` and `schema_data`
+    /// (`includeSchema`), and whether the latter is read at all.
+    include_schema: bool,
+    with_schema_data: bool,
 }
 
 impl MessageRows {
-    fn new(with_payload: bool) -> Self {
+    fn new(with_payload: bool, include_schema: bool, with_schema_data: bool) -> Self {
         Self {
             topic: StringBuilder::new(),
             channel_id: Int32Builder::new(),
@@ -178,6 +184,10 @@ impl MessageRows {
             schema_name: StringBuilder::new(),
             payload: BinaryBuilder::new(),
             with_payload,
+            schema_encoding: StringBuilder::new(),
+            schema_data: BinaryBuilder::new(),
+            include_schema,
+            with_schema_data,
         }
     }
 
@@ -197,6 +207,16 @@ impl MessageRows {
         self.message_encoding.append_value(&ch.message_encoding);
         self.schema_name
             .append_option(catalog.schema_of(ch).map(|s| &*s.name));
+        if self.include_schema {
+            let schema = catalog.schema_of(ch);
+            self.schema_encoding
+                .append_option(schema.map(|s| &*s.encoding));
+            self.schema_data.append_option(
+                schema
+                    .filter(|_| self.with_schema_data)
+                    .map(|s| &s.data[..]),
+            );
+        }
         if self.with_payload {
             self.payload.append_value(data);
         } else {
@@ -216,10 +236,12 @@ impl MessageRows {
             + self.topic.values_slice().len()
             + self.message_encoding.values_slice().len()
             + self.schema_name.values_slice().len()
+            + self.schema_encoding.values_slice().len()
+            + self.schema_data.values_slice().len()
     }
 
     fn finish(&mut self) -> FormatResult<Vec<(&'static str, ArrayRef)>> {
-        Ok(vec![
+        let mut columns: Vec<(&'static str, ArrayRef)> = vec![
             ("topic", Arc::new(self.topic.finish())),
             ("channel_id", Arc::new(self.channel_id.finish())),
             ("sequence", Arc::new(self.sequence.finish())),
@@ -228,7 +250,12 @@ impl MessageRows {
             ("message_encoding", Arc::new(self.message_encoding.finish())),
             ("schema_name", Arc::new(self.schema_name.finish())),
             ("payload", Arc::new(self.payload.finish())),
-        ])
+        ];
+        if self.include_schema {
+            columns.push(("schema_encoding", Arc::new(self.schema_encoding.finish())));
+            columns.push(("schema_data", Arc::new(self.schema_data.finish())));
+        }
+        Ok(columns)
     }
 }
 
@@ -654,6 +681,11 @@ impl McapDecoder {
             .projection
             .iter()
             .any(|p| p.0.first().is_some_and(|c| c == "payload"));
+        let with_schema_data = opts.include_schema
+            && req
+                .projection
+                .iter()
+                .any(|p| p.0.first().is_some_and(|c| c == "schema_data"));
         let state = match plan_of(meta, req) {
             Plan::Count(n) => State::Count(if units.units.is_empty() { 0 } else { n }),
             Plan::Catalog => {
@@ -720,7 +752,7 @@ impl McapDecoder {
                         pos: 0,
                         window: None,
                         catalog: Catalog::default(),
-                        keep_schemas: opts.table == Table::Schemas,
+                        keep_schemas: opts.table == Table::Schemas || with_schema_data,
                         codecs: Box::new(decompressors()),
                         inflated: None,
                         counts: BTreeMap::new(),
@@ -778,7 +810,7 @@ impl McapDecoder {
             out_schema,
             projector: Projector::new(&req.projection),
             state,
-            messages: MessageRows::new(with_payload),
+            messages: MessageRows::new(with_payload, opts.include_schema, with_schema_data),
             records: RecordRows::new(),
             pending: BTreeMap::new(),
             pending_bytes: 0,

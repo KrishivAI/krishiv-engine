@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! MCAP, the container format of ROS 2 robot logs: a read-only reader,
-//! labelled preview (row F2). `spark.read.format("mcap")` returns one row per
+//! MCAP, the container format of ROS 2 robot logs: a reader and writer,
+//! labelled preview (rows F2 and B7). `spark.read.format("mcap")` returns one row per
 //! message (topic, channel, times, raw payload), or one of the
 //! side tables (`table` = channels, schemas, attachments or metadata). Spark
 //! has no MCAP source, so the format and its options are a Krishiv extension.
@@ -19,11 +19,14 @@
 //! (`docs/io/mcap.md` lists the conditions); otherwise it reads the
 //! messages.
 //!
-//! Writing MCAP and decoding ROS 2 CDR payloads are not supported.
+//! A write (the `encode` module) takes the reader's own columns and writes
+//! each payload unchanged; `includeSchema` makes a read return the schema
+//! bytes a write needs. Decoding ROS 2 CDR payloads is not supported.
 
 mod check;
 mod codec;
 mod decode;
+mod encode;
 mod meta;
 mod options;
 
@@ -37,9 +40,10 @@ use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 
 use self::decode::{McapDecoder, Plan, plan_of};
+use self::encode::McapEncoder;
 use self::meta::{McapMetadata, read_meta};
 use self::options::{McapOptions, OPTIONS, Table};
-use crate::error::{FormatError, FormatResult, unsupported};
+use crate::error::{FormatError, FormatResult};
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, ScanUnit, Splittable,
     UnitPlan,
@@ -170,10 +174,9 @@ fn plan_units(meta: &McapMetadata, split: &ByteRange, req: &ScanRequest) -> Unit
 /// The MCAP format (see the module docs).
 ///
 /// Not yet run through `krishiv_testkit::file_format_conformance!`: the
-/// suite writes each file it reads, and this format has no writer. A
-/// read-only mode of the suite, which reads fixtures instead, is the
-/// follow-up listed in PR #1319; until then the conformance files of
-/// foxglove/mcap (`tests/conformance.rs`) stand in for it.
+/// suite writes rows of its own types, and this writer takes the message
+/// columns only. The conformance files of foxglove/mcap
+/// (`tests/conformance.rs`) and the write tests stand in for it.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct McapFormat;
 
@@ -206,7 +209,7 @@ impl FileFormat for McapFormat {
         Box::pin(async move {
             let opts = McapOptions::new(o).map_err(FormatError::Other)?;
             // The messages and side tables have one schema for every file.
-            Ok(meta::table_schema(opts.table))
+            Ok(meta::table_schema(opts.table, opts.include_schema))
         })
     }
 
@@ -254,17 +257,15 @@ impl FileFormat for McapFormat {
     fn writer<'a>(
         &'a self,
         _io: &'a IoContext,
-        _schema: SchemaRef,
-        _o: &'a FormatOptions,
+        schema: SchemaRef,
+        o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
-        Box::pin(std::future::ready(Err(FormatError::Other(unsupported(
-            "writing MCAP (the MCAP format is read-only)",
-        )))))
+        Box::pin(std::future::ready(
+            McapEncoder::new(&schema, o).map(|e| Box::new(e) as Box<dyn Encoder>),
+        ))
     }
 
-    fn check_write(&self, _schema: &SchemaRef, _o: &FormatOptions) -> FormatResult<()> {
-        Err(FormatError::Other(unsupported(
-            "writing MCAP (the MCAP format is read-only)",
-        )))
+    fn check_write(&self, schema: &SchemaRef, o: &FormatOptions) -> FormatResult<()> {
+        encode::check(schema, o)
     }
 }

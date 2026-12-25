@@ -70,7 +70,7 @@ impl FormatRegistry {
     /// reads but does not write, Excel and MCAP): the only formats a session
     /// sees, so no other format becomes user-visible by accident. Excel and
     /// MCAP are Krishiv extensions, not Apache Spark sources (see
-    /// [`crate::excel`]); MCAP is read-only and in preview.
+    /// [`crate::excel`]); MCAP is in preview.
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut r = Self::new();

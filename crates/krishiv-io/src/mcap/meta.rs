@@ -375,12 +375,17 @@ pub(crate) fn envelope_fields() -> Vec<Field> {
     ]
 }
 
-/// The schema of `table` (for messages, the envelope schema).
-pub(crate) fn table_schema(table: Table) -> SchemaRef {
+/// The schema of `table` (for messages, the envelope schema, with the
+/// channel's schema columns when `include_schema`).
+pub(crate) fn table_schema(table: Table, include_schema: bool) -> SchemaRef {
     let fields = match table {
         Table::Messages => {
             let mut f = envelope_fields();
             f.push(Field::new("payload", DataType::Binary, true));
+            if include_schema {
+                f.push(Field::new("schema_encoding", DataType::Utf8, true));
+                f.push(Field::new("schema_data", DataType::Binary, true));
+            }
             f
         }
         Table::Channels => vec![
@@ -1189,7 +1194,7 @@ pub(crate) async fn read_meta(
     }
     let count = count_of(opts, stats, &catalog, catalog_complete, &chunks);
     drop(units_mem);
-    let arrow = table_schema(opts.table);
+    let arrow = table_schema(opts.table, opts.include_schema);
     Ok(McapMetadata {
         size: file.size,
         opts: opts.clone(),
