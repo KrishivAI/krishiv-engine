@@ -33,15 +33,14 @@ use krishiv_common::error::{
 };
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_common::secret::OptionValue;
-use krishiv_plan::analyzer::{Privilege, Securable, SparkProfile, TableColumn};
+use krishiv_plan::analyzer::{Privilege, Securable, TableColumn};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{
     AlterColumnAction, AlterNamespace, AlterNamespaceAction, AlterTable, AlterTableAction,
     AlterView, AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, ChangeColumnAction,
     ColumnName, CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike, CreateView,
     DdlName, DropBehavior, DropNamespace, DropPermanentView, DropTable, Ident, Insert,
-    InsertClause, Query, TableConstraint, TableConstraintKind, TableElement, Truncate, Use,
-    ViewColumn,
+    InsertClause, Query, TableElement, Truncate, Use, ViewColumn,
 };
 use krishiv_types::DataType;
 
@@ -1361,29 +1360,7 @@ impl Session {
                 .alter_delta_table(a, &name, &table, original, &env)
                 .await;
         }
-        match &a.action {
-            // Spark 4.1 has one name for both operations. It fails without an error class on a CHECK, where
-            // Krishiv gives Spark 4.2's error.
-            AlterTableAction::AddConstraint(TableConstraint {
-                kind:
-                    TableConstraintKind::PrimaryKey(_)
-                    | TableConstraintKind::ForeignKey(_)
-                    | TableConstraintKind::Unique(_),
-                ..
-            })
-            | AlterTableAction::DropConstraint { .. }
-                if self.state.profile < SparkProfile::V4_2 =>
-            {
-                return Err(table_operation(&name, "table constraint"));
-            }
-            AlterTableAction::AddConstraint(_) => {
-                return Err(table_operation(&name, "ADD CONSTRAINT"));
-            }
-            AlterTableAction::DropConstraint { .. } => {
-                return Err(table_operation(&name, "DROP CONSTRAINT"));
-            }
-            _ => {}
-        }
+        refuse_constraint(&a.action, &name, self.state.profile)?;
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
@@ -1605,62 +1582,6 @@ impl Session {
         self.empty_frame().await
     }
 
-    /// `ALTER TABLE ... CHANGE | ALTER COLUMN` on a file-source table (`ResolveSessionCatalog` and
-    /// `AlterTableChangeColumnCommand`): only the comment changes, and the default can be dropped; the type
-    /// must stay the same, positions and nullability are refused, and partition columns cannot change.
-    fn change_column(
-        &self,
-        table: &mut CatalogTable,
-        column: &ColumnName,
-        change: ColumnChange,
-        env: &QueryEnv,
-    ) -> Result<(), KrishivError> {
-        let at = resolve_column(table, column, env)?;
-        let name = TableName {
-            namespace: table.namespace.clone(),
-            name: table.name.clone(),
-            written: String::new(),
-            bare: false,
-            session_view: false,
-        };
-        match change {
-            ColumnChange::Position => {
-                return Err(table_operation(&name, "ALTER COLUMN ... FIRST | AFTER"));
-            }
-            ColumnChange::Nullability => {
-                return Err(table_operation(&name, "ALTER COLUMN ... SET NOT NULL"));
-            }
-            _ => {}
-        }
-        let written = match column {
-            ColumnName::Ident(i) => i.value.clone(),
-            _ => table.columns[at].name.clone(),
-        };
-        if table
-            .layout
-            .partition_columns
-            .contains(&table.columns[at].name)
-        {
-            return Err(krishiv_common::error::CannotAlterPartitionColumn {
-                table_name: name.quoted(),
-                column_name: format!("`{}`", written.replace('`', "``")),
-            }
-            .into());
-        }
-        let current = &mut table.columns[at];
-        match change {
-            ColumnChange::Type(t, declared)
-                if t != current.data_type || declared != current.char_varchar =>
-            {
-                return Err(current.change_type_error(name.quoted(), &t, declared.as_deref()));
-            }
-            ColumnChange::Comment(c) => current.comment = c,
-            ColumnChange::DropDefault => current.default = None,
-            _ => {}
-        }
-        Ok(())
-    }
-
     /// The table an `ALTER TABLE` changes, and its name: a view is refused (`ALTER VIEW` changes it), as
     /// is a temporary view or a missing table (`table_for_write`). The run's first step, and analyze's.
     pub(super) fn altered_table(
@@ -1821,17 +1742,6 @@ impl Session {
     }
 }
 
-/// What an `ALTER TABLE ... CHANGE | ALTER COLUMN` asks for.
-enum ColumnChange {
-    /// The type and the `CHAR(n)` / `VARCHAR(n)` string the new type was written with.
-    Type(DataType, Option<String>),
-    /// The new comment; `None` removes it.
-    Comment(Option<String>),
-    Position,
-    Nullability,
-    DropDefault,
-}
-
 fn explicit_key<'a, V: 'a>(
     options: impl IntoIterator<Item = (&'a String, &'a V)>,
     plain: impl Fn(&'a V) -> Option<&'a str>,
@@ -1938,10 +1848,12 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+mod change_column;
 mod partition_fields;
 mod rename;
 mod resolve_column;
 use crate::catalog::TempRename;
+use change_column::{ColumnChange, refuse_constraint};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};

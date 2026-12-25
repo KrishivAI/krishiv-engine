@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Creating, dropping, truncating and analyzing tables, and row-level changes.
 
+use krishiv_plan::analyzer::SparkProfile;
+
 use super::*;
 
 /// How many times `DROP TABLE` runs again when the name changes under it.
