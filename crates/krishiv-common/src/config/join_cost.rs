@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.optimizer.joinCost` entry (kept out of `registry.rs`, which is at its size cap).
+//! The `krishiv.optimizer.joinCost` entry.
 
 use std::borrow::Cow;
 
 use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[&JOIN_COST];
 
 /// `krishiv.optimizer.joinCost`.
 pub static JOIN_COST: ConfigEntry = ConfigEntry {

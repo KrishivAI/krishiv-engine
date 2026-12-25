@@ -6,6 +6,20 @@ use std::time::Duration;
 
 use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &EXEC_JOIN_ROW_LAYOUT,
+    &EXEC_JOIN_DIRECT_INDEX,
+    &EXEC_JOIN_FUSE_PROBE_SELECT,
+    &EXEC_JOIN_IDLE_SPILL_AFTER,
+    &EXEC_COALESCE_INPUT,
+    &EXEC_JOIN_STRATEGY,
+    &EXEC_JOIN_SMJ_BUFFER_BYTES,
+    &SQL_ASOF_JOIN_ENABLED,
+    &SQL_SORT_MERGE_ASOF_JOIN_ENABLED,
+    &EXEC_DATAFLOW_SCHEDULING,
+];
+
 /// Hash join keys in the row layout with a size-adaptive index (P2-T158).
 pub static EXEC_JOIN_ROW_LAYOUT: ConfigEntry = ConfigEntry {
     key: "krishiv.exec.join.rowLayout",

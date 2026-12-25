@@ -6,6 +6,24 @@ use std::time::Duration;
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &ARROW_MAX_RECORDS_PER_BATCH,
+    &ARROW_PYSPARK_VALIDATE_SCHEMA,
+    &PYTHON_UDF_ARROW_ENABLED,
+    &PYTHON_UDTF_ARROW_ENABLED,
+    &PYTHON_UDF_THREADS,
+    &UDF_SANDBOX,
+    &PYTHON_WORKER_EXECUTABLES,
+    &PYTHON_WORKER_IDLE_TIMEOUT,
+    &PYTHON_WORKER_MAX_PER_SESSION,
+    &PYTHON_WORKER_MAX_TOTAL,
+    &PYTHON_WORKER_MAX_PER_TENANT,
+    &PYTHON_WORKER_TENANT_MEMORY_LIMIT,
+    &PYTHON_WORKER_MEMORY_LIMIT,
+    &PYTHON_WORKER_ALLOW_FORK,
+];
+
 /// `krishiv.sql.execution.arrow.maxRecordsPerBatch` (Spark's
 /// `spark.sql.execution.arrow.maxRecordsPerBatch`).
 pub static ARROW_MAX_RECORDS_PER_BATCH: ConfigEntry = ConfigEntry {

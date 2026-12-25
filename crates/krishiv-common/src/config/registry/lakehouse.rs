@@ -8,6 +8,26 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &DELTA_LOG_THREADS,
+    &DELTA_SNAPSHOT_CACHE_MAX_BYTES,
+    &DELTA_MAX_COMMIT_ATTEMPTS,
+    &WRITE_COMMIT_RETRY_TIMEOUT,
+    &WRITE_IDEMPOTENCY_KEY,
+    &CATALOG_MAX_METADATA_BYTES,
+    &CATALOG_MAX_COLUMNS,
+    &ICEBERG_MANIFEST_CACHE_BYTES,
+    &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
+    &CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
+    &CATALOG_VENDED_DEFAULT_TTL,
+    &CATALOG_VENDED_MAX_ENTRIES,
+    &CATALOG_REQUEST_TIMEOUT,
+    &ICEBERG_WRITE_MAX_OPEN_FILES,
+    &ICEBERG_COMMIT_MAX_INTERVENING,
+    &ICEBERG_WRITE_STATISTICS_ENABLED,
+];
+
 /// Threads of the process-wide pool that runs Delta kernel calls.
 pub static DELTA_LOG_THREADS: ConfigEntry = ConfigEntry {
     key: "krishiv.delta.logThreads",

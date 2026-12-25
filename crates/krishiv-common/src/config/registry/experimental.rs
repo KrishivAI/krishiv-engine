@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The `krishiv.experimental.*` switches that belong to no other topic.
+
+use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] =
+    &[&EXPERIMENTAL_IVM, &EXPERIMENTAL_CONNECTOR_SDK];
+
+/// Experimental: incremental view maintenance.
+pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.ivm",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: incremental maintenance of materialized views.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.1.0",
+    spark_alias: None,
+};
+
+/// Experimental: the connector SDK.
+pub static EXPERIMENTAL_CONNECTOR_SDK: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.connectorSdk",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: read tables through connectors written against the connector SDK \
+          (`krishiv-connector-sdk`) and registered with `with_connector`. Off, a name that \
+          resolves to a registered connector fails with `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`. \
+          The SDK has no stability promise in 0.4 and runs in embedded and single-process \
+          server mode only.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

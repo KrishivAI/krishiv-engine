@@ -6,6 +6,37 @@ use std::borrow::Cow;
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &ANSI_ENABLED,
+    &SESSION_TIME_ZONE,
+    &IO_TEXT_TIME_NANOS,
+    &TIME_TYPE,
+    &VARIANT_PUSH_INTO_SCAN,
+    &IO_TEXT_INFER_TIME,
+    &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_TEXT_JAVA_CHARSETS,
+    &IO_JSON_EXACT_STRINGS,
+    &IO_JSON_SURROGATES,
+    &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_PARQUET_VARIANT_ANNOTATE,
+    &IO_PARQUET_VARIANT_SHRED,
+    &IO_PARQUET_VARIANT_INFER,
+    &IO_PARQUET_VARIANT_FORCED,
+    &IO_PARQUET_VARIANT_MAX_WIDTH,
+    &IO_PARQUET_VARIANT_MAX_DEPTH,
+    &IO_PARQUET_VARIANT_FIELD_STATISTICS,
+    &IO_PARQUET_IGNORE_VARIANT_ANNOTATION,
+    &IO_TEXT_SECOND_OFFSETS,
+    &SQL_PATH_ENABLED,
+    &SCHEMA_LEVEL_COLLATIONS_ENABLED,
+    &TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    &SQL_DEFAULT_PATH,
+    &STORE_ASSIGNMENT_POLICY,
+    &CTE_PRECEDENCE_POLICY,
+    &MAP_KEY_DEDUP_POLICY,
+];
+
 /// ANSI SQL mode (Spark 4 default: on).
 pub static ANSI_ENABLED: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.ansi.enabled",

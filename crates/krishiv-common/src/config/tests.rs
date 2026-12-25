@@ -1023,6 +1023,7 @@ mod optimizer_sharing;
 mod ranged_int_keys;
 mod semi_through_join;
 mod time_type;
+mod topic_lists;
 
 #[test]
 fn semi_anti_join_order_defaults_on_and_is_user_settable() {

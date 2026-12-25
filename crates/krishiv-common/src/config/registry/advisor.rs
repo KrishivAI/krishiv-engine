@@ -14,6 +14,23 @@ use std::time::Duration;
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &ADVISOR_ENABLED,
+    &ADVISOR_SPILL_MIN_PERCENT,
+    &ADVISOR_SPILL_MIN_BYTES,
+    &ADVISOR_MEMORY_WAIT_FACTOR,
+    &ADVISOR_MEMORY_WAIT_MIN_TIME,
+    &ADVISOR_SKEW_FACTOR,
+    &ADVISOR_SKEW_MIN_TIME,
+    &ADVISOR_SKEW_MIN_ROWS,
+    &ADVISOR_MISSING_STATS_MIN_Q_ERROR,
+    &ADVISOR_MISSING_STATS_MIN_ROWS,
+    &ADVISOR_RUNTIME_FILTER_MIN_PROBE_ROWS,
+    &ADVISOR_RUNTIME_FILTER_MIN_DROP_PERCENT,
+    &ADVISOR_MAX_HINTS,
+];
+
 /// `krishiv.advisor.enabled`.
 pub static ADVISOR_ENABLED: ConfigEntry = ConfigEntry {
     key: "krishiv.advisor.enabled",

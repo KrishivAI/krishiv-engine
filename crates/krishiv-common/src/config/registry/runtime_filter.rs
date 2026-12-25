@@ -4,6 +4,19 @@
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &RUNTIME_FILTER_ENABLED,
+    &RUNTIME_FILTER_BLOOM_ENABLED,
+    &RUNTIME_FILTER_IN_LIST_MAX_VALUES,
+    &RUNTIME_FILTER_EXACT_SET_MAX_VALUES,
+    &RUNTIME_FILTER_BLOOM_MAX_ITEMS,
+    &RUNTIME_FILTER_BLOOM_MAX_BYTES,
+    &RUNTIME_FILTER_BLOOM_MIN_APPLICATION_ROWS,
+    &RUNTIME_FILTER_ADAPTIVE_MAX_PASS_PERCENT,
+    &RUNTIME_FILTER_ADAPTIVE_MIN_ROWS,
+];
+
 const MIB: u64 = 1024 * 1024;
 
 /// `krishiv.runtimeFilter.enabled`.

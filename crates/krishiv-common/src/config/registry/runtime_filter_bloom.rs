@@ -5,6 +5,18 @@
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &RUNTIME_FILTER_BLOOM_AT_SCALE,
+    &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
+    &RUNTIME_FILTER_EQUATED_SITES,
+    &RUNTIME_FILTER_RESIDUAL_BOUNDS,
+    &RUNTIME_FILTER_SMALL_TABLE_WAIT,
+    &DPP_ENABLED,
+    &DPP_REUSE_BROADCAST_ONLY,
+    &EXCHANGE_REUSE,
+];
+
 /// `krishiv.runtimeFilter.bloom.atScale`: larger runtime Bloom filters for scans far larger than the build.
 pub static RUNTIME_FILTER_BLOOM_AT_SCALE: ConfigEntry = ConfigEntry {
     key: "krishiv.runtimeFilter.bloom.atScale",

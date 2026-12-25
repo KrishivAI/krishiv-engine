@@ -6,6 +6,14 @@ use std::time::Duration;
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &UI_ALLOWED_HOSTS,
+    &UI_ALLOWED_ORIGINS,
+    &UI_EMBED_HIDE_ATTRIBUTION,
+    &UI_EMBED_LINK_TTL,
+];
+
 /// The names the web UI answers to (P3-T050, threat model T-W5, DNS rebinding).
 pub static UI_ALLOWED_HOSTS: ConfigEntry = ConfigEntry {
     key: "krishiv.ui.allowedHosts",
