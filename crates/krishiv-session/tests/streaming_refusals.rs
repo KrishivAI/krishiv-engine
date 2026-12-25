@@ -345,6 +345,23 @@ fn calls_answer_as_spark_does() {
     assert!(left.is_empty(), "a refused call wrote {left:?}");
 }
 
+/// The legacy conditions the golden holds for these calls, by name, so that a regenerated golden
+/// without them is noticed.
+#[test]
+fn legacy_conditions_are_raised_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = block_on(session()).unwrap();
+    let s = session.table("s");
+    for (id, want) in [
+        ("read-stream-no-schema", "_LEGACY_ERROR_TEMP_2048"),
+        ("read-stream-rate-schema", "_LEGACY_ERROR_TEMP_2242"),
+        ("collect", "_LEGACY_ERROR_TEMP_3102"),
+    ] {
+        let got = block_on(call(id, &session, &s, dir.path().to_str().unwrap()));
+        assert_eq!(got.unwrap_err().error_class().name(), want, "{id}");
+    }
+}
+
 /// Not in the golden (its README says so): every other way to run a batch query over a stream.
 #[test]
 fn no_batch_path_runs_a_stream() {
