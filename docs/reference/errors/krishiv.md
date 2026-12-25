@@ -1124,6 +1124,14 @@ SQLSTATE `54000`.
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
 ~~~
 
+## KRISHIV_STREAM_INBOX_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them.
+~~~
+
 ## KRISHIV_STREAM_SOURCE_DATA_LOSS
 
 SQLSTATE `22000`.
