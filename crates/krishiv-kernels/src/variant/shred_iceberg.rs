@@ -115,7 +115,9 @@ impl Node {
     }
 
     /// The shredded form of this path, `None` when it stays in `value`.
-    /// `rows` is the number of sampled values.
+    /// `rows` is the number of sampled values, inside an array too: Iceberg's
+    /// `pruneInfrequentFields` hands its row count down unchanged while elements
+    /// count one each, so a field rare among many elements is kept.
     fn typed(&self, rows: u64) -> Option<ShreddedType> {
         Some(match self.family? {
             Family::Object => return self.object(rows),
@@ -221,6 +223,19 @@ mod tests {
         assert_eq!(inferred(&["[1, 2]", "[300]"]), "[smallint]");
         assert_eq!(inferred(&[r#"[{"a": 1}, {"a": 2}]"#]), "[{a: tinyint}]");
         assert_eq!(inferred(&[r#"[1, "a"]"#]), "variant");
+    }
+
+    #[test]
+    fn a_field_in_an_array_is_weighed_against_rows_not_elements() {
+        // One element in a hundred holds `rare`, in one row of one: kept.
+        let mut elements = vec![r#"{"a": 1}"#; 99];
+        elements.push(r#"{"a": 1, "rare": true}"#);
+        let long = format!("[{}]", elements.join(","));
+        assert_eq!(inferred(&[&long]), "[{a: tinyint, rare: boolean}]");
+        // One element in twenty rows of one element each: dropped.
+        let mut rows = vec![r#"[{"a": 1}]"#; 19];
+        rows.push(r#"[{"a": 1, "rare": true}]"#);
+        assert_eq!(inferred(&rows), "[{a: tinyint}]");
     }
 
     #[test]
