@@ -215,7 +215,9 @@ mod tests {
             refused(read(&[("allowed", allowed)], Mode::Server), part);
         }
         let list = format!("{},ABC", Digest::of(b"bad"));
-        refused(read(&[("blocked", &list)], Mode::Server), "'ABC'");
+        let wrong = || read(&[("blocked", &list)], Mode::Server);
+        refused(wrong(), "'ABC'");
+        refused(wrong(), "krishiv.extensions.blocked");
     }
 
     #[test]
@@ -271,8 +273,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("trusted_root.json");
         let settings = read(&[("trustRoot", path.to_str().unwrap())], Mode::Server).unwrap();
-        refused(settings.verifier(), "trustRoot");
+        refused(settings.verifier(), "krishiv.extensions.trustRoot");
         fs::write(&path, "{}").unwrap();
-        refused(settings.verifier(), "trustRoot");
+        refused(settings.verifier(), "krishiv.extensions.trustRoot");
     }
 }

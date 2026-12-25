@@ -1263,17 +1263,35 @@ fn statements_a_connector_table_refuses() {
 fn file_statements_on_a_connector_table_are_refused() {
     let s = session(true);
     run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
+    // `range` declares no write capability.
     for sql in [
-        // `range` declares no write capability.
         "INSERT INTO t VALUES (1, 2)",
         "INSERT OVERWRITE t VALUES (1, 2)",
-        "TRUNCATE TABLE t",
-        "ANALYZE TABLE t COMPUTE STATISTICS",
-        "DELETE FROM t",
-        "UPDATE t SET id = 1",
-        "MSCK REPAIR TABLE t",
     ] {
         assert!(run(&s, sql).is_err(), "{sql}");
+    }
+    // Spark 4.2.0's classes (`sdk-using.json`, case `unsupported`).
+    for (sql, class) in [
+        ("TRUNCATE TABLE t", ErrorClass::LegacyErrorTemp1121),
+        ("DELETE FROM t", ErrorClass::LegacyErrorTemp1121),
+        (
+            "ANALYZE TABLE t COMPUTE STATISTICS",
+            ErrorClass::NotSupportedCommandForV2Table,
+        ),
+        (
+            "MSCK REPAIR TABLE t",
+            ErrorClass::NotSupportedCommandForV2Table,
+        ),
+        (
+            "SHOW PARTITIONS t",
+            ErrorClass::InvalidPartitionOperationPartitionManagementIsUnsupported,
+        ),
+        (
+            "UPDATE t SET id = 1",
+            ErrorClass::UnsupportedFeatureTableOperation,
+        ),
+    ] {
+        assert_eq!(refused(&s, sql), class, "{sql}");
     }
     assert_eq!(scalar(&s, "SELECT count(*) FROM t"), 2);
 }
