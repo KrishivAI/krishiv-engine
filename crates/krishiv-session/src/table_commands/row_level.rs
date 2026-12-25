@@ -111,6 +111,8 @@ pub(crate) struct Assignment {
     pub(crate) column: String,
     /// The key names a nested field (more than one name part).
     pub(crate) nested: bool,
+    /// The value is the `DEFAULT` the column declares, not one the statement spells.
+    pub(crate) declared_default: bool,
     pub(crate) value: Option<String>,
 }
 

@@ -264,7 +264,10 @@ impl DataFrameWriter {
             table: self.table,
         };
         let df = match &target.bucket {
-            Some(b) => b.with_bucket_id(&self.df).await?,
+            Some(b) => b
+                .with_bucket_id(&self.df)
+                .await?
+                .with_write_row_of(&self.df),
             None => self.df,
         };
         let session = df.session.clone();

@@ -167,6 +167,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.io.coalesceWasteDivisor",
         &IO_COALESCE_WASTE_DIVISOR,
     ),
+    ("krishiv.lineage.columns.enabled", &LINEAGE_COLUMNS_ENABLED),
     (
         "krishiv.memory.spillWaitTimeout",
         &MEMORY_SPILL_WAIT_TIMEOUT,
