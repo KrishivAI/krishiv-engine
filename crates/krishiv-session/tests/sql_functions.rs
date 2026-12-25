@@ -1783,3 +1783,78 @@ fn a_call_above_the_aggregate_or_under_the_distinct_rewrite_is_checked_by_its_in
         ["NULL\t1\t0", "b\t1\t1", "c\t1\t1"]
     );
 }
+
+#[test]
+fn create_function_if_not_exists_leaves_an_existing_stored_function_alone() {
+    let s = session();
+    ok(&s, "CREATE FUNCTION qa39(x INT) RETURNS INT RETURN x");
+    ok(
+        &s,
+        "CREATE FUNCTION IF NOT EXISTS qa39(x INT) RETURNS INT RETURN x + 100",
+    );
+    assert_eq!(ok(&s, "SELECT qa39(1)"), ["1"]);
+    ok(
+        &s,
+        "CREATE FUNCTION IF NOT EXISTS qa39b(x INT) RETURNS INT RETURN x + 100",
+    );
+    assert_eq!(ok(&s, "SELECT qa39b(1)"), ["101"]);
+    // The new body is analysed all the same (Spark 4.0.0 and 4.2.0; the self-reference is refused
+    // by 4.2.0 only, 4.0.0 accepts it).
+    for (sql, class) in [
+        (
+            "CREATE FUNCTION IF NOT EXISTS qa39(x INT) RETURNS INT RETURN nosuch",
+            "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+        ),
+        (
+            "CREATE FUNCTION IF NOT EXISTS qa39(x INT) RETURNS INT RETURN qa39(x)",
+            "CYCLIC_FUNCTION_REFERENCE",
+        ),
+        (
+            "CREATE FUNCTION qa39(x INT) RETURNS INT RETURN x",
+            "ROUTINE_ALREADY_EXISTS",
+        ),
+    ] {
+        assert_eq!(class_and_params(&fails(&s, sql)).0, class, "{sql}");
+    }
+    assert_eq!(ok(&s, "SELECT qa39(1)"), ["1"]);
+}
+
+#[test]
+fn group_by_a_variant_is_refused_as_spark_does() {
+    let s = session();
+    let (class, params) = class_and_params(&fails(
+        &s,
+        "SELECT i, count(*) FROM (SELECT 1 i, parse_json('1') v UNION ALL SELECT 2, parse_json('1')) GROUP BY v, i",
+    ));
+    assert_eq!(class, "GROUP_EXPRESSION_TYPE_IS_NOT_ORDERABLE");
+    assert_eq!(params["sqlExpr"], "\"v\"");
+    assert_eq!(params["dataType"], "\"VARIANT\"");
+    let (class, _) = class_and_params(&fails(
+        &s,
+        "SELECT count(*) FROM (SELECT array(parse_json('1')) a) GROUP BY a",
+    ));
+    assert_eq!(class, "GROUP_EXPRESSION_TYPE_IS_NOT_ORDERABLE");
+    // Nested in a map value or a struct, as an expression, and in a ROLLUP (Spark 4.0.0 and 4.2.0).
+    for (sql, expr, data_type) in [
+        (
+            "SELECT count(*) FROM (SELECT map('k', parse_json('1')) m) GROUP BY m",
+            "\"m\"",
+            "\"MAP<STRING, VARIANT>\"",
+        ),
+        (
+            "SELECT count(*) FROM (SELECT '1' j) GROUP BY parse_json(j)",
+            "\"parse_json(j)\"",
+            "\"VARIANT\"",
+        ),
+        (
+            "SELECT count(*) FROM (SELECT 1 i, parse_json('1') v) GROUP BY ROLLUP(i, v)",
+            "\"v\"",
+            "\"VARIANT\"",
+        ),
+    ] {
+        let (class, params) = class_and_params(&fails(&s, sql));
+        assert_eq!(class, "GROUP_EXPRESSION_TYPE_IS_NOT_ORDERABLE", "{sql}");
+        assert_eq!(params["sqlExpr"], expr, "{sql}");
+        assert_eq!(params["dataType"], data_type, "{sql}");
+    }
+}

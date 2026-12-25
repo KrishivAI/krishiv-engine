@@ -589,6 +589,23 @@ impl Resolver<'_> {
                     b.expr.origin,
                 ));
             }
+            // `ExprUtils.checkValidGroupingExprs`: a variant, nested or not, has no order to group by.
+            if let Some(t) = b.ty.data_type.as_ref().filter(|t| holds_variant(t)) {
+                return Err(AnalysisError::new(
+                    GroupExpressionTypeIsNotOrderable {
+                        sql_expr: format!(
+                            "\"{}\"",
+                            pretty_with(
+                                &b.shown(),
+                                self.ctx.conf.session_zone,
+                                self.ctx.profile.name_rule(),
+                            )
+                        ),
+                        data_type: quoted_type(Some(t)),
+                    },
+                    b.expr.origin,
+                ));
+            }
             if lateral.contains(&semantic_key(&b.expr, &mut memo)) {
                 return Err(AnalysisError::new(
                     UnsupportedFeatureLateralColumnAliasInGroupBy {},

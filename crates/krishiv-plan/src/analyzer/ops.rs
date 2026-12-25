@@ -8,13 +8,13 @@ use std::sync::Arc;
 use krishiv_common::error::{
     AmbiguousReference, AssignmentArityMismatch, DatatypeMismatchFilterNotBoolean,
     DatatypeMismatchInvalidOrderingType, FailedToParseTooComplex, GroupByAggregate,
-    GroupByPosAggregate, GroupByPosOutOfRange, InvalidLimitLikeExpressionDataType,
-    InvalidNonDeterministicExpressions, InvalidWhereCondition, JoinConditionIsNotBooleanType,
-    MissingAggregation, MissingGroupBy, NumTableValueAliasesMismatch, OrderByPosOutOfRange,
-    QualifyAggregateNotAllowed, QualifyRequiresWindowFunction, StarGroupByPos,
-    SumOfLimitAndOffsetExceedsMaxInt, TableOrViewNotFound, UdtfAliasNumberMismatch,
-    UnresolvedUsingColumnForJoin, UnsupportedExprForOperator,
-    UnsupportedFeatureLateralColumnAliasInAggregateFunc,
+    GroupByPosAggregate, GroupByPosOutOfRange, GroupExpressionTypeIsNotOrderable,
+    InvalidLimitLikeExpressionDataType, InvalidNonDeterministicExpressions, InvalidWhereCondition,
+    JoinConditionIsNotBooleanType, MissingAggregation, MissingGroupBy,
+    NumTableValueAliasesMismatch, OrderByPosOutOfRange, QualifyAggregateNotAllowed,
+    QualifyRequiresWindowFunction, StarGroupByPos, SumOfLimitAndOffsetExceedsMaxInt,
+    TableOrViewNotFound, UdtfAliasNumberMismatch, UnresolvedUsingColumnForJoin,
+    UnsupportedExprForOperator, UnsupportedFeatureLateralColumnAliasInAggregateFunc,
     UnsupportedFeatureLateralColumnAliasInGroupBy, UnsupportedGeneratorNestedInExpressions,
     UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences,
     UnsupportedSubqueryExpressionCategoryLateralJoinConditionNonDeterministic,
@@ -31,6 +31,7 @@ use super::exprs::{
     synth_call_of, unresolved,
 };
 use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
+use super::setops::holds_variant;
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
 use crate::{
     AsOfMatch, AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,

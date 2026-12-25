@@ -803,19 +803,19 @@ enum Order {
 
 /// `None` where the order cannot show: no argument that may raise follows one
 /// that may be NULL (for a divisor, the left value cannot raise), or all are
-/// constants.
+/// constants (a divisor still goes first then).
 fn argument_order(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: bool) -> Option<Order> {
     if args.len() < 2 || args.len() != f.args.len() {
-        return None;
-    }
-    // Constants stay constants (`is_constant`): `aes_encrypt` folds constant arguments to one IV.
-    if args.iter().all(|a| a.is_constant()) {
         return None;
     }
     if let Some(order) = divisor_first(f, args, ansi) {
         let left_ir = f.args.first()?;
         return (krishiv_plan::is_deterministic(left_ir) && krishiv_plan::may_raise(left_ir, ansi))
             .then_some(order);
+    }
+    // Constants stay constants (`is_constant`): `aes_encrypt` folds constant arguments to one IV.
+    if args.iter().all(|a| a.is_constant()) {
+        return None;
     }
     let order = ordered(f, args)?;
     // The first argument that may stop the later ones, and one after it that may raise.
@@ -981,9 +981,9 @@ fn has_interval_left(args: &[Arc<dyn PhysExpr>]) -> bool {
     )
 }
 
-/// Spark's `DivModLike.eval` (`/`, `%`, `div`, `pmod`, `try_divide`, `try_mod`) evaluates the divisor first and the
-/// left operand only where the divisor is set (and, outside ANSI mode or in a `try_` form, not zero): an error in
-/// the left operand on the other rows never surfaces (see [`logic::right_then_left`]).
+/// Spark's `DivModLike.eval` (`/`, `%`, `mod`, `div`, `pmod`, `try_divide`, `try_mod`) evaluates the divisor first
+/// and the left operand only where the divisor is set (and, outside ANSI mode or in a `try_` form, not zero): an
+/// error in the left operand on the other rows never surfaces (see [`logic::right_then_left`]).
 ///
 /// Known divergence: this is the interpreted `eval`, which Spark runs only when it folds constants. Its generated
 /// code (the default) checks a zero divisor *before* the left operand when both operands are non-nullable and ANSI
@@ -998,7 +998,7 @@ fn divisor_first(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: bool) -
         FunctionId::Builtin(Builtin::Divide) => (!has_interval_left(args)).then_some(ansi),
         FunctionId::Builtin(Builtin::Remainder | Builtin::IntegralDivide) => Some(ansi),
         FunctionId::Registry { name, .. } => match name.as_str() {
-            "pmod" => Some(ansi),
+            "pmod" | "mod" => Some(ansi),
             "try_divide" | "try_mod" if !has_interval_left(args) => Some(false),
             _ => None,
         },

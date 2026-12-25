@@ -347,7 +347,7 @@ impl PhysExpr for WhereValueSet {
     }
 }
 
-/// A division-like operator (`/`, `%`, `div`, `pmod`) whose left operand is evaluated only on the rows Spark's
+/// A division-like operator (`/`, `%`, `mod`, `div`, `pmod`) whose left operand is evaluated only on the rows Spark's
 /// `DivModLike.eval` reaches it: the divisor is evaluated first, over every row (so a failing divisor raises
 /// whatever the left value is), and the left value only where the divisor is set and, outside ANSI mode, not zero.
 /// Where the divisor is NULL, or zero without ANSI (or in a `try_` form), the result is NULL and an error in the left operand never
@@ -440,6 +440,11 @@ impl PhysExpr for RightThenLeft {
 
     fn nullable(&self) -> bool {
         self.op.nullable()
+    }
+
+    // Two constant operands stay one constant (`aes_encrypt` folds constant arguments to one IV).
+    fn is_constant(&self) -> bool {
+        self.left.is_constant() && self.right.is_constant()
     }
 
     fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
