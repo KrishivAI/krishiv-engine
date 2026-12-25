@@ -305,7 +305,7 @@ pub(crate) fn new_spec(
         let column = schema
             .name_by_field_id(bound.source_id)
             .unwrap_or(term.column.as_str());
-        let name = default_name(column, bound.transform);
+        let name = created_name(column, bound.transform);
         let other = schema.field_by_name(&name);
         if other.is_some_and(|c| c.id != bound.source_id) {
             let reason = "Cannot create identity partition sourced from different field in schema";
@@ -318,7 +318,17 @@ pub(crate) fn new_spec(
     Ok(spec.build())
 }
 
-/// The name Java's `PartitionNameGenerator` gives a field.
+/// The name Java's `PartitionSpec.Builder` gives a field of a new table, as Spark's `CREATE TABLE`
+/// does: without the width that a field added later has in its name ([`default_name`]).
+fn created_name(column: &str, transform: Transform) -> String {
+    match transform {
+        Transform::Bucket(_) => format!("{column}_bucket"),
+        Transform::Truncate(_) => format!("{column}_trunc"),
+        _ => default_name(column, transform),
+    }
+}
+
+/// The name Java's `PartitionNameGenerator` gives a field added to a table.
 fn default_name(column: &str, transform: Transform) -> String {
     match transform {
         Transform::Bucket(n) => format!("{column}_bucket_{n}"),

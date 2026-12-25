@@ -304,7 +304,7 @@ fn fails(result: Result<(), Refusal>, text: &str) {
 #[tokio::test]
 async fn a_new_table_has_the_columns_partitions_and_properties() {
     let s = setup(1, |p| {
-        p.partition_by = partition_by::parse("bucket(16, ID)").unwrap();
+        p.partition_by = partition_by::parse("bucket(16, ID), truncate(2, name)").unwrap();
         p.properties.insert("owner".into(), "etl".into());
     });
     s.change(&[ID, NAME]).await.unwrap();
@@ -312,9 +312,11 @@ async fn a_new_table_has_the_columns_partitions_and_properties() {
     assert_eq!(table.columns(), ["id", "name"]);
     let metadata = table.metadata.lock().unwrap().clone();
     let fields = metadata.default_partition_spec().fields();
-    assert_eq!(fields.len(), 1);
+    assert_eq!(fields.len(), 2);
     assert_eq!(fields[0].name, "id_bucket");
     assert_eq!(fields[0].transform, Transform::Bucket(16));
+    assert_eq!(fields[1].name, "name_trunc");
+    assert_eq!(fields[1].transform, Transform::Truncate(2));
     assert_eq!(metadata.properties()["owner"], "etl");
     assert!(!s.has_room());
 }

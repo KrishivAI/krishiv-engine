@@ -9,7 +9,7 @@ use std::time::Duration;
 use arrow_array::Int64Array;
 use arrow_schema::Field;
 use iceberg::TableCreation;
-use iceberg::spec::{TableMetadataBuilder, UnboundPartitionSpec};
+use iceberg::spec::{NestedField, TableMetadataBuilder, UnboundPartitionSpec};
 use krishiv_kernels::cast::FixedOffset;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_types::TypeGrammar;
@@ -36,11 +36,24 @@ struct Tables {
 }
 
 impl Tables {
+    /// A table with these columns. One that is not nullable is `required`, which
+    /// [`new_schema`] never writes.
     fn create(&self, name: &str, columns: &StructType) {
+        let optional = new_schema(columns).unwrap();
+        let fields = optional.as_struct().fields().iter().zip(columns.fields());
+        let fields = fields.map(|(field, column)| {
+            let mut field = NestedField::clone(field);
+            field.required = !column.nullable();
+            Arc::new(field)
+        });
+        let schema = iceberg::spec::Schema::builder()
+            .with_fields(fields)
+            .build()
+            .unwrap();
         let creation = TableCreation::builder()
             .name(name.to_owned())
             .location(format!("{}/{name}", self.folder))
-            .schema(new_schema(columns).unwrap())
+            .schema(schema)
             .partition_spec(UnboundPartitionSpec::default())
             .build();
         let made = TableMetadataBuilder::from_table_creation(creation)
@@ -395,7 +408,7 @@ fn a_type_the_table_cannot_take_refuses_the_rows_of_its_group_only() {
     ]);
     let staged = by_table(world.run(task, &[batch]).unwrap());
     assert_eq!(values(&staged["a"], "id"), some(["1"]));
-    let payloads = some([r#"{"id":"x"}"#, r#"{"id":4}"#, "{"]);
+    let payloads = some(["{", r#"{"id":"x"}"#, r#"{"id":4}"#]);
     assert_eq!(values(&staged["dead"], "payload"), payloads);
 }
 

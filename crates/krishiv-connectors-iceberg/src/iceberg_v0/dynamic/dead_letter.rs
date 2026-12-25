@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::{
-    Array, ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray, UInt32Array,
+    Array, ArrayRef, Int64Array, RecordBatch, StringViewArray, TimestampMicrosecondArray,
+    UInt32Array,
 };
 use arrow_schema::{DataType as ArrowType, Schema};
 use krishiv_common::error::{InternalError, KrishivError};
@@ -101,7 +102,7 @@ pub(crate) fn rows(
         ArrowType::Timestamp(_, Some(zone)) => at.with_timezone(Arc::clone(zone)),
         _ => at,
     };
-    let reasons = StringArray::from_iter_values(dead.iter().map(|d| &d.reason));
+    let reasons = StringViewArray::from_iter_values(dead.iter().map(|d| &d.reason));
     let columns: Vec<ArrayRef> = vec![
         text(&take(names)?)?,
         Arc::new(reasons),
@@ -114,7 +115,7 @@ pub(crate) fn rows(
 
 /// A string column in the storage of the table's columns.
 fn text(column: &ArrayRef) -> Result<ArrayRef, KrishivError> {
-    arrow_cast::cast(column, &ArrowType::Utf8).map_err(arrow)
+    arrow_cast::cast(column, &DataType::String.to_arrow()).map_err(arrow)
 }
 
 /// VARIANTs as JSON, and as the digits of their bytes when they are malformed.
@@ -131,7 +132,7 @@ fn variants(column: &ArrayRef, zone: &dyn TimeZoneRules) -> Result<ArrayRef, Kri
         };
         let json = variant::to_json(&column.slice(i, 1), zone).and_then(|j| text(&j));
         out.push(Some(match json {
-            Ok(json) => json.as_string::<i32>().value(0).to_owned(),
+            Ok(json) => json.as_string_view().value(0).to_owned(),
             Err(_) => format!(
                 r#"{{"metadata":"{}","value":"{}"}}"#,
                 hex(metadata),
@@ -139,7 +140,7 @@ fn variants(column: &ArrayRef, zone: &dyn TimeZoneRules) -> Result<ArrayRef, Kri
             ),
         }));
     }
-    Ok(Arc::new(StringArray::from(out)))
+    Ok(Arc::new(StringViewArray::from(out)))
 }
 
 fn hex(bytes: &[u8]) -> String {
