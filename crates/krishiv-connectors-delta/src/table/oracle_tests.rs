@@ -665,7 +665,7 @@ fn the_shredded_oracle_table_has_a_shredded_file() {
 
 /// A protocol the oracle cannot write (section 3.5's rows delta-spark 4.4.1 refuses to create),
 /// appended as a new commit to an oracle table.
-fn with_commit(name: &str, actions: &[Value]) -> Env {
+pub(super) fn with_commit(name: &str, actions: &[Value]) -> Env {
     let env = Env::fixture(name);
     let log = env.dir.join("_delta_log");
     let next = std::fs::read_dir(&log)
@@ -682,7 +682,7 @@ fn with_commit(name: &str, actions: &[Value]) -> Env {
     env
 }
 
-fn protocol(reader: &[&str], writer: &[&str]) -> Value {
+pub(super) fn protocol(reader: &[&str], writer: &[&str]) -> Value {
     json!({ "protocol": {
         "minReaderVersion": 3,
         "minWriterVersion": 7,
@@ -692,7 +692,7 @@ fn protocol(reader: &[&str], writer: &[&str]) -> Value {
 }
 
 /// The first `metaData` action of the oracle table `name`.
-fn metadata_of(name: &str) -> Value {
+pub(super) fn metadata_of(name: &str) -> Value {
     std::fs::read_to_string(
         fixtures()
             .join(name)
