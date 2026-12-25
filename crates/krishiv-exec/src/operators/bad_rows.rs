@@ -49,7 +49,8 @@ pub(crate) struct BadRows {
 /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` when the query has no table to store
 /// them in.
 pub(crate) fn dead_letters(ctx: &TaskContext) -> Result<Arc<BadRecords>> {
-    ctx.bad_records().cloned().ok_or_else(|| {
+    let kept = ctx.bad_records().filter(|b| b.keeps());
+    kept.cloned().ok_or_else(|| {
         KrishivInvalidFormatOptionValue {
             value: "'dead_letter'".to_owned(),
             option: format!("\"{}\"", krishiv_io::ON_BAD_RECORD),
@@ -73,13 +74,17 @@ impl BadRows {
         }
     }
 
-    /// Where the operator `ctx` belongs to keeps its bad rows, `None` when it
-    /// only skips them.
+    /// Where the operator `ctx` belongs to counts its bad rows, and keeps
+    /// them with `dead_letter`; `None` when it only skips them and the query
+    /// has no collector.
     ///
     /// # Errors
     /// As [`dead_letters`].
     pub(crate) fn collector(&self, ctx: &TaskContext) -> Result<Option<Arc<BadRecords>>> {
-        self.keeps_as.map(|_| dead_letters(ctx)).transpose()
+        match self.keeps_as {
+            Some(_) => dead_letters(ctx).map(Some),
+            None => Ok(ctx.bad_records().cloned()),
+        }
     }
 
     /// The one row of `piece`, which failed with `error`.
@@ -94,8 +99,8 @@ impl BadRows {
 
     /// `run` over `input`, or, where it fails on a row, over the pieces of
     /// `input` without the rows it fails on, in order. The good path is one
-    /// call; each bad row costs about `log2(rows)` more. The failing rows go
-    /// to `kept`, where the operator keeps them.
+    /// call; each bad row costs about `log2(rows)` more. The failing rows are
+    /// counted in `kept`, and go there where the operator keeps them.
     ///
     /// # Errors
     /// `run`'s, when no row's value caused it; a bad row that has no JSON form
@@ -117,7 +122,7 @@ impl BadRows {
                 Err(e) if !is_row_failure(&e) => return Err(e),
                 Err(e) if piece.num_rows() <= 1 => {
                     skipped += 1;
-                    if kept.is_some() {
+                    if kept.is_some() && self.keeps_as.is_some() {
                         records.push(self.record(&piece, &e)?);
                     }
                 }
@@ -132,6 +137,7 @@ impl BadRows {
         // fails the query skipped nothing.
         if let Some(kept) = kept {
             kept.extend(records)?;
+            kept.count(skipped);
         }
         self.skipped.fetch_add(skipped, Ordering::Relaxed);
         Ok(good)

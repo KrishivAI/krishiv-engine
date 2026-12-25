@@ -35,6 +35,13 @@ fn future_facts(io: &FakeIo) -> Vec<Option<u64>> {
         .unwrap_or_default()
 }
 
+fn bad_facts(io: &FakeIo) -> Vec<u64> {
+    io.facts
+        .lock()
+        .map(|f| f.iter().map(|(_, facts)| facts.bad_records).collect())
+        .unwrap_or_default()
+}
+
 fn newest(io: &FakeIo, end: u8, head: Option<u8>) {
     io.end.store(end, Ordering::SeqCst);
     if let Ok(mut newest) = io.newest.lock() {
@@ -115,6 +122,7 @@ async fn a_restart_keeps_the_late_rows_and_counts_a_replayed_epoch_once() {
     let mut run = new_loop(&io, &store);
     late(&io, 3);
     future(&io, 2);
+    io.bad.store(5, Ordering::SeqCst);
     gaps(&io.read_gaps, &[(0, None)]);
     ran(&mut run, 10, 0).await;
     gaps(&io.read_gaps, &[(5, Some(2))]);
@@ -148,6 +156,7 @@ async fn a_restart_keeps_the_late_rows_and_counts_a_replayed_epoch_once() {
         late_rows: restored.late_rows,
         future_rows: restored.future_rows,
         source_loss: restored.source_loss,
+        bad_records: restored.bad_records,
         data_time_us: restored.data_time_us,
         ..Resume::default()
     });
@@ -158,6 +167,7 @@ async fn a_restart_keeps_the_late_rows_and_counts_a_replayed_epoch_once() {
     ran(&mut run, 30, 1).await;
     assert_eq!(late_facts(&io), [(0, Some(6)), (1, Some(12))]);
     assert_eq!(future_facts(&io), [Some(4), Some(8)]);
+    assert_eq!(bad_facts(&io), [10, 20]);
     assert_eq!(loss_facts(&io), [Some((1, 0, 1)), Some((2, 2, 1))]);
 }
 
@@ -231,6 +241,22 @@ async fn future_rows_add_up_over_epochs() {
     let of = |n| BTreeMap::from([(WatermarkId(2), n)]);
     let calls = io.future_calls.lock().map(|c| c.clone()).unwrap();
     assert_eq!(calls, [(0, of(6), of(6)), (2, of(2), of(8))]);
+}
+
+/// The bad records of an epoch's tasks add up, and only an epoch that has some says so.
+#[tokio::test]
+async fn bad_records_add_up_over_epochs() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    for (epoch, end, n) in [(0u64, 5u8, 3u64), (1, 6, 0), (2, 7, 1)] {
+        io.bad.store(n, Ordering::SeqCst);
+        io.end.store(end, Ordering::SeqCst);
+        ran(&mut run, 10 * (1 + i64::try_from(epoch).unwrap()), epoch).await;
+    }
+    assert_eq!(bad_facts(&io), [6, 6, 8]);
+    let calls = io.bad_calls.lock().map(|c| c.clone()).unwrap();
+    assert_eq!(calls, [(0, 6, 6), (2, 2, 8)]);
 }
 
 /// FEB-2 test 7: a stream limited per epoch stays at the time of the older head until its

@@ -272,6 +272,7 @@ impl<'a> ContinuousLoop<'a> {
         self.stored_cuts = self.cuts.keys().copied().collect();
         self.core.late_rows = LateRowsTally::restored(resume.late_rows);
         self.core.future_rows = RowTally::restored(resume.future_rows);
+        self.core.bad_records = RowTally::restored_total(resume.bad_records);
         self.core.source_loss = LossTally::restored(resume.source_loss);
         self.core.data_time = DataTime::new(
             self.core.config.sources.iter().copied(),

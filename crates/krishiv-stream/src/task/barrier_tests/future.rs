@@ -14,13 +14,13 @@ use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsPolicy, Fut
 use crate::late::EventTimeColumn;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 
-const S: i64 = 1_000_000;
-const ID: WatermarkId = WatermarkId(0);
+pub(super) const S: i64 = 1_000_000;
+pub(super) const ID: WatermarkId = WatermarkId(0);
 /// 2099-01-01T00:00:00Z.
-const YEAR_2099: i64 = 4_070_908_800 * S;
+pub(super) const YEAR_2099: i64 = 4_070_908_800 * S;
 
 /// `(v, event time)` rows.
-fn timed(rows: &[(i64, i64)]) -> StreamFrame {
+pub(super) fn timed(rows: &[(i64, i64)]) -> StreamFrame {
     let schema = Schema::new(vec![
         Field::new("v", DataType::Int64, false),
         Field::new("ts", DataType::Timestamp(TimeUnit::Microsecond, None), true),
@@ -39,7 +39,7 @@ fn timed(rows: &[(i64, i64)]) -> StreamFrame {
     ))
 }
 
-fn guard(action: FutureRowsAction) -> EventTimeGuard {
+pub(super) fn guard(action: FutureRowsAction) -> EventTimeGuard {
     EventTimeGuard {
         watermark: ID,
         column: EventTimeColumn::Timestamp(1),

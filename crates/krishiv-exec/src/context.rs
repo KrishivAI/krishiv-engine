@@ -581,6 +581,21 @@ impl QueryContext {
         Ok(())
     }
 
+    /// Moves the bad records this query kept, and its count of them, to `parent`: a task that
+    /// succeeded hands over what it skipped, so an attempt that failed counts for nothing. Does
+    /// nothing when either query keeps none.
+    ///
+    /// # Errors
+    /// `parent` already keeps as many bytes of bad records as one query may.
+    #[doc(hidden)]
+    pub fn forward_bad_records_to(&self, parent: &Self) -> Result<()> {
+        let (Some(own), Some(kept)) = (self.bad_records(), parent.bad_records()) else {
+            return Ok(());
+        };
+        kept.count(own.take_count());
+        kept.extend(own.take())
+    }
+
     fn observed_consumer(&self) -> Arc<ConsumerHandle> {
         ConsumerHandle::register(Arc::clone(&self.pool), "observed-metrics", None)
     }

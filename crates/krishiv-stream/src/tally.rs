@@ -24,6 +24,13 @@ impl<K> Default for RowTally<K> {
     }
 }
 
+impl RowTally<()> {
+    /// The single count of a restored query.
+    pub(crate) fn restored_total(total: u64) -> Self {
+        Self::restored((total > 0).then_some(((), total)).into_iter().collect())
+    }
+}
+
 impl<K: Ord + Copy> RowTally<K> {
     /// A tally that goes on from `totals`, those of the manifest the query restarts from.
     pub(crate) fn restored(totals: BTreeMap<K, u64>) -> Self {

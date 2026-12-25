@@ -50,12 +50,14 @@ use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
 use krishiv_exec::{FlushOutput, LocalState, Operator, OperatorOutput, TaskContext};
 use krishiv_memory::MemoryError;
 use krishiv_state::StateSnapshot;
+use krishiv_types::bad_record::BadRecords;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, SourceSplit, WatermarkId, WatermarkView};
 
 use super::run::{FrameStep, SourcePositions, StepInput, cancellable};
 use super::source::{WATERMARK_RUN, yield_once};
 use crate::ack::{BarrierAck, EventTimeStats};
+use crate::bad_records::BadRecordsWriter;
 use crate::context::StreamTaskContext;
 use crate::data_loss::SourceGap;
 use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsWriter};
@@ -205,6 +207,12 @@ pub struct BarrierStep {
     /// The epoch late and future rows belong to, and its recorded timestamp. Unlike `epoch` it
     /// stays set during the barrier's drains, where a later stage may still find such rows.
     rows_of: Option<(EpochId, i64)>,
+    /// Where the task's decoder and operators put the records they leave out.
+    bad: Option<Arc<BadRecords>>,
+    /// The dead-letter table; `None` only counts.
+    bad_side: Option<BadRecordsWriter>,
+    /// Records left out since the last ack.
+    bad_records: u64,
 }
 
 impl fmt::Debug for BarrierStep {
@@ -280,7 +288,37 @@ impl BarrierStep {
             side: None,
             event_time: None,
             rows_of: None,
+            bad: None,
+            bad_side: None,
+            bad_records: 0,
         })
+    }
+
+    /// Counts the records put into `bad` and writes the kept ones to `side`, whose transaction
+    /// goes into the checkpoint's ack. The task's epoch contexts and its source's decoder must
+    /// hold the same `bad` ([`TaskContext::with_bad_records`]).
+    #[must_use]
+    pub fn with_bad_records(
+        mut self,
+        bad: Arc<BadRecords>,
+        side: Option<BadRecordsWriter>,
+    ) -> Self {
+        self.bad = Some(bad);
+        self.bad_side = side;
+        self
+    }
+
+    /// Takes what the decoder and the operators left out so far into the open epoch.
+    async fn drain_bad(&mut self) -> Result<(), KrishivError> {
+        let Some(bad) = &self.bad else {
+            return Ok(());
+        };
+        self.bad_records = self.bad_records.saturating_add(bad.take_count());
+        let records = bad.take();
+        if let (Some(side), Some((epoch, _))) = (&mut self.bad_side, self.rows_of) {
+            side.write(records, epoch).await?;
+        }
+        Ok(())
     }
 
     /// Writes the late rows to `side` instead of dropping them. Its transaction is prepared at
@@ -606,6 +644,7 @@ impl BarrierStep {
                 out
             }
         };
+        self.drain_bad().await?;
         match out {
             OperatorOutput::NeedMoreInput(b) => Ok(b),
             OperatorOutput::HaveMoreOutput(b) => {
@@ -710,12 +749,16 @@ impl BarrierStep {
                     return Ok(Drained::Done);
                 };
                 if let Some(b) = ack {
+                    self.drain_bad().await?;
                     let mut prepared = Vec::new();
                     if b.kind == BarrierKind::Checkpoint {
                         if let Some(side) = &mut self.side {
                             prepared.push(side.prepare(b.epoch).await?);
                         }
                         if let Some(side) = self.event_time.as_mut().and_then(|t| t.side.as_mut()) {
+                            prepared.push(side.prepare(b.epoch).await?);
+                        }
+                        if let Some(side) = &mut self.bad_side {
                             prepared.push(side.prepare(b.epoch).await?);
                         }
                     }
@@ -756,6 +799,7 @@ impl BarrierStep {
             rows_out: std::mem::take(&mut self.rows_out),
             late_rows: std::mem::take(&mut self.late_rows).into_iter().collect(),
             future_rows,
+            bad_records: std::mem::take(&mut self.bad_records),
             source_gaps: std::mem::take(&mut self.source_gaps),
         }
     }

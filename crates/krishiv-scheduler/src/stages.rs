@@ -43,6 +43,7 @@ use krishiv_exec::{
 };
 use krishiv_io::{FilterId, FilterSnapshot, KeyFilter};
 use krishiv_shuffle::LocalShuffle;
+use krishiv_types::bad_record::BadRecords;
 use krishiv_types::batch::Batch;
 
 use crate::fragment::{Stage, fragment};
@@ -356,6 +357,14 @@ impl StageRunner {
         if let Some(budget) = query.read_budget() {
             task.set_read_budget(Arc::clone(budget));
         }
+        // The task keeps its own bad records: the query gets those of the attempt that succeeds.
+        if let Some(kept) = query.bad_records() {
+            task.set_bad_records(Arc::new(if kept.keeps() {
+                BadRecords::default()
+            } else {
+                BadRecords::counting_only()
+            }));
+        }
         // Registered before anything runs: a cancel from here on reaches it.
         self.running
             .lock()
@@ -393,6 +402,7 @@ impl StageRunner {
         task.error().map_or(Ok(()), Err)?;
         // Its `CollectMetrics` partials belong to the query, which outlives the task.
         task.forward_observed_to(query)?;
+        task.forward_bad_records_to(query)?;
         Ok(produced(&stage.plan, values.as_ref()))
     }
 

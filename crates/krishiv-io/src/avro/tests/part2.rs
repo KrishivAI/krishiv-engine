@@ -295,6 +295,18 @@ fn a_record_a_column_rejects_leaves_no_partial_row() {
         let (got, bad) = env.scan_counted(&file, &req, &skip, whole).unwrap();
         assert_eq!(a_of(&concat(&out_schema, &got)), vec![Some(1)], "{name}");
         assert_eq!(bad, 2, "{name}");
+        // `dead_letter` reads and counts the same, and keeps one entry: the
+        // bad record with the rest of its block.
+        let keep = env.options(&[("onBadRecord", "dead_letter")]);
+        let (got, bad, kept) = env.scan_kept(&file, &req, &keep, whole).unwrap();
+        assert_eq!(a_of(&concat(&out_schema, &got)), vec![Some(1)], "{name}");
+        assert_eq!((bad, kept.len()), (2, 1), "{name}");
+        assert_eq!(kept[0].offset.as_deref(), Some("1"), "{name}");
+        assert!(!kept[0].record.is_empty(), "{name}");
+        assert!(
+            kept[0].error_message.contains("dropped with it: 2"),
+            "{name}"
+        );
         let fail = env.options(&[("onBadRecord", "fail")]);
         let e = run(&fail, &req).unwrap_err();
         assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{name}");

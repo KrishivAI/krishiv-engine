@@ -1666,6 +1666,7 @@ impl DataFrame {
             format_set: false,
             replace_under: None,
             overwrite_dynamic: None,
+            bad_records: None,
         }
     }
 

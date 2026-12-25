@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ack;
+pub mod bad_records;
 pub mod checkpoint_file;
 pub mod checkpoint_log;
 pub mod checkpoint_root;
@@ -42,6 +43,7 @@ pub mod ttl;
 pub mod watermark;
 
 pub use ack::exports::*;
+pub use bad_records::exports::*;
 pub use checkpoint_file::exports::*;
 pub use checkpoint_log::exports::*;
 pub use context::exports::*;

@@ -8,6 +8,7 @@
 //! writes them with [`bad_records_batch`]. Every dead-letter table has one
 //! schema, [`bad_records_schema`], whatever the query reads.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use arrow_array::builder::{BinaryViewBuilder, StringViewBuilder};
@@ -84,12 +85,16 @@ impl BadRecord {
 /// The most bytes of bad records one [`BadRecords`] holds.
 pub const MAX_BAD_RECORD_BYTES: usize = 256 << 20;
 
-/// The bad records of one task since they were last taken: at most
-/// [`MAX_BAD_RECORD_BYTES`], then the query fails rather than lose one.
+/// The bad records of one task since they were last taken, and how many the
+/// task left out: at most [`MAX_BAD_RECORD_BYTES`] of records, then the query
+/// fails rather than lose one. The count can be higher than the number of
+/// records: Avro gives up the rest of a damaged block as one record.
 #[derive(Debug)]
 pub struct BadRecords {
     held: Mutex<Held>,
+    counted: AtomicU64,
     limit: usize,
+    keeps: bool,
 }
 
 #[derive(Debug, Default)]
@@ -110,8 +115,37 @@ impl BadRecords {
     pub fn with_limit(limit: usize) -> Self {
         Self {
             held: Mutex::default(),
+            counted: AtomicU64::new(0),
             limit,
+            keeps: true,
         }
+    }
+
+    /// A collector for a query without a dead-letter table: only the count
+    /// is of use, and `onBadRecord=dead_letter` is refused.
+    #[must_use]
+    pub fn counting_only() -> Self {
+        Self {
+            keeps: false,
+            ..Self::with_limit(0)
+        }
+    }
+
+    /// Whether the query stores the records.
+    #[must_use]
+    pub fn keeps(&self) -> bool {
+        self.keeps
+    }
+
+    /// Counts `n` more records that were left out.
+    pub fn count(&self, n: u64) {
+        self.counted.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// The records counted since the last call.
+    #[must_use]
+    pub fn take_count(&self) -> u64 {
+        self.counted.swap(0, Ordering::Relaxed)
     }
 
     /// Adds `record`.
@@ -255,5 +289,22 @@ mod tests {
         assert_eq!(error.error_class().name(), "KRISHIV_BAD_RECORDS_LIMIT");
         assert_eq!(held.take().len(), 2);
         held.push(record(b"3")).unwrap();
+    }
+
+    #[test]
+    fn the_count_is_apart_from_the_kept_records_and_taken_once() {
+        let held = BadRecords::default();
+        assert!(held.keeps());
+        held.count(2);
+        held.count(1);
+        held.push(record(b"1")).unwrap();
+        assert_eq!(held.take().len(), 1);
+        assert_eq!(held.take_count(), 3);
+        assert_eq!(held.take_count(), 0);
+        let counting = BadRecords::counting_only();
+        assert!(!counting.keeps());
+        counting.count(4);
+        assert_eq!(counting.take_count(), 4);
+        assert!(counting.take().is_empty());
     }
 }

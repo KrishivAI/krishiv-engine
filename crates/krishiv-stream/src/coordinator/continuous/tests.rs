@@ -80,6 +80,7 @@ fn ack(
         rows_out: 0,
         late_rows: Vec::new(),
         future_rows: Vec::new(),
+        bad_records: 0,
         source_gaps: Vec::new(),
     }
 }

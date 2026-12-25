@@ -285,8 +285,10 @@ fn kept_rows_are_json_with_their_error_and_a_failed_batch_keeps_none() {
         assert_eq!(r.source.as_deref(), Some("db.t"));
     }
     assert_eq!(count(&bad.metrics()), Some(2));
+    assert_eq!(kept.take_count(), 2);
     bad.run(&batch(&[BAD, BUG]), Some(&kept), run).unwrap_err();
     assert!(kept.take().is_empty());
+    assert_eq!(kept.take_count(), 0);
     assert_eq!(count(&bad.metrics()), Some(2));
 }
 
@@ -312,5 +314,18 @@ fn keeping_operators_hand_their_rows_to_the_tasks_collector_or_refuse_to_start()
         let mut local = op.local_state(&ctx).unwrap();
         op.execute(&batch(&[2, BAD, 3]), &mut local).unwrap();
         assert_eq!(kept.take().len(), 1, "{}", op.name());
+        assert_eq!(kept.take_count(), 1, "{}", op.name());
     }
+}
+
+#[test]
+fn skipping_operators_count_into_a_tasks_collector_and_keep_nothing() {
+    let (_root, ctx) = ctx(1024);
+    let counted = Arc::new(BadRecords::counting_only());
+    let ctx = ctx.with_bad_records(Arc::clone(&counted));
+    let op = filter().skipping(BadRows::default());
+    let mut local = op.local_state(&ctx).unwrap();
+    op.execute(&batch(&[2, BAD, 3, BAD]), &mut local).unwrap();
+    assert_eq!(counted.take_count(), 2);
+    assert!(counted.take().is_empty());
 }

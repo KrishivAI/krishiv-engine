@@ -27,7 +27,9 @@ use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
 use crate::source::ReadUnit;
 use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId};
 
+mod bad;
 mod future;
+mod kill;
 mod late;
 
 type Log = Arc<Mutex<Vec<String>>>;
