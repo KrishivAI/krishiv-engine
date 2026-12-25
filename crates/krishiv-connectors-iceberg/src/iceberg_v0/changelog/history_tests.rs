@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! P4-T025's acceptance property: over random histories of appends, copy-on-write and
-//! merge-on-read deletes and updates, equality deletes, compactions and rollbacks, the changes
+//! merge-on-read deletes and updates, equality deletes, compactions, rollbacks and changes of the
+//! partition spec, the changes
 //! of `(s0, s1]` applied to the table at `s0` give the table at `s1`, for every ancestor `s0` of
 //! every snapshot `s1`; a snapshot a rollback left behind is refused as a start.
 
@@ -10,8 +11,10 @@ use std::sync::Arc;
 use arrow_array::Int64Array;
 use arrow_schema::DataType as A;
 use iceberg::spec::{
-    DataContentType, DataFileBuilder, DataFileFormat, SnapshotReference, SnapshotRetention, Struct,
+    DataContentType, DataFileBuilder, DataFileFormat, Datum, Literal, SnapshotReference,
+    SnapshotRetention, Struct, Transform, UnboundPartitionSpec,
 };
+use iceberg::transform::create_transform_function;
 use krishiv_exec::planner::{
     REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION, RowLevelOperation, RowLevelWrite,
 };
@@ -19,7 +22,7 @@ use proptest::prelude::*;
 
 use super::file_changes;
 use super::rows::tests::{Rows, delta, table_at};
-use crate::iceberg_v0::cow_tests::{Dml, add_deletes, append, create};
+use crate::iceberg_v0::cow_tests::{Dml, add_deletes_in_spec, append, create};
 use crate::iceberg_v0::maintenance_tests::{edit, make_current};
 use crate::iceberg_v0::mor_tests::Mor;
 use crate::iceberg_v0::provider_tests::{Env, batch, env, id_field, write_parquet};
@@ -34,8 +37,12 @@ enum Op {
     Delete(bool, i64),
     /// Renames the rows with `id % 4 = .1`, merge-on-read when `.0`.
     Update(bool, i64),
-    /// Another writer's equality delete of the ids `.0` and `.0 + 1` (v2 only).
-    Equality(i64),
+    /// Another writer's equality delete of the ids `.1` and `.1 + 1` (v2 only): under the
+    /// table's default spec when `.0`, otherwise under the unpartitioned spec 0, which reaches
+    /// the files of every spec.
+    Equality(bool, i64),
+    /// Makes [`spec_of`] this kind the default partition spec.
+    Respec(u8),
     /// Rewrites the small files into one: a `replace` snapshot.
     Compact,
     /// Sets `main` back to an earlier snapshot.
@@ -47,13 +54,58 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (1..6i64).prop_map(Op::Append),
         3 => (any::<bool>(), 0..4i64).prop_map(|(m, k)| Op::Delete(m, k)),
         3 => (any::<bool>(), 0..4i64).prop_map(|(m, k)| Op::Update(m, k)),
-        1 => (0..12i64).prop_map(Op::Equality),
+        2 => (any::<bool>(), 0..12i64).prop_map(|(own, id)| Op::Equality(own, id)),
+        2 => (0..4u8).prop_map(Op::Respec),
         2 => Just(Op::Compact),
         1 => any::<prop::sample::Index>().prop_map(Op::Rollback),
     ]
 }
 
-fn equality_delete(env: &Env, name: &str, ids: &[i64]) -> iceberg::spec::DataFile {
+/// Kind 0 is unpartitioned; the others partition by `x`, a bucket of `id` and a prefix of `name`.
+fn spec_of(kind: u8) -> UnboundPartitionSpec {
+    let builder = UnboundPartitionSpec::builder();
+    match kind {
+        0 => builder,
+        1 => builder
+            .add_partition_field(2, "x_identity", Transform::Identity)
+            .unwrap(),
+        2 => builder
+            .add_partition_field(1, "id_bucket", Transform::Bucket(4))
+            .unwrap(),
+        _ => builder
+            .add_partition_field(3, "name_trunc", Transform::Truncate(1))
+            .unwrap(),
+    }
+    .build()
+}
+
+/// The partition of the row `id` (`range`'s columns; an update only appends to the name) under
+/// the table's default spec.
+fn partition_of(catalog: &Catalog, id: i64) -> Struct {
+    let metadata = catalog.metadata();
+    let fields = metadata.default_partition_spec().fields();
+    Struct::from_iter(fields.iter().map(|f| {
+        let value = match f.source_id {
+            1 => Datum::long(id),
+            2 => Datum::int(i32::try_from(id % 3).unwrap()),
+            _ => Datum::string(format!("n{id}")),
+        };
+        let part = create_transform_function(&f.transform)
+            .unwrap()
+            .transform_literal(&value)
+            .unwrap()
+            .unwrap();
+        Some(Literal::Primitive(part.literal().clone()))
+    }))
+}
+
+fn equality_delete(
+    env: &Env,
+    name: &str,
+    ids: &[i64],
+    spec_id: i32,
+    partition: Struct,
+) -> iceberg::spec::DataFile {
     let path = env.at(name);
     let b = batch(
         vec![id_field("id", A::Int64, 1)],
@@ -67,8 +119,8 @@ fn equality_delete(env: &Env, name: &str, ids: &[i64]) -> iceberg::spec::DataFil
         .file_size_in_bytes(size)
         .record_count(u64::try_from(ids.len()).unwrap())
         .equality_ids(Some(vec![1]))
-        .partition(Struct::empty())
-        .partition_spec_id(0);
+        .partition(partition)
+        .partition_spec_id(spec_id);
     d.build().unwrap()
 }
 
@@ -122,6 +174,17 @@ fn compact(env: &Env, catalog: &Arc<Catalog>) {
     }
 }
 
+fn respec(catalog: &Arc<Catalog>, kind: u8) {
+    let meta = edit(catalog.metadata(), |b| {
+        b.add_partition_spec(spec_of(kind))
+            .unwrap()
+            .set_default_partition_spec(-1)
+            .unwrap()
+    });
+    let name = format!("respec-{}", crate::iceberg_v0::sink::unique_u64());
+    make_current(catalog, meta, &name);
+}
+
 fn apply(env: &Env, catalog: &Arc<Catalog>, op: &Op, next_id: &mut i64, seen: &[i64]) {
     let open = |kind| Dml::open(env, catalog, kind);
     let empty = catalog.metadata().current_snapshot().is_none();
@@ -131,6 +194,7 @@ fn apply(env: &Env, catalog: &Arc<Catalog>, op: &Op, next_id: &mut i64, seen: &[
             append(env, catalog, range(*next_id, *next_id + n));
             *next_id += n;
         }
+        Op::Respec(kind) => respec(catalog, *kind),
         _ if empty => {}
         Op::Delete(false, k) => open(RowLevelOperation::Delete).delete(&only(*k)).unwrap(),
         Op::Delete(true, k) => {
@@ -146,14 +210,31 @@ fn apply(env: &Env, catalog: &Arc<Catalog>, op: &Op, next_id: &mut i64, seen: &[
                 .update(&only(*k), "concat(name, '+')")
                 .unwrap();
         }
-        Op::Equality(id) => {
+        Op::Equality(own_spec, id) => {
             let m = catalog.metadata();
-            if m.format_version() as u8 == 2 {
-                let name = format!("eq-{}.parquet", m.last_sequence_number());
-                add_deletes(env, catalog, |_| {
-                    vec![equality_delete(env, &name, &[*id, *id + 1])]
-                });
+            if m.format_version() as u8 != 2 {
+                return;
             }
+            let seq = m.last_sequence_number();
+            let spec = if *own_spec {
+                m.default_partition_spec_id()
+            } else {
+                0
+            };
+            add_deletes_in_spec(env, catalog, spec, |_| {
+                [*id, *id + 1]
+                    .iter()
+                    .map(|id| {
+                        let partition = if spec == 0 {
+                            Struct::empty()
+                        } else {
+                            partition_of(catalog, *id)
+                        };
+                        let name = format!("eq-{seq}-{id}.parquet");
+                        equality_delete(env, &name, &[*id], spec, partition)
+                    })
+                    .collect()
+            });
         }
         Op::Compact => compact(env, catalog),
         Op::Rollback(at) => {
@@ -254,13 +335,92 @@ fn equality_deletes_between_other_commits() {
         2,
         &[
             Op::Append(5),
-            Op::Equality(1),
+            Op::Equality(false, 1),
             Op::Append(4),
             Op::Update(true, 3),
-            Op::Equality(5),
+            Op::Equality(false, 5),
             Op::Delete(false, 0),
         ],
     );
+}
+
+/// The files of the older spec keep their deletes, take new ones and lose them again to a
+/// compaction, all after the default spec moved on.
+#[test]
+fn a_spec_change_keeps_the_deletes_of_older_files() {
+    for version in [2, 3] {
+        for (before, after) in [(0, 1), (1, 2), (2, 0), (1, 3)] {
+            check(
+                version,
+                &[
+                    Op::Respec(before),
+                    Op::Append(6),
+                    Op::Delete(true, 1),
+                    Op::Respec(after),
+                    Op::Append(6),
+                    Op::Update(true, 2),
+                    Op::Delete(false, 3),
+                    Op::Compact,
+                    Op::Delete(true, 0),
+                ],
+            );
+        }
+    }
+}
+
+/// An equality delete of a partitioned spec reaches the older files of that spec only, one of the
+/// unpartitioned spec every older file.
+#[test]
+fn equality_deletes_written_under_an_older_spec() {
+    check(
+        2,
+        &[
+            Op::Respec(1),
+            Op::Append(6),
+            Op::Equality(true, 1),
+            Op::Respec(2),
+            Op::Append(6),
+            Op::Equality(true, 3),
+            Op::Equality(false, 7),
+            Op::Append(3),
+            Op::Compact,
+        ],
+    );
+}
+
+/// [`check`] compares the changelog with the scan; these are the rows themselves.
+#[test]
+fn the_changes_across_a_spec_change_are_these_rows() {
+    let env = env();
+    let catalog = Catalog::new(&create(&env, 2, false, &[]));
+    let mut next_id = 0;
+    let mut run = |op: Op| {
+        apply(&env, &catalog, &op, &mut next_id, &[]);
+        catalog.metadata().current_snapshot_id()
+    };
+    run(Op::Respec(1));
+    let from = run(Op::Append(6));
+    run(Op::Equality(true, 1));
+    run(Op::Respec(2));
+    run(Op::Append(2));
+    // Ids 3 and 4 are in files of the identity spec, which a bucket's delete does not reach.
+    run(Op::Equality(true, 3));
+    let to = run(Op::Delete(true, 0)).unwrap();
+    let table = env
+        .rt
+        .block_on(IcebergTable::load(&env.reg, &catalog.location(), "db", "t"))
+        .unwrap();
+    let expected: Rows = [
+        ("0|0|n0", -1),
+        ("1|1|n1", -1),
+        ("2|2|n2", -1),
+        ("4|1|n4", -1),
+        ("6|0|n6", 1),
+        ("7|1|n7", 1),
+    ]
+    .map(|(row, weight)| (row.to_owned(), weight))
+    .into();
+    assert_eq!(delta(&env.rt, &table, from, to), expected);
 }
 
 proptest! {
