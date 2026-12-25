@@ -121,8 +121,8 @@ impl std::fmt::Debug for QueryRun {
 ///
 /// # Errors
 /// A refused start (S0 §5.4), a source, sink, task or checkpoint failure, and
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous or real-time trigger or a start that would fall
-/// back past a damaged checkpoint.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous or real-time trigger, a bounded trigger with a
+/// source that refuses it, or a start that would fall back past a damaged checkpoint.
 pub async fn run_query<C: StartChecks + Sync>(
     run: QueryRun,
     checks: &C,
@@ -134,6 +134,16 @@ pub async fn run_query<C: StartChecks + Sync>(
     let profile = Profile::of_trigger(run.trigger, Duration::ZERO);
     if matches!(profile, Profile::Continuous { .. }) {
         return Err(unsupported("a continuous or real-time trigger"));
+    }
+    let bounded = matches!(
+        run.trigger,
+        StreamTrigger::Once | StreamTrigger::AvailableNow
+    );
+    if bounded && run.lowered.source().refuses_bounded_triggers() {
+        return Err(unsupported(&format!(
+            "Trigger.AvailableNow or Trigger.Once with the source {}, whose messages are still at the broker when the query starts",
+            run.source.name
+        )));
     }
     let writer = WriterId::random();
     let log = CheckpointLog::new(run.root.clone(), writer);

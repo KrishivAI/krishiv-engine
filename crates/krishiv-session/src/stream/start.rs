@@ -95,7 +95,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     })?;
     let facts =
         facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
-    let schema = lowered.schema().clone();
+    let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())
         .flatten();
