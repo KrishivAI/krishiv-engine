@@ -42,6 +42,8 @@ axum = { workspace = true, optional = true }
 tonic = { workspace = true, features = ["router"], optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"], optional = true }
 serde_json = { workspace = true }
+# `krishiv skills install` stages its downloads in temporary folders.
+tempfile = { workspace = true }
 krishiv-client = { workspace = true, features = ["commands"], optional = true }
 # `krishiv health` and the container entrypoint (feature `server`).
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"], optional = true }
@@ -59,7 +61,6 @@ arrow-schema.workspace = true
 futures = { workspace = true, features = ["std"] }
 tonic = { workspace = true, features = ["channel"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
-tempfile.workspace = true
 libmimalloc-sys = { workspace = true, features = ["extended"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 

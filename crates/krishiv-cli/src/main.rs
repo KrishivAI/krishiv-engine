@@ -24,6 +24,7 @@ mod pipe;
 mod repl;
 #[cfg(feature = "server")]
 mod server;
+mod skills;
 mod sql;
 #[cfg(feature = "server")]
 mod stderr_report;
@@ -94,6 +95,8 @@ enum Command {
     /// `krishiv sql`, which exits 1 on a query error).
     #[command(name = "debug-bundle")]
     DebugBundle(bundle::BundleArgs),
+    /// Install the Krishiv skills for coding agents.
+    Skills(skills::SkillsArgs),
     /// Serve read-only MCP tools over stdio (design P2-T095).
     #[cfg(feature = "mcp")]
     Mcp {
@@ -212,6 +215,7 @@ fn run() {
         #[cfg(feature = "platform")]
         Command::Logout(args) => std::process::exit(krishiv_client::commands::run_logout(&args)),
         Command::DebugBundle(args) => std::process::exit(bundle::run(&args)),
+        Command::Skills(args) => std::process::exit(skills::run(&args)),
         #[cfg(feature = "mcp")]
         Command::Mcp { data, allow_root } => {
             std::process::exit(krishiv_mcp::run_stdio(data, allow_root))
