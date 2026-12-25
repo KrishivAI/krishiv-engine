@@ -12,7 +12,8 @@ use crate::error::Mismatch;
 /// The issuer of the identities of GitHub Actions workflows.
 pub const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
 
-/// The identity in a verified signing certificate. Only a [`crate::VerifyBundle`] makes one.
+/// The identity in a signing certificate. It is a claim until [`crate::VerifyBundle::verify`] has proved it; the signer of
+/// a [`crate::CheckedPackage`] is proved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signer {
     /// Who issued the identity.

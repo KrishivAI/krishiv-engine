@@ -140,9 +140,13 @@ fn signer() -> Signer {
 struct Signed(Digest, Signer);
 
 impl VerifyBundle for Signed {
-    fn verify(&self, digest: &Digest, bundle: &[u8]) -> Result<Signer, String> {
-        if *digest == self.0 && bundle == BUNDLE {
-            Ok(self.1.clone())
+    fn claimed(&self, _: &[u8]) -> Result<Signer, String> {
+        Ok(self.1.clone())
+    }
+
+    fn verify(&self, digest: &Digest, bundle: &[u8], claimed: &Signer) -> Result<(), String> {
+        if *digest == self.0 && bundle == BUNDLE && *claimed == self.1 {
+            Ok(())
         } else {
             Err("the signature is for another file".into())
         }

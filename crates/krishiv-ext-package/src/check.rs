@@ -12,16 +12,24 @@ pub const DEFAULT_MAX_PACKAGE_BYTES: usize = 256 << 20;
 
 const MANIFEST: &str = "manifest.toml";
 const COMPONENT: &str = "extension.wasm";
+const NO_VERIFIER: &str = "this build of Krishiv cannot verify signatures";
 const MAX_MANIFEST_BYTES: usize = 64 << 10;
 
-/// Verifies the signature bundle of a package.
+/// Verifies the signature bundle of a package, in two steps: the bundle says who signed, the caller decides whether that
+/// signer is allowed, and only then is the claim proved. So a verifier is never asked to accept just any signer.
 pub trait VerifyBundle {
-    /// Proves that the owner of a signing certificate signed the file with this digest, and gives the identity in
-    /// the certificate. The check covers the certificate chain, the transparency log and the signature.
+    /// Reads who the bundle claims to be signed by. Nothing is proved yet.
+    ///
+    /// # Errors
+    /// In words, why the bundle names no signer that an allow list could hold.
+    fn claimed(&self, bundle: &[u8]) -> Result<Signer, String>;
+
+    /// Proves that exactly this signer signed the file with this digest. The check covers the certificate chain, the
+    /// transparency log and the signature.
     ///
     /// # Errors
     /// In words, what does not hold. Any doubt is an error: the caller treats `Ok` as proof.
-    fn verify(&self, digest: &Digest, bundle: &[u8]) -> Result<Signer, String>;
+    fn verify(&self, digest: &Digest, bundle: &[u8], claimed: &Signer) -> Result<(), String>;
 }
 
 /// The verifier of a build that has none: it refuses every signature.
@@ -29,8 +37,12 @@ pub trait VerifyBundle {
 pub struct NoVerifier;
 
 impl VerifyBundle for NoVerifier {
-    fn verify(&self, _: &Digest, _: &[u8]) -> Result<Signer, String> {
-        Err("this build of Krishiv cannot verify signatures".into())
+    fn claimed(&self, _: &[u8]) -> Result<Signer, String> {
+        Err(NO_VERIFIER.into())
+    }
+
+    fn verify(&self, _: &Digest, _: &[u8], _: &Signer) -> Result<(), String> {
+        Err(NO_VERIFIER.into())
     }
 }
 
@@ -119,12 +131,13 @@ fn run(
     // A bundle that is there has to hold, also where unsigned packages are allowed.
     let signed = match bundle {
         Some(bundle) => {
-            let signer = verifier
-                .verify(&digest, bundle)
-                .map_err(Refusal::Signature)?;
+            let signer = verifier.claimed(bundle).map_err(Refusal::Signature)?;
             let publishers = policy
                 .publishers(&signer, &digest)
                 .map_err(Refusal::Publisher)?;
+            verifier
+                .verify(&digest, bundle, &signer)
+                .map_err(Refusal::Signature)?;
             Some((signer, publishers))
         }
         None if policy.allows_unsigned() => None,

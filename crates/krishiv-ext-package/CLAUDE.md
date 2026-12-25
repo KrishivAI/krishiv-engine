@@ -1,7 +1,7 @@
 # krishiv-ext-package
 
 **Layer:** L2 (depends on `krishiv-common` only among Krishiv crates; `cargo xtask layering`).
-No crate uses it yet: the signature verifier, the SQL commands and the WebAssembly host come in later changes.
+No crate uses it yet: the SQL commands and the WebAssembly host come in later changes.
 
 ## Purpose
 Extension packages (ADR 0064): the `.kext` file, its manifest, the allow list of publishers and the local store.
@@ -9,6 +9,7 @@ Extension packages (ADR 0064): the `.kext` file, its manifest, the allow list of
 ## Key files
 Paths are relative to this crate.
 - `src/check.rs` `check`: the one way from bytes to a `CheckedPackage`, in a fixed order; the trait `VerifyBundle`
+- `src/sigstore.rs` `SigstoreVerifier`: `VerifyBundle` on the `sigstore-verify` crate, offline, with a built-in or a given trust root
 - `src/trust.rs` `TrustPolicy`, allow-list entries (`Publisher`) and `Signer`, the identity a bundle proves
 - `src/manifest.rs` `manifest.toml`, `HOST_API`, names, versions and capabilities
 - `src/archive.rs` the strict in-memory ZIP reader
@@ -20,6 +21,8 @@ Paths are relative to this crate.
   unsigned packages; `TrustPolicy::server` has no such option.
 - Nothing inside a package is parsed before its signature and publisher are checked. (An allowed unsigned package has
   neither.)
+- The signer is compared with the allow list first, as a claim; then the bundle must prove exactly that signer. Never
+  `any_identity`, `skip_tlog_unsafe`, `skip_sct` or `skip_certificate_chain` of `sigstore-verify`.
 - `Store::load` repeats every check with the policy of now. The folder is not trusted.
 - Packages are never unpacked to disk. The ZIP reader refuses what it does not need instead of skipping it.
 - A repository is matched by its number too: a name can be registered again by someone else.
