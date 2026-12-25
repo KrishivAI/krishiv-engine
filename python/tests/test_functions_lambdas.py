@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from krishiv import errors
-from krishiv.sql import DataFrame, SparkSession
+from krishiv.sql import DataFrame, SparkSession, Window
 from krishiv.sql import functions as F
 from krishiv.sql.column import Column
 
@@ -174,11 +174,23 @@ def test_product_is_a_dataframe_aggregate_only() -> None:
     assert error.value.getCondition() == "UNRESOLVED_ROUTINE"
 
 
+def test_distinct_aggregates_have_column_builders() -> None:
+    """Spark 4.2.0 column names and values; the order inside a distinct list is not specified."""
+    df = SparkSession.builder.create().sql("select * from values ('b', 2), ('a', 2), ('a', 3), (null, null) as t(s, n)")
+    result = df.agg(F.sum_distinct("n"), F.listagg_distinct("s"), F.string_agg_distinct("s", "|"))
+    assert result.columns == ["sum(DISTINCT n)", "listagg(DISTINCT s, NULL)", "string_agg(DISTINCT s, |)"]
+    total, joined, piped = result.collect()[0]
+    assert (total, sorted(joined), sorted(piped.split("|"))) == (5, ["a", "b"], ["a", "b"])
+    with pytest.warns(FutureWarning, match="use sum_distinct"):
+        assert df.agg(F.sumDistinct(F.col("n") + 1)).collect()[0][0] == 7
+    with pytest.raises(errors.AnalysisException) as error:
+        df.select(F.sum_distinct("n").over(Window.partitionBy("s"))).collect()
+    assert error.value.getCondition() == "DISTINCT_WINDOW_FUNCTION_UNSUPPORTED"
+
+
 # What the engine lacks: a clear error, never an AttributeError.
 
 UNSUPPORTED = [
-    ("sum_distinct", ("n",)),
-    ("sumDistinct", ("n",)),
     ("unwrap_udt", ("n",)),
     ("window", ("n", "10 minutes")),
     ("current_time", ()),

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from krishiv import _native
 from krishiv.errors import PySparkValueError, not_expected_type, not_implemented, unsupported_feature
 from krishiv.sql import _generated_functions
-from krishiv.sql._function_support import ColumnOrName, _call, _lit, _named, _num_or_col
+from krishiv.sql._function_support import ColumnOrName, _call, _deprecated, _lit, _named, _num_or_col
 from krishiv.sql._generated_functions import *  # noqa: F403  # re-exported through `__all__`
 from krishiv.sql.column import Column, _literal, _operand
 from krishiv.sql.pandas.functions import ArrowUDFType, PandasUDFType, arrow_udf, pandas_udf  # noqa: F401  # re-exported through `__all__`
@@ -169,6 +169,32 @@ def count_distinct(col: ColumnOrName, *cols: ColumnOrName) -> Column:
 
 
 countDistinct = count_distinct
+
+
+def _distinct(name: str, *args: _native.Column) -> Column:
+    """A ``DISTINCT`` call of the aggregate ``name``."""
+    return Column(_native.call_distinct_function(name, list(args)))
+
+
+def sum_distinct(col: ColumnOrName) -> Column:
+    """The sum of the distinct non-NULL values of ``col``."""
+    return _distinct("sum", _named(col, "col"))
+
+
+def sumDistinct(col: ColumnOrName) -> Column:
+    """Deprecated alias of ``sum_distinct``."""
+    _deprecated("Deprecated in 3.4, use sum_distinct instead.")
+    return sum_distinct(col)
+
+
+def listagg_distinct(col: ColumnOrName, delimiter: Column | str | None = None) -> Column:
+    """The distinct non-NULL values of ``col`` concatenated, separated by ``delimiter``."""
+    return _distinct("listagg", _named(col, "col"), _lit(delimiter, "delimiter"))
+
+
+def string_agg_distinct(col: ColumnOrName, delimiter: Column | str | None = None) -> Column:
+    """The distinct non-NULL values of ``col`` concatenated, separated by ``delimiter``."""
+    return _distinct("string_agg", _named(col, "col"), _lit(delimiter, "delimiter"))
 
 
 def log(arg1: ColumnOrName | float, arg2: ColumnOrName | None = None) -> Column:
@@ -344,8 +370,6 @@ def udf(
     else:
         return _create_py_udf(f=f, returnType=returnType, useArrow=useArrow)
 
-
-_DISTINCT = "DISTINCT aggregates have no Column builder yet; use `F.expr`, e.g. `F.expr('sum(DISTINCT c)')`"
 
 # Generators. Each builds the call that ``explode(col)`` is in SQL; the DataFrame API turns it into a ``Generate``
 # node (a generator in ``select`` / ``withColumn``).
@@ -545,26 +569,6 @@ def product(col: ColumnOrName) -> Column:
 
 # The functions below exist under PySpark's names and fail with ``PySparkNotImplementedError`` (a
 # ``NotImplementedError``) where the engine, or the Python mapping of a type, is missing.
-
-
-def sum_distinct(col: ColumnOrName) -> Column:
-    """Not available: DISTINCT aggregates have no Column builder yet."""
-    raise not_implemented(f"F.sum_distinct ({_DISTINCT})")
-
-
-def sumDistinct(col: ColumnOrName) -> Column:
-    """Not available: DISTINCT aggregates have no Column builder yet."""
-    raise not_implemented(f"F.sumDistinct ({_DISTINCT})")
-
-
-def listagg_distinct(col: ColumnOrName, delimiter: Any = None) -> Column:
-    """Not available: DISTINCT aggregates have no Column builder yet."""
-    raise not_implemented(f"F.listagg_distinct ({_DISTINCT})")
-
-
-def string_agg_distinct(col: ColumnOrName, delimiter: Any = None) -> Column:
-    """Not available: DISTINCT aggregates have no Column builder yet."""
-    raise not_implemented(f"F.string_agg_distinct ({_DISTINCT})")
 
 
 def bucket(numBuckets: Any, col: ColumnOrName) -> Column:
