@@ -364,6 +364,14 @@ SQLSTATE `KD001`. Only operators see its details: a server sends a client the me
 <message>
 ~~~
 
+## KRISHIV_ICEBERG_METADATA_UNREADABLE
+
+SQLSTATE `22000`.
+
+~~~text
+The Iceberg metadata file <path> cannot be used: it <reason>. The catalog names this file as the table's current metadata. If the file is damaged, restore it or point the catalog at an earlier metadata file of the table.
+~~~
+
 ## KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED
 
 SQLSTATE `55000`.

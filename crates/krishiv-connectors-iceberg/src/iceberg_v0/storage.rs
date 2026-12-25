@@ -26,7 +26,7 @@ use iceberg::io::{
     StorageConfig, StorageFactory,
 };
 use iceberg::{Error, ErrorKind, Runtime};
-use krishiv_common::error::{FailedReadFileFileNotExist, InternalError, KrishivError};
+use krishiv_common::error::{ErrorClass, FailedReadFileFileNotExist, InternalError, KrishivError};
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::{FileRef, IoContext};
 use serde::{Deserialize, Serialize};
@@ -189,6 +189,20 @@ pub(crate) fn from_iceberg(e: Error) -> KrishivError {
         message: format!("iceberg-rust: {e}"),
     }
     .into()
+}
+
+/// Deletes `path`, a file no table names, best effort: a failure leaves an orphan, never a wrong
+/// table, so it is logged and does not fail the caller. Whether the file is gone: a file that is
+/// already missing (its write failed) is, without a warning.
+pub(crate) async fn delete_or_warn(io: &FileIO, path: &str) -> bool {
+    let Err(error) = io.delete(path).await.map_err(from_iceberg) else {
+        return true;
+    };
+    if error.error_class() == ErrorClass::FailedReadFileFileNotExist {
+        return true;
+    }
+    tracing::warn!(%path, %error, "a file left by an Iceberg write could not be deleted");
+    false
 }
 
 /// The factory iceberg-rust builds [`KrishivStorage`] from: a registration name.

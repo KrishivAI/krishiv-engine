@@ -1794,6 +1794,7 @@ Krishiv raises.
 | [`KRISHIV_ICEBERG_EXPIRE_FAILED`](krishiv.md#krishiv_iceberg_expire_failed) | `40001` |
 | [`KRISHIV_ICEBERG_EXPIRE_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_expire_state_unknown) | `40003` |
 | [`KRISHIV_ICEBERG_INVALID_DELETES`](krishiv.md#krishiv_iceberg_invalid_deletes) | `KD001` |
+| [`KRISHIV_ICEBERG_METADATA_UNREADABLE`](krishiv.md#krishiv_iceberg_metadata_unreadable) | `22000` |
 | [`KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED`](krishiv.md#krishiv_iceberg_orphan_location_shared) | `55000` |
 | [`KRISHIV_ICEBERG_ORPHAN_PATH_UNREADABLE`](krishiv.md#krishiv_iceberg_orphan_path_unreadable) | `22000` |
 | [`KRISHIV_ICEBERG_OVERWRITE_PARTIAL_FILE`](krishiv.md#krishiv_iceberg_overwrite_partial_file) | `22000` |

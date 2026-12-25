@@ -16,7 +16,9 @@ use iceberg::compression::CompressionCodec;
 use iceberg::io::FileIO;
 use iceberg::spec::{TableMetadata, TableMetadataBuilder};
 use iceberg::{MetadataLocation, TableRequirement, TableUpdate};
-use krishiv_common::error::{InternalError, KrishivError, KrishivIcebergCommitFailed};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivIcebergCommitFailed, KrishivIcebergMetadataUnreadable,
+};
 use krishiv_io::PutIfAbsent;
 
 use super::commit::{CommitOutcome, CommitTable, REMOVED};
@@ -79,20 +81,10 @@ impl MetastoreCommit {
             self.max_metadata_bytes,
         )
         .await?;
-        let json = gunzipped(&bytes, self.max_metadata_bytes).map_err(|e| {
-            KrishivError::from(InternalError {
-                message: format!("the Iceberg metadata file {} {e}", pointer.location),
-            })
-        })?;
+        let json = gunzipped(&bytes, self.max_metadata_bytes)
+            .map_err(|e| unreadable(&pointer.location, e))?;
         let metadata: TableMetadata = serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
-            .map_err(|e| {
-                KrishivError::from(InternalError {
-                    message: format!(
-                        "the Iceberg metadata file {} does not parse: {e}",
-                        pointer.location
-                    ),
-                })
-            })?;
+            .map_err(|e| unreadable(&pointer.location, format!("does not parse: {e}")))?;
         // The file may name a table location the rules refuse; the append path writes data files,
         // manifests and the manifest list there before the commit's own check, so refuse it here.
         self.store.check_location(metadata.location())?;
@@ -320,6 +312,15 @@ impl CommitTable for MetastoreCommit {
         let (pointer, metadata) = self.read_current().await?;
         Ok((metadata, Some(pointer.location)))
     }
+}
+
+/// The metadata file at `path` cannot be used; `reason` continues "the file ...".
+fn unreadable(path: &str, reason: String) -> KrishivError {
+    KrishivIcebergMetadataUnreadable {
+        path: path.to_owned(),
+        reason,
+    }
+    .into()
 }
 
 #[cfg(test)]
