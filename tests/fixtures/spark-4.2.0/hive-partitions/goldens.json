@@ -5153,7 +5153,7 @@
        "a  "
       ],
       "storage": {
-       "location": "{WH}/type_char_ds/k=a  ",
+       "location": "{WH}/type_char_ds/k=a",
        "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
        "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
        "serde_parameters": {
@@ -5251,7 +5251,7 @@
        "a  "
       ],
       "storage": {
-       "location": "{WH}/type_char_hive/k=a  ",
+       "location": "{WH}/type_char_hive/k=a",
        "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
        "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
        "serde_parameters": {
