@@ -255,8 +255,8 @@ pub fn instance_budget(config: &Config) -> Arc<InstanceBudget> {
 /// The state side of one start: the [`StartChecks`] of [`start`](super::start), then
 /// [`open`](Self::open).
 ///
-/// The checks claim what the state needs before anything is cloned or opened. Dropping this after
-/// a refused start gives the claim back.
+/// The checks claim what the state needs before anything is cloned or opened. A start that is
+/// refused or fails to open keeps its claim here, for another try; dropping this gives it back.
 pub struct StateStart {
     state: QueryState,
     plan: StatePlan,
@@ -392,10 +392,14 @@ impl StateStart {
     }
 
     /// Opens the state of a start that passed its checks: from its restored manifest, or empty.
+    /// The claim moves into the [`OpenState`].
     ///
     /// # Errors
-    /// The backend's error, after the instances already opened were closed.
-    pub async fn open(self, started: &Started) -> Result<OpenState, KrishivError> {
+    /// The backend's error, after the instances already opened were closed. The claim stays here,
+    /// so a retry on this start cannot lose its place to another query. Opens cut short by the
+    /// error end in the background: until they do, the process may hold up to 16 instances more
+    /// than it counts once the claim is given back. After [`OpenState::close`] the count is exact.
+    pub async fn open(&self, started: &Started) -> Result<OpenState, KrishivError> {
         let manifest = started.restored.as_ref();
         let partitions = self.partitions(manifest);
         // The checks claimed this already, unless the caller skipped them.
@@ -455,7 +459,8 @@ impl StateStart {
             }
             drop(opened);
             if let Some(e) = failed {
-                drop(state.close().await);
+                let claim = state.close().await;
+                *self.claim.lock().unwrap_or_else(PoisonError::into_inner) = claim;
                 return Err(e);
             }
         }

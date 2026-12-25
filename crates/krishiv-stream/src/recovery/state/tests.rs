@@ -427,7 +427,7 @@ mod durable {
         let (budget, pool) = (InstanceBudget::new(16), pool(3 * PER_INSTANCE));
         let checks = starting(&state, plan(4), &budget, &pool);
         let r = start(&log().await, &config(&state), &checks).await;
-        assert!(r.is_err());
+        assert_eq!(class(&r), Some(ErrorClass::UnableToAcquireMemory));
         drop(checks);
         assert_eq!(state_files(&store).await, 0);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
@@ -464,6 +464,27 @@ mod durable {
         assert_eq!(started.generation, 1);
         let open = checks.open(&started).await.unwrap();
         assert_eq!(rows(&open, 1).await, expected(4, 1));
+        assert_eq!(budget.reserved(), 4);
+        drop(open.close().await);
+        assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// The claim outlives the failed open, so no other query can take its place before the retry.
+    #[tokio::test]
+    async fn an_open_that_fails_keeps_its_claim_for_the_retry() {
+        let (_, state) = durable();
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let mut started = start(&log().await, &config(&state), &checks).await.unwrap();
+        // The backend refuses these: they are another backend's.
+        started.restored = Some(manifest(1, 0, 4, made_up(4)));
+        assert!(checks.open(&started).await.is_err());
+        assert_eq!(budget.reserved(), 4);
+        assert!(pool.reserved() >= 4 * PER_INSTANCE);
+        assert!(budget.reserve(1).is_err());
+
+        started.restored = None;
+        let open = checks.open(&started).await.unwrap();
         assert_eq!(budget.reserved(), 4);
         drop(open.close().await);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));

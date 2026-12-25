@@ -13,7 +13,7 @@ use krishiv_state::{StateHandle, StateNamespace, VerifyDepth, VerifyError};
 use super::super::store::MemoryCheckpointStore;
 use super::*;
 use crate::checkpoint_file::WriterId;
-use crate::log_entry::{EntryBody, EntryHeader, StartBody, encode_entry, entry_path};
+use crate::log_entry::{EntryBody, EntryHeader, OperatorBody, StartBody, encode_entry, entry_path};
 use crate::manifest::tests::sample;
 use krishiv_types::stream::EpochId;
 
@@ -189,6 +189,29 @@ async fn a_newer_generations_start_alone_ends_the_sweep() {
     store.put_if_absent(&entry_path(11), &bytes).await.unwrap();
     assert!(matches!(sweeper.sweep().await, SweepOutcome::Superseded));
     assert!(backend.sweeps.lock().unwrap().is_empty());
+}
+
+/// A fence has no generation and names no state: the run it stops still sweeps until a newer one
+/// starts.
+#[tokio::test]
+async fn a_fence_neither_ends_the_sweep_nor_hides_a_manifest() {
+    let (store, backend, sweeper) = sweeper(4);
+    land(&store, 9, 3, &[b"old"]).await;
+    land(&store, 10, 4, &[b"a"]).await;
+    let start = EntryHeader::start(None, None, 4);
+    let below = EntryHeader::checkpoint(&start, None, 4, EpochId(10));
+    let bytes = encode_entry(
+        &EntryHeader::operator(Some(&below), 7),
+        &EntryBody::Fence(OperatorBody { update_id: None }),
+        WriterId::random(),
+    )
+    .unwrap();
+    store.put_if_absent(&entry_path(11), &bytes).await.unwrap();
+    assert!(matches!(sweeper.sweep().await, SweepOutcome::Swept(_)));
+    let sweeps = backend.sweeps.lock().unwrap();
+    let mut named = handles(&sweeps[0].1);
+    named.sort_unstable();
+    assert_eq!(named, [&b"a"[..], b"old"]);
 }
 
 #[tokio::test]
