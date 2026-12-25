@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+//! Tests of the outcome and version that a write puts on the `finished` event.
+
 use krishiv_exec::planner::SkipReason;
 use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 
