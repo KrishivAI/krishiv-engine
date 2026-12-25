@@ -982,3 +982,33 @@ fn merging_an_empty_buffer_keeps_the_other_side_from_spark_43() {
         );
     }
 }
+
+/// Spark 4.2 finishes an aggregation through a merge into an empty buffer, so
+/// a mean too large to square makes the variance NaN; a window frame and 4.3
+/// keep the updated `0.0`.
+#[test]
+fn an_overflowing_mean_is_nan_only_after_a_4_2_final_merge() {
+    for (spark_4_3, in_phases, nan) in [
+        (false, true, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let mut a = acc(&VarSamp, false, 1).moment_rules(MomentRules {
+            legacy_nan: false,
+            spark_4_3,
+        });
+        if in_phases {
+            a = a.in_phases();
+        }
+        a.update(
+            &[0, 0],
+            &[doubles(&some(&[1e308, 1e308]))],
+            &Weights::Const(1),
+        )
+        .unwrap();
+        let v = a.evaluate(&[0]).unwrap();
+        let v = v.as_primitive::<Float64Type>().value(0);
+        assert_eq!(v.is_nan(), nan, "{spark_4_3} {in_phases}: {v}");
+        assert!(nan || v == 0.0, "{v}");
+    }
+}

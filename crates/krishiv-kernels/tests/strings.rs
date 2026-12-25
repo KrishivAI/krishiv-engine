@@ -536,6 +536,7 @@ fn mask_replaces_each_class_or_retains_on_null() {
             S::Scalar(l),
             S::Scalar(d),
             S::Scalar(o),
+            SparkVersion::V4_2,
         )
         .unwrap()
     };
@@ -569,6 +570,7 @@ fn mask_replaces_each_class_or_retains_on_null() {
         S::Scalar(Some("l")),
         S::Scalar(Some("d")),
         S::Scalar(Some("o")),
+        SparkVersion::V4_2,
     )
     .unwrap();
     assert_eq!(
@@ -584,6 +586,7 @@ fn mask_replaces_each_class_or_retains_on_null() {
         S::Scalar(Some("x")),
         S::Scalar(Some("n")),
         S::Scalar(None),
+        SparkVersion::V4_2,
     )
     .unwrap();
     assert_eq!(rows(&out), [Some("xnⅫⅻn".to_owned())]);
@@ -600,12 +603,24 @@ fn mask_classifies_like_spark_beyond_ascii() {
         S::Scalar(Some("l")),
         S::Scalar(Some("d")),
         S::Scalar(Some("o")),
+        SparkVersion::V4_2,
     )
     .unwrap();
     assert_eq!(
         rows(&out),
         [Some("Ulodoooo".to_owned()), Some("looloo".to_owned())]
     );
+    // 4.3 works on code points: one `otherChar` per astral scalar.
+    let out = mask(
+        S::Array(&strs(&[Some("a\u{1F600}b\u{1D400}")])),
+        S::Scalar(Some("U")),
+        S::Scalar(Some("l")),
+        S::Scalar(Some("d")),
+        S::Scalar(Some("o")),
+        SparkVersion::V4_3,
+    )
+    .unwrap();
+    assert_eq!(rows(&out), [Some("lolo".to_owned())]);
     // A NULL `otherChar` retains the character: Spark keeps both UTF-16
     // units, which is the one scalar, not two copies of it.
     let out = mask(
@@ -614,6 +629,7 @@ fn mask_classifies_like_spark_beyond_ascii() {
         S::Scalar(Some("l")),
         S::Scalar(Some("d")),
         S::Scalar(None),
+        SparkVersion::V4_2,
     )
     .unwrap();
     assert_eq!(rows(&out), [Some("l\u{1F600}".to_owned())]);
@@ -629,6 +645,7 @@ fn mask_counts_the_last_bmp_scalar_as_one_utf16_unit() {
         S::Scalar(Some("l")),
         S::Scalar(Some("d")),
         S::Scalar(Some("o")),
+        SparkVersion::V4_2,
     )
     .unwrap();
     assert_eq!(rows(&out), [Some("o".to_owned()), Some("oo".to_owned())]);

@@ -171,7 +171,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 )?))
             })
         }
-        ("mask", "SSSSS") => Binding::new(text, |x: &Inputs<'_>| {
+        ("mask", "SSSSS") => Binding::new(text, move |x: &Inputs<'_>| {
             let (s, u, l, d, o) = (x.str(0)?, x.str(1)?, x.str(2)?, x.str(3)?, x.str(4)?);
             Ok(utf8(string::mask(
                 s.operand(),
@@ -179,6 +179,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 l.operand(),
                 d.operand(),
                 o.operand(),
+                ctx.spark_version(),
             )?))
         }),
         ("lpad" | "rpad", "SI" | "SIS" | "BI" | "BIB") => {

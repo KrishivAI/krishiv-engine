@@ -43,7 +43,11 @@ pub(super) fn specs() -> Vec<Spec> {
     out.extend(scalar(&["json_object_keys"], &strict, array_result));
     out.extend(scalar(
         &["get_json_object"],
-        &Inputs::Expects(vec![exact(DataType::String), exact(DataType::String)]),
+        // `ExpectsInputTypes` as well: every release refuses a number or a timestamp.
+        &Inputs::Expects(vec![
+            InputType::Strict(DataType::String),
+            InputType::Strict(DataType::String),
+        ]),
         string_result,
     ));
     // `JSON_TABLE`'s lowering: the row texts (path and flag literal), then each column's value or existence.

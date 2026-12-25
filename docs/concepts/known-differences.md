@@ -214,6 +214,27 @@ The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as
 errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
 column with an alias to read it by name.
 
+## Literal arguments that Spark's interpreter answers differently
+
+Spark folds a call with literal arguments through its interpreted path, which differs from its generated code for two
+functions. Krishiv gives the generated-code answer, the one Spark returns for the same values read from a column.
+
+- `slice(a, start, length)` with `start + length` past the `INT` range: Spark's folded literal is `[]`; Krishiv returns
+  the elements from `start` to the end.
+- `levenshtein(a, b, NULL)`: Spark's folded literal is `-1`; Krishiv returns NULL.
+
+## Results that follow 4.0 under the Spark 3.5 profile
+
+- With ANSI off, `smallint(<timestamp>)` and `tinyint(<timestamp>)` are NULL when the epoch seconds do not fit; Spark 3.5
+  wraps them (`smallint(TIMESTAMP '2024-01-02 03:04:05')` is `32037`). Spark 4.0 and later return NULL.
+- A `DECIMAL(38,0)` value outside the range of the common type, compared with a decimal such as `0.1` (`>=`, `BETWEEN`),
+  gives `false`; Spark 3.5 gives NULL with ANSI off and `NUMERIC_VALUE_OUT_OF_RANGE` with ANSI on. Spark 4.0 and later give `false`.
+
+## `version()` has no build hash
+
+`version()` returns the first release of the profile's line (`4.0.0` for every 4.0.x client). Spark returns the running
+release and its git hash (`4.0.5 <hash>`).
+
 ## Errors without Spark's position or class
 
 - `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
@@ -221,6 +242,10 @@ column with an alias to read it by name.
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
   zone that does not exist give NULL; Spark refuses the zone.
+- A timestamp arithmetic overflow carries SQLSTATE `22008`; Spark 4.2.0 and 4.3.0 let a Java exception through, with
+  no error class or SQLSTATE.
+- With ANSI on, a cast of binary that is not UTF-8 to string fails with `INVALID_UTF8_STRING`; Spark returns the
+  bytes. Arrow strings, which Krishiv's columns are, must be UTF-8.
 
 ## Spark internal errors, reproduced by class
 
