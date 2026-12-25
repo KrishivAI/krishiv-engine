@@ -923,10 +923,35 @@ pub(crate) async fn expire(
     .into())
 }
 
+/// Why [`gunzipped`] refused a metadata file: a damaged file and an intact one over the limit need
+/// different answers from the user.
+#[derive(Debug)]
+pub(crate) enum GunzipError {
+    /// The data does not decompress, and why.
+    Broken(String),
+    /// It is longer than this limit, in bytes.
+    TooLarge(u64),
+}
+
+impl std::fmt::Display for GunzipError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Broken(why) => write!(f, "does not decompress: {why}"),
+            Self::TooLarge(max) => write!(
+                f,
+                "decompresses past krishiv.catalog.maxMetadataBytes ({max} bytes)"
+            ),
+        }
+    }
+}
+
 /// The JSON of a gzip metadata file (`*.gz.metadata.json`, found by its magic number as
 /// iceberg-rust's `TableMetadata::read_from` does), at most `max_bytes` of it; `None` for a plain
 /// file.
-pub(crate) fn gunzipped(bytes: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
+///
+/// # Errors
+/// [`GunzipError`]: the data is broken, or is longer than `max_bytes`.
+pub(crate) fn gunzipped(bytes: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>, GunzipError> {
     use std::io::Read as _;
     if !bytes.starts_with(&[0x1f, 0x8b]) {
         return Ok(None);
@@ -935,11 +960,9 @@ pub(crate) fn gunzipped(bytes: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>,
     flate2::read::GzDecoder::new(bytes)
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut out)
-        .map_err(|e| format!("does not decompress: {e}"))?;
+        .map_err(|e| GunzipError::Broken(e.to_string()))?;
     if out.len() as u64 > max_bytes {
-        return Err(format!(
-            "decompresses past krishiv.catalog.maxMetadataBytes ({max_bytes} bytes)"
-        ));
+        return Err(GunzipError::TooLarge(max_bytes));
     }
     Ok(Some(out))
 }
@@ -990,7 +1013,7 @@ pub(crate) async fn checked_load_located(
     let bytes = read_capped(io, "metadata file", &location, None, max_bytes)
         .await
         .map_err(|e| refused(&location, &e.to_string()))?;
-    let json = gunzipped(&bytes, max_bytes).map_err(|e| refused(&location, &e))?;
+    let json = gunzipped(&bytes, max_bytes).map_err(|e| refused(&location, &e.to_string()))?;
     let file: TableMetadata = serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
         .map_err(|e| refused(&location, &format!("does not parse: {e}")))?;
     let ids =

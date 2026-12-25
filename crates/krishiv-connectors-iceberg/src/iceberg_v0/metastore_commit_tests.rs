@@ -348,6 +348,25 @@ fn a_damaged_metadata_file_is_named() {
     }
 }
 
+/// An intact gzip metadata file that decompresses past the limit is a limit error, not a damaged
+/// file: its answer is to raise the limit, not to restore the file.
+#[test]
+fn a_metadata_file_over_the_limit_is_not_called_damaged() {
+    use std::io::Write as _;
+    let f = fixture_capped(&[], 50_000);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&[b' '; 100_000]).unwrap();
+    let at = f.store.location();
+    std::fs::write(local_path(&at), gz.finish().unwrap()).unwrap();
+    let e = f.c.env.rt.block_on(f.commit.load(false)).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivCatalogLimitExceeded);
+    let text = e.to_string();
+    assert!(
+        text.contains(&at) && text.contains("krishiv.catalog.maxMetadataBytes"),
+        "{text}"
+    );
+}
+
 /// The swap's answers: a conflict and a failure delete the new file (the pointer never named
 /// it); an unknown answer keeps it, as the table may point at it.
 #[test]

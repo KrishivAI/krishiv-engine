@@ -87,7 +87,7 @@ use arrow_array::{
 use arrow_schema::{DataType, TimeUnit};
 use iceberg::spec::{PartitionSpecRef, PrimitiveType, SchemaRef, Struct, TableMetadata, Type};
 use krishiv_common::config::Config;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{ErrorClass, InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::io::upload::Upload;
@@ -99,9 +99,9 @@ use super::data_file::{DataLocations, WrittenDataFile, file_name, partition_tupl
 use super::lineage;
 use super::scan::{iceberg_type, plan_transform, schema_fields, variant_fields};
 use super::statistics_file::{TaskSketches, task_dropped};
-use super::storage::Registered;
 #[cfg(test)]
 use super::storage::StorageRegistration;
+use super::storage::{Registered, warn_left};
 use super::types::arrow_schema;
 use super::write_metrics::WriteMetricsConfig;
 use crate::plan::file_metrics::{file_metrics, variant_metrics};
@@ -460,7 +460,7 @@ impl DataFileWriter {
         }
         while let Some(f) = self.finished.last() {
             // Best effort: a file left behind is not in any manifest.
-            let _ = self.io.delete_pinned(&f.store, &f.at.path).await;
+            delete_finished(&self.io, f).await;
             self.finished.pop();
         }
         let held = self.mem.size();
@@ -703,6 +703,16 @@ impl DataFileWriter {
     }
 }
 
+/// Deletes a finished data file no manifest names, best effort: a failure leaves an orphan and is
+/// logged. A file that is already gone is no failure.
+async fn delete_finished(io: &IoContext, f: &Finished) {
+    if let Err(error) = io.delete_pinned(&f.store, &f.at.path).await
+        && error.error_class() != ErrorClass::FailedReadFileFileNotExist
+    {
+        warn_left(&f.at.display, &error);
+    }
+}
+
 impl Drop for DataFileWriter {
     fn drop(&mut self) {
         if self.done {
@@ -717,7 +727,7 @@ impl Drop for DataFileWriter {
         let io = self.io.clone();
         let delete = async move {
             for f in files {
-                let _ = io.delete_pinned(&f.store, &f.at.path).await;
+                delete_finished(&io, &f).await;
             }
         };
         // The I/O runtime first: it outlives a query's compute runtime, which

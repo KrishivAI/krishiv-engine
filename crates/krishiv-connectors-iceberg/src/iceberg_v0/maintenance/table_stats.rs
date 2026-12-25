@@ -34,6 +34,7 @@ use super::super::commit::{Budget, CommitClock, CommitOutcome, CommitTable, REMO
 use super::super::scan::iceberg_type;
 use super::super::sink::{WriteTarget, io_clock, random_uuid};
 use super::super::statistics_file::{SketchColumn, TaskSketches, write_puffin};
+use super::super::storage::delete_or_warn;
 use super::sort_order::{field_text, type_text};
 
 fn bad(message: String) -> KrishivError {
@@ -279,7 +280,7 @@ impl IcebergTableStats {
         let file = match write_puffin(io, self.snapshot_id, sequence_number, blobs, &path).await {
             Ok(file) => file,
             Err(e) => {
-                let _ = io.delete(&path).await;
+                delete_or_warn(io, &path).await;
                 return Err(e);
             }
         };
@@ -292,7 +293,7 @@ impl IcebergTableStats {
         match commit.run(meta, file).await {
             Ok(()) => Ok(path),
             Err(Failure::NotApplied(e)) => {
-                let _ = io.delete(&path).await;
+                delete_or_warn(io, &path).await;
                 Err(e)
             }
             Err(Failure::Unknown(e)) => Err(e),
