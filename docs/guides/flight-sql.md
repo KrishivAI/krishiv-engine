@@ -71,10 +71,10 @@ string that holds `${name}` is changed by a server and kept by `krishiv:///`.
 ### SQLAlchemy (`krishiv-sqlalchemy`)
 
 For SQLAlchemy, and for pandas `read_sql` and `to_sql`, the `krishiv-sqlalchemy` package adds a dialect on top of
-`krishiv.dbapi`:
+`krishiv.dbapi`. It is Alpha and not on PyPI yet: install it from a checkout.
 
 ```bash
-pip install krishiv-sqlalchemy
+pip install ./integrations/krishiv-sqlalchemy
 ```
 
 <!-- no-run: needs a running Flight SQL server and the krishiv-sqlalchemy package -->

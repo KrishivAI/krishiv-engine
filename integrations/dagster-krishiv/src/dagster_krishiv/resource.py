@@ -13,6 +13,12 @@ from dagster import ConfigurableResource
 from dagster_krishiv.target import DEFAULT_PORT, Target
 
 
+def _use(name: str) -> str:
+    """The ``USE`` of a schema. One part is a namespace even when a catalog has its name."""
+    keyword = "USE" if "." in name else "USE NAMESPACE"
+    return f"{keyword} {_quote(name)}"
+
+
 def _quote(schema: str) -> str:
     return ".".join("`" + part.replace("`", "``") + "`" for part in schema.split("."))
 
@@ -43,7 +49,7 @@ class KrishivResource(ConfigurableResource):
         with dbapi.connect(target.flight_uri, db_kwargs=options, autocommit=True) as connection:
             if self.database:
                 with connection.cursor() as cursor:
-                    cursor.execute(f"USE {_quote(self.database)}")
+                    cursor.execute(_use(self.database))
                     cursor.fetch_arrow_table()
             yield connection
 

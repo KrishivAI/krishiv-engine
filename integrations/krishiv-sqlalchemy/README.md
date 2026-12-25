@@ -3,8 +3,10 @@
 The [SQLAlchemy](https://www.sqlalchemy.org/) dialect for [Krishiv](https://krishiv.ai), a Spark-compatible engine.
 It runs on `krishiv.dbapi`, so the engine can run in the Python process or in a `krishiv server`.
 
+It is Alpha and not on PyPI yet: install it from a checkout.
+
 ```bash
-pip install krishiv-sqlalchemy
+pip install ./integrations/krishiv-sqlalchemy
 ```
 
 It needs SQLAlchemy 2.0.57 or later, below 2.2.

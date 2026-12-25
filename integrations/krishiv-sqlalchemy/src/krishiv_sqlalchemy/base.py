@@ -196,8 +196,9 @@ class KrishivDialect(default.DefaultDialect):
         # SQLAlchemy cuts pages by rows only; the server also limits a statement's bytes.
         widest = max((_estimated_bytes(row) for row in parameters), default=0)
         size = context.execution_options.get("insertmanyvalues_page_size", self.insertmanyvalues_page_size)
-        if widest and widest * size > _MAX_STATEMENT_BYTES:
-            fits = max(1, (_MAX_STATEMENT_BYTES - len(statement)) // widest)
+        room = _MAX_STATEMENT_BYTES - len(statement.encode())
+        if widest and widest * size > room:
+            fits = max(1, room // widest)
             context.execution_options = context.execution_options.union({"insertmanyvalues_page_size": min(size, fits)})
         return super()._deliver_insertmanyvalues_batches(
             connection, cursor, statement, parameters, generic_setinputsizes, context

@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import event, exc
+from sqlalchemy.engine import default
 
-from krishiv_sqlalchemy import MAP, STRUCT, TIMESTAMP_NTZ, TINYINT, VARIANT, KrishivDialect, KrishivTLSDialect
+from krishiv_sqlalchemy import MAP, STRUCT, TIMESTAMP_NTZ, TINYINT, VARIANT, KrishivDialect, KrishivTLSDialect, base
 from krishiv_sqlalchemy.types import parse_type
 
 
@@ -212,3 +213,47 @@ def test_a_closed_connection_is_a_disconnect(engine: sa.Engine) -> None:
         assert raised.value.connection_invalidated
     with engine.connect() as c:
         assert c.exec_driver_sql("SELECT 1").scalar() == 1
+
+
+@pytest.mark.parametrize("spare", [-1, 0, 1])
+def test_a_page_of_rows_leaves_room_for_the_statement(monkeypatch: pytest.MonkeyPatch, spare: int) -> None:
+    pages: list[int] = []
+
+    def deliver(self: Any, *args: Any) -> None:
+        context = args[-1]
+        pages.append(context.execution_options.get("insertmanyvalues_page_size", 4))
+
+    class Context:
+        execution_options: Any = sa.util.immutabledict()
+
+    statement = "INSERT INTO t VALUES (?)"
+    monkeypatch.setattr(default.DefaultDialect, "_deliver_insertmanyvalues_batches", deliver)
+    # Four rows of one width fill the limit, give or take, before the statement is counted.
+    widest = base._MAX_STATEMENT_BYTES // 4
+    monkeypatch.setattr(base, "_estimated_bytes", lambda _: widest + spare)
+    dialect = KrishivDialect()
+    dialect.insertmanyvalues_page_size = 4
+    dialect._deliver_insertmanyvalues_batches(None, None, statement, [(b"",)], None, Context())
+    assert pages[0] * (widest + spare) + len(statement) <= base._MAX_STATEMENT_BYTES
+
+
+def test_checkout_recovers_after_its_schema_was_dropped(engine: sa.Engine, name: str) -> None:
+    schema = f"{name}_gone"
+    with engine.connect() as c:
+        c.exec_driver_sql(f"CREATE SCHEMA {schema}")
+    own = sa.create_engine(f"krishiv:///{schema}", pool_size=1, max_overflow=0)
+    try:
+        with own.connect() as c:
+            c.exec_driver_sql("USE default")
+        with engine.connect() as c:
+            c.exec_driver_sql(f"DROP SCHEMA {schema}")
+        with pytest.raises(exc.DBAPIError), own.connect():
+            pass
+        with engine.connect() as c:
+            c.exec_driver_sql(f"CREATE SCHEMA {schema}")
+        with own.connect() as c:
+            assert c.exec_driver_sql("SELECT current_schema()").scalar() == schema
+    finally:
+        own.dispose()
+        with engine.connect() as c:
+            c.exec_driver_sql(f"DROP SCHEMA IF EXISTS {schema}")

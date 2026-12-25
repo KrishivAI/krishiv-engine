@@ -42,3 +42,10 @@ def test_the_spark_address_takes_a_token_without_tls_only_by_the_name_localhost(
     for host in ("127.0.0.1", "::1"):
         with pytest.raises(ValueError, match="only to `localhost`"):
             _ = Target(host=host, token="t").spark_connect_url
+
+
+def test_a_one_part_database_is_never_read_as_a_catalog() -> None:
+    from dagster_krishiv.resource import _use
+
+    assert _use("sales") == "USE NAMESPACE `sales`"
+    assert _use("lake.sales") == "USE `lake`.`sales`"

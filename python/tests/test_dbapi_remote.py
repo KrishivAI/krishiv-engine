@@ -113,7 +113,7 @@ def test_results_equal_the_embedded_engine(server: _Server) -> None:
 
 def test_parameters_errors_and_row_counts(server: _Server) -> None:
     with _connect(server) as c:
-        values = ["it's ? ${spark.app.name}", 7, 1.5, True, Decimal("2.50"), dt.date(2024, 1, 1), b"\x01", None]
+        values = ["it's ? $name", 7, 1.5, True, Decimal("2.50"), dt.date(2024, 1, 1), b"\x01", None]
         assert list(_all(c, "SELECT ?, ?, ?, ?, ?, ?, ?, ?", values)[0]) == values
         cursor = c.cursor()
         for i in range(200):
@@ -127,6 +127,12 @@ def test_parameters_errors_and_row_counts(server: _Server) -> None:
         with pytest.raises(dbapi.ProgrammingError, match="TABLE_OR_VIEW_NOT_FOUND"):
             _all(c, "SELECT * FROM no_such_table_anywhere")
         assert _all(c, "SELECT 1") == [(1,)]
+
+
+def test_a_server_substitutes_in_bound_strings(server: _Server) -> None:
+    """The documented difference from ``krishiv:///``: an unset key leaves the empty string."""
+    with _connect(server) as c:
+        assert _all(c, "SELECT ?", ["a ${krishiv.test.unset} b"]) == [("a  b",)]
 
 
 def test_schema_and_conf(server: _Server) -> None:

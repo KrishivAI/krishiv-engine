@@ -110,7 +110,7 @@ class KrishivHook(DbApiHook):
         if schema:
             try:
                 cursor = connection.cursor()
-                cursor.execute(f"USE {_quote(schema)}")
+                cursor.execute(_use(schema))
                 cursor.close()
             except Exception:
                 connection.close()
@@ -125,6 +125,12 @@ class KrishivHook(DbApiHook):
 
     def get_openlineage_database_info(self, connection: Any) -> None:
         return None
+
+
+def _use(name: str) -> str:
+    """The ``USE`` of a schema. One part is a namespace even when a catalog has its name."""
+    keyword = "USE" if "." in name else "USE NAMESPACE"
+    return f"{keyword} {_quote(name)}"
 
 
 def _quote(name: str) -> str:

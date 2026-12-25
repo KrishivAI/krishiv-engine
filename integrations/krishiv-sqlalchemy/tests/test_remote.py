@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -44,11 +45,15 @@ def url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[sa.URL]:
     try:
         assert child.stdout is not None
         address = ""
+        # A server that never prints its ready line would block the read: kill it, so the loop ends.
+        watchdog = threading.Timer(120, child.kill)
+        watchdog.start()
         for line in child.stdout:
             if line.startswith("krishiv server: Spark Connect on sc://"):
                 address = line.strip().removeprefix("krishiv server: Spark Connect on sc://")
             if line.strip() == "krishiv server: Arrow Flight SQL on the same port":
                 break
+        watchdog.cancel()
         assert address, "the server did not start with Flight SQL"
         port = int(address.split(";")[0].rstrip("/").rsplit(":", 1)[1])
         yield sa.URL.create("krishiv", username="token", password=_TOKEN, host="localhost", port=port)

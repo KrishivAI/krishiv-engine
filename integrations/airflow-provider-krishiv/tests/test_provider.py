@@ -87,7 +87,9 @@ def test_the_operators_database_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     # What `SQLExecuteQueryOperator(database=...)` does.
     hook.schema = "asked"
     hook.get_conn()
-    assert statements == ["USE `from_connection`", "USE `asked`"]
+    hook.schema = "lake.sales"
+    hook.get_conn()
+    assert statements == ["USE NAMESPACE `from_connection`", "USE NAMESPACE `asked`", "USE `lake`.`sales`"]
 
 
 def test_the_spark_address_takes_a_token_without_tls_only_by_the_name_localhost() -> None:
