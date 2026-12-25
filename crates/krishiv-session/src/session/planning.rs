@@ -366,6 +366,12 @@ pub(crate) struct Planned {
 }
 
 impl Planned {
+    /// The plan and its footers, which the caller holds as long as it builds scans of the plan.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn into_parts(self) -> (PhysicalPlan, Vec<Arc<krishiv_io::MetadataPins>>) {
+        (self.plan, self._footers)
+    }
+
     /// The plan `f` makes of this one, with the same footers.
     pub(crate) fn map(self, f: impl FnOnce(PhysicalPlan) -> PhysicalPlan) -> Self {
         Self {

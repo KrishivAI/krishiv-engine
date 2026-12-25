@@ -46,20 +46,32 @@ def test_spark_conf_is_refused_with_the_session_way_named() -> None:
     _refused(info, "SparkSession.builder.config")
 
 
-@pytest.mark.parametrize(("module", "needle"), [("krishiv.pandas", "toPandas"), ("krishiv.ml", "MLlib")])
+@pytest.mark.parametrize(("module", "needle"), [("krishiv.pandas", "toPandas"), ("krishiv.ml.feature", "MLlib")])
 def test_importing_an_absent_module_names_the_feature(module: str, needle: str) -> None:
     with pytest.raises(UnsupportedOperationException) as info:
         importlib.import_module(module)
     _refused(info, needle)
 
 
-@pytest.mark.parametrize("module", ["krishiv.pandas", "krishiv.ml"])
+@pytest.mark.parametrize("module", ["krishiv.pandas", "krishiv.ml.feature"])
 def test_an_absent_module_is_also_an_import_error(module: str) -> None:
     # `try: import x except ImportError` and `pkgutil.walk_packages` must treat it as absent.
     with pytest.raises(ImportError):
         importlib.import_module(module)
     walked = [m.name for m in pkgutil.walk_packages(krishiv.__path__, "krishiv.")]
     assert "krishiv.sql" in walked
+
+
+def test_mllib_names_are_refused_beside_the_loader() -> None:
+    import krishiv.ml
+
+    with pytest.raises(UnsupportedOperationException) as info:
+        exec("from krishiv.ml import Pipeline", {})
+    _refused(info, "krishiv.ml.Pipeline")
+    with pytest.raises(UnsupportedOperationException) as info:
+        _ = krishiv.ml.Pipeline
+    _refused(info, "MLlib")
+    assert not hasattr(krishiv.ml, "Pipeline")
 
 
 def test_absent_attributes_are_also_attribute_errors(spark: krishiv.SparkSession) -> None:

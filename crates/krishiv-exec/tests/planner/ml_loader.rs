@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The ML data loader (ADR 0081) over real Parquet files: row groups of
+//! different sizes, a filter that empties some of them, and the rows of every
+//! step compared with the order computed from a plain read of the table.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
+use arrow_array::{Int64Array, RecordBatch, StringArray};
+use krishiv_common::config::Config;
+use krishiv_common::error::ErrorClass;
+use krishiv_exec::loader::{
+    EpochEnd, EpochOrder, LoaderUnit, OrderSettings, PlanUnitReader, QueryContexts, RankLoader,
+    RankShape, UnitReader, bind_units, count_units, list_units,
+};
+use krishiv_exec::physical::{PhysNode, PhysicalPlan, SplitFileRef, WorkerContext};
+use krishiv_exec::planner::{DefaultPlanner, PhysicalPlanner as _, PlanningContext};
+use krishiv_exec::{
+    ExecConfig, Executor, ExecutorConfig, QueryContext, QueryId, TokioExecutor, WorkloadClass,
+};
+use krishiv_io::parquet::ParquetFormat;
+use krishiv_io::{FileFormat as _, FileRef, FormatOptions, IoConfig, IoContext, StoreId};
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use object_store::ObjectStoreExt as _;
+use object_store::local::LocalFileSystem;
+
+use super::tpch::{Order, Tpch, parquet_files_io};
+
+/// Files as `(name, first id, rows, rows per row group)`.
+const FILES: [(&str, i64, i64, usize); 4] = [
+    ("a.parquet", 0, 1_000, 90),
+    ("b.parquet", 1_000, 700, 37),
+    ("c.parquet", 1_700, 5, 1_000),
+    ("d.parquet", 1_705, 1_200, 400),
+];
+
+/// Drops every row of ids 90 to 269 (two whole row groups of `a.parquet`),
+/// and one row in seven elsewhere.
+const FILTERED: &str =
+    "SELECT id, id * 2 AS twice, s FROM t WHERE (id < 90 OR id >= 270) AND id % 7 <> 3";
+
+fn kept(id: i64) -> bool {
+    !(90..270).contains(&id) && id % 7 != 3
+}
+
+fn write_file(dir: &Path, (name, first, rows, group): (&str, i64, i64, usize)) {
+    let ids: Vec<i64> = (first..first + rows).collect();
+    let text: Vec<String> = ids.iter().map(|id| format!("row number {id}")).collect();
+    let batch = RecordBatch::try_from_iter([
+        ("id", Arc::new(Int64Array::from(ids)) as _),
+        ("s", Arc::new(StringArray::from(text)) as _),
+    ])
+    .unwrap();
+    let options = FormatOptions::defaults(ParquetFormat.options());
+    let mut encoder = ParquetFormat::encoder_with(&batch.schema(), &options, |p| {
+        p.set_max_row_group_row_count(Some(group))
+    })
+    .unwrap();
+    encoder.write(&batch).unwrap();
+    let mut bytes = Vec::new();
+    while let Some(b) = encoder.take_bytes() {
+        bytes.extend_from_slice(&b);
+    }
+    bytes.extend_from_slice(&encoder.finish().unwrap().tail);
+    std::fs::write(dir.join(name), bytes).unwrap();
+}
+
+struct Table {
+    dir: tempfile::TempDir,
+    rt: tokio::runtime::Runtime,
+    tables: Tpch,
+    io: IoContext,
+}
+
+impl Table {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for file in FILES {
+            write_file(dir.path(), file);
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let names = FILES.iter().map(|f| f.0.to_owned()).collect();
+        let sources = [("t", names)];
+        let (tables, io) =
+            parquet_files_io(dir.path(), &sources, true, &[], IoConfig::default(), &rt);
+        Self {
+            dir,
+            rt,
+            tables,
+            io,
+        }
+    }
+
+    /// The files as listed now, last name first.
+    fn files(&self) -> Vec<SplitFileRef> {
+        let store = LocalFileSystem::new_with_prefix(self.dir.path()).unwrap();
+        FILES
+            .iter()
+            .rev()
+            .map(|f| {
+                let meta = self.rt.block_on(store.head(&f.0.into())).unwrap();
+                SplitFileRef::from_file_ref(&FileRef::from_meta(StoreId::new("file://"), &meta))
+            })
+            .collect()
+    }
+
+    fn units(&self) -> Vec<LoaderUnit> {
+        let options = FormatOptions::defaults(ParquetFormat.options());
+        self.rt
+            .block_on(list_units(&self.io, &ParquetFormat, &options, self.files()))
+            .unwrap()
+    }
+
+    fn reader(
+        &self,
+        sql: &str,
+        executor: &Arc<dyn Executor>,
+        pool: &Arc<dyn MemoryPool>,
+        ordered: bool,
+    ) -> PlanUnitReader {
+        let plan = self.tables.optimized(sql, Order::Statistics).unwrap();
+        let cx = PlanningContext::new(
+            Arc::clone(&self.tables.tables) as _,
+            Arc::clone(&self.tables.config),
+        );
+        let plan: PhysicalPlan = DefaultPlanner.plan(&plan, &cx).unwrap();
+        let mut scans = Vec::new();
+        let mut stack = vec![plan.root()];
+        while let Some(node) = stack.pop() {
+            if let PhysNode::Scan(scan) = node {
+                scans.push(scan.id);
+            }
+            stack.extend(node.children());
+        }
+        assert_eq!(scans.len(), 1);
+        let mut config = Config::new();
+        if ordered {
+            config.set("krishiv.deterministicOrder", "true").unwrap();
+        }
+        let config = ExecConfig::from_config(&config);
+        let pool = Arc::clone(pool);
+        let contexts: QueryContexts = Arc::new(move || {
+            Ok(QueryContext::new(
+                QueryId(1),
+                WorkloadClass::Batch,
+                config.clone(),
+                pool.child("unit", None),
+            ))
+        });
+        let worker = WorkerContext::new(Arc::clone(&self.tables.tables) as _);
+        PlanUnitReader::new(
+            Arc::new(plan),
+            scans[0],
+            worker,
+            Arc::clone(executor),
+            contexts,
+        )
+    }
+}
+
+fn executor(threads: usize) -> Arc<dyn Executor> {
+    TokioExecutor::new(&ExecutorConfig {
+        compute_threads: threads,
+        ..ExecutorConfig::default()
+    })
+    .unwrap()
+}
+
+fn pool() -> Arc<dyn MemoryPool> {
+    TreePool::new(&MemoryConfig::default())
+}
+
+/// Every row group's ids, in plan order.
+fn groups() -> Vec<Vec<i64>> {
+    let mut out = Vec::new();
+    for (_, first, rows, group) in FILES {
+        let ids: Vec<i64> = (first..first + rows).collect();
+        out.extend(ids.chunks(group).map(<[i64]>::to_vec));
+    }
+    out
+}
+
+const SETTINGS: OrderSettings = OrderSettings {
+    global_batch: 64,
+    lanes: 4,
+    window_units: 3,
+    seed: 7,
+    shuffle: true,
+    epoch_end: EpochEnd::Drop,
+};
+
+/// The ids of `rank`'s steps, as the order alone gives them.
+fn expected(order: &EpochOrder, units: &[Vec<i64>], (rank, ranks): (u32, u32)) -> Vec<Vec<i64>> {
+    let per_rank = SETTINGS.lanes / ranks;
+    (0..order.steps())
+        .map(|step| {
+            let mut out = Vec::new();
+            for lane in rank * per_rank..(rank + 1) * per_rank {
+                for slice in order.lane_step(lane, step) {
+                    let window = &order.windows(lane)[slice.window];
+                    let rows: Vec<i64> = window
+                        .units
+                        .iter()
+                        .flat_map(|&u| units[u as usize].iter().copied())
+                        .collect();
+                    let places = order.row_order(lane, slice.window).unwrap();
+                    out.extend(
+                        slice
+                            .places
+                            .map(|p| rows[places.as_ref().map_or(p, |o| o[p as usize]) as usize]),
+                    );
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+#[test]
+fn units_are_the_row_groups_in_path_order() {
+    let table = Table::new();
+    let units = table.units();
+    let rows: Vec<u64> = units.iter().map(|u| u.group_rows).collect();
+    let want: Vec<u64> = groups().iter().map(|g| g.len() as u64).collect();
+    assert_eq!(rows, want);
+    assert!(
+        units
+            .windows(2)
+            .all(|w| (w[0].file.path.as_ref(), w[0].group) < (w[1].file.path.as_ref(), w[1].group))
+    );
+}
+
+#[test]
+fn every_rank_count_and_thread_count_gives_the_planned_rows() {
+    let table = Table::new();
+    let pool = pool();
+    let one = executor(1);
+    let mut units = table.units();
+    let reader = table.reader(FILTERED, &one, &pool, true);
+    table
+        .rt
+        .block_on(count_units(&reader, &mut units, true, 4))
+        .unwrap();
+    let want: Vec<Vec<i64>> = groups()
+        .into_iter()
+        .map(|g| g.into_iter().filter(|&id| kept(id)).collect())
+        .collect();
+    let rows: Vec<u64> = units.iter().map(|u| u.size.rows).collect();
+    assert_eq!(
+        rows,
+        want.iter().map(|g| g.len() as u64).collect::<Vec<_>>()
+    );
+    assert_eq!(rows.iter().filter(|&&r| r == 0).count(), 2);
+    assert!(units.iter().all(|u| u.size.decoded_bytes > 0));
+
+    let units: Arc<[LoaderUnit]> = units.into();
+    let order = Arc::new(EpochOrder::new(&rows, &SETTINGS, 2).unwrap());
+    assert!(order.steps() > 10);
+    for threads in [1_u32, 4] {
+        let executor = executor(threads as usize);
+        let reader: Arc<dyn UnitReader> = Arc::new(table.reader(FILTERED, &executor, &pool, true));
+        for ranks in [1, 2, 4] {
+            for rank in 0..ranks {
+                let loader = RankLoader::new(
+                    Arc::clone(&units),
+                    SETTINGS.lanes,
+                    rank,
+                    RankShape {
+                        ranks,
+                        decode_threads: threads,
+                        prefetch_batches: 2,
+                    },
+                    Arc::clone(&reader),
+                    Arc::clone(&executor),
+                    Arc::clone(&pool),
+                )
+                .unwrap();
+                let got = table.rt.block_on(async {
+                    let mut steps = loader.steps(Arc::clone(&order), 0);
+                    let mut got = Vec::new();
+                    while let Some(step) = steps.next().await.unwrap() {
+                        let ids = step.batch.column(0).as_primitive::<Int64Type>();
+                        let twice = step.batch.column(1).as_primitive::<Int64Type>();
+                        assert!(
+                            ids.values()
+                                .iter()
+                                .zip(twice.values())
+                                .all(|(a, b)| a * 2 == *b)
+                        );
+                        got.push(ids.values().to_vec());
+                    }
+                    got
+                });
+                assert_eq!(
+                    got,
+                    expected(&order, &want, (rank, ranks)),
+                    "rank {rank} of {ranks}, {threads} threads"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unfiltered_plan_takes_its_counts_from_the_footers() {
+    let table = Table::new();
+    let mut units = table.units();
+    let reader = table.reader("SELECT id FROM t", &executor(2), &pool(), true);
+    table
+        .rt
+        .block_on(count_units(&reader, &mut units, false, 4))
+        .unwrap();
+    assert!(units.iter().all(|u| u.size.rows == u.group_rows));
+    // Eight bytes a row at least; a unit's estimate follows its rows.
+    assert!(units.iter().all(|u| u.size.bytes >= u.group_rows * 8));
+}
+
+#[test]
+fn a_reader_without_a_fixed_order_is_refused() {
+    let table = Table::new();
+    let mut units = table.units();
+    let reader = table.reader("SELECT id FROM t", &executor(2), &pool(), false);
+    let error = table
+        .rt
+        .block_on(count_units(&reader, &mut units, true, 4))
+        .unwrap_err();
+    assert!(error.to_string().contains("krishiv.deterministicOrder"));
+}
+
+#[test]
+fn a_changed_or_missing_file_is_named_and_a_new_one_is_counted() {
+    let table = Table::new();
+    let units = table.units();
+    let mut now = table.files();
+    assert_eq!(bind_units(&units, &now).unwrap().1, 0);
+
+    let mut added = now[0].clone();
+    added.path = "e.parquet".into();
+    now.push(added);
+    assert_eq!(bind_units(&units, &now).unwrap().1, 1);
+
+    write_file(table.dir.path(), ("b.parquet", 0, 701, 37));
+    let error = bind_units(&units, &table.files()).unwrap_err();
+    assert_eq!(error.error_class(), "KRISHIV_ML_LOADER.UNIT_CHANGED");
+    assert!(error.to_string().contains("b.parquet"), "{error}");
+
+    now.retain(|f| f.path.as_ref() != "c.parquet");
+    let error = bind_units(&units, &now).unwrap_err();
+    assert!(error.to_string().contains("c.parquet"), "{error}");
+}

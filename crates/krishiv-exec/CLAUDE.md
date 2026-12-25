@@ -73,6 +73,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/rows/row_value.rs` `RowValue v1`: a full row stored as a state value
 - `src/ivm/agg_state.rs` the invertible aggregate state `IncAggregateOp` wraps
 - `src/ivm/weighted.rs` the weighted multiset under the per-row IVM states
+- `src/loader/` the ML data loader below its Python surface (ADR 0081): `rng.rs` generator and `order.rs` lanes, windows, steps (order version 1, recorded in `tests.rs`: never edit, add a version), `defaults.rs` lanes and window, `bounds.rs` memory per rank, `state.rs` resume, `units.rs` row groups listed, counted, bound to today's files and read in order, `gather.rs` `RankLoader`, a rank's steps, `plan.rs` the plan file and its hashes, `summary.rs` the read hash's facts, `marks.rs` the expressions and operators a loader query may hold
 - `src/ivm/arrangement.rs` the join arrangement `DeltaJoinOp` wraps
 - `src/ivm/recompute.rs` `RecomputeGroupsOp`'s state
 - `src/ivm/distinct.rs` `DistinctOp`'s state: `distinct` = `norm(key) ‖ RowValue(key, every float normalized)` → weight

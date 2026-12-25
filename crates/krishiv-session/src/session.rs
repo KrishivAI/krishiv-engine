@@ -1985,6 +1985,11 @@ pub(crate) use planning::Planned;
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;
 
+#[cfg(feature = "unstable-ir")]
+mod ml_loader;
+#[cfg(feature = "unstable-ir")]
+pub use ml_loader::LoaderFrame;
+
 // `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
 mod definer;
 

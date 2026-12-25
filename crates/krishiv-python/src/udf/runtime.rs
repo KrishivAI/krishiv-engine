@@ -466,7 +466,7 @@ pub(super) fn from_pyarrow(
 }
 
 /// `column` as a `pyarrow.Array` (its capsules handed over).
-pub(super) fn to_pyarrow<'py>(
+pub(crate) fn to_pyarrow<'py>(
     py: Python<'py>,
     array_type: &Bound<'py, PyType>,
     column: &ArrayRef,

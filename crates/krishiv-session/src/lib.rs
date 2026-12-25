@@ -196,9 +196,9 @@ pub use python_udfs::{MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_so
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
 pub use runtime::{EngineRuntime, EngineRuntimeBuilder};
-pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
-pub use session::{SqlOutcome, SqlQuery};
+pub use session::{LoaderFrame, SqlOutcome, SqlQuery};
+pub use session::{RecordBatchStream, Session, SessionBuilder};
 pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 /// Native Rust scalar UDFs: the [`ScalarUdf`] trait and its boundary types,
 /// for [`Session::register_udf`].

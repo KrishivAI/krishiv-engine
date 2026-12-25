@@ -10,7 +10,7 @@ description: "Every public module of the krishiv Python package: classes, functi
 |---|---|
 | [`krishiv`](krishiv.md) | Krishiv: a Rust-native, Spark-compatible batch and streaming engine. |
 | [`krishiv.errors`](krishiv.errors.md) | Exceptions, shaped like `pyspark.errors` (Spark 4.2); no dependency on `pyspark`. |
-| [`krishiv.ml`](krishiv.ml.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
+| [`krishiv.ml`](krishiv.ml.md) | Feed a query over Parquet files to a PyTorch training loop, in a fixed order that can be resumed. |
 | [`krishiv.pandas`](krishiv.pandas.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
 | [`krishiv.sql`](krishiv.sql.md) | The PySpark-shaped API: `from krishiv.sql import functions as F`. |
 | [`krishiv.sql.catalog`](krishiv.sql.catalog.md) | The records `spark.catalog` returns, as `pyspark.sql.catalog` defines them (named tuples). |

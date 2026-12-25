@@ -25,6 +25,12 @@ name = "stream_ffi"
 path = "src/stream/tests.rs"
 doctest = false
 
+# The pyo3-free relation encoder of the ML loader plan file (ADR 0081).
+[[test]]
+name = "ml_relation"
+path = "src/ml/tests.rs"
+doctest = false
+
 [features]
 # Default wheel: one abi3 wheel for CPython >= 3.11. The free-threaded (cp314t)
 # build cannot use abi3, so it builds with
@@ -58,6 +64,7 @@ arrow-data = { workspace = true, features = ["ffi"] }
 arrow-schema = { workspace = true, features = ["ffi"] }
 krishiv-catalogs = { path = "../krishiv-catalogs", optional = true }
 krishiv-common = { path = "../krishiv-common" }
+krishiv-connect = { path = "../krishiv-connect" }
 krishiv-connect-server = { path = "../krishiv-connect-server" }
 krishiv-exec = { path = "../krishiv-exec" }
 krishiv-io = { path = "../krishiv-io" }
@@ -69,7 +76,9 @@ krishiv-session = { path = "../krishiv-session", features = ["unstable-ir"] }
 krishiv-sql = { path = "../krishiv-sql" }
 krishiv-types = { path = "../krishiv-types" }
 futures = { workspace = true, features = ["executor"] }
+prost.workspace = true
 # `extension-module` is deprecated: maturin sets PYO3_BUILD_EXTENSION_MODULE.
+serde_json.workspace = true
 pyo3 = { workspace = true, features = ["macros"] }
 # Python loads the module with dlopen. With mimalloc's default initial-exec TLS the module is marked STATIC_TLS: its
 # whole TLS block must fit glibc's small static-TLS surplus (dlopen fails with "cannot allocate memory in static TLS
