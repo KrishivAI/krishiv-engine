@@ -41,6 +41,7 @@ pub use last_info::{LAST_VACUUM_INFO, read as read_last_info, write as write_las
 #[cfg(unix)]
 pub use listing::{LocalListing, anchor_local, from_tree, list_local};
 pub use listing::{below, from_objects, list_objects};
+pub(crate) use lite::commit_version;
 pub use lite::{LiteScan, lite_range, lite_scan, newest_before};
 pub use run::{VacuumOutcome, VacuumRequest, vacuum};
 pub use valid::{ValidSet, relative_path, valid_set};
