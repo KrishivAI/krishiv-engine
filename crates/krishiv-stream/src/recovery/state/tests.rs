@@ -22,7 +22,7 @@ use crate::checkpoint_root::CheckpointRoot;
 use crate::log_entry::{EntryBody, EntryHeader, StartBody};
 use crate::manifest::tests::sample;
 use crate::plan_check::{LINEAGE_VERSION, OperatorKind, StoredOperator};
-use crate::recovery::{StartConfig, start};
+use crate::recovery::{StartConfig, WriterClaim, start};
 
 const MIB: usize = 1 << 20;
 
@@ -74,6 +74,7 @@ fn config(state: &QueryState) -> StartConfig {
         key_groups: 4096,
         plan_features: krishiv_plan_codec::ReaderFeatures::all(),
         started_at_ms: 1_765_000_000_000,
+        claim: WriterClaim::default(),
     }
 }
 

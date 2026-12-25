@@ -20,6 +20,8 @@ use crate::plan_check::{Matching, OperatorDescriptor, check_manifest_operators};
 use crate::record::tests::record;
 use crate::record::{RecordHeader, encode_record};
 
+mod token;
+
 const W: WriterId = WriterId([9; 16]);
 
 #[derive(Clone, Copy)]
@@ -153,6 +155,7 @@ fn config() -> StartConfig {
         key_groups: 4096,
         plan_features: ReaderFeatures::all(),
         started_at_ms: 1_765_000_000_000,
+        claim: WriterClaim::default(),
     }
 }
 

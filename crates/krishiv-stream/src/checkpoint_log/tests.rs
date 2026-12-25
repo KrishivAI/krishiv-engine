@@ -149,15 +149,27 @@ async fn another_writers_entry_takes_the_slot() {
 async fn above_tells_a_checkpoint_from_a_newer_start() {
     let (_, log) = log();
     let headers = filled(&log, &[4, 5]).await;
-    assert_eq!(log.above(2).await.unwrap(), None);
-    assert_eq!(log.above(1).await.unwrap(), Some((2, false)));
+    assert_eq!(log.above(2, None).await.unwrap(), None);
+    assert_eq!(
+        log.above(1, None).await.unwrap(),
+        Some(Above::Other { slot: 2 })
+    );
     let newer = EntryHeader::start(headers.last(), None, 1);
     let body = EntryBody::Start(StartBody {
         update_id: None,
         expected_checkpoint: None,
     });
     assert!(log.create_entry(3, &newer, &body).await.unwrap());
-    assert_eq!(log.above(1).await.unwrap(), Some((3, true)));
+    let replaced = Above::Replaced {
+        slot: 3,
+        token: None,
+    };
+    assert_eq!(log.above(1, None).await.unwrap(), Some(replaced));
+    // A start with a token is not replaced by one without.
+    assert_eq!(
+        log.above(1, Some(1)).await.unwrap(),
+        Some(Above::Other { slot: 3 })
+    );
 }
 
 #[tokio::test]
@@ -411,7 +423,7 @@ async fn replay_files_holds_what_is_above_the_restored_checkpoint() {
 
     let restored = manifest_at(3);
     let files = log
-        .replay_files(Some(&restored), Some(EpochId(5)))
+        .replay_files(Some(&restored), Some(EpochId(5)), None)
         .await
         .unwrap();
     assert_eq!(files.restored, Some(EpochId(3)));
@@ -445,9 +457,52 @@ async fn replay_files_holds_what_is_above_the_restored_checkpoint() {
     );
 
     // Without a checkpoint every file counts.
-    let files = log.replay_files(None, None).await.unwrap();
+    let files = log.replay_files(None, None, None).await.unwrap();
     assert_eq!(files.restored, None);
     assert_eq!(files.records.len(), 4);
     assert_eq!(files.markers.len(), 2);
     assert!(files.positioned.is_empty());
+}
+
+#[tokio::test]
+async fn files_of_starts_below_the_rollback_are_left_out() {
+    let (store, log) = log();
+    let record = |epoch: u64, slot: u64| {
+        let header = RecordHeader::new(slot, Some(EpochId(epoch - 1)));
+        encode_record(&epoch_record(epoch), &header, W).unwrap()
+    };
+    let damaged = |mut bytes: Vec<u8>| {
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        bytes
+    };
+    put(&store, &record_path(EpochId(4)), record(4, 7)).await;
+    // Its body is damaged, its header still says which start wrote it.
+    put(&store, &record_path(EpochId(5)), damaged(record(5, 7))).await;
+    put(&store, &record_path(EpochId(6)), record(6, 8)).await;
+    put(&store, &record_path(EpochId(7)), damaged(record(7, 8))).await;
+    // Nothing says whose this one is, so it counts.
+    put_raw(&store, &record_path(EpochId(8)), b"damaged").await;
+    for (epoch, slot) in [(4, 7), (6, 8)] {
+        let cut = EpochCut {
+            epoch: EpochId(epoch),
+            positions: BTreeMap::new(),
+            ended: BTreeSet::new(),
+        };
+        let bytes = cut.encode(slot, W).unwrap();
+        put(&store, &cut_path(EpochId(epoch)), bytes).await;
+    }
+
+    let files = log
+        .replay_files(Some(&manifest_at(3)), None, Some(8))
+        .await
+        .unwrap();
+    let records: Vec<_> = files
+        .records
+        .iter()
+        .map(|(e, r)| (e.0, r.is_ok()))
+        .collect();
+    assert_eq!(records, [(6, true), (7, false), (8, false)]);
+    assert_eq!(files.cuts.keys().map(|e| e.0).collect::<Vec<_>>(), [6]);
+    assert_eq!(files.newest_name, Some(EpochId(8)));
 }

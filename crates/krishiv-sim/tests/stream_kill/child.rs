@@ -30,7 +30,7 @@ use krishiv_stream::manifest::ENGINE_VERSION;
 use krishiv_stream::plan_check::{LINEAGE_VERSION, Matching, StoredOperator};
 use krishiv_stream::record::decode_record;
 use krishiv_stream::recovery::{
-    OpenState, QueryState, SinkLedger, StartConfig, Started, StatePlan, StateStart,
+    OpenState, QueryState, SinkLedger, StartConfig, Started, StatePlan, StateStart, WriterClaim,
     manifest_offsets, start,
 };
 use krishiv_stream::task::SourceControl;
@@ -318,6 +318,7 @@ fn start_config(state: &QueryState) -> StartConfig {
         key_groups: 4096,
         plan_features: krishiv_plan_codec::ReaderFeatures::all(),
         started_at_ms: 1_765_000_000_000,
+        claim: WriterClaim::default(),
     }
 }
 

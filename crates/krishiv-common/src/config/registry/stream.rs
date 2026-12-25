@@ -204,6 +204,32 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
      of a retry.",
     None,
 );
+/// The writer token of a start: orders the starts of one query across processes.
+pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
+    "krishiv.stream.writerToken",
+    ValueType::PositiveInt,
+    None,
+    "A number that whoever starts a streaming query raises with every new deployment of it. The \
+     checkpoint location stores the highest one it has seen: a start with a lower number is \
+     refused, and an older run of the query stops at its next checkpoint. An equal number is a \
+     restart of the same deployment. Once a location has a token, every start needs one. Unset, \
+     the later of two runs replaces the earlier one, as in Spark.",
+    None,
+);
+
+/// Whether a start may raise the format of the files in its checkpoint location.
+pub static STREAM_STATE_FORMAT_UPGRADE: ConfigEntry = per_query(
+    "krishiv.stream.stateFormatUpgrade",
+    ValueType::Enum(&["allow", "refuse"]),
+    None,
+    "Whether a streaming query may start on a checkpoint location whose files are in an older \
+     format than this build writes. After such a start the older build cannot use the location \
+     again. `refuse` stops the start before it writes anything, naming both versions; copy the \
+     location and start on the copy instead. Unset, a start with `krishiv.stream.writerToken` \
+     uses `refuse` and one without uses `allow`.",
+    None,
+);
+
 /// The interval between a continuous query's barriers (S0 §2.4, S2 §4.3).
 pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.epochInterval",

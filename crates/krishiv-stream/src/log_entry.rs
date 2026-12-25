@@ -124,6 +124,23 @@ impl EntryHeader {
         Self::after(Some(prev), token, Some(generation), Some(epoch.0))
     }
 
+    /// The header of an operator's fence or seal after the entry `prev` (none: the first entry).
+    #[must_use]
+    pub fn operator(prev: Option<&Self>, token: u64) -> Self {
+        Self::after(prev, Some(token), None, None)
+    }
+
+    /// This header with the rollback a start that names its checkpoint sets.
+    #[must_use]
+    pub fn with_rollback(self, slot: u64, epoch: u64, token: u64) -> Self {
+        Self {
+            rollback_slot: Some(slot),
+            rollback_epoch: Some(epoch),
+            rollback_token: Some(token),
+            ..self
+        }
+    }
+
     /// Copies what every entry carries forward and raises the three maxima.
     fn after(
         prev: Option<&Self>,
@@ -158,6 +175,16 @@ impl EntryHeader {
             || self.max_epoch < self.epoch
         {
             return Err("a maximum is below the entry's own value");
+        }
+        if !run && self.token.is_none() {
+            return Err("a fence or a seal without a token");
+        }
+        let rollback = self.rollback_slot.is_some();
+        if self.rollback_epoch.is_some() != rollback || self.rollback_token.is_some() != rollback {
+            return Err("the `rollback_*` fields are not all set or all empty");
+        }
+        if self.rebuilt_epoch.is_some() && self.rebuilt_slot.is_none() {
+            return Err("`rebuilt_epoch` without `rebuilt_slot`");
         }
         Ok(())
     }

@@ -38,8 +38,9 @@ use krishiv_types::stream::EpochId;
 use super::FailedStarts;
 use super::background::BackgroundCheck;
 use super::replay::{ConfSource, Replay, ReplayFiles, StoredRecord, plan_replay};
+use super::token::{FormatVersions, NamedOutcome, WriterClaim};
 use crate::checkpoint_file::{CheckpointFileError, concurrent_update, refused_file};
-use crate::checkpoint_log::CheckpointLog;
+use crate::checkpoint_log::{Above, CheckpointLog};
 use crate::generation::{
     EndReason, FallBack, GenerationEnd, GenerationRestore, GenerationStart, OnCorruptCheckpoint,
     SkippedManifest, VerifyDepth, VerifyOutcome,
@@ -83,6 +84,8 @@ pub struct StartConfig {
     pub plan_features: ReaderFeatures,
     /// When the start began, in milliseconds since the Unix epoch.
     pub started_at_ms: i64,
+    /// The writer token and what else the start claims of the checkpoint.
+    pub claim: WriterClaim,
 }
 
 /// What a start needs from the plan and the state backend.
@@ -161,6 +164,8 @@ pub struct Started {
     pub replay_files: ReplayFiles,
     /// The epoch record whose settings the run takes; `None` for the session's.
     pub conf_record: Option<StoredRecord>,
+    /// The state formats of this build and of the checkpoint before this start.
+    pub formats: FormatVersions,
 }
 
 impl Started {
@@ -200,7 +205,7 @@ pub fn full_due_after(end: Option<&Result<GenerationEnd, CheckpointFileError>>) 
 }
 
 /// Why a start stopped before it was done.
-enum Stop {
+pub(super) enum Stop {
     /// A check or a limit refused, or the store failed.
     Refused(KrishivError),
     /// No usable checkpoint; `state` when a state file, not the log entry, is the bad one.
@@ -211,6 +216,8 @@ enum Stop {
     },
     /// The log has an entry that was not there when it was listed.
     Moved,
+    /// The named rollback runs already and has checkpoints of its own; nothing was written.
+    AlreadyStarted { expected: u64, token: u64 },
 }
 
 impl From<KrishivError> for Stop {
@@ -227,6 +234,7 @@ struct Look {
     verify: VerifyDepth,
     full_due: bool,
     failed_starts: FailedStarts,
+    formats: FormatVersions,
 }
 
 /// The checkpoint a start restores from, and the epochs it runs again after it.
@@ -242,33 +250,83 @@ struct Choice {
 /// S0 §5.4 steps 1 to 3a over `log` (module docs).
 ///
 /// # Errors
-/// The refusal of a check, `CONCURRENT_STREAM_LOG_UPDATE` when another run took the log, or a
-/// store error.
+/// The refusal of a check, `KRISHIV_STREAM_WRITER_FENCED` or, without a writer token,
+/// `CONCURRENT_STREAM_LOG_UPDATE` when another run took the log, or a store error.
 pub async fn start<C: StartChecks + Sync>(
     log: &CheckpointLog,
     config: &StartConfig,
     checks: &C,
 ) -> Result<Started, KrishivError> {
+    match attempt(log, config, checks, &mut false).await? {
+        Attempt::Started(started) => Ok(*started),
+        Attempt::AlreadyStarted { expected, token } => Err(refused_file(
+            format!(
+                "the rollback to checkpoint {expected} with token {token} has already started and \
+                 has newer checkpoints"
+            ),
+            None,
+        )),
+    }
+}
+
+/// [`start`] for a claim that names a checkpoint, with what is known of the rollback afterwards.
+/// `Ok(None)`: it had started in an earlier call and has newer checkpoints; nothing was written.
+/// An error with [`NamedOutcome::Started`] says that the rollback stands but this run failed.
+pub async fn start_named<C: StartChecks + Sync>(
+    log: &CheckpointLog,
+    config: &StartConfig,
+    checks: &C,
+) -> (NamedOutcome, Result<Option<Box<Started>>, KrishivError>) {
+    let mut wrote = false;
+    match attempt(log, config, checks, &mut wrote).await {
+        Ok(Attempt::Started(started)) => (NamedOutcome::Started, Ok(Some(started))),
+        Ok(Attempt::AlreadyStarted { .. }) => (NamedOutcome::Started, Ok(None)),
+        Err(e) => {
+            let outcome = NamedOutcome::after(log, &config.claim, wrote).await;
+            (outcome, Err(e))
+        }
+    }
+}
+
+/// How an attempt that did not fail ended.
+enum Attempt {
+    Started(Box<Started>),
+    AlreadyStarted { expected: u64, token: u64 },
+}
+
+/// The start itself. `wrote` is set once an entry was created, or may have been.
+async fn attempt<C: StartChecks + Sync>(
+    log: &CheckpointLog,
+    config: &StartConfig,
+    checks: &C,
+    wrote: &mut bool,
+) -> Result<Attempt, KrishivError> {
+    let claim = &config.claim;
     loop {
         let look = match look(log, config, checks).await {
             Ok(look) => look,
             Err(Stop::Moved) => continue,
             Err(Stop::Refused(e)) => return Err(e),
             Err(Stop::Unusable { file, cause, .. }) => return Err(unusable_error(&file, &cause)),
+            Err(Stop::AlreadyStarted { expected, token }) => {
+                return Ok(Attempt::AlreadyStarted { expected, token });
+            }
         };
         let body = EntryBody::Start(StartBody {
-            update_id: None,
-            expected_checkpoint: None,
+            update_id: claim.update_id.clone(),
+            expected_checkpoint: claim.expected_checkpoint,
         });
+        let before = std::mem::replace(wrote, true);
         if !log.create_entry(look.slot, &look.header, &body).await? {
+            *wrote = before;
             continue;
         }
-        match log.above(look.slot).await? {
+        match log.above(look.slot, claim.token).await? {
             None => {}
             // Another start, a fence or a seal came after this one: it was replaced.
-            Some((slot, true)) => return Err(concurrent_update(&entry_path(slot))),
+            Some(Above::Replaced { slot, token }) => return Err(claim.replaced(slot, token)),
             // The slot was one that retention had freed.
-            Some((_, false)) => continue,
+            Some(Above::Other { .. }) => continue,
         }
         let record = GenerationStart {
             started_at_ms: config.started_at_ms,
@@ -289,9 +347,12 @@ pub async fn start<C: StartChecks + Sync>(
         };
         let slot = look.slot;
         return match restore_point(log, config, checks, look).await {
-            Ok(started) => Ok(started),
+            Ok(started) => Ok(Attempt::Started(Box::new(started))),
             Err(Stop::Refused(e)) => Err(refusal.failed(e).await),
-            Err(Stop::Moved) => Err(refusal.failed(concurrent_update(&entry_path(slot))).await),
+            Err(Stop::Moved) => Err(refusal.failed(claim.moved(log, slot).await).await),
+            Err(Stop::AlreadyStarted { .. }) => {
+                Err(refusal.failed(concurrent_update(&entry_path(slot))).await)
+            }
             Err(Stop::Unusable { file, cause, state }) => {
                 Err(refusal.unusable(file, cause, state).await)
             }
@@ -315,8 +376,10 @@ async fn look<C: StartChecks + Sync>(
         .into());
     }
     let (slot, generation) = view.next_start().map_err(KrishivError::from)?;
+    config.claim.check_head(&view)?;
     let head = view.head().map_err(KrishivError::from)?;
-    let header = EntryHeader::start(head, None, generation);
+    let header = EntryHeader::start(head, config.claim.token, generation);
+    let header = config.claim.named(log, &mut view, header, slot).await?;
 
     let full_due = match log.newest_generation().await? {
         None => false,
@@ -352,12 +415,24 @@ async fn look<C: StartChecks + Sync>(
             break newest;
         }
     };
-    let generations = log.generations(after).await?;
+    // One more than the runs after it: the checkpoint's own run says which format it wrote.
+    let mut generations = log
+        .generations(after.and_then(|g| g.checked_sub(1)))
+        .await?;
+    let formats = FormatVersions {
+        build: config.state_format_version,
+        root: generations
+            .iter()
+            .filter_map(|g| g.start.as_ref().ok().map(|s| s.state_format_version))
+            .max(),
+    };
+    generations.retain(|g| after.is_none_or(|a| g.generation > a));
     crate::generation::check_downgrade(&generations, after, config.state_format_version)?;
     let failed_starts = FailedStarts::count(&generations, generation);
     failed_starts.check(config.max_failed_starts)?;
+    config.claim.check_format(formats)?;
 
-    choose(log, config, checks, &mut view, None, None).await?;
+    choose(log, config, checks, &mut view, &header, None, None).await?;
     Ok(Look {
         slot,
         generation,
@@ -365,6 +440,7 @@ async fn look<C: StartChecks + Sync>(
         verify,
         full_due,
         failed_starts,
+        formats,
     })
 }
 
@@ -444,19 +520,26 @@ async fn usable<C: StartChecks + Sync>(
 
 /// Step 3a: the newest usable checkpoint of `view`, falling back under `previous`, and the
 /// replay after it. Without `verify` no state is read. `own` is the generation of this start,
-/// whose own settings do not count for what earlier runs may have cleaned. Writes nothing.
+/// whose own settings do not count for what earlier runs may have cleaned. `header` is that of
+/// this start's entry. Writes nothing.
+///
+/// A start that names a checkpoint restores that one or none. No start goes back past the
+/// checkpoint of the log's last rollback: what is below it was given up.
 async fn choose<C: StartChecks + Sync>(
     log: &CheckpointLog,
     config: &StartConfig,
     checks: &C,
     view: &mut LogView,
+    header: &EntryHeader,
     verify: Option<VerifyDepth>,
     own: Option<u32>,
 ) -> Result<Choice, Stop> {
+    let expected = config.claim.expected_checkpoint;
     let b_max = view.highest_epoch().map_err(KrishivError::from)?;
     let mut skipped = Vec::new();
-    let mut last_bad = None;
+    let mut last_bad: Option<Bad> = None;
     let mut chosen = None;
+    let mut newest = None;
     let mut index = 0;
     loop {
         while view.candidates().nth(index).is_none() && log.read_next(view).await? {}
@@ -465,7 +548,14 @@ async fn choose<C: StartChecks + Sync>(
         };
         index += 1;
         let slot = candidate.slot;
+        let newest = *newest.get_or_insert(slot);
         let epoch = candidate.header.and_then(|h| h.epoch);
+        if last_bad.is_some() && epoch.is_some() && epoch < header.rollback_epoch {
+            break;
+        }
+        // Until the first checkpoint after an operator's fence, a named start may pass the
+        // damaged entry.
+        let strict = expected.is_some() && header.rebuilt_slot.is_none_or(|r| newest > r);
         let bad_header = candidate.header.is_none();
         let read = candidate.manifest.cloned().map_err(|e| e.clone());
         let entry = entry_path(slot);
@@ -494,7 +584,7 @@ async fn choose<C: StartChecks + Sync>(
             },
             Err(e) => return Err(intact_unreadable(config, &entry, &e).into()),
         };
-        if config.on_corrupt_checkpoint == OnCorruptCheckpoint::Fail {
+        if strict || config.on_corrupt_checkpoint == OnCorruptCheckpoint::Fail {
             let Bad { file, cause, state } = bad;
             return Err(Stop::Unusable { file, cause, state });
         }
@@ -510,6 +600,16 @@ async fn choose<C: StartChecks + Sync>(
         last_bad = Some(bad);
     }
 
+    if let Some(expected) = expected
+        && last_bad.is_none() | chosen.is_some()
+        && chosen.as_ref().map(|(_, m, _)| m.epoch.0) != Some(expected)
+    {
+        return Err(refused_file(
+            format!("the start names checkpoint {expected}, which is not the one it would restore"),
+            None,
+        )
+        .into());
+    }
     let (restored, depth, fall_back) = match (chosen, last_bad) {
         (Some((_, manifest, depth)), None) => (Some(manifest), depth, None),
         (Some((slot, manifest, depth)), Some(_)) => {
@@ -537,8 +637,16 @@ async fn choose<C: StartChecks + Sync>(
         }
     };
 
-    let required = fall_back.as_ref().and(b_max);
-    let files = log.replay_files(restored.as_ref(), required).await?;
+    // The newest epoch is not asked for when its checkpoint lies before a rollback or before an
+    // operator's fence: those epochs were given up.
+    let given_up = header.rollback_slot.max(header.rebuilt_slot);
+    let required = match (&fall_back, newest) {
+        (Some(_), Some(slot)) if given_up.is_none_or(|g| slot > g) => b_max,
+        _ => None,
+    };
+    let files = log
+        .replay_files(restored.as_ref(), required, header.rollback_slot)
+        .await?;
     let replay = plan_replay(&files).map_err(KrishivError::from)?;
     let conf = match replay.conf {
         ConfSource::Session => None,
@@ -589,7 +697,8 @@ async fn restore_point<C: StartChecks + Sync>(
         return Err(Stop::Moved);
     }
     let own = Some(look.generation);
-    let choice = choose(log, config, checks, &mut view, Some(look.verify), own).await?;
+    let verify = Some(look.verify);
+    let choice = choose(log, config, checks, &mut view, &look.header, verify, own).await?;
     let restored_from = choice.restored.as_ref().map(|m| m.epoch.0);
 
     // Listed before `.restore`, so the check holds every checkpoint there is when it starts.
@@ -634,6 +743,7 @@ async fn restore_point<C: StartChecks + Sync>(
         replay: choice.replay,
         replay_files: choice.files,
         conf_record: choice.conf,
+        formats: look.formats,
     })
 }
 

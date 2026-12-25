@@ -1951,3 +1951,25 @@ async fn a_restart_tells_the_last_committed_epoch_again() {
         [(1, Some(off(2))), (2, Some(off(3))), (3, Some(off(4)))]
     );
 }
+
+#[tokio::test]
+async fn a_taken_log_slot_ends_the_run_before_its_commit() {
+    for (token, condition) in [
+        (Some(5), "KRISHIV_STREAM_WRITER_FENCED.REPLACED"),
+        (None, "CONCURRENT_STREAM_LOG_UPDATE"),
+    ] {
+        let io = FakeIo::new(5);
+        let store = MemoryCheckpointStore::new();
+        let theirs = store.put_if_absent(&manifest_path(0), b"not ours").await;
+        assert!(theirs.is_ok());
+        let mut cfg = config(WriterId([7; 16]));
+        cfg.start_header = EntryHeader::start(None, token, GEN);
+        let mut run = new_loop_with(&io, &store, cfg);
+        match run.run_epoch(10, &[]).await {
+            Ok(outcome) => panic!("the epoch ended as {outcome:?}"),
+            Err(e) => assert!(message(&e).contains(condition), "{e}"),
+        }
+        assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
+        assert!(run.run_epoch(20, &[]).await.is_err());
+    }
+}

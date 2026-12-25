@@ -11,7 +11,7 @@
 
 use krishiv_types::stream::EpochId;
 
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{InternalError, KrishivError, KrishivStreamWriterFencedSealed};
 
 use crate::checkpoint_file::{CheckpointFileError, refused_file};
 use crate::log_entry::{EntryBody, EntryHeader, EntryKind, LogEntry, decode_entry, entry_path};
@@ -29,13 +29,11 @@ pub enum LogHeadError {
         /// What is wrong with it.
         source: CheckpointFileError,
     },
-    /// The newest entry is a fence or a seal, which this build does not continue.
-    #[error("the newest log entry {path} is a `{kind}`; a newer build of Krishiv is needed")]
-    Closed {
-        /// The file, under the checkpoint root.
-        path: String,
-        /// Its kind.
-        kind: &'static str,
+    /// The newest entry is a seal: no start and no fence follows it.
+    #[error("the log is sealed by its entry {slot}")]
+    Sealed {
+        /// The seal's number.
+        slot: u64,
     },
     /// No number is left for an entry or a generation.
     #[error("the log after {path} has no number left")]
@@ -50,7 +48,10 @@ impl From<LogHeadError> for KrishivError {
         let message = e.to_string();
         match e {
             LogHeadError::Unreadable { source, .. } => refused_file(message, Some(source)),
-            LogHeadError::Closed { .. } => refused_file(message, None),
+            LogHeadError::Sealed { slot } => KrishivStreamWriterFencedSealed {
+                slot: slot.to_string(),
+            }
+            .into(),
             LogHeadError::Exhausted { .. } => InternalError { message }.into(),
         }
     }
@@ -112,27 +113,31 @@ impl LogView {
         }
     }
 
-    /// The newest entry's header; `None` for an empty log and before the head was read.
+    /// The newest entry, also a seal; `None` for an empty log and before the head was read.
     ///
     /// # Errors
-    /// [`LogHeadError`] when this build may not write after it.
-    pub fn head(&self) -> Result<Option<&EntryHeader>, LogHeadError> {
+    /// [`LogHeadError::Unreadable`].
+    pub fn head_entry(&self) -> Result<Option<(u64, &LogEntry)>, LogHeadError> {
         let (Some(slot), Some(entry)) = (self.head_slot(), self.read.first()) else {
             return Ok(None);
         };
-        let path = entry_path(slot);
         match entry {
             Err(source) => Err(LogHeadError::Unreadable {
-                path,
+                path: entry_path(slot),
                 source: source.clone(),
             }),
-            Ok(e) if matches!(e.kind, EntryKind::Fence | EntryKind::Sealed) => {
-                Err(LogHeadError::Closed {
-                    path,
-                    kind: e.kind.as_str(),
-                })
-            }
-            Ok(e) => Ok(Some(&e.header)),
+            Ok(e) => Ok(Some((slot, e))),
+        }
+    }
+
+    /// The header the next entry follows; `None` for an empty log and before the head was read.
+    ///
+    /// # Errors
+    /// [`LogHeadError`] when nothing may be written after it.
+    pub fn head(&self) -> Result<Option<&EntryHeader>, LogHeadError> {
+        match self.head_entry()? {
+            Some((slot, e)) if e.kind == EntryKind::Sealed => Err(LogHeadError::Sealed { slot }),
+            head => Ok(head.map(|(_, e)| &e.header)),
         }
     }
 
@@ -165,6 +170,18 @@ impl LogView {
             .head()?
             .and_then(|h| h.max_epoch.max(h.rebuilt_epoch))
             .map(EpochId))
+    }
+
+    /// Whether an entry above `slot`, among those read so far, is a fence with `token`.
+    #[must_use]
+    pub fn fenced_above(&self, slot: u64, token: u64) -> bool {
+        self.slots
+            .iter()
+            .rev()
+            .zip(&self.read)
+            .take_while(|(s, _)| **s > slot)
+            .filter_map(|(_, e)| e.as_ref().ok())
+            .any(|e| e.kind == EntryKind::Fence && e.header.token == Some(token))
     }
 
     /// The checkpoints among the entries read so far, newest first, with the entries whose header

@@ -558,7 +558,7 @@ impl<'a> ContinuousLoop<'a> {
                     self.align_ready()?;
                 }
                 Turn::Write(done) => {
-                    let (epoch, kind) = LoopCore::on_write(done)?;
+                    let (epoch, kind) = self.core.on_write(done)?;
                     self.written(epoch, kind).await?;
                 }
                 Turn::Tick => {

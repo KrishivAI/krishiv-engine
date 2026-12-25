@@ -18,8 +18,8 @@ use crate::context::StreamTaskContext;
 use crate::generation::{FallBack, GenerationRestore, VerifyDepth};
 use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
 use crate::manifest::tests::sample;
-use crate::recovery::FailedStarts;
 use crate::recovery::replay::{ConfSource, Replay, ReplayFiles};
+use crate::recovery::{FailedStarts, FormatVersions};
 use crate::sink::{StreamCommitOutcome, StreamSinkWriter};
 
 const W: WriterId = WriterId([5; 16]);
@@ -214,6 +214,7 @@ fn restored(epoch: u64, groups: &[(u64, &[u64])], open: &[u64]) -> Started {
         },
         replay_files: ReplayFiles::default(),
         conf_record: None,
+        formats: FormatVersions::default(),
     }
 }
 
@@ -492,4 +493,17 @@ async fn unreadable_manifests_are_left_out_of_the_offsets() {
     let offsets = manifest_offsets(&log, EpochId(7)).await.unwrap();
     let found: Vec<u64> = offsets.keys().map(|e| e.0).collect();
     assert_eq!(found, [5, 7]);
+}
+
+#[tokio::test]
+async fn after_a_rollback_the_markers_of_its_checkpoint_do_not_count() {
+    let (_, log) = log();
+    let sink = Recorder::new(Delivery::ExactlyOnce);
+    log.create_marker(EpochId(7)).await.unwrap();
+    let mut started = restored(7, &[(7, &[7])], &[]);
+    started.start_header = EntryHeader::start(None, Some(5), GEN).with_rollback(1, 7, 5);
+    let ledger = open(&log, &started, &sink, Some(1)).await;
+    // The sink is asked again; its own mark decides whether the rows are there.
+    assert_eq!(sink.take(), [Call::Commit(7, vec![7], Some(2), true, true)]);
+    assert_eq!(ledger.committed(), Some(EpochId(7)));
 }

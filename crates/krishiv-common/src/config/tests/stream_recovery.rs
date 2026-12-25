@@ -99,3 +99,26 @@ fn min_batches_to_retain_is_the_spark_alias() {
         Some(7)
     );
 }
+
+#[test]
+fn writer_token_and_format_upgrade_are_unset_and_checked() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_WRITER_TOKEN), None);
+    // The start's token decides the default.
+    assert_eq!(c.get(&STREAM_STATE_FORMAT_UPGRADE), None);
+    c.set("krishiv.stream.writerToken", "42").unwrap();
+    assert_eq!(
+        c.get(&STREAM_WRITER_TOKEN).and_then(ConfigValue::as_int),
+        Some(42)
+    );
+    c.set("krishiv.stream.stateFormatUpgrade", "Allow").unwrap();
+    assert_eq!(
+        c.get(&STREAM_STATE_FORMAT_UPGRADE)
+            .and_then(ConfigValue::as_str),
+        Some("allow")
+    );
+    for bad in ["0", "-1", "x"] {
+        assert!(c.set("krishiv.stream.writerToken", bad).is_err(), "{bad}");
+    }
+    assert!(c.set("krishiv.stream.stateFormatUpgrade", "yes").is_err());
+}

@@ -24,6 +24,7 @@ use super::write::{Write, WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
 use crate::checkpoint_log::{HINT_DIR, hint_path, hint_slot};
 use crate::log_entry::{EntryBody, EntryHeader, encode_entry, entry_path};
+use crate::recovery::token::replaced;
 use crate::source::ReadUnit;
 use crate::task::{AckKind, SourceControl};
 
@@ -296,7 +297,7 @@ impl<'a> LoopCore<'a> {
                 },
                 Step::Write(done) => {
                     if strict {
-                        let _ = Self::on_write(done)?;
+                        let _ = self.on_write(done)?;
                     }
                 }
             }
@@ -527,7 +528,8 @@ impl<'a> LoopCore<'a> {
         let slot = last
             .checked_add(1)
             .ok_or_else(|| internal("the checkpoint log is full".to_string()))?;
-        let header = EntryHeader::checkpoint(previous, None, self.config.generation, epoch);
+        let header =
+            EntryHeader::checkpoint(previous, previous.token, self.config.generation, epoch);
         let body = EntryBody::Checkpoint(Box::new(manifest));
         let bytes = encode_entry(&header, &body, self.config.writer)
             .map_err(|e| internal(format!("epoch {} checkpoint: {e}", epoch.0)))?;
@@ -747,10 +749,19 @@ impl<'a> LoopCore<'a> {
         }
     }
 
-    /// Checks a finished write: only `Created` goes on (R13).
-    pub(crate) fn on_write(done: WriteDone) -> Result<(EpochId, WriteKind), KrishivError> {
+    /// Checks a finished write: only `Created` goes on (R13). A taken log slot belongs to a newer
+    /// start or a fence, so this run was replaced (ADR 0085).
+    pub(crate) fn on_write(&self, done: WriteDone) -> Result<(EpochId, WriteKind), KrishivError> {
         match done.outcome {
             CreateOutcome::Created => Ok((done.epoch, done.kind)),
+            CreateOutcome::AlreadyExists if done.kind == WriteKind::Manifest => {
+                let slot = self
+                    .slots
+                    .get(&done.epoch)
+                    .copied()
+                    .unwrap_or(self.log_end.0);
+                Err(replaced(self.log_end.1.token, slot, None))
+            }
             CreateOutcome::AlreadyExists => Err(internal(format!(
                 "the {:?} file of epoch {} was created by another writer",
                 done.kind, done.epoch.0
@@ -776,7 +787,7 @@ impl<'a> LoopCore<'a> {
                     }
                 }
                 Step::Write(done) => {
-                    if Self::on_write(done)? == (epoch, kind) {
+                    if self.on_write(done)? == (epoch, kind) {
                         return Ok(Some(()));
                     }
                 }
@@ -814,7 +825,7 @@ impl<'a> LoopCore<'a> {
                     }
                 }
                 Step::Write(done) => {
-                    let _ = Self::on_write(done)?;
+                    let _ = self.on_write(done)?;
                 }
             }
         }
@@ -831,7 +842,7 @@ impl<'a> LoopCore<'a> {
                     }
                 }
                 Step::Write(done) => {
-                    let _ = Self::on_write(done)?;
+                    let _ = self.on_write(done)?;
                 }
             }
         }

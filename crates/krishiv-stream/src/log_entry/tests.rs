@@ -49,16 +49,13 @@ fn names_sort_as_numbers_and_only_entries_parse() {
 fn every_kind_round_trips() {
     let operator = OperatorBody { update_id: None };
     let start = EntryHeader::start(None, Some(3), 1);
-    let none = EntryHeader {
-        generation: None,
-        ..start.clone()
-    };
+    let closing = EntryHeader::operator(Some(&start), 4);
     let (cp_header, cp) = checkpoint();
     for (header, body) in [
         (start, start_body()),
         (cp_header, cp),
-        (none.clone(), EntryBody::Fence(operator.clone())),
-        (none, EntryBody::Sealed(operator)),
+        (closing.clone(), EntryBody::Fence(operator.clone())),
+        (closing, EntryBody::Sealed(operator)),
     ] {
         let bytes = encode_entry(&header, &body, W).unwrap();
         let entry = decode_entry(&bytes).unwrap();
@@ -177,9 +174,43 @@ fn a_header_that_does_not_fit_is_refused() {
             max_epoch: header.max_epoch.map(|e| e + 1),
             ..header.clone()
         },
+        EntryHeader {
+            rollback_slot: Some(2),
+            ..header.clone()
+        },
+        EntryHeader {
+            rebuilt_epoch: Some(2),
+            ..header.clone()
+        },
     ];
     for h in wrong {
         assert!(encode_entry(&h, &body, W).is_err(), "{h:?}");
     }
     assert!(encode_entry(&header, &start_body(), W).is_err());
+
+    // A fence and a seal always name the token they close below.
+    let fence = EntryBody::Fence(OperatorBody { update_id: None });
+    let closing = EntryHeader::operator(Some(&header), 4);
+    assert!(encode_entry(&closing, &fence, W).is_ok());
+    let nameless = EntryHeader {
+        token: None,
+        ..closing
+    };
+    assert!(encode_entry(&nameless, &fence, W).is_err());
+}
+
+/// A rollback is set as one and every later entry carries it on.
+#[test]
+fn a_rollback_is_carried_forward() {
+    let start = EntryHeader::start(None, Some(3), 1).with_rollback(7, 5, 3);
+    for next in [
+        EntryHeader::start(Some(&start), Some(3), 2),
+        EntryHeader::operator(Some(&start), 4),
+        EntryHeader::checkpoint(&start, Some(3), 1, EpochId(9)),
+    ] {
+        assert_eq!(
+            (next.rollback_slot, next.rollback_epoch, next.rollback_token),
+            (Some(7), Some(5), Some(3))
+        );
+    }
 }

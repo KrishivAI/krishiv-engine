@@ -37,6 +37,30 @@ pub(crate) fn hint_slot(name: &str) -> Option<u64> {
         .flatten()
 }
 
+/// What stands above a start in the log ([`CheckpointLog::above`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Above {
+    /// A `start`, `fence` or `sealed` entry with an equal or higher token: it replaced the start.
+    Replaced {
+        /// Its slot.
+        slot: u64,
+        /// Its token.
+        token: Option<u64>,
+    },
+    /// Only entries that do not replace the start; it reads the log again and starts above them.
+    Other {
+        /// The highest one's slot.
+        slot: u64,
+    },
+}
+
+fn stored_record(epoch: EpochId, bytes: &[u8]) -> Result<StoredRecord, CheckpointFileError> {
+    Ok(StoredRecord {
+        header: RecordHeader::decode(epoch, bytes)?,
+        record: decode_record(epoch, bytes)?.body,
+    })
+}
+
 /// A checkpoint root as one generation sees it: every file it creates carries `writer`.
 #[derive(Debug, Clone)]
 pub struct CheckpointLog {
@@ -160,13 +184,17 @@ impl CheckpointLog {
         Ok(true)
     }
 
-    /// The entry above `slot` that decides whether the start at `slot` stands: `true` with the
-    /// newest `start`, `fence` or `sealed` one, `false` when only others (or unreadable ones) are
-    /// there.
+    /// What the entries above `slot` say about the start at `slot` with `token`: replaced by the
+    /// newest `start`, `fence` or `sealed` entry with an equal or higher token, or only other
+    /// entries (checkpoints, lower tokens, unreadable headers) there.
     ///
     /// # Errors
     /// When the store fails.
-    pub async fn above(&self, slot: u64) -> Result<Option<(u64, bool)>, KrishivError> {
+    pub async fn above(
+        &self,
+        slot: u64,
+        token: Option<u64>,
+    ) -> Result<Option<Above>, KrishivError> {
         let mut other = None;
         for s in self
             .slots(Some(slot))
@@ -182,10 +210,14 @@ impl CheckpointLog {
                 .map(|b| decode_entry(&b));
             if let Some(Ok(e)) = entry
                 && e.kind != EntryKind::Checkpoint
+                && e.header.token >= token
             {
-                return Ok(Some((s, true)));
+                return Ok(Some(Above::Replaced {
+                    slot: s,
+                    token: e.header.token,
+                }));
             }
-            other.get_or_insert((s, false));
+            other.get_or_insert(Above::Other { slot: s });
         }
         Ok(other)
     }
@@ -229,16 +261,14 @@ impl CheckpointLog {
         &self,
         epoch: EpochId,
     ) -> Result<Option<Result<StoredRecord, CheckpointFileError>>, KrishivError> {
-        Ok(self.root.get(&record_path(epoch)).await?.map(|bytes| {
-            Ok(StoredRecord {
-                header: RecordHeader::decode(epoch, &bytes)?,
-                record: decode_record(epoch, &bytes)?.body,
-            })
-        }))
+        let bytes = self.root.get(&record_path(epoch)).await?;
+        Ok(bytes.map(|bytes| stored_record(epoch, &bytes)))
     }
 
     /// What a start from `restored` plans its replay on: the records, cuts and commit markers
     /// above it. `required` is the newest checkpoint's epoch after a fall-back to an older one.
+    /// Records and cuts of starts below `rollback_slot` do not count: they are left out (also when
+    /// only their body is damaged), and only their names keep their epochs taken.
     ///
     /// # Errors
     /// The store's error.
@@ -246,9 +276,13 @@ impl CheckpointLog {
         &self,
         restored: Option<&Manifest>,
         required: Option<EpochId>,
+        rollback_slot: Option<u64>,
     ) -> Result<ReplayFiles, KrishivError> {
         let from = restored.map(|m| m.epoch);
         let above = |epoch: EpochId| from.is_none_or(|from| epoch > from);
+        let rolled_back = |start_slot: Result<u64, CheckpointFileError>| {
+            rollback_slot.is_some_and(|slot| start_slot.is_ok_and(|start| start < slot))
+        };
         let mut files = ReplayFiles {
             restored: from,
             required,
@@ -282,12 +316,16 @@ impl CheckpointLog {
             }
             // A file gone since the listing is left out: the plan refuses it if it is needed.
             if is_cut {
-                if let Some(bytes) = self.root.get(&cut_path(epoch)).await? {
+                if let Some(bytes) = self.root.get(&cut_path(epoch)).await?
+                    && !rolled_back(EpochCut::decode_start_slot(&bytes))
+                {
                     let cut = EpochCut::decode(epoch, &bytes).map(|cut| cut.body);
                     files.cuts.insert(epoch, cut);
                 }
-            } else if let Some(record) = self.record(epoch).await? {
-                files.records.insert(epoch, record);
+            } else if let Some(bytes) = self.root.get(&record_path(epoch)).await?
+                && !rolled_back(RecordHeader::decode(epoch, &bytes).map(|h| h.start_slot))
+            {
+                files.records.insert(epoch, stored_record(epoch, &bytes));
             }
         }
         files.markers = self

@@ -140,22 +140,30 @@ fn a_head_that_does_not_read_or_is_closed_is_refused_by_name() {
     assert!(source.is_corrupt());
     assert!(view.next_start().is_err() && view.highest_epoch().is_err());
 
-    for sealed in [false, true] {
-        let mut log = Log::default();
-        log.start(0);
-        let header = EntryHeader {
-            generation: None,
-            ..log.head.clone().unwrap()
-        };
-        let body = OperatorBody { update_id: None };
-        let (kind, body) = if sealed {
-            ("sealed", EntryBody::Sealed(body))
-        } else {
-            ("fence", EntryBody::Fence(body))
-        };
-        let path = entry_path(log.add(header, &body));
-        assert_eq!(log.view().head(), Err(LogHeadError::Closed { path, kind }));
-    }
+    let mut log = Log::default();
+    log.start(0);
+    let header = EntryHeader::operator(log.head.as_ref(), 7);
+    let body = EntryBody::Sealed(OperatorBody { update_id: None });
+    let slot = log.add(header, &body);
+    let view = log.view();
+    assert_eq!(view.head(), Err(LogHeadError::Sealed { slot }));
+    assert_eq!(
+        view.head_entry().unwrap().unwrap().1.kind,
+        EntryKind::Sealed
+    );
+}
+
+#[test]
+fn a_start_follows_a_fence_and_carries_its_token() {
+    let mut log = Log::default();
+    log.start(0);
+    log.checkpoint(1);
+    let header = EntryHeader::operator(log.head.as_ref(), 7);
+    log.add(header, &EntryBody::Fence(OperatorBody { update_id: None }));
+    let view = log.view();
+    assert_eq!(view.next_start(), Ok((3, 1)));
+    let head = view.head().unwrap().unwrap();
+    assert_eq!((head.max_token, head.max_epoch), (Some(7), Some(1)));
 }
 
 #[test]

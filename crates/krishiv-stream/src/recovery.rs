@@ -13,6 +13,7 @@ mod sinks;
 mod slate;
 mod start;
 mod state;
+pub(crate) mod token;
 
 pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
@@ -21,11 +22,13 @@ pub use replay::{ConfSource, Replay, ReplayError, ReplayFiles, StoredRecord, pla
 pub use sinks::{PlanSinks, SinkLedger, manifest_offsets};
 pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
+    start_named,
 };
 pub use state::{
     CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState, StateClaim,
     StatePlan, StateStart, instance_budget,
 };
+pub use token::{FormatVersions, NamedOutcome, StateFormatUpgrade, WriterClaim};
 
 /// From this many failed starts a start warns (S0 §5.5 r30).
 pub const FAILED_STARTS_WARNING: u32 = 10;

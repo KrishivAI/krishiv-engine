@@ -125,8 +125,13 @@ impl SinkLedger {
             epochs.insert(m.epoch);
         }
         let mut pending = Vec::new();
+        // After a rollback the checkpoint's markers do not count: the tables were put back, so each
+        // sink is asked again. The marker itself stays.
+        let rolled_back =
+            restored.is_some_and(|m| started.start_header.rollback_epoch == Some(m.epoch.0));
         for c in epochs {
             match log.marker(c).await? {
+                Some(Ok(_)) if rolled_back => pending.push((c, true)),
                 Some(Ok(_)) => settle(&mut entries, c),
                 // A damaged marker counts as absent and is left as it is.
                 damaged_or_none => pending.push((c, damaged_or_none.is_some())),
