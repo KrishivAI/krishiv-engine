@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Refreshes of one materialized view: full recomputes, and the skip when nothing changed.
 
-use futures::executor::block_on;
 use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind};
 
 use super::*;
+
+/// A Delta write uses Tokio's blocking pool, so these tests need its runtime.
+fn block_on<T>(f: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
 
 fn definition(session: &Session, query: &str, incremental: &str) -> MvDefinition {
     let (current_catalog, current_namespace) = session.state.catalog.position_parts();

@@ -13,7 +13,8 @@ const GOLDEN: &str = concat!(
     r#""current_namespace":["default"],"primary_key":[],"every":null,"incremental":"AUTO"},"#,
     r#""storage":{"kind":"lake","format":"delta","location":"file:///lake/v","table_ident":null},"#,
     r#""table_id":null,"#,
-    r#""state":{"source_versions":{"t":"7"},"table_version":3,"refreshed_def":null,"epoch":2}}"#,
+    r#""state":{"source_versions":{"t":"7"},"table_version":3,"refreshed_def":null,"epoch":2,"#,
+    r#""plan_fp":"0f"}}"#,
 );
 
 fn entry() -> MvEntry {
