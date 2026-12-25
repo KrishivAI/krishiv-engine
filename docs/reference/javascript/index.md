@@ -184,6 +184,44 @@ constructor(message: string, opts?: { errorClass?: string; sqlState?: string; me
 
 - `messageParameters`: The error class's message parameters (Spark's `getMessageParameters`); empty when the engine gave none.
 
+### `Pipeline`
+
+A pipeline to run: a specification file with its SQL files, or a definition in code.
+
+```ts
+readonly name: string
+readonly storage: string
+dryRun(options?: PipelineSelection): Promise<PipelinePlan>
+run(options?: PipelineRunOptions): Promise<PipelineRunResult>
+```
+
+- `dryRun`: What `run` with the same options would do. Nothing is written.
+- `run`: Deploys the definition and refreshes its datasets, resolving when the run has ended. The files of a loaded pipeline are read again by every run.
+
+### `Pipelines`
+
+Declarative pipelines, as `session.pipelines`. Embedded sessions only for now.
+
+```ts
+load(path: string): Promise<Pipeline>
+define(definition: PipelineDefinition): Promise<Pipeline>
+list(): Promise<PipelineStatus[]>
+runs(key: PipelineKey, options?: { limit?: number }): Promise<PipelineRun[]>
+status(key: PipelineKey): Promise<PipelineStatus>
+stop(key: PipelineKey): Promise<PipelineStatus>
+pause(key: PipelineKey): Promise<PipelineStatus>
+resume(key: PipelineKey): Promise<PipelineStatus>
+```
+
+- `load`: The pipeline of a specification file, or of the folder that holds `spark-pipeline.yml`. Its members are SQL files.
+- `define`: A pipeline whose members are given as SQL text.
+- `list`: The pipelines the session's user may see.
+- `runs`: The newest runs of a pipeline, the newest first.
+- `status`: Where a pipeline stands.
+- `stop`: Cancels the running run and refuses new ones until `resume`.
+- `pause`: Lets the running run end and refuses new ones until `resume`.
+- `resume`: Allows runs again after `stop` or `pause`.
+
 ### `Reader`
 
 ```ts
@@ -217,10 +255,13 @@ close(): Promise<void>
 ```ts
 readonly conf: Conf
 readonly read: Reader
+readonly pipelines: Pipelines
 sql(text: string): DataFrame
 close(): Promise<void>
 static builder(): SessionBuilder
 ```
+
+- `pipelines`: Declarative pipelines: define, run and follow them.
 
 ### `SessionBuilder`
 
@@ -4335,13 +4376,45 @@ zeroifnull(col: ColumnOrName): Column
 
 ### `Backend`
 
-What a backend (embedded engine or remote server) implements; nothing else of it reaches `Session`.
-
 ```ts
 execute(sql: string, opts?: { signal?: AbortSignal }): Promise<ResultStream>
 setConf(key: string, value: string): Promise<void>
 getConf(key: string): Promise<string | undefined>
 close(): Promise<void>
+```
+
+### `MemberPlan`
+
+What a run does, or would do, to one dataset.
+
+```ts
+name: string
+change: string
+decision: string | null
+effect: string
+refreshReasons: string[]
+lints: string[]
+schema: unknown
+downstream: boolean
+```
+
+- `change`: How the dataset differs from the deployed version.
+- `decision`: What happens to the state of a changed dataset, `null` for an unchanged one.
+- `effect`: The effect on the next refresh.
+- `refreshReasons`: Why the next refresh is expected to recompute the dataset, if it is.
+- `schema`: The schema as Spark's schema JSON, `null` for a removed dataset.
+- `downstream`: Whether it is refreshed only because it reads a selected dataset.
+
+### `MemberRun`
+
+What a run did to one dataset.
+
+```ts
+member: string
+status: string
+refreshId: string | null
+errorClass: string | null
+downstream: boolean
 ```
 
 ### `ObjectOptions`
@@ -4353,6 +4426,126 @@ decimal?: "string" | "number"
 
 - `bigint`: 64-bit integers: `"bigint"` (default, lossless), `"number"` (throws past 2^53) or `"string"`.
 - `decimal`: Decimals: `"string"` (default, exact) or `"number"`.
+
+### `PipelineDefinition`
+
+A pipeline whose members are given as SQL text instead of files.
+
+```ts
+storage: string
+sql: string
+name?: string
+catalog?: string
+database?: string
+configuration?: Record<string, string>
+```
+
+- `storage`: The storage location, which identifies the pipeline: the same location is the same pipeline.
+- `sql`: `CREATE MATERIALIZED VIEW`, `CREATE STREAMING TABLE`, `CREATE TEMPORARY VIEW` and `CREATE FLOW` statements.
+- `name`: The display name; the storage location by default.
+- `catalog`: The catalog of unqualified dataset names; the session's by default.
+- `database`: The database of unqualified dataset names; the session's by default.
+- `configuration`: SQL configuration of every member.
+
+### `PipelineEvent`
+
+Something that happened to a dataset during a run.
+
+```ts
+member: string | null
+message: string
+```
+
+- `member`: The dataset, or `null` for an event of the whole pipeline.
+
+### `PipelinePlan`
+
+```ts
+pipelineId: string | null
+version: number | null
+members: MemberPlan[]
+```
+
+- `pipelineId`: `null` for a dry run of a pipeline that does not exist yet.
+- `version`: The deployed version, `null` when nothing is deployed.
+
+### `PipelineRun`
+
+One run of a pipeline.
+
+```ts
+runId: string
+pipelineId: string
+version: number
+trigger: string
+triggeredBy: string
+runAs: string
+startedAt: Date
+endedAt: Date | null
+status: string
+errorClass: string | null
+sqlState: string | null
+epoch: number | null
+members: MemberRun[]
+```
+
+- `endedAt`: `null` while the run is queued or running.
+- `epoch`: The epoch the run published; only a run whose datasets all succeeded has one.
+
+### `PipelineRunOptions`
+
+```ts
+onEvent?: (event: PipelineEvent) => void
+```
+
+- `onEvent`: Called with each event of the run, in order, before `run` resolves. A throw cancels the run and rejects it.
+
+### `PipelineRunResult`
+
+```ts
+runId: string
+status: string
+plan: PipelinePlan
+```
+
+### `PipelineSelection`
+
+Which datasets a run refreshes. Without any of these, a run refreshes every dataset.
+
+```ts
+refresh?: string[]
+fullRefresh?: string[]
+fullRefreshAll?: boolean
+force?: boolean
+signal?: AbortSignal
+```
+
+- `refresh`: Datasets to refresh. The datasets that read them are refreshed too.
+- `fullRefresh`: Datasets to recompute from their sources, and the datasets that read them to refresh.
+- `fullRefreshAll`: Recompute every dataset from its sources.
+- `force`: Accept a change that loses the state or data of a dataset.
+- `signal`: Cancels the run.
+
+### `PipelineStatus`
+
+```ts
+pipelineId: string
+name: string
+storage: string | null
+owner: string
+state: string
+awaitingOwner: boolean
+version: number
+graphFingerprint: string
+members: number
+updatedAt: Date
+lastRun: PipelineRun | null
+lastEpoch: number | null
+staleMembers: string[]
+```
+
+- `members`: How many datasets the deployed version has.
+- `updatedAt`: When that version was deployed.
 
 ### `RemoteOptions`
 
@@ -4401,6 +4594,14 @@ What a comparison or arithmetic method takes: a column, or a value used as a lit
 
 ```ts
 type Operand = Column | string | number | boolean | bigint | null
+```
+
+### `PipelineKey`
+
+Which pipeline a call is about: exactly one of its storage location, its name and its id.
+
+```ts
+type PipelineKey = { storage: string } | { name: string } | { id: string }
 ```
 
 ### `Row`

@@ -40,6 +40,7 @@
 //! which needs expression evaluation.
 
 mod analyze;
+mod auto_cdc;
 mod helpers;
 pub(crate) mod interval;
 mod keys;
@@ -1567,6 +1568,7 @@ impl Checker<'_> {
                 }
                 args.iter().try_for_each(|a| self.expr(&a.expr))
             }
+            TableFactorKind::Stream(s) => self.stream_relation(s),
             TableFactorKind::JsonTable(t) => {
                 self.expr(&t.input)?;
                 t.columns.iter().try_for_each(|c| match &c.kind {

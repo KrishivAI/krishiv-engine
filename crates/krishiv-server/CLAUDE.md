@@ -26,7 +26,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/streams.rs` the console's Streams page: `GET /api/internal/streams`
 - `src/embed.rs` embedding the UI: `EmbedPolicy`, `parse_origins`, `validate_theme`
 - `src/admin.rs` `krishiv server`'s admin endpoints
-- `src/admin_v1/` `krishiv.admin.v1`, the control API
+- `src/admin_v1/` `krishiv.admin.v1`, the control API; `session_admin_pipelines.rs` its pipeline calls
 - `src/drain.rs` `DrainController`, the pure state machine `SERVING` → `DRAINING` → `DRAINED`
 - `src/readiness.rs` `Readiness`: the serving flag plus background `ReadinessCheck`s run every `krishiv.server.readiness.interval`
 - `src/session_source.rs` `SessionSource`, `ProfilesSource` and `EmbeddedUi`
@@ -37,6 +37,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `tests/serve.rs` server tests
 - `tests/auth.rs` the admin listener with configured tokens
 - `tests/metrics.rs` `/metrics` exposition tests
+- `tests/admin_v1_pipelines.rs` the pipeline calls over REST
 
 ## Extension points
 - A page's data: add a handler in `src/internal.rs` reading through `UiSource` and an allowlist of columns; a new system table is a `SystemTable` variant the source must serve.

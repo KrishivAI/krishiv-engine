@@ -120,6 +120,15 @@ def test_a_function_member_is_refused_without_calling_it(spark: SparkSession, tm
     assert called == []
 
 
+def test_auto_cdc_is_refused_when_it_is_defined(spark: SparkSession, tmp_path: Path) -> None:
+    def definitions() -> None:
+        pipelines.create_streaming_table("t")
+        pipelines.create_auto_cdc_flow(target="t", source="changes", keys=["id"], sequence_by="ts")
+
+    with pytest.raises(errors.PySparkException, match="create_auto_cdc_flow"):
+        define(spark, tmp_path).register(definitions)
+
+
 def test_selections_are_checked(spark: SparkSession, project: Path) -> None:
     pipeline = spark.pipelines.load(project)
     with pytest.raises(errors.PySparkException) as conflicting:

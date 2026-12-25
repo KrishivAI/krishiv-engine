@@ -20,6 +20,7 @@ use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
 use crate::Session;
+use crate::pipeline_graph::{NameScope, RunSelection, parse_name};
 
 use store::runs::StateChange;
 
@@ -30,6 +31,7 @@ mod assemble;
 mod conf;
 mod deploy;
 mod diff;
+mod json;
 mod lifecycle;
 mod names;
 mod plans;
@@ -525,6 +527,36 @@ impl Session {
 }
 
 impl Pipelines<'_> {
+    /// The request with the datasets a client named as text. A name may leave out its catalog and schema when
+    /// one member has it; the run refuses a name that is no member or fits more than one.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_SELECTION_INVALID` for a named dataset beside `full_refresh_all` or one named in both
+    /// lists, and the parser's error for a name that is no identifier.
+    pub fn select(
+        &self,
+        mut request: RunRequest,
+        full_refresh_all: bool,
+        refresh: &[String],
+        full_refresh: &[String],
+    ) -> Result<RunRequest, KrishivError> {
+        let parser = self.session.parser_options();
+        let catalog = self.session.catalog();
+        let scope = NameScope {
+            catalog: catalog.current_catalog(),
+            database: catalog.current_database(),
+        };
+        // Spark's checks of the two lists; the names stay as written for the run to resolve.
+        RunSelection::new(full_refresh_all, refresh, full_refresh, &scope, &parser)?;
+        let names = |list: &[String]| -> Result<Vec<DatasetName>, KrishivError> {
+            list.iter().map(|name| parse_name(name, &parser)).collect()
+        };
+        request.refresh_selection = names(refresh)?;
+        request.full_refresh_selection = names(full_refresh)?;
+        request.full_refresh_all = full_refresh_all;
+        Ok(request)
+    }
+
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
     /// # Errors
@@ -551,6 +583,20 @@ impl Pipelines<'_> {
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<PipelineRun, KrishivError> {
         run::run(self.session, request, events).await
+    }
+
+    /// Queues a run and returns its id at once; [`Self::runs`] tells how it goes.
+    ///
+    /// The run goes on after this call and holds the session's state until it ended, so the session may be
+    /// dropped. Only [`Self::stop`] ends it early. A call made while another run waits for its turn returns
+    /// the id of that run.
+    ///
+    /// # Errors
+    /// Everything [`Self::run`] refuses before a run exists: an unknown, paused or stopped pipeline, one that
+    /// awaits its owner, an unknown dataset in the selection and a read-only session. A later failure is in
+    /// the run's record.
+    pub async fn start(&self, request: RunRequest) -> Result<String, KrishivError> {
+        run::start(self.session, request).await
     }
 
     /// Stops a pipeline: no run starts, and one at work ends before its next member.

@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The pipeline RPCs of [`SessionAdmin`] (design 0.4 pipelines interfaces §4.4): listing pipelines
+//! and their runs, starting a run and changing a pipeline's state. Each call opens a session that
+//! acts as the caller and asks `Session::pipelines`, which holds every rule (who sees a pipeline,
+//! who may change it, what its status is); this file only translates.
+
+use std::sync::Arc;
+
+use krishiv_common::error::KrishivError;
+use krishiv_common::names::{NameRule, quote_if_needed};
+use krishiv_session::auth::{Authenticated, Role, RolePolicy};
+use krishiv_session::pipelines::{
+    MemberRun, PipelineKey, PipelineStatus, RunRecord, RunRequest, RunTrigger,
+};
+use krishiv_session::{PolicyVersion, Privilege, Session};
+
+use super::page::Page;
+use super::session_admin::{SessionAdmin, Who, timestamp};
+use super::session_admin_config::admin_error;
+use super::{
+    AdminError, AdminResult, Call, ErrorKind, GetPipelineRequest, GetPipelineResponse,
+    GetPipelineRunRequest, GetPipelineRunResponse, ListPipelineRunsRequest,
+    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, PausePipelineRequest,
+    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, ResumePipelineRequest,
+    ResumePipelineResponse, RunPipelineRequest, RunPipelineResponse, StopPipelineRequest,
+    StopPipelineResponse,
+};
+
+fn signed(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// A dataset name as the plan and status JSON write it.
+fn shown(parts: &[String]) -> String {
+    let quoted = parts.iter().map(|p| quote_if_needed(p, NameRule::Spark4));
+    quoted.collect::<Vec<_>>().join(".")
+}
+
+fn member_message(m: &MemberRun) -> PipelineMemberRun {
+    PipelineMemberRun {
+        member: shown(&m.member),
+        status: m.status.as_str().to_owned(),
+        refresh_id: m.refresh_id.clone().unwrap_or_default(),
+        error_class: m.error_class.clone().unwrap_or_default(),
+        downstream: m.downstream,
+    }
+}
+
+fn run_message(r: &RunRecord) -> PipelineRun {
+    PipelineRun {
+        run_id: r.run_id.clone(),
+        pipeline_id: r.pipeline_id.clone(),
+        version: signed(r.version),
+        trigger: r.trigger.as_str().to_owned(),
+        triggered_by: r.triggered_by.clone(),
+        run_as: r.run_as.clone(),
+        started: Some(timestamp(r.started_at)),
+        ended: r.ended_at.map(timestamp),
+        status: r.status.as_str().to_owned(),
+        error_class: r.error_class.clone().unwrap_or_default(),
+        sql_state: r.sqlstate.clone().unwrap_or_default(),
+        epoch: r.epoch.map(signed),
+        members: r.members.iter().map(member_message).collect(),
+    }
+}
+
+fn pipeline_message(p: &PipelineStatus) -> Pipeline {
+    Pipeline {
+        pipeline_id: p.pipeline_id.clone(),
+        name: p.name.clone(),
+        storage: p.storage.clone().unwrap_or_default(),
+        owner: p.owner.clone(),
+        state: p.state.as_str().to_owned(),
+        awaiting_owner: p.awaiting_owner,
+        version: signed(p.version),
+        graph_fingerprint: p.graph_fingerprint.clone(),
+        member_count: i32::try_from(p.members).unwrap_or(i32::MAX),
+        // Microseconds in the store, milliseconds on this API.
+        updated: Some(timestamp(p.updated_at.div_euclid(1000))),
+        last_run: p.last_run.as_ref().map(run_message),
+        last_epoch: p.last_epoch.map(signed),
+        stale_members: p.stale_members.iter().map(|m| shown(m)).collect(),
+    }
+}
+
+/// The state changes the API offers.
+#[derive(Clone, Copy)]
+enum Change {
+    Stop,
+    Pause,
+    Resume,
+}
+
+impl Change {
+    fn rpc(self) -> &'static str {
+        match self {
+            Self::Stop => "StopPipeline",
+            Self::Pause => "PausePipeline",
+            Self::Resume => "ResumePipeline",
+        }
+    }
+}
+
+impl SessionAdmin {
+    /// A session that acts as the caller. An authenticated caller gets the one the process opens
+    /// for it (`with_sessions`), else one under its role alone; a caller without an identity gets
+    /// one without a role, which sees no pipeline, and none at all where sessions are admitted.
+    async fn session_for(&self, call: &Call, who: &Who) -> AdminResult<Session> {
+        let identity = call.caller.identity.as_deref();
+        let authenticated = identity.and_then(|i| i.downcast_ref::<Authenticated>());
+        if let (Some(a), Some(open)) = (authenticated, self.sessions()) {
+            let session = open(a).map_err(|e| admin_error(&e))?;
+            if let Some(admit) = self.admission()
+                && let Err(e) = admit(a, session.id()).await
+            {
+                session.close();
+                return Err(admin_error(&e));
+            }
+            return Ok(session);
+        }
+        if self.admission().is_some() {
+            return Err(AdminError::new(
+                ErrorKind::PermissionDenied,
+                "INSUFFICIENT_PERMISSIONS",
+                "42501",
+                "This server opens sessions only for authenticated callers.",
+            ));
+        }
+        let role = match authenticated {
+            Some(a) => a.role,
+            None if who.manage => Some(Role::Admin),
+            None => None,
+        };
+        let base = Session::builder()
+            .runtime(self.shared_runtime())
+            .build()
+            .map_err(|e| admin_error(&e))?;
+        let policy = Arc::new(RolePolicy::new(role, Role::Admin, PolicyVersion(0)));
+        let (principal, profile) = (who.principal.clone(), base.spark_profile());
+        Ok(match authenticated {
+            Some(a) if a.no_paths => {
+                base.new_no_paths_session_as_with_profile(principal, policy, profile)
+            }
+            Some(a) if a.read_only => {
+                base.new_read_only_session_as_with_profile(principal, policy, profile)
+            }
+            _ => base.new_session_as_with_profile(principal, policy, profile),
+        })
+    }
+
+    /// An engine error as the caller sees it. A pipeline the caller may not see answers as one that
+    /// does not exist, so for a caller without `Manage` it is written down as the denial it may be.
+    fn pipeline_error(
+        &self,
+        call: &Call,
+        who: &Who,
+        rpc: &str,
+        id: &str,
+        e: &KrishivError,
+    ) -> AdminError {
+        let error = admin_error(e);
+        if error.kind == ErrorKind::NotFound && !who.manage {
+            return self.denied(call, Privilege::Manage, rpc, "cluster", id, error);
+        }
+        error
+    }
+
+    /// The same for a call that changes something: every failure is in the action log.
+    fn change_error(
+        &self,
+        call: &Call,
+        who: &Who,
+        rpc: &str,
+        id: &str,
+        own: bool,
+        e: &KrishivError,
+    ) -> AdminError {
+        let error = self.pipeline_error(call, who, rpc, id, e);
+        if error.kind != ErrorKind::NotFound || who.manage {
+            self.log(call, rpc, id, own, "failed", &error.error_class);
+        }
+        error
+    }
+
+    pub(super) async fn do_list_pipelines(
+        &self,
+        call: &Call,
+        request: &ListPipelinesRequest,
+    ) -> AdminResult<ListPipelinesResponse> {
+        let page = Page::parse(request.page_size, &request.page_token, "")?;
+        let session = self.session_for(call, &Who::of(call)).await?;
+        let rows = session
+            .pipelines()
+            .list()
+            .await
+            .map_err(|e| admin_error(&e))?;
+        let (rows, next_page_token) = page.apply(rows, |p| (0, p.pipeline_id.clone()), "");
+        Ok(ListPipelinesResponse {
+            pipelines: rows.iter().map(pipeline_message).collect(),
+            next_page_token,
+        })
+    }
+
+    pub(super) async fn do_get_pipeline(
+        &self,
+        call: &Call,
+        request: &GetPipelineRequest,
+    ) -> AdminResult<GetPipelineResponse> {
+        let (who, id) = (Who::of(call), &request.pipeline_id);
+        let session = self.session_for(call, &who).await?;
+        let status = session
+            .pipelines()
+            .status(&PipelineKey::Id(id.clone()))
+            .await
+            .map_err(|e| self.pipeline_error(call, &who, "GetPipeline", id, &e))?;
+        Ok(GetPipelineResponse {
+            pipeline: Some(pipeline_message(&status)),
+        })
+    }
+
+    /// Every retained run of the pipeline, newest first.
+    async fn runs_of(&self, call: &Call, rpc: &str, id: &str) -> AdminResult<Vec<RunRecord>> {
+        let who = Who::of(call);
+        let session = self.session_for(call, &who).await?;
+        session
+            .pipelines()
+            .runs(&PipelineKey::Id(id.to_owned()), usize::MAX)
+            .await
+            .map_err(|e| self.pipeline_error(call, &who, rpc, id, &e))
+    }
+
+    pub(super) async fn do_list_pipeline_runs(
+        &self,
+        call: &Call,
+        request: &ListPipelineRunsRequest,
+    ) -> AdminResult<ListPipelineRunsResponse> {
+        let id = &request.pipeline_id;
+        // The page token carries the pipeline, so one pipeline's token is refused for another.
+        let page = Page::parse(request.page_size, &request.page_token, id)?;
+        let runs = self.runs_of(call, "ListPipelineRuns", id).await?;
+        // Pages go up by their key: the negated start puts the newest run first.
+        let key = |r: &RunRecord| (r.started_at.saturating_neg(), r.run_id.clone());
+        let (runs, next_page_token) = page.apply(runs, key, id);
+        Ok(ListPipelineRunsResponse {
+            runs: runs.iter().map(run_message).collect(),
+            next_page_token,
+        })
+    }
+
+    pub(super) async fn do_get_pipeline_run(
+        &self,
+        call: &Call,
+        request: &GetPipelineRunRequest,
+    ) -> AdminResult<GetPipelineRunResponse> {
+        let runs = self
+            .runs_of(call, "GetPipelineRun", &request.pipeline_id)
+            .await?;
+        let run = runs.iter().find(|r| r.run_id == request.run_id);
+        let run = run.ok_or_else(|| {
+            AdminError::new(
+                ErrorKind::NotFound,
+                "KRISHIV_PIPELINE_NOT_FOUND",
+                "42704",
+                format!("The pipeline has no run `{}`.", request.run_id),
+            )
+        })?;
+        Ok(GetPipelineRunResponse {
+            run: Some(run_message(run)),
+        })
+    }
+
+    pub(super) async fn do_run_pipeline(
+        &self,
+        call: &Call,
+        request: &RunPipelineRequest,
+    ) -> AdminResult<RunPipelineResponse> {
+        const RPC: &str = "RunPipeline";
+        let (who, id) = (Who::of(call), &request.pipeline_id);
+        let session = self.session_for(call, &who).await?;
+        let pipelines = session.pipelines();
+        let key = PipelineKey::Id(id.clone());
+        let status = pipelines
+            .status(&key)
+            .await
+            .map_err(|e| self.change_error(call, &who, RPC, id, false, &e))?;
+        let own = status.owner == who.principal.name;
+        let trigger = if own {
+            RunTrigger::Manual
+        } else {
+            RunTrigger::Admin
+        };
+        let run = pipelines
+            .select(
+                RunRequest::new(key, trigger),
+                request.full_refresh_all,
+                &request.refresh,
+                &request.full_refresh,
+            )
+            .map_err(|e| self.change_error(call, &who, RPC, id, own, &e))?;
+        // The run goes on without this session's handle: the call answers with its id at once.
+        let run_id = pipelines
+            .start(run)
+            .await
+            .map_err(|e| self.change_error(call, &who, RPC, id, own, &e))?;
+        self.log(call, RPC, id, own, "ok", "");
+        Ok(RunPipelineResponse { run_id })
+    }
+
+    async fn change_pipeline(
+        &self,
+        call: &Call,
+        id: &str,
+        change: Change,
+    ) -> AdminResult<Option<Pipeline>> {
+        let (who, rpc) = (Who::of(call), change.rpc());
+        let session = self.session_for(call, &who).await?;
+        let pipelines = session.pipelines();
+        let key = PipelineKey::Id(id.to_owned());
+        let status = match change {
+            Change::Stop => pipelines.stop(&key).await,
+            Change::Pause => pipelines.pause(&key).await,
+            Change::Resume => pipelines.resume(&key).await,
+        }
+        .map_err(|e| self.change_error(call, &who, rpc, id, false, &e))?;
+        let own = status.owner == who.principal.name;
+        self.log(call, rpc, id, own, "ok", "");
+        Ok(Some(pipeline_message(&status)))
+    }
+
+    pub(super) async fn do_stop_pipeline(
+        &self,
+        call: &Call,
+        request: &StopPipelineRequest,
+    ) -> AdminResult<StopPipelineResponse> {
+        let pipeline = self
+            .change_pipeline(call, &request.pipeline_id, Change::Stop)
+            .await?;
+        Ok(StopPipelineResponse { pipeline })
+    }
+
+    pub(super) async fn do_pause_pipeline(
+        &self,
+        call: &Call,
+        request: &PausePipelineRequest,
+    ) -> AdminResult<PausePipelineResponse> {
+        let pipeline = self
+            .change_pipeline(call, &request.pipeline_id, Change::Pause)
+            .await?;
+        Ok(PausePipelineResponse { pipeline })
+    }
+
+    pub(super) async fn do_resume_pipeline(
+        &self,
+        call: &Call,
+        request: &ResumePipelineRequest,
+    ) -> AdminResult<ResumePipelineResponse> {
+        let pipeline = self
+            .change_pipeline(call, &request.pipeline_id, Change::Resume)
+            .await?;
+        Ok(ResumePipelineResponse { pipeline })
+    }
+}

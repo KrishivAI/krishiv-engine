@@ -8,7 +8,7 @@
 //! message, as it does a write's input. A graph id that is not set is an empty id, which no graph
 //! has, so the server answers it as Spark does an unknown graph.
 //!
-//! Refused as `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`: auto CDC flows, the
+//! Refused as `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`: the
 //! query-function commands (`get_query_function_execution_signal_stream`,
 //! `define_flow_query_function_result`), `execute_output_flows` and extensions.
 //! `source_code_location` is not decoded here: the server reads it from the command.
@@ -17,6 +17,8 @@
 //! without details and an output type that is unspecified or unknown; Krishiv answers them with
 //! the `CONNECT_INVALID_PLAN` class that names the field (a recorded difference).
 
+mod auto_cdc;
+
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -24,6 +26,7 @@ use krishiv_common::error::{DefineFlowOnceOptionNotSupported, KrishivError};
 use krishiv_sql::ParserOptions;
 use krishiv_types::{DataType, StructType};
 
+pub use self::auto_cdc::{AutoCdcColumns, AutoCdcDetails};
 use crate::proto::v4_3 as pb;
 use crate::proto::v4_3::pipeline_command::define_flow::Details as FlowDetails;
 use crate::proto::v4_3::pipeline_command::define_output::Details as OutputDetails;
@@ -185,6 +188,8 @@ pub struct DefineFlow {
     pub target: String,
     /// The flow's SQL configuration, sorted by key.
     pub sql_conf: Vec<(String, String)>,
+    /// The details of an Auto CDC flow; not set for a flow with a relation.
+    pub auto_cdc: Option<AutoCdcDetails>,
 }
 
 impl DefineFlow {
@@ -370,18 +375,20 @@ fn define_flow(d: &pc::DefineFlow) -> Result<DefineFlow> {
     if d.once.is_some() {
         return Err(DefineFlowOnceOptionNotSupported { flow_name: name }.into());
     }
-    match &d.details {
+    let auto_cdc = match &d.details {
         None => return Err(not_set(DEFINE_FLOW, "DETAILS_NOT_SET")),
-        Some(FlowDetails::RelationFlowDetails(_)) => {}
-        Some(other @ (FlowDetails::AutoCdcFlowDetails(_) | FlowDetails::Extension(_))) => {
+        Some(FlowDetails::RelationFlowDetails(_)) => None,
+        Some(FlowDetails::AutoCdcFlowDetails(details)) => Some(auto_cdc::details(details)?),
+        Some(other @ FlowDetails::Extension(_)) => {
             return Err(unsupported_variant(DEFINE_FLOW, other.variant()));
         }
-    }
+    };
     Ok(DefineFlow {
         graph_id: text(d.dataflow_graph_id.as_ref()),
         name,
         target: text(d.target_dataset_name.as_ref()),
         sql_conf: pairs(&d.sql_conf),
+        auto_cdc,
     })
 }
 

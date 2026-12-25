@@ -80,7 +80,7 @@ pub(crate) mod errors;
 mod expression;
 mod literal;
 mod local;
-mod names;
+pub(crate) mod names;
 mod relation;
 mod relation_udf;
 mod schema;

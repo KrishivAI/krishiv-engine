@@ -41,8 +41,15 @@ use super::{
     ResumeServingResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
     ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
+use super::{
+    GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
+    ListPipelineRunsRequest, ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse,
+    PausePipelineRequest, PausePipelineResponse, ResumePipelineRequest, ResumePipelineResponse,
+    RunPipelineRequest, RunPipelineResponse, StopPipelineRequest, StopPipelineResponse,
+};
 use crate::drain::{DrainController, DrainState, Exiting, MAX_GRACE, MIN_GRACE};
 use crate::readiness::{CheckState, Readiness};
+use crate::session_source::{CallerSessions, SessionAdmission};
 
 /// What the drain and readiness RPCs act on (design P3-T066 §5.1, §5.2). The closures belong to the
 /// process that owns the engine and the listeners: `start` begins (or shortens) a drain and makes
@@ -79,6 +86,8 @@ pub struct SessionAdmin {
     ops: Option<Arc<DrainOps>>,
     /// The `krishiv.auth.*` settings as the operator wrote them (references, never resolved).
     pub(super) startup_auth: Arc<[(String, String)]>,
+    sessions: Option<Arc<CallerSessions>>,
+    admission: Option<Arc<SessionAdmission>>,
 }
 
 impl std::fmt::Debug for SessionAdmin {
@@ -90,6 +99,35 @@ impl std::fmt::Debug for SessionAdmin {
 impl SessionAdmin {
     pub(super) fn runtime(&self) -> &EngineRuntime {
         &self.runtime
+    }
+
+    pub(super) fn shared_runtime(&self) -> Arc<EngineRuntime> {
+        Arc::clone(&self.runtime)
+    }
+
+    pub(super) fn sessions(&self) -> Option<&Arc<CallerSessions>> {
+        self.sessions.as_ref()
+    }
+
+    pub(super) fn admission(&self) -> Option<&Arc<SessionAdmission>> {
+        self.admission.as_ref()
+    }
+
+    /// The same, opening the session a pipeline call of an authenticated caller works in with
+    /// `sessions`: the policy, path rules and settings every other surface gives that caller.
+    /// Without it the session has the caller's role and nothing else.
+    #[must_use]
+    pub fn with_sessions(mut self, sessions: Arc<CallerSessions>) -> Self {
+        self.sessions = Some(sessions);
+        self
+    }
+
+    /// The same, asking `admit` before such a session is used. A caller without an identity then
+    /// reaches no pipeline.
+    #[must_use]
+    pub fn with_session_admission(mut self, admit: Arc<SessionAdmission>) -> Self {
+        self.admission = Some(admit);
+        self
     }
 
     /// The admin API over `runtime`; registers the `admin.v1` capability row.
@@ -105,6 +143,8 @@ impl SessionAdmin {
             denials: None,
             ops: None,
             startup_auth: Arc::from([]),
+            sessions: None,
+            admission: None,
         }
     }
 
@@ -269,7 +309,7 @@ fn not_found(class: &str, what: &str, id: &str) -> AdminError {
 
 impl SessionAdmin {
     /// A refusal that looks like a missing id, written as the denial it is.
-    fn denied(
+    pub(super) fn denied(
         &self,
         call: &Call,
         privilege: Privilege,
@@ -389,6 +429,78 @@ impl AdminApi for SessionAdmin {
     ) -> BoxFuture<'_, AdminResult<SetConfigDefaultsResponse>> {
         let call = call.clone();
         async move { self.do_set_config_defaults(&call, &request) }.boxed()
+    }
+
+    fn list_pipelines(
+        &self,
+        call: &Call,
+        request: ListPipelinesRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelinesResponse>> {
+        let call = call.clone();
+        async move { self.do_list_pipelines(&call, &request).await }.boxed()
+    }
+
+    fn get_pipeline(
+        &self,
+        call: &Call,
+        request: GetPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<GetPipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_get_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn list_pipeline_runs(
+        &self,
+        call: &Call,
+        request: ListPipelineRunsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelineRunsResponse>> {
+        let call = call.clone();
+        async move { self.do_list_pipeline_runs(&call, &request).await }.boxed()
+    }
+
+    fn get_pipeline_run(
+        &self,
+        call: &Call,
+        request: GetPipelineRunRequest,
+    ) -> BoxFuture<'_, AdminResult<GetPipelineRunResponse>> {
+        let call = call.clone();
+        async move { self.do_get_pipeline_run(&call, &request).await }.boxed()
+    }
+
+    fn run_pipeline(
+        &self,
+        call: &Call,
+        request: RunPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RunPipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_run_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn stop_pipeline(
+        &self,
+        call: &Call,
+        request: StopPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<StopPipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_stop_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn pause_pipeline(
+        &self,
+        call: &Call,
+        request: PausePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PausePipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_pause_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn resume_pipeline(
+        &self,
+        call: &Call,
+        request: ResumePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<ResumePipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_resume_pipeline(&call, &request).await }.boxed()
     }
 
     fn idempotency_scope(&self, call: &Call) -> String {

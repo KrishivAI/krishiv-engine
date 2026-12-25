@@ -1,5 +1,5 @@
 ---
-description: "Define streaming tables and materialized views in SQL files, check what a change does with a dry run, and manage the pipeline from Python or Rust."
+description: "Define streaming tables and materialized views in SQL files, check what a change does with a dry run, and manage the pipeline from Python, JavaScript, Rust, the command line or the admin API."
 ---
 
 # Declarative pipelines
@@ -14,12 +14,15 @@ The project layout, the SQL statements and the Python decorators are those of Sp
 - `dry_run`: every check and the full plan, without writing anything.
 - Deployment, status, run history, stop, pause and resume.
 
-Two limits apply:
+Three limits apply:
 
 - **A run cannot refresh datasets yet.** `run` records the deployment, then fails with
   `KRISHIV_UNSUPPORTED_FEATURE` when a dataset has to be refreshed.
 - **Members defined by Python functions are refused.** The decorators exist with PySpark's signatures and register
   the definition, but the engine does not run the function.
+- **Auto CDC flows are checked, not run.** With Spark 4.3 selected, `CREATE STREAMING TABLE ... FLOW AUTO CDC` and
+  `CREATE FLOW ... AS AUTO CDC INTO` are parsed and validated, then refused with `KRISHIV_UNSUPPORTED_FEATURE`.
+  Python's `create_auto_cdc_flow` is refused too.
 
 ## A project
 
@@ -69,6 +72,11 @@ for member in plan.members:
 `change` says how the definition differs from the deployed one (`added`, `unchanged`, `definition_changed`, ...).
 `effect` says what a run does to the stored data: `none`, `initial`, `full` or `keep`.
 
+If a table with a dataset's name already exists and no pipeline has written it, the pipeline adopts it, as Spark does.
+You need `MODIFY` on it. The deploy leaves the table as it is, and the plan says so in `lints`: **the first run replaces
+its rows**. A view, or a table of another pipeline, is refused with `KRISHIV_PIPELINE_TARGET_EXISTS` or
+`KRISHIV_PIPELINE_DATASET_OWNED`.
+
 A pipeline can also be defined in code:
 
 ```python
@@ -106,3 +114,63 @@ spark.pipelines.resume(name="sales")
 ```
 
 In Rust the same calls are on `Session::pipelines()`.
+
+## From JavaScript
+
+`session.pipelines` has the same calls in an embedded session. A remote session refuses them with
+`KRISHIV_UNSUPPORTED_FEATURE`.
+
+```ts
+const sales = await session.pipelines.load("sales"); // the folder or its spark-pipeline.yml
+const plan = await sales.dryRun(); // writes nothing
+const { runId } = await sales.run({ refresh: ["counts"] });
+
+await session.pipelines.status({ name: "sales" }); // or { storage } or { id }
+await session.pipelines.pause({ name: "sales" });
+```
+
+`session.pipelines.define` takes the SQL as text instead of files. `run` resolves when the run has ended; an aborted
+`signal` cancels it.
+
+## From the command line
+
+`krishiv pipeline` runs a project's SQL files on the embedded engine, as `krishiv sql` does for a query. It looks for
+`spark-pipeline.yml` in this folder and then in the nearest parent; `--spec FILE` names another one.
+
+```bash
+krishiv pipeline run -n                       # check everything, print the plan, write nothing
+krishiv pipeline run                          # update every dataset
+krishiv pipeline run --refresh counts         # counts and every dataset that reads it
+krishiv pipeline run --full-refresh counts    # asks first; --yes answers for a script
+krishiv pipeline list                         # also show, runs, stop, pause and resume, with an id, storage or name
+```
+
+`--json` prints any answer with the field names of the Python API; progress goes to the error output. The command exits
+with 1 when the run fails.
+
+The embedded catalog is in memory, so a pipeline and its run history last only as long as one command: `list` is empty
+in the next one, and `show`, `runs`, `stop`, `pause` and `resume` answer `KRISHIV_PIPELINE_NOT_FOUND`. For pipelines
+that stay, start `krishiv server` and use Spark's own command against it:
+
+```bash
+spark-pipelines run --remote sc://localhost:15002
+```
+
+## From the admin API
+
+The [admin API](../reference/admin-api.md) of `krishiv server` lists the deployed pipelines and runs, stops, pauses and
+resumes them. It does not create or change a definition.
+
+A caller sees the pipelines they own; `Manage` on the cluster shows all of them. Any other pipeline answers
+`KRISHIV_PIPELINE_NOT_FOUND`, exactly as one that does not exist.
+
+`POST /api/admin/v1/pipelines/{pipeline_id}:run` queues a run and returns its `runId` at once. Read
+`GET /api/admin/v1/pipelines/{pipeline_id}/runs/{run_id}` until the run has ended. The body is optional in every field:
+
+```json
+{"refresh": ["counts"], "requestId": "nightly-2026-12-25"}
+```
+
+`fullRefresh` names datasets to rebuild and `fullRefreshAll` rebuilds every one. A repeated call with the same
+`requestId` answers with the first run, so a client can retry safely. The run uses the rights of the pipeline's owner,
+whoever asked for it. A paused or stopped pipeline answers `KRISHIV_PIPELINE_PAUSED` until it is resumed.

@@ -881,7 +881,7 @@ A pipeline that stores datasets needs a storage location. Set "storage" in the p
 SQLSTATE `42P07`.
 
 ~~~text
-The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name.
+The dataset <member> cannot be created: a view, or a table of another pipeline, has this name. Nothing was changed. Drop it or give the dataset another name.
 ~~~
 
 ## KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER

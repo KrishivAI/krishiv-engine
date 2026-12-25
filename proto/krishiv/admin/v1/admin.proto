@@ -78,6 +78,33 @@ service AdminService {
 
   // Changes the session defaults of new sessions, all or none. Needs `Manage` on the cluster.
   rpc SetConfigDefaults(SetConfigDefaultsRequest) returns (SetConfigDefaultsResponse);
+
+  // The pipelines the caller owns, or every pipeline with `Manage` on the cluster. A pipeline RPC answers
+  // the same for a pipeline the caller may not see as for one that does not exist.
+  rpc ListPipelines(ListPipelinesRequest) returns (ListPipelinesResponse);
+
+  // One pipeline: its state, its last run and the members that are behind. Its owner, or `Manage`.
+  rpc GetPipeline(GetPipelineRequest) returns (GetPipelineResponse);
+
+  // The recorded runs of a pipeline, newest first. Its owner, or `Manage`.
+  rpc ListPipelineRuns(ListPipelineRunsRequest) returns (ListPipelineRunsResponse);
+
+  // One recorded run. Its pipeline's owner, or `Manage`.
+  rpc GetPipelineRun(GetPipelineRunRequest) returns (GetPipelineRunResponse);
+
+  // Queues a run of the deployed pipeline and returns its id at once; `GetPipelineRun` tells how it
+  // goes. Its owner, or `Manage`.
+  rpc RunPipeline(RunPipelineRequest) returns (RunPipelineResponse);
+
+  // Stops a pipeline: no run starts, and one at work ends before its next member. Its owner, or
+  // `Manage`.
+  rpc StopPipeline(StopPipelineRequest) returns (StopPipelineResponse);
+
+  // Lets no further run start; one at work finishes. Its owner, or `Manage`.
+  rpc PausePipeline(PausePipelineRequest) returns (PausePipelineResponse);
+
+  // Lets a paused or stopped pipeline run again. After a transfer only the new owner may.
+  rpc ResumePipeline(ResumePipelineRequest) returns (ResumePipelineResponse);
 }
 
 message GetVersionRequest {}
@@ -394,4 +421,136 @@ message SetConfigDefaultsResponse {
   // The keys set and unset.
   int32 set_count = 1;
   int32 unset_count = 2;
+}
+
+message Pipeline {
+  string pipeline_id = 1;
+  string name = 2;
+  // The storage root of a pipeline that has one.
+  string storage = 3;
+  string owner = 4;
+  // `active`, `paused` or `stopped`.
+  string state = 5;
+  // Set after a transfer until the new owner accepts it.
+  bool awaiting_owner = 6;
+  // The current deployment.
+  int64 version = 7;
+  string graph_fingerprint = 8;
+  int32 member_count = 9;
+  google.protobuf.Timestamp updated = 10;
+  // Unset before the first run.
+  PipelineRun last_run = 11;
+  // The epoch of the last run that ended with one.
+  optional int64 last_epoch = 12;
+  // Members whose last refresh did not succeed.
+  repeated string stale_members = 13;
+}
+
+message PipelineRun {
+  string run_id = 1;
+  string pipeline_id = 2;
+  // The deployment it ran.
+  int64 version = 3;
+  // `schedule`, `manual`, `sdp` or `admin`.
+  string trigger = 4;
+  string triggered_by = 5;
+  string run_as = 6;
+  google.protobuf.Timestamp started = 7;
+  // Unset while it is open.
+  google.protobuf.Timestamp ended = 8;
+  // `queued`, `running`, `succeeded`, `failed` or `cancelled`.
+  string status = 9;
+  string error_class = 10;
+  string sql_state = 11;
+  optional int64 epoch = 12;
+  repeated PipelineMemberRun members = 13;
+}
+
+message PipelineMemberRun {
+  string member = 1;
+  string status = 2;
+  string refresh_id = 3;
+  string error_class = 4;
+  // The run added it because it reads a selected dataset.
+  bool downstream = 5;
+}
+
+message ListPipelinesRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+
+message ListPipelinesResponse {
+  repeated Pipeline pipelines = 1;
+  string next_page_token = 2;
+}
+
+message GetPipelineRequest {
+  string pipeline_id = 1;
+}
+
+message GetPipelineResponse {
+  Pipeline pipeline = 1;
+}
+
+message ListPipelineRunsRequest {
+  string pipeline_id = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListPipelineRunsResponse {
+  repeated PipelineRun runs = 1;
+  string next_page_token = 2;
+}
+
+message GetPipelineRunRequest {
+  string pipeline_id = 1;
+  string run_id = 2;
+}
+
+message GetPipelineRunResponse {
+  PipelineRun run = 1;
+}
+
+message RunPipelineRequest {
+  string pipeline_id = 1;
+  // Refreshes only these datasets and the ones that read them; empty refreshes all.
+  repeated string refresh = 2;
+  // Recomputes these datasets from the start.
+  repeated string full_refresh = 3;
+  // Recomputes every dataset from the start; not together with a selection.
+  bool full_refresh_all = 4;
+  string request_id = 5;
+}
+
+message RunPipelineResponse {
+  string run_id = 1;
+}
+
+message StopPipelineRequest {
+  string pipeline_id = 1;
+  string request_id = 2;
+}
+
+message StopPipelineResponse {
+  Pipeline pipeline = 1;
+}
+
+message PausePipelineRequest {
+  string pipeline_id = 1;
+  string request_id = 2;
+}
+
+message PausePipelineResponse {
+  Pipeline pipeline = 1;
+}
+
+message ResumePipelineRequest {
+  string pipeline_id = 1;
+  string request_id = 2;
+}
+
+message ResumePipelineResponse {
+  Pipeline pipeline = 1;
 }

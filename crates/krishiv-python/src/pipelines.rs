@@ -190,6 +190,7 @@ impl PyPipelineGraph {
                     clustering_columns: cluster_by,
                     properties,
                     comment: comment.filter(|c| !c.is_empty()),
+                    primary_key: None,
                     location: source(location),
                 });
                 Ok(())

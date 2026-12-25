@@ -36,6 +36,8 @@ pub struct CreatePipelineDataset {
     /// The incremental maintenance clauses of a materialized view (a Krishiv extension, ADR 0018); `None` when
     /// none is written, which is Spark's own pipeline form.
     pub maintenance: Option<ViewMaintenance>,
+    /// The `FLOW AUTO CDC` tail of a streaming table.
+    pub auto_cdc: Option<AutoCdc>,
     /// Source text, from `CREATE` to the end of the statement.
     pub span: Span,
 }
@@ -81,15 +83,15 @@ pub enum IncrementalMode {
     Never,
 }
 
-/// `CREATE FLOW name [COMMENT '...'] AS INSERT INTO|OVERWRITE target query`.
+/// `CREATE FLOW name [COMMENT '...'] AS` and an insert or `AUTO CDC INTO target`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CreateFlow {
     /// The flow name.
     pub name: DdlName,
     /// `COMMENT '...'`.
     pub comment: Option<String>,
-    /// The insert the flow runs.
-    pub insert: Insert,
+    /// What the flow does.
+    pub body: FlowBody,
     /// Source text, from `CREATE` to the end of the statement.
     pub span: Span,
 }
@@ -180,4 +182,77 @@ impl InsertDirectory {
     pub fn has_path_option(&self) -> bool {
         self.option_path().is_some_and(|p| !p.is_empty())
     }
+}
+
+/// What a flow does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FlowBody {
+    /// `INSERT INTO|OVERWRITE target query`.
+    Insert(Insert),
+    /// `AUTO CDC INTO target ...`.
+    AutoCdc(Box<AutoCdcInto>),
+}
+
+/// `AUTO CDC INTO target` with its parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AutoCdcInto {
+    /// The table the changes are applied to.
+    pub target: DdlName,
+    /// The parameters.
+    pub params: AutoCdc,
+}
+
+/// The parameters of `AUTO CDC`: `FROM source KEYS (..)` and the clauses after them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AutoCdc {
+    /// The change feed. Spark takes only a stream, `STREAM t`; validation refuses anything else.
+    pub source: TableFactor,
+    /// `KEYS (a, b)`.
+    pub keys: Vec<Ident>,
+    /// `APPLY AS DELETE WHEN expr`.
+    pub delete_when: Option<Expr>,
+    /// `SEQUENCE BY expr`. Required; validation reports its absence.
+    pub sequence_by: Option<Expr>,
+    /// `COLUMNS (a, b)` or `COLUMNS * EXCEPT (a, b)`.
+    pub columns: Option<ColumnSelection>,
+    /// The number of `STORED AS SCD TYPE n`, as written. Validation takes 1 and 2; without the clause the type is 1.
+    pub scd_type: Option<String>,
+    /// `TRACK HISTORY ON (a, b)` or `TRACK HISTORY ON * EXCEPT (a, b)`.
+    pub track_history: Option<ColumnSelection>,
+    /// The first clause that is written twice, which validation refuses.
+    pub duplicate_clause: Option<&'static str>,
+    /// From `FROM` to the end of the last clause.
+    pub span: Span,
+}
+
+/// Columns by name, or all but some.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ColumnSelection {
+    /// `(a, b)`.
+    Only(Vec<Ident>),
+    /// `* EXCEPT (a, b)`.
+    Except(Vec<Ident>),
+}
+
+/// The relation of [`TableFactorKind::Stream`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StreamRelation {
+    /// The table or table function after `STREAM`, without an alias: the alias belongs to the stream.
+    pub relation: TableFactor,
+    /// `WATERMARK expr [AS name] DELAY OF interval`.
+    pub watermark: Option<StreamWatermark>,
+}
+
+/// `WATERMARK expr [AS name] DELAY OF interval`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StreamWatermark {
+    /// The event time.
+    pub expr: Expr,
+    /// The name of the event time column when `expr` is not a column.
+    pub name: Option<Ident>,
+    /// How late a row may be.
+    pub delay: Expr,
+    /// The clause.
+    pub span: Span,
 }

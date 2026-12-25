@@ -31,25 +31,26 @@ mod undrop;
 use std::collections::HashMap;
 
 use crate::ast::{
-    Alias, AsOfCriteria, AsOfFilter, BucketOn, BucketSpec, ColumnConstraint, ColumnConstraintKind,
-    ColumnDef, ColumnName, ConstraintCharacteristic, CreateFlow, CreateNamespace,
-    CreatePipelineDataset, CreateTable, CreateTableLike, CreateView, Cte, DataTypeSpec, DdlName,
-    DeclareVariable, DropBehavior, DropNamespace, DropTable, DropVariable, DropView, DynamicName,
-    ExecuteImmediate, Explain, ExplainMode, Expr, ExprKind, FileFormat, FileFormatKind,
-    ForeignKeyConstraint, ForeignKeyRef, FromClause, FromStatement, GeneratedColumn, GeneratedKind,
-    GroupBy, GroupItem, GroupItemKind, GroupWith, GroupingSet, Hint, Ident, IdentityColumn,
-    IdentityHow, IncrementalMode, Insert, Join, JoinConstraint, JoinKind, LateralView, Limit,
-    Literal, NamedWindow, NamespaceKind, NearestBy, NearestDirection, NumKind, ObjectName,
-    OptionKey, OrderedIdent, PartitionColumn, PartitionField, PartitionFieldKind,
-    PartitionTransform, Pipe, PipeAggregate, PipeAssignment, PipeOp, PipeOpKind, PipeSelect,
-    PipeWhere, PipelineDatasetKind, Pivot, Query, QueryOrganization, RefreshSchedule, Relation,
-    RelationExt, Reset, RowDelimited, RowFormat, RowFormatKind, RowSerde, SampleMethod,
-    SampleMethodKind, SampleType, Select, SelectItem, Set, SetAssignment, SetExpr, SetExprKind,
-    SetKind, SetOperator, SetQuantifier, SetVariable, SetVariableKind, SkewSpec, SortItem, Span,
-    Statement, StructField, TableAlias, TableConstraint, TableConstraintKind, TableElement,
-    TableFactor, TableFactorKind, TableOption, TableSample, TemporalClause, TemporalFault,
-    TemporalKind, TimeZone, TransformKind, TransformOutput, TransformSelect, Unpivot,
-    UnpivotColumns, Use, UsingArgument, Values, ViewColumn, ViewMaintenance, With,
+    Alias, AsOfCriteria, AsOfFilter, AutoCdc, BucketOn, BucketSpec, ColumnConstraint,
+    ColumnConstraintKind, ColumnDef, ColumnName, ConstraintCharacteristic, CreateFlow,
+    CreateNamespace, CreatePipelineDataset, CreateTable, CreateTableLike, CreateView, Cte,
+    DataTypeSpec, DdlName, DeclareVariable, DropBehavior, DropNamespace, DropTable, DropVariable,
+    DropView, DynamicName, ExecuteImmediate, Explain, ExplainMode, Expr, ExprKind, FileFormat,
+    FileFormatKind, FlowBody, ForeignKeyConstraint, ForeignKeyRef, FromClause, FromStatement,
+    GeneratedColumn, GeneratedKind, GroupBy, GroupItem, GroupItemKind, GroupWith, GroupingSet,
+    Hint, Ident, IdentityColumn, IdentityHow, IncrementalMode, Insert, Join, JoinConstraint,
+    JoinKind, LateralView, Limit, Literal, NamedWindow, NamespaceKind, NearestBy, NearestDirection,
+    NumKind, ObjectName, OptionKey, OrderedIdent, PartitionColumn, PartitionField,
+    PartitionFieldKind, PartitionTransform, Pipe, PipeAggregate, PipeAssignment, PipeOp,
+    PipeOpKind, PipeSelect, PipeWhere, PipelineDatasetKind, Pivot, Query, QueryOrganization,
+    RefreshSchedule, Relation, RelationExt, Reset, RowDelimited, RowFormat, RowFormatKind,
+    RowSerde, SampleMethod, SampleMethodKind, SampleType, Select, SelectItem, Set, SetAssignment,
+    SetExpr, SetExprKind, SetKind, SetOperator, SetQuantifier, SetVariable, SetVariableKind,
+    SkewSpec, SortItem, Span, Statement, StructField, TableAlias, TableConstraint,
+    TableConstraintKind, TableElement, TableFactor, TableFactorKind, TableOption, TableSample,
+    TemporalClause, TemporalFault, TemporalKind, TimeZone, TransformKind, TransformOutput,
+    TransformSelect, Unpivot, UnpivotColumns, Use, UsingArgument, Values, ViewColumn,
+    ViewMaintenance, With,
 };
 use crate::error::{self, ParseError};
 use crate::keywords::{CLAUSE_WORD, RESERVED_IN_4_3, RESERVED_WORD, STRICT_WORD, classify, is_kw};
@@ -231,6 +232,8 @@ pub(crate) struct Parser<'s> {
     /// a further `ASOF JOIN` at the same level is taken as one without a read
     /// of its own (cleared inside a query or a parenthesized relation).
     asof_ahead: bool,
+    /// Inside the source of `AUTO CDC`, where `KEYS` starts the next clause and is no alias.
+    cdc_source: bool,
     /// `asof_join_ahead`'s answer by token position, so a speculative read
     /// and the real parse after it decide each `ASOF JOIN` once.
     asof_decided: HashMap<usize, bool>,
@@ -1050,6 +1053,7 @@ impl<'s> Parser<'s> {
             current_like_alias: None,
             asof_right: false,
             asof_ahead: false,
+            cdc_source: false,
             asof_decided: HashMap::new(),
         };
         if has_case {
@@ -1735,6 +1739,7 @@ impl<'s> Parser<'s> {
     // ---- relations ----------------------------------------------------------
 }
 
+mod auto_cdc;
 mod json_table;
 mod query;
 

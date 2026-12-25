@@ -177,16 +177,10 @@ impl Session {
         result
     }
 
-    /// This session's parser options, from its configuration. Public under `unstable-ir`, for a
-    /// Connect server that parses `Expression.expression_string` while it translates a plan.
-    #[cfg(feature = "unstable-ir")]
+    /// This session's parser options, from its configuration: what a client passes to
+    /// [`register_sql`](crate::pipeline_graph::register_sql) and to the other calls that parse a
+    /// pipeline's files, and a Connect server to parse `Expression.expression_string`.
     pub fn parser_options(&self) -> ParserOptions {
-        parser_options(&self.state.conf.effective(), self.state.profile)
-    }
-
-    /// This session's parser options, from its configuration.
-    #[cfg(not(feature = "unstable-ir"))]
-    pub(crate) fn parser_options(&self) -> ParserOptions {
         parser_options(&self.state.conf.effective(), self.state.profile)
     }
 

@@ -29,9 +29,9 @@
 use std::borrow::Cow;
 
 use crate::ast::{
-    DdlName, Expr, ExprKind, FromClause, FromStatement, Ident, Insert, Literal, Merge, MergeAction,
-    MergeInsert, MergeSource, Query, Relation, Select, SelectItem, SetExpr, SetExprKind, Span,
-    Statement, TableAlias, TableFactor, TableFactorKind,
+    AutoCdc, DdlName, Expr, ExprKind, FlowBody, FromClause, FromStatement, Ident, Insert, Literal,
+    Merge, MergeAction, MergeInsert, MergeSource, Query, Relation, Select, SelectItem, SetExpr,
+    SetExprKind, Span, Statement, TableAlias, TableFactor, TableFactorKind,
 };
 use crate::classify::statement_queries;
 
@@ -105,7 +105,15 @@ pub fn statement_reads(statement: &Statement) -> Option<Vec<Cow<'_, Query>>> {
                 MergeSource::Table { .. } => Vec::new(),
             })
         }
-        other => statement_queries(other).map(|q| q.into_iter().map(Cow::Borrowed).collect()),
+        Statement::CreatePipelineDataset(c) if c.auto_cdc.is_some() => c
+            .auto_cdc
+            .as_ref()
+            .map(|cdc| vec![Cow::Owned(auto_cdc_read(cdc))]),
+        Statement::CreateFlow(f) => match &f.body {
+            FlowBody::AutoCdc(cdc) => Some(vec![Cow::Owned(auto_cdc_read(&cdc.params))]),
+            FlowBody::Insert(_) => borrowed_queries(statement),
+        },
+        other => borrowed_queries(other),
     }
 }
 
@@ -216,6 +224,27 @@ fn without_default_items(query: &Query) -> Option<Query> {
     Some(q)
 }
 
+/// The statement's own queries.
+fn borrowed_queries(statement: &Statement) -> Option<Vec<Cow<'_, Query>>> {
+    statement_queries(statement).map(|q| q.into_iter().map(Cow::Borrowed).collect())
+}
+
+/// What an Auto CDC flow reads: its delete condition and its sequence over the source. A `STREAM`
+/// source is read as the relation it streams, which needs the same rights.
+fn auto_cdc_read(cdc: &AutoCdc) -> Query {
+    let mut source = cdc.source.clone();
+    if let TableFactorKind::Stream(stream) = &source.kind {
+        source.kind = stream.relation.kind.clone();
+    }
+    let items = cdc
+        .delete_when
+        .iter()
+        .chain(&cdc.sequence_by)
+        .cloned()
+        .collect();
+    select_from_factor(source, items, None)
+}
+
 /// `SELECT items FROM table [AS alias] [WHERE condition]`; `SELECT TRUE ...` without items.
 fn select_from(
     table: &DdlName,
@@ -224,24 +253,6 @@ fn select_from(
     condition: Option<&Expr>,
 ) -> Query {
     let span = table.span();
-    let mut projection: Vec<SelectItem> = items
-        .into_iter()
-        .map(|expr| SelectItem {
-            span: expr.span,
-            expr,
-            alias: None,
-        })
-        .collect();
-    if projection.is_empty() {
-        projection.push(SelectItem {
-            expr: Expr {
-                kind: ExprKind::Literal(Literal::Boolean(true)),
-                span,
-            },
-            alias: None,
-            span,
-        });
-    }
     let kind = match table {
         DdlName::Parts(name) => TableFactorKind::Table {
             name: name.clone(),
@@ -264,6 +275,30 @@ fn select_from(
         }),
         span,
     };
+    select_from_factor(primary, items, condition)
+}
+
+/// [`select_from`] over a relation as written.
+fn select_from_factor(primary: TableFactor, items: Vec<Expr>, condition: Option<&Expr>) -> Query {
+    let span = primary.span;
+    let mut projection: Vec<SelectItem> = items
+        .into_iter()
+        .map(|expr| SelectItem {
+            span: expr.span,
+            expr,
+            alias: None,
+        })
+        .collect();
+    if projection.is_empty() {
+        projection.push(SelectItem {
+            expr: Expr {
+                kind: ExprKind::Literal(Literal::Boolean(true)),
+                span,
+            },
+            alias: None,
+            span,
+        });
+    }
     let from = FromClause {
         relations: vec![Relation {
             lateral: false,

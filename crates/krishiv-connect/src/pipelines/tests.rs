@@ -6,6 +6,7 @@ use krishiv_common::error::ErrorClass;
 use krishiv_types::StructField;
 
 use super::*;
+use crate::proto::v4_3::expression::{ExprType, UnresolvedAttribute};
 use crate::proto::v4_3::pipeline_command::define_flow::AutoCdcFlowDetails;
 use crate::proto::v4_3::pipeline_command::define_output as output;
 
@@ -219,9 +220,6 @@ fn what_is_not_supported_is_named() {
         CommandType::DefineFlowQueryFunctionResult(Box::default()),
         CommandType::ExecuteOutputFlows(Box::default()),
         CommandType::Extension(Box::default()),
-        CommandType::DefineFlow(Box::new(flow(Some(FlowDetails::AutoCdcFlowDetails(
-            Box::<AutoCdcFlowDetails>::default(),
-        ))))),
         CommandType::DefineFlow(Box::new(flow(Some(FlowDetails::Extension(Box::default()))))),
     ] {
         assert_eq!(refusal(command), NOT_SUPPORTED);
@@ -304,5 +302,152 @@ fn debug_shows_no_value() {
     for command in commands {
         let shown = format!("{:?}", read(command).unwrap());
         assert!(!shown.contains(SECRET), "{shown}");
+    }
+}
+
+fn column(name: &str) -> pb::Expression {
+    pb::Expression {
+        expr_type: Some(ExprType::UnresolvedAttribute(UnresolvedAttribute {
+            unparsed_identifier: name.to_owned(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+/// The least a type 1 flow needs.
+fn cdc() -> AutoCdcFlowDetails {
+    AutoCdcFlowDetails {
+        source: Some("db.`a.b`".to_owned()),
+        keys: vec![column("id"), column("`k.2`")],
+        sequence_by: Some(column("ts")),
+        ..Default::default()
+    }
+}
+
+fn cdc_flow(details: AutoCdcFlowDetails) -> CommandType {
+    CommandType::DefineFlow(Box::new(flow(Some(FlowDetails::AutoCdcFlowDetails(
+        Box::new(details),
+    )))))
+}
+
+fn cdc_details(details: AutoCdcFlowDetails) -> AutoCdcDetails {
+    match read(cdc_flow(details)).unwrap() {
+        PipelineCommand::DefineFlow(flow) => flow.auto_cdc.unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_auto_cdc_flow_keeps_its_names_and_defaults_to_type_1() {
+    let details = cdc_details(cdc());
+    assert_eq!(details.source, ["db", "a.b"]);
+    assert_eq!(details.keys, ["id", "k.2"]);
+    assert!(details.columns.is_none() && !details.scd_type_2 && details.track_history.is_none());
+
+    let details = cdc_details(AutoCdcFlowDetails {
+        except_column_list: vec![column("op")],
+        stored_as_scd_type: 2,
+        track_history_column_list: vec![column("name")],
+        ..cdc()
+    });
+    assert!(details.scd_type_2);
+    assert!(details.columns == Some(AutoCdcColumns::Except(vec!["op".to_owned()])));
+    assert!(details.track_history == Some(AutoCdcColumns::Only(vec!["name".to_owned()])));
+}
+
+/// Each case also breaks every later rule it can, so the order of Spark's checks is tested too.
+#[test]
+fn auto_cdc_details_are_refused_in_the_order_of_spark() {
+    let both = |d: AutoCdcFlowDetails| AutoCdcFlowDetails {
+        column_list: vec![column("a")],
+        except_column_list: vec![column("b")],
+        ..d
+    };
+    let history = |d: AutoCdcFlowDetails| AutoCdcFlowDetails {
+        track_history_column_list: vec![column("a")],
+        keys: vec![],
+        ..d
+    };
+    for (details, expected) in [
+        (
+            AutoCdcFlowDetails::default(),
+            ErrorClass::AutocdcMissingSource,
+        ),
+        (
+            AutoCdcFlowDetails {
+                sequence_by: None,
+                keys: vec![column("a.b")],
+                ..cdc()
+            },
+            ErrorClass::AutocdcMissingSequenceBy,
+        ),
+        (
+            both(AutoCdcFlowDetails {
+                keys: vec![pb::Expression::default()],
+                ..cdc()
+            }),
+            ErrorClass::AutocdcNonColumnIdentifier,
+        ),
+        (
+            both(AutoCdcFlowDetails {
+                keys: vec![column("a.b")],
+                ..cdc()
+            }),
+            ErrorClass::AutocdcMultipartColumnIdentifier,
+        ),
+        (
+            history(both(cdc())),
+            ErrorClass::AutocdcBothColumnListAndExceptColumnList,
+        ),
+        (
+            history(AutoCdcFlowDetails {
+                track_history_except_column_list: vec![column("b")],
+                ..cdc()
+            }),
+            ErrorClass::AutocdcBothTrackHistoryColumnListAndExceptColumnList,
+        ),
+        (history(cdc()), ErrorClass::AutocdcTrackHistoryRequiresScd2),
+        (
+            AutoCdcFlowDetails {
+                keys: vec![],
+                apply_as_truncates: Some(column("t")),
+                ..cdc()
+            },
+            ErrorClass::AutocdcEmptyKeys,
+        ),
+    ] {
+        assert_eq!(refusal(cdc_flow(details)), expected);
+    }
+}
+
+/// Spark ignores both without a word; Krishiv says so.
+#[test]
+fn truncates_and_ignored_null_updates_are_refused() {
+    for (details, named) in [
+        (
+            AutoCdcFlowDetails {
+                apply_as_truncates: Some(column("t")),
+                ..cdc()
+            },
+            "apply_as_truncates",
+        ),
+        (
+            AutoCdcFlowDetails {
+                ignore_null_updates_column_list: vec![column("a")],
+                ..cdc()
+            },
+            "ignore_null_updates",
+        ),
+        (
+            AutoCdcFlowDetails {
+                ignore_null_updates_except_column_list: vec![column("a")],
+                ..cdc()
+            },
+            "ignore_null_updates",
+        ),
+    ] {
+        let error = read(cdc_flow(details)).unwrap_err();
+        assert!(error.to_string().contains(named), "{error}");
     }
 }

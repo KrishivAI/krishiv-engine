@@ -20,21 +20,24 @@ use krishiv_common::error::{
     SparkConnectIllegalStateExecutionStateExecuteHolderAlreadyExistsGraph,
     TempViewNameTooManyNameParts,
 };
+use krishiv_common::names::quote_parts;
 use krishiv_connect::pipelines::{
-    CreateGraph, DefineFlow, DefineOutput, OutputKind, PipelineCommand, StartRun,
+    AutoCdcColumns, AutoCdcDetails, CreateGraph, DefineFlow, DefineOutput, OutputKind,
+    PipelineCommand, StartRun,
 };
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
 use krishiv_connect::proto::v4_3::pipeline_command::CommandType;
-use krishiv_connect::proto::v4_3::pipeline_command::define_flow::Details;
+use krishiv_connect::proto::v4_3::pipeline_command::define_flow::{AutoCdcFlowDetails, Details};
 use krishiv_connect::proto::v4_3::pipeline_command_result::{
     CreateDataflowGraphResult, DefineFlowResult, DefineOutputResult, ResultType,
 };
 use krishiv_connect::translate::Command as RunCommand;
 use krishiv_session::Session;
 use krishiv_session::pipeline_graph::{
-    FlowQuery, GraphFlow, GraphName, GraphSink, GraphTable, GraphTableKind, GraphView, NameScope,
-    PipelineGraphBuilder, PipelineStart, RunSelection, SourceLocation, parse_name, register_sql,
+    AutoCdcSpec, CdcColumns, CdcExpr, FlowQuery, GraphFlow, GraphName, GraphSink, GraphTable,
+    GraphTableKind, GraphView, NameScope, PipelineGraphBuilder, PipelineStart, RunSelection,
+    ScdType, SourceLocation, parse_name, register_sql,
 };
 use krishiv_session::pipelines::RunEvent;
 use prost::Message;
@@ -56,6 +59,10 @@ pub(super) struct Wire {
     location: SourceLocation,
     /// The flow sets `once`, which is refused before its graph is looked up.
     once: bool,
+    /// An Auto CDC flow's encoded `sequence_by`.
+    sequence_by: Option<Vec<u8>>,
+    /// An Auto CDC flow's encoded `apply_as_deletes`.
+    delete_when: Option<Vec<u8>>,
 }
 
 impl Wire {
@@ -85,9 +92,18 @@ impl Wire {
             Some(relation) => Some(deep(|| relation.encode_to_vec())?),
             None => None,
         };
+        let (sequence_by, delete_when) = match auto_cdc_details(command) {
+            Some(d) => (
+                encoded(d.sequence_by.as_ref())?,
+                encoded(d.apply_as_deletes.as_ref())?,
+            ),
+            None => (None, None),
+        };
         Ok(Some(Self {
             graph_id,
             relation,
+            sequence_by,
+            delete_when,
             location: location.map(source_location).unwrap_or_default(),
             once: matches!(command, CommandType::DefineFlow(f) if f.once.is_some()),
         }))
@@ -99,6 +115,20 @@ fn pipeline(command: &pb::Command) -> Option<&CommandType> {
         Some(pb::command::CommandType::PipelineCommand(c)) => c.command_type.as_ref(),
         _ => None,
     }
+}
+
+fn auto_cdc_details(command: &CommandType) -> Option<&AutoCdcFlowDetails> {
+    match command {
+        CommandType::DefineFlow(flow) => match &flow.details {
+            Some(Details::AutoCdcFlowDetails(details)) => Some(details),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn encoded(expression: Option<&pb::Expression>) -> Result<Option<Vec<u8>>, KrishivError> {
+    expression.map(|e| deep(|| e.encode_to_vec())).transpose()
 }
 
 fn flow_relation(command: &CommandType) -> Option<Option<&pb::Relation>> {
@@ -114,6 +144,40 @@ fn flow_relation(command: &CommandType) -> Option<Option<&pb::Relation>> {
 /// The relation a `define_flow` command holds: the inner `None` is a flow without one.
 pub(super) fn relation(command: &pb::Command) -> Option<Option<&pb::Relation>> {
     pipeline(command).and_then(flow_relation)
+}
+
+/// The definition an Auto CDC flow of a client has, the same as the one of its SQL statement.
+fn auto_cdc_spec(
+    details: &AutoCdcDetails,
+    sequence_by: Vec<u8>,
+    delete_when: Option<Vec<u8>>,
+    session: &Session,
+) -> AutoCdcSpec {
+    let expression = |expression| CdcExpr::Connect {
+        expression,
+        spark_version: session.spark_profile().line().to_owned(),
+    };
+    AutoCdcSpec {
+        source: format!("STREAM {}", quote_parts(&details.source)),
+        keys: details.keys.clone(),
+        sequence_by: expression(sequence_by),
+        delete_when: delete_when.map(expression),
+        columns: details.columns.as_ref().map(cdc_columns),
+        scd_type: if details.scd_type_2 {
+            ScdType::Type2
+        } else {
+            ScdType::Type1
+        },
+        track_history: details.track_history.as_ref().map(cdc_columns),
+        case_sensitive: session.parser_options().case_sensitive,
+    }
+}
+
+fn cdc_columns(columns: &AutoCdcColumns) -> CdcColumns {
+    match columns {
+        AutoCdcColumns::Only(names) => CdcColumns::Only(names.clone()),
+        AutoCdcColumns::Except(names) => CdcColumns::Except(names.clone()),
+    }
 }
 
 fn source_location(location: &pb::SourceCodeLocation) -> SourceLocation {
@@ -196,9 +260,17 @@ pub(super) async fn run(
             }))
         }
         PipelineCommand::DefineFlow(flow) => {
-            let query = FlowQuery::Connect {
-                relation: wire.relation.unwrap_or_default(),
-                spark_version: session.spark_profile().line().to_owned(),
+            let query = match &flow.auto_cdc {
+                Some(details) => FlowQuery::AutoCdc(Box::new(auto_cdc_spec(
+                    details,
+                    wire.sequence_by.unwrap_or_default(),
+                    wire.delete_when,
+                    session,
+                ))),
+                None => FlowQuery::Connect {
+                    relation: wire.relation.unwrap_or_default(),
+                    spark_version: session.spark_profile().line().to_owned(),
+                },
             };
             let name = define_flow(&mut builder, flow, query, wire.location, session)?;
             Some(ResultType::DefineFlowResult(DefineFlowResult {
@@ -334,6 +406,7 @@ fn define_output(
         clustering_columns: details.clustering_columns,
         properties: details.properties.into_iter().collect(),
         comment,
+        primary_key: None,
         location,
     });
     Ok(name)
