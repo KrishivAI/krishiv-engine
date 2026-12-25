@@ -173,6 +173,21 @@ async fn reads_records_with_spark_columns() {
     assert!(!source.data_lost());
 }
 
+/// A producer may send any number of milliseconds; Spark's timestamp holds microseconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timestamp_past_microseconds_is_a_malformed_record() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    let far = Record::new("t", b"v".to_vec()).timestamp(i64::MAX);
+    produce(&broker, vec![far]).await;
+    let source = source(&broker, &[("subscribe", "t")]);
+    let e = read(&source, &split("t-0"), 0, 1)
+        .await
+        .expect_err("no such timestamp");
+    assert_eq!(class(&e).name(), "KAFKA_MALFORMED_RECORD_TIMESTAMP", "{e}");
+    assert!(e.to_string().contains(&i64::MAX.to_string()), "{e}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn starting_offsets_earliest_latest_and_specific() {
     let broker = FakeBroker::start().await.expect("broker");
