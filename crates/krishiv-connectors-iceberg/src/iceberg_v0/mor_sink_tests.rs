@@ -326,7 +326,7 @@ fn a_merge_on_read_update_to_null_in_a_required_column_fails() {
 
 /// The columns a `MERGE`'s row starts with, then `file`, `position` and `write` as its row id
 /// and write column.
-fn merge_row(columns: &str, file: &str, position: &str, write: &str) -> String {
+pub(super) fn merge_row(columns: &str, file: &str, position: &str, write: &str) -> String {
     format!(
         "SELECT {columns}, {file} AS {ROW_FILE_COLUMN}, {position} AS {ROW_POSITION_COLUMN}, \
          {write} AS {ROW_WRITE_COLUMN} FROM t"
@@ -334,7 +334,7 @@ fn merge_row(columns: &str, file: &str, position: &str, write: &str) -> String {
 }
 
 /// A `MERGE`'s row over a row of the table: an update when `write` holds, a delete otherwise.
-fn matched(columns: &str, write: &str) -> String {
+pub(super) fn matched(columns: &str, write: &str) -> String {
     merge_row(columns, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, write)
 }
 

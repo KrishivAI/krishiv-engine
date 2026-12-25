@@ -106,84 +106,190 @@ fn update_and_merge_rewrite_a_declared_table() {
     assert_eq!(operations(&server), ["overwrite", "overwrite"]);
 }
 
+/// Spark's `MERGE` statements and races (`GEN=gen_iceberg_merge_goldens.py`).
+fn merge_golden() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../tests/spark-golden/iceberg-oracle/merge.json"
+    ))
+    .unwrap()
+}
+
+/// The golden's rows by id (-1 for a `NULL` one), its seed values as the fixture names them.
+fn golden_rows(rows: &serde_json::Value) -> Vec<(i64, String)> {
+    let mut rows: Vec<(i64, String)> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let r: serde_json::Value = serde_json::from_str(r.as_str().unwrap()).unwrap();
+            let name = match r["v"].as_str().unwrap() {
+                "x" => "a",
+                "y" => "b",
+                "z" => "c",
+                other => other,
+            };
+            (r["id"].as_i64().unwrap_or(-1), name.to_owned())
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// A golden snapshot's operation and the delete files' counters it recorded.
+fn deletes_of(snapshot: &serde_json::Value) -> (String, Vec<Option<String>>) {
+    let text = |key: &str| snapshot[key].as_str().map(str::to_owned);
+    (
+        text("operation").unwrap(),
+        [
+            "added-position-deletes",
+            "added-position-delete-files",
+            "total-position-deletes",
+            "total-delete-files",
+        ]
+        .map(text)
+        .to_vec(),
+    )
+}
+
+/// The snapshots of `metadata` after the first `skip`, as [`deletes_of`] gives Spark's.
+fn snapshots_after(
+    metadata: &serde_json::Value,
+    skip: usize,
+) -> Vec<(String, Vec<Option<String>>)> {
+    let snapshots = metadata["snapshots"].as_array().unwrap();
+    snapshots
+        .iter()
+        .skip(skip)
+        .map(|s| deletes_of(&s["summary"]))
+        .collect()
+}
+
 /// Spark's `MERGE` over a source with two rows of one key, statement by statement
 /// (`iceberg-oracle/merge.json`, Spark 4.1 with Iceberg): which statements raise
 /// `MERGE_CARDINALITY_VIOLATION`, the rows the others leave (a `NOT MATCHED BY SOURCE` statement
 /// writes the matched row twice) and the operation of their snapshot. The golden's table has the
 /// fixture's rows and files under other names, and a partition column the statements lose here.
-/// Delta's `MERGE` settings change nothing.
+/// Delta's `MERGE` settings change nothing. Both modes, and in merge-on-read the delete files'
+/// counters are Spark's too.
 #[test]
 fn merge_treats_duplicate_source_rows_as_spark_does() {
-    let golden: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/spark-golden/iceberg-oracle/merge.json"
-    ))
-    .unwrap();
-    let cases = golden["cardinality"].as_array().unwrap();
-    assert!(cases.len() >= 14, "{}", cases.len());
-    for case in cases {
-        let name = case["name"].as_str().unwrap();
-        let sql = case["merge"]
-            .as_str()
-            .unwrap()
-            .replace("<t>", "lake.db.t")
-            .replace("'a' AS p, 'q' AS v", "'q' AS name")
-            .replace(", 'a', 'r'", ", 'r'")
-            .replace("SET v = ", "SET name = ")
-            .replace("s.v", "s.name");
-        let value = |v: &str| match v {
-            "x" => "a".to_owned(),
-            "y" => "b".to_owned(),
-            "z" => "c".to_owned(),
-            other => other.to_owned(),
-        };
-        for delta_settings in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let table = write_table(dir.path()).unwrap();
-            let (server, _lake) = catalog(&table, &[]);
-            let s = writable(&server);
-            if delta_settings {
-                for (key, v) in [
-                    ("spark.databricks.delta.schema.autoMerge.enabled", "true"),
-                    (
-                        "spark.databricks.delta.merge.optimizeInsertOnlyMerge.enabled",
-                        "false",
-                    ),
-                ] {
-                    s.conf().set(key, v).unwrap();
+    let golden = merge_golden();
+    for (mode, cases) in [
+        (MERGE_MODES[0], &golden["cardinality"]),
+        (MERGE_MODES[1], &golden["merge_on_read"]["cardinality"]),
+    ] {
+        let cases = cases.as_array().unwrap();
+        assert!(cases.len() >= 14, "{mode}: {}", cases.len());
+        for case in cases {
+            let name = format!("{mode} {}", case["name"].as_str().unwrap());
+            let sql = golden_merge(case);
+            for delta_settings in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut table = write_table(dir.path()).unwrap();
+                table.metadata["properties"]["write.merge.mode"] = mode.into();
+                let (server, lake) = catalog(&table, &[]);
+                let s = writable(&server);
+                if delta_settings {
+                    for (key, v) in [
+                        ("spark.databricks.delta.schema.autoMerge.enabled", "true"),
+                        (
+                            "spark.databricks.delta.merge.optimizeInsertOnlyMerge.enabled",
+                            "false",
+                        ),
+                    ] {
+                        s.conf().set(key, v).unwrap();
+                    }
                 }
-            }
-            let result = run(&s, &sql);
-            if case["result"]["ok"] == true {
-                result.unwrap_or_else(|e| panic!("{name}: {e}"));
-                let mut expected: Vec<(i64, String)> = case["rows"]
+                let seeds = lake.lock().unwrap().metadata["snapshots"]
                     .as_array()
                     .unwrap()
-                    .iter()
-                    .map(|r| {
-                        let r: serde_json::Value =
-                            serde_json::from_str(r.as_str().unwrap()).unwrap();
-                        (r["id"].as_i64().unwrap(), value(r["v"].as_str().unwrap()))
-                    })
-                    .collect();
-                expected.sort();
+                    .len();
+                let result = run(&s, &sql);
                 let mut got = read_back(&s);
                 got.sort();
-                assert_eq!(got, expected, "{name}");
-                let snapshots: Vec<&str> = case["snapshots"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|s| s["operation"].as_str().unwrap())
-                    .collect();
-                assert_eq!(operations(&server), snapshots, "{name}");
-            } else {
-                let e = result.expect_err(name);
-                let error = &case["result"]["error"];
-                assert_eq!(e.error_class().name(), error["class"], "{name}: {e}");
-                assert_eq!(e.sql_state(), error["sqlstate"].as_str(), "{name}");
-                assert_eq!(read_back(&s), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
-                assert!(operations(&server).is_empty(), "{name}");
+                assert_eq!(got, golden_rows(&case["rows"]), "{name}: {result:?}");
+                if case["result"]["ok"] == true {
+                    result.unwrap_or_else(|e| panic!("{name}: {e}"));
+                } else {
+                    let e = result.expect_err(&name);
+                    let error = &case["result"]["error"];
+                    assert_eq!(e.error_class().name(), error["class"], "{name}: {e}");
+                    assert_eq!(e.sql_state(), error["sqlstate"].as_str(), "{name}");
+                }
+                let committed = snapshots_after(&lake.lock().unwrap().metadata, seeds);
+                assert_as_spark(mode, &name, &committed, &case["snapshots"]);
             }
+        }
+    }
+}
+
+/// The golden statement over the fixture's table, which has no partition column.
+fn golden_merge(case: &serde_json::Value) -> String {
+    case["merge"]
+        .as_str()
+        .unwrap()
+        .replace("<t>", "lake.db.t")
+        .replace("'a' AS p, 'q' AS v", "'q' AS name")
+        .replace(", 'a', 'r'", ", 'r'")
+        .replace(", 'a', ", ", ")
+        .replace(", 'b', ", ", ")
+        .replace("v(id, p, v)", "v(id, name)")
+        .replace("SET v = ", "SET name = ")
+        .replace("s.v", "s.name")
+}
+
+/// `committed` are the snapshots Spark added; only the merge-on-read golden records the delete
+/// files' counters.
+fn assert_as_spark(
+    mode: &str,
+    name: &str,
+    committed: &[(String, Vec<Option<String>>)],
+    spark: &serde_json::Value,
+) {
+    let spark: Vec<_> = spark.as_array().unwrap().iter().map(deletes_of).collect();
+    if mode == "merge-on-read" {
+        assert_eq!(committed, spark, "{name}");
+    } else {
+        let operations = |s: &[(String, Vec<Option<String>>)]| -> Vec<String> {
+            s.iter().map(|(operation, _)| operation.clone()).collect()
+        };
+        assert_eq!(operations(committed), operations(&spark), "{name}");
+    }
+}
+
+/// Each kind of clause as Spark runs it in both modes (`clauses` of `iceberg-oracle/merge.json`),
+/// on a table whose first file already has a deleted row, with a `NULL` key in the source: the rows
+/// and the snapshot. `update_moves_partition` needs the partition column the fixture lacks.
+#[test]
+fn a_merge_after_a_delete_commits_as_in_spark() {
+    let golden = merge_golden();
+    for mode in MERGE_MODES {
+        let cases = golden["clauses"][mode].as_array().unwrap();
+        assert!(cases.len() >= 9, "{mode}: {}", cases.len());
+        for case in cases {
+            let case_name = case["name"].as_str().unwrap();
+            if case_name == "update_moves_partition" {
+                continue;
+            }
+            let name = format!("{mode} {case_name}");
+            let dir = tempfile::tempdir().unwrap();
+            let mut table = write_table(dir.path()).unwrap();
+            for key in ["write.merge.mode", "write.delete.mode"] {
+                table.metadata["properties"][key] = mode.into();
+            }
+            let (server, lake) = catalog(&table, &[]);
+            let s = writable(&server);
+            run(&s, "DELETE FROM lake.db.t WHERE id = 2").unwrap();
+            let seeds = lake.lock().unwrap().metadata["snapshots"]
+                .as_array()
+                .unwrap()
+                .len();
+            run(&s, &golden_merge(case)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut got = rows(&s, "SELECT coalesce(id, -1L) AS id, name FROM lake.db.t");
+            got.sort();
+            assert_eq!(got, golden_rows(&case["rows"]), "{name}");
+            let committed = snapshots_after(&lake.lock().unwrap().metadata, seeds);
+            assert_as_spark(mode, &name, &committed, &case["snapshots"]);
         }
     }
 }
@@ -191,30 +297,41 @@ fn merge_treats_duplicate_source_rows_as_spark_does() {
 /// Two writers of one key, as Spark leaves them (`races` of `iceberg-oracle/merge.json`): the
 /// `INSERT` commits between the `MERGE`'s read and its commit. An insert-only `MERGE` appends on
 /// top, so the key is there twice; an upsert fails with Spark's message and only the `INSERT`
-/// stays. The golden holds the `MERGE` open with a slow function; here the catalog orders the
+/// stays. Merge-on-read does the same, and under `snapshot` isolation its upsert lands as well.
+/// `file_races`: a merge-on-read upsert is refused under both levels when a `DELETE` of another
+/// row of its file, or a compaction, commits first.
+/// The golden holds the `MERGE` open with a slow function; here the catalog orders the
 /// two commits (`Lake::race_from`).
 #[test]
-fn a_merge_races_an_insert_of_its_key_as_in_spark() {
-    let golden: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/spark-golden/iceberg-oracle/merge.json"
-    ))
-    .unwrap();
-    let races = golden["races"].as_array().unwrap();
-    assert_eq!(races.len(), 2);
-    for race in races {
+fn a_merge_races_another_writer_as_in_spark() {
+    let golden = merge_golden();
+    let races = |v: &serde_json::Value| v.as_array().unwrap().clone();
+    let mut all = races(&golden["races"]);
+    all.extend(races(&golden["merge_on_read"]["races"]));
+    all.extend(races(&golden["merge_on_read"]["file_races"]));
+    assert_eq!(all.len(), 10);
+    for race in &all {
         let name = race["name"].as_str().unwrap();
         let sql = |field: &str| {
             race[field]
                 .as_str()
                 .unwrap()
                 .replace("<t>", "lake.db.t")
+                .replace("CALL o.system", "CALL lake.system")
                 .replace(" AND slow(t.id)", "")
                 .replace("'a' AS p, 'held' AS v", "'held' AS name")
                 .replace("(9,'a','other')", "(9,'other')")
                 .replace("SET v = s.v", "SET name = s.name")
         };
         let dir = tempfile::tempdir().unwrap();
-        let table = write_table(dir.path()).unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        for prop in race["props"].as_str().unwrap().split(',') {
+            let (key, value) = prop.split_once('=').unwrap();
+            let (key, value) = (key.trim_matches('\''), value.trim_matches('\''));
+            if key != "format-version" {
+                table.metadata["properties"][key] = value.into();
+            }
+        }
         let (server, lake) = catalog(&table, &[]);
         let before = lake.lock().unwrap().version();
         let seeds = before.0["snapshots"].as_array().unwrap().len();
@@ -224,7 +341,7 @@ fn a_merge_races_an_insert_of_its_key_as_in_spark() {
         let result = run(&writable(&server), &sql("held"));
         assert!(
             lake.lock().unwrap().rival.is_none(),
-            "{name}: no commit met the rival insert"
+            "{name}: no commit met the rival one"
         );
         if race["held_result"]["ok"] == true {
             result.unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -239,25 +356,9 @@ fn a_merge_races_an_insert_of_its_key_as_in_spark() {
             let message = message.strip_suffix("<files>").unwrap();
             assert!(e.to_string().contains(message), "{name}: {e}");
         }
-        let mut expected: Vec<(i64, String)> = race["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| {
-                let r: serde_json::Value = serde_json::from_str(r.as_str().unwrap()).unwrap();
-                let v = match r["v"].as_str().unwrap() {
-                    "x" => "a",
-                    "y" => "b",
-                    "z" => "c",
-                    other => other,
-                };
-                (r["id"].as_i64().unwrap(), v.to_owned())
-            })
-            .collect();
-        expected.sort();
         let mut got = read_back(&writable(&server));
         got.sort();
-        assert_eq!(got, expected, "{name}");
+        assert_eq!(got, golden_rows(&race["rows"]), "{name}");
         let operation = |s: &serde_json::Value| s.as_str().unwrap().to_owned();
         let committed: Vec<String> = lake.lock().unwrap().metadata["snapshots"]
             .as_array()

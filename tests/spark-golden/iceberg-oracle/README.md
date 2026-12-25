@@ -39,3 +39,9 @@ and a converted Spark error has no SQLSTATE suffix while a Java `getMessage()` d
   clause, also one that never fires; not one unconditional DELETE alone, not a MERGE without a MATCHED clause), and the snapshots and rows each case
   leaves. With only NOT MATCHED BY SOURCE clauses Spark writes a target row once per source row it matches (`by_source_only`: id 2 twice). `races`: an
   INSERT of the same key commits while the MERGE scans; the insert-only MERGE appends, the upsert is refused (serializable).
+  `clauses` (`copy-on-write`, `merge-on-read`): one MERGE per clause shape after a `DELETE` of id 2, with each snapshot's operation and summary;
+  insert-only is an `append`, a merge-on-read delete-only MERGE a `delete`, a MERGE that changes nothing an empty `overwrite`. `merge_on_read`: the
+  same `cardinality` cases and the races again in merge-on-read mode, `_mor` under `serializable` (the upsert is refused) and `_mor_snapshot` under
+  `snapshot` (it lands, so the key is there twice). Merge-on-read writes a row once per target row, so `by_source_only` and
+  `by_source_and_insert` leave other rows than copy-on-write. `file_races`: a merge-on-read upsert against a `DELETE` of
+  another row of its file and against `rewrite_data_files`; Spark refuses it under both isolation levels. Recorded on Spark 4.1.0 with Iceberg 1.12.0.
