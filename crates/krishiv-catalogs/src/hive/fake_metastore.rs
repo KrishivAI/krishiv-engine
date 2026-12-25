@@ -61,9 +61,9 @@ pub(crate) struct State {
     pub(crate) next_lock: i64,
     /// What the next alters do (empty: answer normally).
     pub(crate) alter_faults: VecDeque<AlterFault>,
-    /// The next `create_table` is applied, another writer commits this `metadata_location` on top, and the
-    /// connection closes without an answer.
-    pub(crate) lose_create_after_commit: Option<String>,
+    /// The next `create_table` is applied, other writers commit these `metadata_location`s on top of it in order, and
+    /// the connection closes without an answer. Empty: a normal create.
+    pub(crate) lose_create_after_commit: Vec<String>,
     /// The next `create_table` is applied and answered "already exists" (a retry inside the metastore), and from then
     /// on [`Self::blind`] is set.
     pub(crate) create_exists_then_blind: bool,
@@ -265,17 +265,20 @@ fn handle(method: &str, args: &TValue, s: &mut State) -> Answer {
                 s.blind = true;
                 return exception(1, "Table already exists");
             }
-            let Some(newer) = s.lose_create_after_commit.take() else {
+            let newer = std::mem::take(&mut s.lose_create_after_commit);
+            if newer.is_empty() {
                 s.tables.insert(key, t);
                 return ok();
-            };
+            }
             let mut t = t;
             let mut params = t
                 .field(9)
                 .and_then(TValue::as_string_map)
                 .unwrap_or_default();
-            if let Some(first) = params.insert("metadata_location".to_owned(), newer) {
-                params.insert("previous_metadata_location".to_owned(), first);
+            for newer in newer {
+                if let Some(first) = params.insert("metadata_location".to_owned(), newer) {
+                    params.insert("previous_metadata_location".to_owned(), first);
+                }
             }
             t.set_field(9, TValue::string_map(&params));
             s.tables.insert(key, t);

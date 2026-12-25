@@ -61,6 +61,7 @@ use krishiv_connectors_iceberg::pointer_store::spec::{
 use krishiv_connectors_iceberg::{Pointer, PointerStore, Proposed, SwapOutcome, TableCreator};
 use thrift::protocol::TType;
 
+use super::{CreatedEntry, created_entry};
 use crate::hive::catalog::HiveCatalog;
 use crate::hive::client::HmsError;
 use crate::hive::value::TValue;
@@ -879,8 +880,9 @@ pub(crate) fn new_table(
 impl HmsPointerStore {
     /// `create_table`, which the metastore answers atomically for a name: no table lock is taken, because nothing is
     /// read and then replaced. An answer that says nothing, or that the name is taken, is settled by reading the
-    /// entry: with this table's file as `metadata_location` it is created (the client sent the request twice), and as
-    /// `previous_metadata_location` it is created and another writer has committed on top.
+    /// entry ([`created_entry`]): this create made it when it names the file as `metadata_location` (the client sent the
+    /// request twice) or `previous_metadata_location` (another writer has committed on top), or else has the table's
+    /// `uuid`; an entry committed to with no `uuid` leaves the outcome unknown, and the file stays.
     fn create_blocking(
         &self,
         location: &str,
@@ -930,13 +932,16 @@ impl HmsPointerStore {
             .call(|c| c.get_table_value(&self.database, &self.table));
         match (found, unclear) {
             (Ok(Some(t)), _) => {
-                let ours = t.field(9).and_then(TValue::as_string_map).is_some_and(|p| {
-                    // A writer may have committed to the new table already: then its first file is the previous one.
-                    [METADATA_LOCATION, PREVIOUS_METADATA_LOCATION]
-                        .iter()
-                        .any(|key| p.get(*key).map(String::as_str) == Some(location))
-                });
-                if ours { Ok(()) } else { Err(Stop::Conflict) }
+                let params = t.field(9).and_then(TValue::as_string_map).unwrap_or_default();
+                let parameter = |key: &str| params.get(key).map(String::as_str);
+                match created_entry(parameter, location, &metadata.uuid().to_string()) {
+                    CreatedEntry::Ours => Ok(()),
+                    CreatedEntry::Theirs => Err(Stop::Conflict),
+                    CreatedEntry::Unprovable => Err(Stop::Unknown(
+                        "the table of this name has been committed to since, and does not say which create made it"
+                            .to_owned(),
+                    )),
+                }
             }
             (Ok(None), None) => Err(Stop::Failed(
                 "a table of this name existed and was dropped meanwhile".to_owned(),
