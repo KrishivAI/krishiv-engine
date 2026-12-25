@@ -97,9 +97,10 @@ with the `catalog-iceberg-rest` feature has all three). The wheels, release bina
 container image also serve [`unity`](../connectors/unity-catalog.md), [`hive`](../connectors/hive-metastore.md) and
 [`glue`](../connectors/aws-glue.md). `memory` is recognised in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
 and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` to use the session's own credentials
-for the prefixes you list instead. A maintenance procedure (`CALL lake.system.rewrite_data_files(...)`)
-asks the catalog for credentials that write, so it fails before it reads a file when the caller may not write the
-table. A catalog that answers with remote signing instead of credentials is refused
+for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writer's append) and a
+maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
+the table they change, and only for that table: a statement the caller may not write fails before it reads or writes a file,
+and the other tables it reads keep read credentials. A catalog that answers with remote signing instead of credentials is refused
 with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` and `hadoop` catalogs have no vended credentials
 (their files are local), so `storage = vended` on them is refused.
 
