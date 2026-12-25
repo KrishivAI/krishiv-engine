@@ -533,6 +533,10 @@ fn a_lost_mark_names_the_table_and_the_groups() {
     let world = World::new();
     let sink = world.sink("q");
     let error = world.table(&sink).lost_mark(&BTreeSet::from([4, 9]));
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_STREAM_COMMIT_MARK_LOST"
+    );
     assert_eq!(error.sql_state(), Some("55000"));
     assert!(error.message().contains("db.t"), "{error}");
     assert!(error.message().contains("4, 9"), "{error}");
