@@ -12,11 +12,13 @@ use krishiv_exec::physical::PhysicalPlan;
 /// and decoded again, or `None` when the mode is off.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` when the format cannot carry the plan or it decodes to
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a plan that reads an encrypted Parquet file (`encrypted`): a
+/// worker has no key service, and keys are not sent to it. `INTERNAL_ERROR` when the format cannot carry the plan or it decodes to
 /// a different plan.
 pub(crate) fn round_trip(
     plan: &PhysicalPlan,
     config: &Config,
+    encrypted: bool,
 ) -> Result<Option<PhysicalPlan>, KrishivError> {
     let on = config
         .get(&EXEC_DEBUG_PLAN_ROUND_TRIP)
@@ -28,6 +30,12 @@ pub(crate) fn round_trip(
     if plan.has_decided_scan() {
         return Err(krishiv_common::error::KrishivUnsupportedFeature {
             feature: "a Python data source in a distributed plan".to_owned(),
+        }
+        .into());
+    }
+    if encrypted {
+        return Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "an encrypted Parquet file in a distributed plan".to_owned(),
         }
         .into());
     }

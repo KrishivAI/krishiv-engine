@@ -204,6 +204,9 @@ pub struct FormatOptions {
     schema: &'static OptionSchema,
     values: BTreeMap<&'static str, Value>,
     ignored: Vec<String>,
+    /// The ignored `parquet.bloom.filter.enabled[#column]` options that are
+    /// `true`, with their column: a write that encrypts must refuse them.
+    bloom_filters: Vec<(String, Option<String>)>,
     write_seed: Option<String>,
     /// The per-read `ignoreCorruptFiles` and `ignoreMissingFiles` options,
     /// when given: they take precedence over the session conf
@@ -218,6 +221,17 @@ pub struct FormatOptions {
 struct FileSourceFlags {
     ignore_corrupt_files: Option<bool>,
     ignore_missing_files: Option<bool>,
+}
+
+/// The column of a `parquet.bloom.filter.enabled[#column]` option, `Some(None)`
+/// without one; `None` for any other option.
+fn bloom_filter(key: &str) -> Option<Option<String>> {
+    const ENABLED: &str = "parquet.bloom.filter.enabled";
+    let (name, column) = match key.split_once('#') {
+        Some((name, column)) => (name, Some(column.to_owned())),
+        None => (key, None),
+    };
+    name.eq_ignore_ascii_case(ENABLED).then_some(column)
 }
 
 impl fmt::Debug for FormatOptions {
@@ -240,6 +254,12 @@ impl FormatOptions {
             && self.values == other.values
             && self.ignored == other.ignored
             && self.file_source == other.file_source
+    }
+
+    /// The Parquet Bloom filters that were asked for (and are not written):
+    /// the option and its column, `None` for the default of all columns.
+    pub(crate) fn bloom_filters(&self) -> &[(String, Option<String>)] {
+        &self.bloom_filters
     }
 }
 
@@ -269,6 +289,7 @@ impl OptionSchema {
             .unwrap_or(false);
         let mut values = BTreeMap::new();
         let mut ignored = Vec::new();
+        let mut bloom_filters = Vec::new();
         let mut warnings = Vec::new();
         let mut file_source = FileSourceFlags::default();
         for (key, value) in user {
@@ -314,6 +335,9 @@ impl OptionSchema {
                 };
                 tracing::warn!(format = self.format, "{w}");
                 warnings.push(w);
+                if value.to_string().trim().eq_ignore_ascii_case("true") {
+                    bloom_filters.extend(bloom_filter(key).map(|c| (key.clone(), c)));
+                }
                 ignored.push(key.clone());
             }
         }
@@ -342,6 +366,7 @@ impl OptionSchema {
                 schema: self,
                 values,
                 ignored,
+                bloom_filters,
                 write_seed: None,
                 file_source,
             },
@@ -629,6 +654,7 @@ impl FormatOptions {
             schema,
             values,
             ignored: Vec::new(),
+            bloom_filters: Vec::new(),
             write_seed: None,
             file_source: FileSourceFlags::default(),
         }

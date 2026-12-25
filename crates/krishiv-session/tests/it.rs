@@ -450,6 +450,10 @@ mod orc_reads;
 mod ordered_collect;
 #[path = "outer_star.rs"]
 mod outer_star;
+#[path = "parquet_encryption.rs"]
+mod parquet_encryption;
+#[path = "parquet_encryption_grants.rs"]
+mod parquet_encryption_grants;
 #[path = "parquet_geo.rs"]
 mod parquet_geo;
 #[path = "partition_discovery.rs"]

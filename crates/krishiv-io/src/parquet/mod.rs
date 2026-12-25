@@ -42,6 +42,7 @@ mod calendar;
 mod collation;
 mod decode;
 mod dict_probe;
+pub mod encryption;
 mod geo;
 mod index_guard;
 mod intervals;
@@ -333,6 +334,113 @@ static OPTIONS: OptionSchema = OptionSchema {
             metadata_key: false,
             doc: "Write: calendar of DATE and TIMESTAMP values (only CORRECTED writes ancient values).",
         },
+        OptionSpec {
+            name: encryption::options::FOOTER_KEY,
+            kind: OptionKind::String,
+            default: OptionDefault::None,
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: id of the master key of the encrypted footer.",
+        },
+        OptionSpec {
+            name: encryption::options::COLUMN_KEYS,
+            kind: OptionKind::String,
+            default: OptionDefault::None,
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: master keys of columns, `key:column,column;key:column`. Other columns stay plain unless `parquet.encryption.complete.columns` is on.",
+        },
+        OptionSpec {
+            name: encryption::options::UNIFORM_KEY,
+            kind: OptionKind::String,
+            default: OptionDefault::None,
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: id of one master key for the footer and every column.",
+        },
+        OptionSpec {
+            name: encryption::options::COMPLETE_COLUMNS,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: encrypt the columns that `parquet.encryption.column.keys` does not name, with the footer's master key.",
+        },
+        OptionSpec {
+            name: encryption::options::PLAINTEXT_FOOTER,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: leave the footer readable, signed with the footer key.",
+        },
+        OptionSpec {
+            name: encryption::options::ALGORITHM,
+            kind: OptionKind::String,
+            default: OptionDefault::Str("AES_GCM_V1"),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: the encryption algorithm, only `AES_GCM_V1`.",
+        },
+        OptionSpec {
+            name: encryption::options::DOUBLE_WRAPPING,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(true),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: wrap data keys with a key that the master key wraps.",
+        },
+        OptionSpec {
+            name: encryption::options::DATA_KEY_BITS,
+            kind: OptionKind::Int { min: 1, max: 1024 },
+            default: OptionDefault::Int(128),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: length of data keys, 128 or 256.",
+        },
+        OptionSpec {
+            name: encryption::options::KEK_BITS,
+            kind: OptionKind::Int { min: 1, max: 1024 },
+            default: OptionDefault::Int(128),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: length of the keys that wrap data keys, 128 or 256.",
+        },
+        OptionSpec {
+            name: encryption::options::CACHE_LIFETIME,
+            kind: OptionKind::Int {
+                min: 0,
+                max: 31_536_000,
+            },
+            default: OptionDefault::Int(600),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Seconds an unwrapped key may be reused; the server can set a lower limit.",
+        },
+        OptionSpec {
+            name: encryption::options::ACCESS_TOKEN,
+            kind: OptionKind::Secret,
+            default: OptionDefault::None,
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Token the key service checks.",
+        },
+        OptionSpec {
+            name: encryption::options::MATERIAL_INTERNAL,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(true),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: keep the wrapped keys in the file (only `true`).",
+        },
+        OptionSpec {
+            name: encryption::options::KMS_CLIENT,
+            kind: OptionKind::String,
+            default: OptionDefault::None,
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Accepted for Spark jobs. The key service is always the one the server is configured with.",
+        },
     ],
 };
 
@@ -420,6 +528,11 @@ impl ParquetFormat {
         o: &FormatOptions,
         tweak: impl FnOnce(WriterPropertiesBuilder) -> WriterPropertiesBuilder,
     ) -> FormatResult<Box<dyn Encoder>> {
+        if encryption::options::write_options(o)?.is_some() {
+            return Err(encryption::options::unsupported(
+                "Parquet encryption options in this write",
+            ));
+        }
         Ok(Box::new(write::ParquetEncoder::new(schema, o, tweak)?))
     }
 
@@ -523,7 +636,7 @@ impl FileFormat for ParquetFormat {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
         Box::pin(async move {
-            let m = meta::read(io, file, Self::schema_options(o)).await?;
+            let m = meta::read(io, file, Self::schema_options(o), o).await?;
             Ok(Arc::new(m) as Arc<dyn FileMetadata>)
         })
     }
@@ -624,14 +737,34 @@ impl FileFormat for ParquetFormat {
 
     fn writer<'a>(
         &'a self,
-        _io: &'a IoContext,
+        io: &'a IoContext,
         schema: SchemaRef,
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
-        Box::pin(std::future::ready(Self::encoder_with(&schema, o, |p| p)))
+        Box::pin(async move {
+            let Some(w) = encryption::options::write_options(o)? else {
+                return Self::encoder_with(&schema, o, |p| p);
+            };
+            let leaves = if w.uniform {
+                Vec::new()
+            } else {
+                write::ParquetEncoder::new(&schema, o, |p| p)?.leaves()?
+            };
+            let keys = encryption::writer::properties(io, &leaves, &w, o).await?;
+            let mut encoder = write::ParquetEncoder::new(&schema, o, |p| {
+                p.with_file_encryption_properties(keys)
+            })?;
+            if !w.uniform {
+                // Shredding adds columns after the keys are fixed, and they
+                // would be written plain.
+                encoder.disable_shredding();
+            }
+            Ok(Box::new(encoder) as Box<dyn Encoder>)
+        })
     }
 
     fn check_write(&self, schema: &SchemaRef, o: &FormatOptions) -> FormatResult<()> {
+        encryption::options::write_options(o)?;
         write::Settings::new(schema, o).map(drop)
     }
 }

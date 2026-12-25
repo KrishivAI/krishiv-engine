@@ -593,6 +593,16 @@ impl QueryCatalog {
             .clone()
     }
 
+    /// Whether the query opened a table with an encrypted file ([`FileTable::encrypted`]). Files are
+    /// opened by the physical planning, so the answer is right only after it.
+    pub(crate) fn reads_encrypted(&self) -> bool {
+        self.opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(_, t)| t.encrypted())
+    }
+
     fn opened(&self, key: &FilesKey) -> Option<Arc<FileTable>> {
         self.opened
             .lock()

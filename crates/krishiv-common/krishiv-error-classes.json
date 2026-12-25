@@ -557,6 +557,18 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_PARQUET_DECRYPTION_FAILED" : {
+    "message" : [
+      "The encrypted Parquet file could not be decrypted: <reason>."
+    ],
+    "sqlState" : "KD001"
+  },
+  "KRISHIV_PARQUET_KEY_UNAVAILABLE" : {
+    "message" : [
+      "The encryption key <keyId> of a Parquet file is not available: <reason>."
+    ],
+    "sqlState" : "42704"
+  },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
       "The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smaller or a well-formed artifact (zip, jar, tar, tar.gz or tgz archives), or raise the server's artifact limit."

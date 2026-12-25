@@ -323,6 +323,10 @@ impl crate::session::QueryEnv {
         session.state.runtime.profile_history.as_ref()?;
         let scans = krishiv_exec::profile::profile_scans(plan, &|scan| {
             use krishiv_exec::planner::TableProviderResolver as _;
+            // The history is on disk: no statistics of an encrypted file's footer go there.
+            if self.catalog.reads_encrypted() {
+                return None;
+            }
             self.catalog.provider(scan).ok()?.statistics()
         });
         Some(HistoryJob::of(

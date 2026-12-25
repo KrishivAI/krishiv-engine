@@ -1209,10 +1209,7 @@ impl Session {
 
     /// The I/O context of this session's principal (E15, E12).
     pub(crate) fn scoped_io(&self) -> krishiv_io::IoContext {
-        let io = self
-            .state
-            .io
-            .context()
+        let io = crate::parquet_keys::attach(self.state.io.context(), &self.state.runtime)
             .with_principal(Arc::clone(&self.state.principal));
         let scopes = &self.runtime().secrets;
         if scopes.is_empty() {
@@ -1890,7 +1887,11 @@ impl Session {
         self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
         // A plan the wire format cannot carry fails as a submit failure does:
         // its row records the error.
-        let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
+        let submitted = match crate::plan_round_trip::round_trip(
+            physical,
+            &env.config,
+            env.catalog.reads_encrypted(),
+        ) {
             Ok(decoded) => {
                 let physical = decoded.as_ref().unwrap_or(physical);
                 // Submitted from a task of its own: instantiation runs on the blocking pool and

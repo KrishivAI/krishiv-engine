@@ -116,6 +116,19 @@ impl Session {
         Box::pin(async move { self.sql(query).await?.collect().await })
     }
 
+    /// As [`Self::nested_query`], for rows that become statistics every reader of the table sees: a
+    /// query that reads an encrypted file is refused.
+    fn statistics_query<'a>(
+        &'a self,
+        query: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RecordBatch>, KrishivError>> + Send + 'a>> {
+        Box::pin(async move {
+            let frame = self.sql(query).await?;
+            frame.refuse_encrypted().await?;
+            frame.collect().await
+        })
+    }
+
     /// Computes the statistics of `columns` and merges them into the table's: newly computed ones replace old
     /// ones, the others stay (`AnalyzeColumnCommand`).
     pub(crate) async fn store_column_stats(
@@ -153,7 +166,7 @@ impl Session {
             quoted(&table.namespace),
             quoted(&table.name)
         );
-        let batches = self.nested_query(&query).await?;
+        let batches = self.statistics_query(&query).await?;
         let row = first_row_text(&batches)?;
         let required = |v: &Option<String>| {
             v.clone()

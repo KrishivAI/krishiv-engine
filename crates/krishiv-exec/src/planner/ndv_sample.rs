@@ -225,6 +225,8 @@ impl FileTable {
     /// Samples `columns` (names of the table's file columns; partition and
     /// unknown columns are skipped) within `options`, and keeps each
     /// estimated distinct count for [`statistics`](super::table::TableProvider::statistics).
+    /// A table with an encrypted file is not sampled: the samples are shared by all queries.
+    ///
     /// Columns already sampled, or with a distinct count from the footers,
     /// are not read again. Past the time limit the table keeps its
     /// estimates. What happened is kept for
@@ -241,6 +243,9 @@ impl FileTable {
         columns: &[String],
         options: SampleOptions,
     ) -> Result<Option<Arc<HeldReads>>> {
+        if self.encrypted() {
+            return Ok(None);
+        }
         let Some(stats) = self.base_statistics() else {
             return Ok(None);
         };

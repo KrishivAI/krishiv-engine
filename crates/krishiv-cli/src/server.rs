@@ -57,7 +57,8 @@ use krishiv_session::auth::{
 use krishiv_session::catalog_decl::{DeclMode, is_declaration_key};
 use krishiv_session::catalog_registry::CatalogSetup;
 use krishiv_session::{
-    EngineRuntime, Session, Transport, check_server_secrets, is_secret_declaration_key,
+    EngineRuntime, Session, Transport, check_server_secrets, is_parquet_keys_key,
+    is_secret_declaration_key,
 };
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -323,8 +324,9 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
             catalogs = catalogs.setting(k, v);
             continue;
         }
-        // A secret scope is the runtime's; no session configuration lists it.
-        if is_secret_declaration_key(k) {
+        // A secret scope and a Parquet master key (which names a secret) are the runtime's, which
+        // reads and checks them; no session configuration lists them.
+        if is_secret_declaration_key(k) || is_parquet_keys_key(k) {
             engine.push((k.clone(), v.clone()));
             continue;
         }

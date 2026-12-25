@@ -440,6 +440,20 @@ impl ParquetEncoder {
         })
     }
 
+    /// The paths of the file's leaf columns.
+    pub(crate) fn leaves(&self) -> FormatResult<Vec<String>> {
+        let schema = parquet::arrow::ArrowSchemaConverter::new()
+            .with_coerce_types(self.properties.coerce_types())
+            .convert(&self.schema)
+            .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
+        Ok(schema.columns().iter().map(|c| c.path().string()).collect())
+    }
+
+    /// Writes variants unshredded.
+    pub(crate) fn disable_shredding(&mut self) {
+        self.shredding = None;
+    }
+
     /// Starts the file with `schema`, its variants shredded, and writes the
     /// rows held back for the inference.
     fn start(&mut self, schema: &SchemaRef, held: &[RecordBatch]) -> FormatResult<()> {

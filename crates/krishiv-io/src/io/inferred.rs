@@ -173,6 +173,11 @@ pub async fn infer_schema_cached(
     files: &[FileRef],
     options: &FormatOptions,
 ) -> FormatResult<SchemaRef> {
+    // An encrypted footer's schema is for principals who may use its key, and the key of this cache
+    // does not name one. The footers of plain files are cached, so inferring again reads nothing.
+    if io.parquet_keys().is_some() && format.name() == "parquet" {
+        return format.infer_schema(io, files, options).await;
+    }
     let cache = io.scheduler().inferred_schemas();
     let key = InferKey::new(format.name(), files, options);
     if let Some(schema) = cache.get(&key) {

@@ -3,8 +3,9 @@
 """Write the seed corpus of the `parquet_read` fuzz target.
 
 The Parquet interoperability fixtures (`tests/fixtures/parquet/*.parquet`: pyarrow with every codec and
-page version, INT96 and unsigned columns, DuckDB, Spark 4.2 with nested columns), plus each one cut
-to its footer region, so mutations reach both the footer decoder and the page decoders.
+page version, INT96 and unsigned columns, DuckDB, Spark 4.2 with nested columns; `encrypted/`: Spark
+4.2 with every way to encrypt, whose keys the target knows), plus each one cut to its footer region, so
+mutations reach both the footer decoder and the page decoders.
 
 With pyarrow installed it also writes a page-indexed file (many small pages, a column and an offset
 index) and a file with a stored Bloom filter, the inputs the page-index and Bloom stages of
@@ -53,14 +54,10 @@ def main() -> None:
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     root = Path(__file__).resolve().parents[1] / "fixtures" / "parquet"
-    for path in sorted(root.glob("*.parquet")):
-        data = path.read_bytes()
+    files = [*sorted(root.glob("*.parquet")), *sorted(root.glob("encrypted/*.parquet"))]
+    for data in [*(path.read_bytes() for path in files), *indexed_seeds()]:
         footer = int.from_bytes(data[-8:-4], "little")
-        for seed in (data, b"PAR1" + data[-(footer + 8) :]):
-            (out / hashlib.sha256(seed).hexdigest()[:16]).write_bytes(seed)
-    for data in indexed_seeds():
-        footer = int.from_bytes(data[-8:-4], "little")
-        for seed in (data, b"PAR1" + data[-(footer + 8) :]):
+        for seed in (data, data[-4:] + data[-(footer + 8) :]):
             (out / hashlib.sha256(seed).hexdigest()[:16]).write_bytes(seed)
 
 

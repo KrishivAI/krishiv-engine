@@ -2174,12 +2174,14 @@ dependencies = [
 name = "krishiv-io"
 version = "0.3.0"
 dependencies = [
+ "aes-gcm",
  "apache-avro",
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
  "arrow-select",
  "async-trait",
+ "base64",
  "brotli-decompressor",
  "bytes",
  "bzip2",
@@ -2188,6 +2190,7 @@ dependencies = [
  "chrono",
  "flate2",
  "futures",
+ "getrandom 0.4.3",
  "hashbrown",
  "krishiv-common",
  "krishiv-kernels",
@@ -2207,6 +2210,7 @@ dependencies = [
  "tokio",
  "tracing",
  "twox-hash",
+ "zeroize",
  "zip",
  "zstd",
 ]
@@ -2875,6 +2879,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",
+ "ring",
  "seq-macro",
  "simdutf8",
  "snap",

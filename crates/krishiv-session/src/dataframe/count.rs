@@ -32,6 +32,27 @@ impl DataFrame {
         Some(Arc::new(env))
     }
 
+    /// Refuses a frame that reads an encrypted file: for a statement that stores what it computed
+    /// from the rows where every reader of the table finds it. The frame is planned without the
+    /// relation cache, whose rows would hide the files.
+    pub(crate) async fn refuse_encrypted(&self) -> Result<(), KrishivError> {
+        let df = self.clone();
+        self.session
+            .on_executor(async move {
+                let a = df.analysis().await?;
+                df.session
+                    .physical_counted(&a.analyzed, &a.env, true)
+                    .await?;
+                if a.env.catalog.reads_encrypted() {
+                    return Err(crate::catalog::unsupported(
+                        "ANALYZE TABLE that stores statistics of an encrypted Parquet file",
+                    ));
+                }
+                Ok(())
+            })
+            .await
+    }
+
     /// The number of result rows.
     ///
     /// ```

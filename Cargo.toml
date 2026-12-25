@@ -169,11 +169,15 @@ sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 simdutf8 = { version = "0.1.5", default-features = false }
 libm = { version = "0.2", default-features = false }
-# AES of aes_encrypt / aes_decrypt (ADR 0042); krishiv-functions only.
+# AES of aes_encrypt / aes_decrypt (ADR 0042) in krishiv-functions; aes-gcm also wraps the
+# data keys of encrypted Parquet files in krishiv-io.
 aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 cbc = { version = "0.2", default-features = false, features = ["zeroize"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 getrandom = { version = "0.4", default-features = false }
+# Key material of encrypted Parquet files (krishiv-io): text form, and zeroed copies.
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 xxhash-rust = { version = "0.8", default-features = false }
 twox-hash = { version = "2.1", default-features = false }
 crossbeam-deque = { version = "0.8.8", default-features = false }

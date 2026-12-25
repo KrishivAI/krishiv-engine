@@ -84,6 +84,10 @@ impl IoContext {
 impl MetadataPins {
     /// Keeps `meta` if the budget and the memory root allow it; whether it did.
     pub fn pin(&mut self, meta: &Arc<dyn FileMetadata>) -> bool {
+        if !meta.cacheable() {
+            // The cache never held it, so no scan could find it there.
+            return false;
+        }
         let heap = meta.heap_size();
         let bytes = heap as u64;
         let total = &self.sched.pinned;

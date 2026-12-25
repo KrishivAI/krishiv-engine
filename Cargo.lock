@@ -3737,12 +3737,14 @@ dependencies = [
 name = "krishiv-io"
 version = "0.3.0"
 dependencies = [
+ "aes-gcm 0.11.1",
  "apache-avro 0.22.0",
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
  "async-trait",
+ "base64 0.23.1",
  "brotli-decompressor 6.0.1",
  "bytes",
  "bzip2",
@@ -3752,6 +3754,7 @@ dependencies = [
  "codspeed-criterion-compat",
  "flate2",
  "futures",
+ "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "krishiv-alloc",
  "krishiv-common",
@@ -3775,6 +3778,7 @@ dependencies = [
  "tokio",
  "tracing",
  "twox-hash",
+ "zeroize",
  "zip",
  "zstd 0.14.3",
 ]
@@ -4028,6 +4032,7 @@ dependencies = [
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
  "aws-lc-rs",
+ "base64 0.23.1",
  "bytes",
  "futures",
  "http",
@@ -4072,6 +4077,7 @@ dependencies = [
  "tracing-subscriber",
  "twox-hash",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -5146,6 +5152,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",
+ "ring",
  "seq-macro",
  "simdutf8",
  "snap",
