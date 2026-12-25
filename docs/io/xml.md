@@ -50,6 +50,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `declaration` | string | unset | — | Write: the text of the XML declaration (`version="1.0" encoding="UTF-8" standalone="yes"` by default); empty writes none. |
 | `encoding` | string | unset | — | The charset of a write (UTF-8, ISO-8859-1, US-ASCII); a read follows the file's XML declaration (or a byte order mark), else this option, else UTF-8. |
 | `excludeAttribute` | string | unset | — | Spark's switch to read no attributes; `true` is refused on a read. |
+| `ignoreCorruptFiles` | boolean | `false` | `spark.sql.files.ignoreCorruptFiles` | Inference: skip a file that cannot be decompressed, as the scan does. |
 | `ignoreNamespace` | string | unset | — | Drop namespace prefixes of names. |
 | `ignoreSurroundingSpaces` | string | unset | — | Trim the values read (default true). |
 | `indent` | string | unset | — | The indent of written elements. |

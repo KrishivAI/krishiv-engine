@@ -118,6 +118,25 @@ fn load(
     })
 }
 
+/// The error class and SQLSTATE; the message parameters are recorded but not compared.
+fn check_error(
+    out: &mut String,
+    name: &str,
+    want: &Value,
+    e: &krishiv_common::error::KrishivError,
+) {
+    let got = (e.error_class().name(), e.sql_state());
+    if let Some(class) = want["error_class"].as_str()
+        && (got.0 != class || got.1 != want["sqlstate"].as_str())
+    {
+        let _ = writeln!(
+            out,
+            "{name}: error {got:?} vs Spark {class} {}",
+            want["sqlstate"]
+        );
+    }
+}
+
 fn check_read(s: &Session, case: &Value) -> String {
     let name = case["name"].as_str().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -154,17 +173,7 @@ fn check_read(s: &Session, case: &Value) -> String {
                 let _ = writeln!(out, "{name}: rows\n  got  {rows:?}\n  want {want:?}");
             }
         }
-        (Some(want), Err(e)) => {
-            if let Some(class) = want["error_class"].as_str()
-                && e.error_class().name() != class
-            {
-                let _ = writeln!(
-                    out,
-                    "{name}: error {} vs Spark {class}",
-                    e.error_class().name()
-                );
-            }
-        }
+        (Some(want), Err(e)) => check_error(&mut out, name, want, &e),
         (None, Err(e)) => {
             let _ = writeln!(out, "{name}: failed: {e}");
         }
@@ -205,17 +214,7 @@ fn check_write(s: &Session, case: &Value) -> String {
                 let _ = writeln!(out, "{name}: output\n  got  {text:?}\n  want {want:?}");
             }
         }
-        (Some(want), Err(e)) => {
-            if let Some(class) = want["error_class"].as_str()
-                && e.error_class().name() != class
-            {
-                let _ = writeln!(
-                    out,
-                    "{name}: error {} vs Spark {class}",
-                    e.error_class().name()
-                );
-            }
-        }
+        (Some(want), Err(e)) => check_error(&mut out, name, want, &e),
         (None, Err(e)) => {
             let _ = writeln!(out, "{name}: failed: {e}");
         }

@@ -682,12 +682,20 @@ impl Reading<'_> {
                     return Err(internal("a map without values".to_owned()));
                 };
                 let mut out = Vec::new();
+                // `ignoreNamespace` drops the prefix of a key too.
+                let bare = |n: &str| {
+                    if self.o.ignore_namespace {
+                        local_name(n).to_owned()
+                    } else {
+                        n.to_owned()
+                    }
+                };
                 for (k, v) in &e.attrs {
-                    let key = format!("{}{k}", self.o.attribute_prefix);
+                    let key = format!("{}{}", self.o.attribute_prefix, bare(k));
                     out.push((key, self.leaf(vt, v, bad)?));
                 }
                 for c in &e.children {
-                    out.push((c.name.clone(), self.value(doc, vt, c, bad)?));
+                    out.push((bare(&c.name), self.value(doc, vt, c, bad)?));
                 }
                 Ok(V::Map(out))
             }
@@ -1099,12 +1107,13 @@ struct Writing<'a> {
     ntz: &'a DateTimePattern,
     /// `spark.sql.binaryOutputStyle`.
     binary: krishiv_kernels::binary_style::BinaryStyle,
+    max: char,
 }
 
 /// `text` escaped for element content (or an attribute value). `>` is only
 /// escaped after `]]`, as Spark's writer does; a character XML 1.0 cannot
 /// hold is refused, as Spark's writer refuses it.
-fn escape(text: &str, attribute: bool) -> Result<String, KrishivError> {
+pub(crate) fn escape(text: &str, attribute: bool, max: char) -> Result<String, KrishivError> {
     let mut out = String::with_capacity(text.len());
     let mut prev = ['\0'; 2];
     for c in text.chars() {
@@ -1113,9 +1122,10 @@ fn escape(text: &str, attribute: bool) -> Result<String, KrishivError> {
             '<' => out.push_str("&lt;"),
             '>' if prev == [']', ']'] => out.push_str("&gt;"),
             '"' if attribute => out.push_str("&quot;"),
-            c if (c < ' ' && !matches!(c, '\t' | '\n' | '\r'))
-                || matches!(c, '\u{FFFE}' | '\u{FFFF}') =>
-            {
+            '\r' => out.push_str("&#xd;"),
+            '\t' if attribute => out.push_str("&#x9;"),
+            '\n' if attribute => out.push_str("&#xa;"),
+            c if c < ' ' && !matches!(c, '\t' | '\n') => {
                 return Err(unsupported(
                     "to_xml",
                     &format!(
@@ -1124,11 +1134,38 @@ fn escape(text: &str, attribute: bool) -> Result<String, KrishivError> {
                     ),
                 ));
             }
+            // What the charset cannot hold is a reference; Spark's writer
+            // writes one per UTF-16 unit.
+            c if c > max || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("&#x{unit:x};"));
+                }
+            }
             c => out.push(c),
         }
         prev = [prev[1], c];
     }
     Ok(out)
+}
+
+/// Refuses an element or attribute name the writer cannot write.
+fn check_name(name: &str, validate: bool, max: char) -> Result<(), KrishivError> {
+    if validate && !is_xml_name(name) {
+        return Err(unsupported(
+            "to_xml",
+            &format!(
+                "the name {name:?}, which is not an XML name (option validateName=false writes it anyway)"
+            ),
+        ));
+    }
+    // Spark's US-ASCII writer fails on a name character above U+00FF only; one below is written `?`.
+    if name.chars().any(|c| c > max.max('\u{ff}')) {
+        return Err(unsupported(
+            "to_xml",
+            &format!("the name {name:?}, which the file's charset cannot hold"),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `name` is an XML name without a colon (what Spark's writer accepts).
@@ -1199,15 +1236,7 @@ impl Writing<'_> {
     /// Refuses a name that is not an XML name (unless `validateName=false`),
     /// as Spark's writer does: an unchecked name would break the markup.
     fn check_name(&self, name: &str) -> Result<(), KrishivError> {
-        if self.o.validate_name && !is_xml_name(name) {
-            return Err(unsupported(
-                "to_xml",
-                &format!(
-                    "the name {name:?}, which is not an XML name (option validateName=false writes it anyway)"
-                ),
-            ));
-        }
-        Ok(())
+        check_name(name, self.o.validate_name, self.max)
     }
 
     fn newline(&self, out: &mut String, depth: usize) {
@@ -1242,7 +1271,7 @@ impl Writing<'_> {
         if matches!(a.data_type(), DataType::Null) || a.is_null(i) {
             if let Some(n) = &self.o.null_value {
                 self.check_name(name)?;
-                let text = escape(n, false)?;
+                let text = escape(n, false, self.max)?;
                 self.newline(out, depth);
                 out.push_str(&format!("<{name}>{text}</{name}>"));
             }
@@ -1305,7 +1334,7 @@ impl Writing<'_> {
                     unsupported("to_xml", &format!("a field of type {}", a.data_type()))
                 })?;
                 self.check_name(name)?;
-                let text = escape(&text, false)?;
+                let text = escape(&text, false, self.max)?;
                 self.newline(out, depth);
                 out.push_str(&format!("<{name}>{text}</{name}>"));
                 Ok(())
@@ -1335,13 +1364,13 @@ impl Writing<'_> {
             if f.name() == &self.o.value_tag
                 && let Some(v) = self.scalar(col, i)?
             {
-                text.push_str(&escape(&v, false)?);
+                text.push_str(&escape(&v, false, self.max)?);
             } else if let Some(attr) = f.name().strip_prefix(prefix)
                 && !prefix.is_empty()
                 && let Some(v) = self.scalar(col, i)?
             {
                 self.check_name(attr)?;
-                attributes.push_str(&format!(" {attr}=\"{}\"", escape(&v, true)?));
+                attributes.push_str(&format!(" {attr}=\"{}\"", escape(&v, true, self.max)?));
             } else {
                 self.element(&mut body, f.name(), col, i, depth + 1)?;
             }
@@ -1548,6 +1577,8 @@ pub struct XmlWriter {
     zone: Arc<dyn TimeZoneRules>,
     zone_name: Arc<str>,
     binary: krishiv_kernels::binary_style::BinaryStyle,
+    /// The last character the output's charset holds.
+    max: char,
 }
 
 impl XmlWriter {
@@ -1595,7 +1626,19 @@ impl XmlWriter {
             zone: Arc::clone(&env.time_zone),
             zone_name: Arc::clone(&env.time_zone_name),
             binary: env.binary_style,
+            max: char::MAX,
         })
+    }
+
+    /// The writer of a file whose charset holds no character past `max`.
+    pub(crate) fn up_to(mut self, max: char) -> Self {
+        self.max = max;
+        self
+    }
+
+    /// Checks a name the caller writes itself (the root element's).
+    pub(crate) fn check_name(&self, name: &str) -> Result<(), KrishivError> {
+        check_name(name, self.parsed.validate_name, self.max)
     }
 
     /// The documents of the rows of `rows` (a NULL row is a NULL document).
@@ -1630,6 +1673,7 @@ impl XmlWriter {
             timestamp: &self.timestamp,
             ntz: &self.ntz,
             binary: self.binary,
+            max: self.max,
         };
         let mut out = arrow_array::builder::StringBuilder::new();
         let mut total = 0usize;

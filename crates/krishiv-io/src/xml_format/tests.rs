@@ -2,7 +2,7 @@
 //! Unit tests of the record splitter, the charset and the root tag.
 
 use super::charset::decode;
-use super::options::{Mode, root_for_tests};
+use super::options::root_for_tests;
 use super::records::split_records;
 use crate::error::{FormatError, FormatResult};
 use crate::text::Charset;
@@ -77,20 +77,24 @@ fn the_charset_follows_the_mark_then_the_declaration() {
 
 #[test]
 fn a_root_tag_splits_into_a_name_and_attributes() {
-    let (name, attrs) = root_for_tests("books foo='bar' x=\"y z\"").unwrap();
+    let attr = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+    let (name, attrs) = root_for_tests("books foo='bar' x=y\"z foo=b ").unwrap();
     assert_eq!(name, "books");
-    assert_eq!(
-        attrs,
-        [
-            ("foo".to_owned(), "bar".to_owned()),
-            ("x".to_owned(), "y z".to_owned())
-        ]
-    );
-    match root_for_tests("books foo=bar") {
-        Err(FormatError::Other(e)) => assert!(e.to_string().contains("rootTag"), "{e}"),
-        other => panic!("expected an invalid rootTag option, got {other:?}"),
+    assert_eq!(attrs, [attr("foo", "b"), attr("x", "yz")]);
+    // Spark splits at each single space, so a value cannot hold one.
+    for bad in [
+        "books x=\"y z\"",
+        "books  a=1",
+        " books",
+        "books a=",
+        "books a=1=2",
+        "books foo",
+    ] {
+        match root_for_tests(bad) {
+            Err(FormatError::Other(e)) => assert!(e.to_string().contains("rootTag"), "{e}"),
+            other => panic!("expected an invalid rootTag option for {bad:?}, got {other:?}"),
+        }
     }
-    assert_eq!(Mode::Permissive, Mode::Permissive);
 }
 
 /// The flags of the records of `t`: the good ones in order, then at most one
@@ -166,6 +170,31 @@ fn structural_errors_anywhere_stop_the_read_like_spark() {
         flags("<r><x>&amp;&#65;&lt;</x><row><a>1</a></row></r>"),
         [false]
     );
+}
+
+#[test]
+fn references_cdata_and_bad_wrapper_attributes_are_broken_as_in_spark() {
+    let row = "<r><row><a>1</a></row></r>";
+    // After the root the rows stay; before it only the broken record is left.
+    for outside in ["&amp;", "&#32;", "<![CDATA[x]]>"] {
+        assert_eq!(
+            flags(&format!("{row}{outside}")),
+            [false, true],
+            "{outside}"
+        );
+        assert_eq!(flags(&format!("{outside}{row}")), [true], "{outside}");
+    }
+    assert_eq!(flags("<r x=1><row><a>1</a></row></r>"), [true]);
+    for bad in [
+        "<y b></y>",
+        "<y b='1' b='2'/>",
+        "<y b='1'c='2'/>",
+        "<y b='<'/>",
+        "<y b='&zz;'/>",
+    ] {
+        let t = format!("<r><row><a>1</a></row>{bad}<row><a>2</a></row></r>");
+        assert_eq!(flags(&t), [false, true], "{bad}");
+    }
 }
 
 #[test]
