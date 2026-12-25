@@ -39,6 +39,12 @@ pub(crate) fn parse_remote_parent(header: &str) -> Option<RemoteParent> {
     })
 }
 
+/// The trace id a W3C `traceparent` header names, `None` for a malformed one: what a server puts on the errors of a traced request (OB4).
+#[must_use]
+pub fn trace_id_of(traceparent: &str) -> Option<String> {
+    parse_remote_parent(traceparent).map(|p| p.trace_id)
+}
+
 /// Most `baggage` entries and bytes a session keeps from an inbound header.
 /// The header is untrusted input: what is over either bound is dropped.
 pub(crate) const MAX_BAGGAGE_ENTRIES: usize = 32;

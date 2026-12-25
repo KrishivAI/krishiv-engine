@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use krishiv_common::error::{InvalidParameterValueString, KrishivError};
 use krishiv_exec::{MetricsRegistry, MetricsSnapshot};
-use opentelemetry::trace::TracerProvider as _;
+use opentelemetry::trace::{Status, TracerProvider as _};
 use opentelemetry::{InstrumentationScope, KeyValue};
 use opentelemetry_http::HttpClient as _;
 use opentelemetry_otlp::{Protocol, SpanExporter, WithExportConfig as _, WithHttpConfig as _};
@@ -41,7 +41,8 @@ use opentelemetry_proto::tonic::metrics::v1::{
 };
 use opentelemetry_proto::tonic::resource::v1::Resource as ProtoResource;
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider};
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider, SpanData};
 use prost::Message as _;
 use tracing::Subscriber;
 use tracing_opentelemetry::OpenTelemetryLayer;
@@ -72,6 +73,9 @@ pub struct OtlpConfig {
     /// Per-request timeout. Dropping an exporter waits for a request in
     /// flight, so a drop can block for up to this long.
     pub timeout: Duration,
+    /// Whether spans keep their sanitized `db.query.text`. Off by default: the collector is
+    /// outside the process, so only `db.query.summary` leaves it.
+    pub query_text: bool,
 }
 
 impl std::fmt::Debug for OtlpConfig {
@@ -102,6 +106,7 @@ impl OtlpConfig {
             cluster_id: None,
             headers: Vec::new(),
             timeout: Duration::from_secs(10),
+            query_text: false,
         }
     }
 
@@ -156,6 +161,56 @@ fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
     std::thread::scope(|s| s.spawn(f).join().ok())
 }
 
+/// Removes what could carry statement text or data before a span leaves the process:
+/// `db.query.text` (unless asked for), events other than the engine's own `krishiv::query` records
+/// and the messages of error statuses.
+#[derive(Debug)]
+struct Private<E> {
+    inner: E,
+    query_text: bool,
+}
+
+impl<E: opentelemetry_sdk::trace::SpanExporter> opentelemetry_sdk::trace::SpanExporter
+    for Private<E>
+{
+    fn export(
+        &self,
+        mut batch: Vec<SpanData>,
+    ) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+        for span in &mut batch {
+            scrub(span, self.query_text);
+        }
+        self.inner.export(batch)
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.inner.shutdown_with_timeout(timeout)
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.inner.force_flush()
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.inner.set_resource(resource);
+    }
+}
+
+fn scrub(span: &mut SpanData, query_text: bool) {
+    if !query_text {
+        span.attributes
+            .retain(|a| a.key.as_str() != "db.query.text");
+    }
+    span.events.events.retain(|e| {
+        e.attributes
+            .iter()
+            .any(|a| a.key.as_str() == "target" && a.value.as_str() == "krishiv::query")
+    });
+    if matches!(span.status, Status::Error { .. }) {
+        span.status = Status::error("");
+    }
+}
+
 /// The span exporter and its tracer provider. Dropping it flushes and shuts
 /// the exporter down.
 #[derive(Debug)]
@@ -193,7 +248,10 @@ impl OtlpTracing {
         let exporter =
             built.map_err(|_| export_error("exporter", "the span exporter could not be built"))?;
         let provider = SdkTracerProvider::builder()
-            .with_batch_exporter(exporter)
+            .with_batch_exporter(Private {
+                inner: exporter,
+                query_text: config.query_text,
+            })
             .with_resource(resource(config, &crate::telemetry::new_session_id()))
             .build();
         let tracer = provider.tracer_with_scope(

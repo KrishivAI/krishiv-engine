@@ -298,7 +298,7 @@ impl Session {
         let script = matches!(statement, Statement::Script(_));
         if !command {
             let df = self.run_statement(statement, env, query, redacted).await?;
-            df.with_statement(redacted, class.name());
+            df.with_statement(redacted, class.name(), false);
             return Ok(Ran::Frame(df, false));
         }
         let running = Arc::new(Command {
@@ -316,7 +316,7 @@ impl Session {
         // its (empty) result is not the statement again. A script's result holds the rows of its last query:
         // a read of them is listed under the script's text and class, never as a row with neither.
         if script || !running.listed.load(Ordering::Relaxed) {
-            df.with_statement(redacted, class.name());
+            df.with_statement(redacted, class.name(), true);
         }
         Ok(Ran::Frame(df, true))
     }

@@ -187,7 +187,9 @@ fn scan_limit_error(id: &str, read: u64, limit: u64, setting: &str) -> KrishivEr
     .into()
 }
 
-/// [`apply`] with the error the query ends with given.
+/// [`apply`] with the error the query ends with given. A result cap holds for a query that
+/// already finished too ([`QueryContext::fail_delivery`]): a small result is complete before a
+/// slow caller reads the row past the cap.
 fn apply_error(
     query: &QueryContext,
     reason: CancelReason,
@@ -196,7 +198,11 @@ fn apply_error(
     session: &str,
     id: &str,
 ) -> bool {
-    if !query.cancel_with(error) {
+    let first = match reason {
+        CancelReason::ResultLimit => query.fail_delivery(error),
+        _ => query.cancel_with(error),
+    };
+    if !first {
         return false;
     }
     history.update(session, id, |row| {

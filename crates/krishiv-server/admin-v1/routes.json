@@ -16,5 +16,7 @@
   {"rpc": "ReplaceResourceGroupConfig", "method": "PUT", "path": "/resourceGroups/config", "privilege": "authenticated"},
   {"rpc": "ReloadResourceGroupConfig", "method": "POST", "path": "/resourceGroups/config:reload", "privilege": "authenticated"},
   {"rpc": "GetConfig", "method": "GET", "path": "/config", "privilege": "authenticated"},
-  {"rpc": "SetConfigDefaults", "method": "PATCH", "path": "/config/defaults", "privilege": "authenticated"}
+  {"rpc": "SetConfigDefaults", "method": "PATCH", "path": "/config/defaults", "privilege": "authenticated"},
+  {"rpc": "SetLogLevel", "method": "PUT", "path": "/logLevels", "privilege": "authenticated"},
+  {"rpc": "GetDiagnosticBundle", "method": "GET", "path": "/queries/{query_id}/diagnostics", "privilege": "authenticated"}
 ]

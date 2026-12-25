@@ -230,8 +230,8 @@ fn authentication(host: IpAddr, settings: &Settings) -> Check {
         Err(e) => Check::fail(
             "authentication",
             e.to_string(),
-            "make each secret an `env:NAME` or a `file:` readable by this user and by no one else \
-             (mode 0600)",
+            "change what the message names: each secret is an `env:NAME` or a `file:` readable by this \
+             user and by no one else (mode 0600), and its value is as long as the message asks",
         ),
     }
 }

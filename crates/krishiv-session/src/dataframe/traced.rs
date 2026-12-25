@@ -64,6 +64,7 @@ impl DataFrame {
                     a.env.text.as_deref(),
                     a.env.statement_class,
                     self.session.operation_id(),
+                    (!a.env.command_rows).then(|| krishiv_plan::plan_shape_hash(&a.analyzed.plan)),
                 );
                 self.session.stamp_row(&id);
                 *a.env.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);

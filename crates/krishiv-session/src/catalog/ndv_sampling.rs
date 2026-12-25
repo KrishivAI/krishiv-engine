@@ -115,7 +115,7 @@ impl QueryCatalog {
                 // after a cancelled planning cleared what it held.
                 Ok(Some(held)) => table.hold_for_scan(held),
                 Ok(None) => {}
-                Err(e) => tracing::debug!("distinct-value sample skipped: {e}"),
+                Err(e) => tracing::debug!(error = %e, "distinct-value sample skipped"),
             }
         }
     }

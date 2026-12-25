@@ -3,9 +3,12 @@
 //! listing the groups, reading, validating, replacing and reloading the group document, and
 //! reading and changing the runtime's configuration defaults.
 
+use std::time::{Duration, Instant};
+
 use krishiv_common::error::KrishivError;
 use krishiv_common::redact::is_redacted_setting;
 use krishiv_common::secret::is_sensitive_key;
+use krishiv_session::log_levels::{LogLevels, LogScope, MAX_RAISE};
 use krishiv_session::{ConfigListing, ConfigSource, Privilege, ResourceGroupInfo};
 
 use super::page::Page;
@@ -15,8 +18,8 @@ use super::{
     GetConfigResponse, GetResourceGroupConfigResponse, ListResourceGroupsRequest,
     ListResourceGroupsResponse, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 
 /// An engine error as the admin API answers it: the class decides the kind of answer.
@@ -299,6 +302,46 @@ impl SessionAdmin {
         Ok(GetConfigResponse {
             entries: rows.iter().map(entry_message).collect(),
             next_page_token: next,
+        })
+    }
+
+    pub(super) fn do_set_log_level(
+        &self,
+        call: &Call,
+        request: &SetLogLevelRequest,
+        levels: &LogLevels,
+    ) -> AdminResult<SetLogLevelResponse> {
+        let who = Who::of(call);
+        self.require(
+            call,
+            who.manage,
+            Privilege::Manage,
+            "SetLogLevel",
+            "cluster",
+        )?;
+        let scope = match (request.session_id.as_str(), request.tenant.as_str()) {
+            (s, "") if !s.is_empty() => LogScope::Session(s.to_owned()),
+            ("", t) if !t.is_empty() => LogScope::Tenant(t.to_owned()),
+            _ => {
+                return Err(AdminError::invalid_argument(
+                    "exactly one of session_id and tenant must be set",
+                ));
+            }
+        };
+        if !levels.is_read() {
+            return Err(AdminError::new(
+                ErrorKind::FailedPrecondition,
+                "KRISHIV_UNSUPPORTED_FEATURE",
+                "0A000",
+                "This server writes no structured logs: start it with KRISHIV_LOG=json.",
+            ));
+        }
+        let lasts = Duration::from_secs(u64::from(request.duration_seconds));
+        let target = format!("{scope:?} for {}s", lasts.min(MAX_RAISE).as_secs());
+        let granted = levels.set(scope, lasts, Instant::now());
+        self.log(call, "SetLogLevel", &target, false, "ok", "");
+        Ok(SetLogLevelResponse {
+            duration_seconds: u32::try_from(granted.as_secs()).unwrap_or(u32::MAX),
         })
     }
 

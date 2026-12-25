@@ -51,7 +51,7 @@ impl SecretRef {
         Err(invalid(
             key,
             krishiv_common::secret::REDACTED,
-            "a secret must be a reference, env:NAME or file:/path (ADR 0038)",
+            "a secret must be a reference, env:NAME or file:/path",
         ))
     }
 

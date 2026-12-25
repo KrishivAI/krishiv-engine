@@ -67,7 +67,7 @@ impl QueryCatalog {
                 .await
                 {
                     Ok(outcome) => proved |= outcome.is_unique(),
-                    Err(e) => tracing::debug!("key count skipped: {e}"),
+                    Err(e) => tracing::debug!(error = %e, "key count skipped"),
                 }
             }
         }

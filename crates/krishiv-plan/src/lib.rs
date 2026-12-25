@@ -199,7 +199,9 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
 }
 
 pub use barrier::PolicyRef;
-pub use cache::{CacheKey, normalized_plan_hash, normalized_subtree_hash, semantic_plan_hash};
+pub use cache::{
+    CacheKey, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash, semantic_plan_hash,
+};
 pub use display::Annotated;
 #[doc(hidden)]
 pub use display::identity_string;

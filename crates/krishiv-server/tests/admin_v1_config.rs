@@ -872,6 +872,38 @@ async fn config_changes_write_action_records_with_old_and_new_values() {
     );
 }
 
+/// The only test of this binary that reads or changes the process's table of raised log levels.
+#[tokio::test]
+async fn set_log_level_needs_manage_one_scope_and_structured_logs() {
+    let f = fixture(false);
+    let one = r#"{"sessionId":"s-1","durationSeconds":100000}"#;
+    let (status, _) = f.call("o:operator", "PUT", "/logLevels", Some(one)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "an operator may not raise");
+    for scope in [
+        r#"{"durationSeconds":60}"#,
+        r#"{"sessionId":"s-1","tenant":"t","durationSeconds":60}"#,
+    ] {
+        let (status, body) = f.call("a:admin", "PUT", "/logLevels", Some(scope)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    // No subscriber writes raised records yet, so a raise would do nothing: refused.
+    let (status, body) = f.call("a:admin", "PUT", "/logLevels", Some(one)).await;
+    assert!(!status.is_success(), "{body}");
+    assert!(body.to_string().contains("KRISHIV_LOG=json"), "{body}");
+
+    let levels = krishiv_session::log_levels::table();
+    levels.mark_read();
+    let (status, body) = f.call("a:admin", "PUT", "/logLevels", Some(one)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["durationSeconds"], 7200, "cut to two hours");
+    let now = std::time::Instant::now();
+    assert!(levels.raised(Some("s-1"), None, now));
+    let end = r#"{"sessionId":"s-1"}"#;
+    let (status, body) = f.call("a:admin", "PUT", "/logLevels", Some(end)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!levels.raised(Some("s-1"), None, now));
+}
+
 #[tokio::test]
 async fn a_symbolic_link_group_file_refuses_a_replace_as_a_precondition() {
     let f = fixture(true);

@@ -501,14 +501,15 @@ impl Parser<'_> {
     /// Whether the reserved word starting a primary is a column, as Spark
     /// reads every keyword unless keywords are enforced: no keyword reading
     /// of it continues with the next token, which here may also be `-`, a
-    /// field or element access, `]`, an infix keyword or a `CASE` branch
+    /// field or element access, `]`, an infix keyword, `AS` or a `CASE` branch
     /// keyword (`left - right`, `all.a`, `on[0]`, `a[from]`, `from IS NULL`,
+    /// `cast(time AS string)`, `time AS t`,
     /// `WHEN x < right THEN`: the bodies of lambdas whose parameters are
     /// keywords).
     pub(super) fn reserved_column_here(&self) -> bool {
         const FOLLOW: &[&str] = &[
             "AND", "OR", "IS", "IN", "NOT", "BETWEEN", "LIKE", "ILIKE", "RLIKE", "REGEXP", "DIV",
-            "WHEN", "THEN", "ELSE", "END",
+            "WHEN", "THEN", "ELSE", "END", "AS",
         ];
         if self.reserved_as_column() {
             return true;

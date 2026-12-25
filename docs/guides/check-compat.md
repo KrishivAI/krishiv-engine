@@ -28,7 +28,7 @@ A name the data does not list is reported as `unknown, not supported`, as the co
 ## What it reads
 
 - SQL files: every function call, ignoring comments, string literals and table or column lists.
-- Python files: calls into `pyspark.sql.functions` as you imported it (`F.name(..)`, `from pyspark.sql.functions import name as alias`), and the SQL inside `spark.sql(..)`, `expr(..)`, `selectExpr(..)` and `filter(..)`. SQL strings are read only in files that import PySpark or use `spark`.
+- Python files: calls into `pyspark.sql.functions` or `krishiv.sql.functions` as you imported it (`F.name(..)`, `from pyspark.sql.functions import name as alias`, `import *`, the full module path), and the SQL inside `spark.sql(..)`, `expr(..)`, `selectExpr(..)` and `filter(..)`. SQL strings are read only in files that import PySpark or Krishiv, or use `spark`. After `import *`, a bare call is reported only when it names a function Krishiv knows it lacks.
 - Notebooks: each code cell, with the line in the notebook JSON and the cell number.
 
 ## Exit codes

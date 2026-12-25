@@ -167,7 +167,7 @@ fn narrow_probe_filter(probe: &SchemaRef, f: &ProbeFilter, env: &EvalEnv) -> Opt
     let e = match compile_one(&f.predicate, &layout, &schema, &v) {
         Ok(e) => e,
         Err(e) => {
-            tracing::debug!("a fused probe filter does not compile over its columns: {e}");
+            tracing::debug!(error = %e, "a fused probe filter does not compile over its columns");
             return None;
         }
     };

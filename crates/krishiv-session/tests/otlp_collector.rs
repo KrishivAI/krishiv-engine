@@ -115,6 +115,7 @@ fn tracing_fixture() -> &'static (OtlpTracing, Requests) {
         let mut config = OtlpConfig::new(&url);
         config.service_name = "krishiv-test".into();
         config.headers.push(("x-api-key".into(), "k".into()));
+        config.query_text = true;
         let tracing = OtlpTracing::new(&config).expect("exporter");
         let subscriber = tracing_subscriber::registry().with(tracing.layer());
         // Actions run on the session's executor threads, so the subscriber is global.
@@ -189,6 +190,40 @@ fn query_spans_reach_the_collector_with_the_database_attributes() {
         sent.iter()
             .any(|(_, h, _)| h.iter().any(|(k, v)| k == "x-api-key" && v == "k"))
     );
+}
+
+/// By default no statement text leaves the process: not the attribute, not another target's
+/// event, not the error's message.
+#[test]
+fn the_default_config_sends_no_statement_text() {
+    let (url, seen) = collector();
+    let tracing = OtlpTracing::new(&OtlpConfig::new(&url)).expect("exporter");
+    let subscriber = tracing_subscriber::registry().with(tracing.layer());
+    tracing::subscriber::with_default(subscriber, || {
+        let span = tracing::info_span!(
+            "private.span",
+            db.query.text = "SELECT text_marker",
+            db.query.summary = "SELECT",
+            otel.status_code = "ERROR",
+            otel.status_description = "failed on status_marker",
+        );
+        span.in_scope(|| tracing::warn!("warning about event_marker"));
+    });
+    tracing.flush().expect("flush");
+    let body = wait_for(&seen, |path, body| {
+        (path == "/v1/traces").then(|| body.to_vec())
+    });
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("private.span"));
+    assert!(body.contains("db.query.summary"));
+    for gone in [
+        "db.query.text",
+        "text_marker",
+        "status_marker",
+        "event_marker",
+    ] {
+        assert!(!body.contains(gone), "{gone} left the process");
+    }
 }
 
 /// T068 acceptance: two requests of one session, each with its own `traceparent`, produce

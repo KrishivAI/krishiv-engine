@@ -33,6 +33,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/execute.rs` `ExecutePlan` for ROOT relations
 - `src/udf.rs` Python UDFs: `UdfHost` and `SessionPython`, each session's UDFs
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request`
+- `src/trace_errors.rs` `TraceErrorLayer` (OB4): the request's trace id on a failed call that sent a `traceparent`
 - `src/status.rs` `status_of`: a `KrishivError` as Spark's gRPC status
 - `src/manager.rs` `SessionManager`; a new session records transport `connect`, `is_live` / `release_owned`, `SessionOwner::cap_key` public
 - `src/manager/clone.rs` `SessionManager::clone_session`

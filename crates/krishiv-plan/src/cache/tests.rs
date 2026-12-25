@@ -987,6 +987,66 @@ fn barrier_paths_that_differ_only_in_a_credential_hash_apart() {
     assert_eq!(hash(&one), hash(&barrier("s3://u:pw1@host/x")));
 }
 
+fn shape(plan: &LogicalPlan) -> u128 {
+    plan_shape_hash(&Plan::try_new(plan.clone()).unwrap())
+}
+
+#[test]
+fn the_shape_of_a_plan_ignores_literals_names_and_table_versions() {
+    let a = filter(scan(&[1], &["a"]), gt(rcol(1, "a"), 1));
+    let b = filter(scan(&[7], &["(a + 2)"]), gt(rcol(7, "(a + 2)"), 2));
+    assert_eq!(shape(&a), shape(&b));
+    let mut pinned = scan(&[1], &["a"]);
+    let PlanNode::Scan(s) = &mut pinned.node else {
+        unreachable!()
+    };
+    s.version = Some(crate::TableVersion(3));
+    assert_eq!(shape(&pinned), shape(&scan(&[1], &["a"])));
+}
+
+#[test]
+fn the_shape_of_a_plan_keeps_columns_operators_and_literal_types() {
+    let two = |col: u64| project(scan(&[1, 2], &["a", "b"]), &[rcol(col, "a")]);
+    assert_ne!(shape(&two(1)), shape(&two(2)));
+    let base = scan(&[1], &["a"]);
+    assert_ne!(
+        shape(&base),
+        shape(&filter(scan(&[1], &["a"]), gt(rcol(1, "a"), 1)))
+    );
+    let text = |v: Literal| filter(scan(&[1], &["a"]), Expr::new(ExprNode::Literal(v)));
+    assert_ne!(
+        shape(&text(Literal::Boolean(true))),
+        shape(&text(Literal::Integer(1)))
+    );
+    assert_eq!(
+        shape(&text(Literal::String("x".into()))),
+        shape(&text(Literal::String("secret".into())))
+    );
+}
+
+#[test]
+fn the_shape_of_a_plan_leaves_out_an_inline_secret() {
+    let barrier = |url: &str| {
+        LogicalPlan::new(PlanNode::SecurityBarrier {
+            input: Arc::new(scan(&[1], &["a"])),
+            policy: crate::PolicyRef::new(
+                crate::analyzer::Securable::Path(krishiv_common::secret::OptionValue::from_user(
+                    "path", url,
+                )),
+                krishiv_common::PrincipalKey::of(&crate::analyzer::Principal::new(
+                    "alice",
+                    crate::analyzer::PrincipalKind::User,
+                )),
+                1,
+            ),
+        })
+    };
+    assert_eq!(
+        shape(&barrier("s3://u:pw1@host/x")),
+        shape(&barrier("s3://u:pw2@host/x"))
+    );
+}
+
 fn fingerprint_bytes(write: impl Fn(&mut Encoder)) -> Vec<u8> {
     let mut enc = Encoder {
         fingerprint: true,
