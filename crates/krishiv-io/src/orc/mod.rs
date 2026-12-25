@@ -13,7 +13,7 @@ pub(crate) mod error;
 mod format;
 #[cfg(test)]
 mod format_tests;
-mod lzo;
+pub(crate) mod lzo;
 mod memory;
 pub(crate) mod predicate;
 pub(crate) mod projection;

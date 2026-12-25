@@ -10,7 +10,7 @@
 //!   file size, so a corrupt footer is a `CANNOT_READ_FILE_FOOTER` error,
 //!   never a panic later.
 //! - **The file schema in engine types**: strings as `Utf8View`, binary as
-//!   `BinaryView`, decimals as `Decimal128`, `INT96` as `timestamp`
+//!   `BinaryView`, decimals as `Decimal128`, `INT96` at any depth as `timestamp`
 //!   (`int96AsTimestamp`), unsigned integers widened and
 //!   millisecond timestamps in microseconds, as Spark reads them
 //!   (`UINT_8`→`smallint`, `UINT_16`→`int`, `UINT_32`→`bigint`,
@@ -119,6 +119,29 @@ impl ParquetMetadata {
         self.heap = self.heap.saturating_add(bytes.len());
         self.whole_file = Some(bytes);
         self
+    }
+
+    /// This metadata with another footer of the same schema (the chunks of
+    /// [`super::lzo`]), for one decoder: never cached, no whole file.
+    pub(super) fn with_footer(&self, footer: ParquetMetaData) -> FormatResult<Self> {
+        let reader = ArrowReaderMetadata::try_new(Arc::new(footer), self.reader_options.clone())
+            .map_err(|e| FormatError::Corrupt(e.to_string()))?;
+        Ok(Self {
+            calendars: self.calendars,
+            legacy_rebase: self.legacy_rebase,
+            reader,
+            reader_options: self.reader_options.clone(),
+            schema: Arc::clone(&self.schema),
+            row_groups: self.row_groups.clone(),
+            size: self.size,
+            legacy_writer: self.legacy_writer,
+            variants: self.variants.clone(),
+            geos: self.geos.clone(),
+            footer_nanos: self.footer_nanos,
+            statistics: self.statistics.clone(),
+            heap: self.heap,
+            whole_file: None,
+        })
     }
 }
 
@@ -323,10 +346,19 @@ fn describe_checked(
     )
     .map_err(footer_error)?;
     let descr = meta.file_metadata().schema_descr();
+    let int96_typed = options
+        .int96_as_timestamp
+        .then(|| {
+            super::intervals::retype_leaves(inferred.schema().fields(), descr, |t, physical| {
+                (physical == PhysicalType::INT96 && matches!(t, DataType::Timestamp(_, None)))
+                    .then(|| krishiv_types::DataType::Timestamp.to_arrow())
+            })
+        })
+        .flatten();
     let hint = Arc::new(Schema::new_with_metadata(
-        inferred
-            .schema()
-            .fields()
+        int96_typed
+            .as_deref()
+            .unwrap_or(inferred.schema().fields())
             .iter()
             .map(|f| hint_field(f, &[f.name().as_str()], descr, options))
             .collect::<Vec<_>>(),
@@ -548,8 +580,8 @@ fn hint_field(
     Arc::new(field.as_ref().clone().with_data_type(dt))
 }
 
-/// Children of lists and maps: their leaves have repetition, so no `INT96`
-/// lookup by path is needed (nested `INT96` keeps arrow-rs's reading).
+/// Children of lists and maps, whose leaves are not found by path. (`INT96`
+/// leaves are typed before this, by their place in the file.)
 fn hint_nested(
     field: &FieldRef,
     descr: &parquet::schema::types::SchemaDescriptor,

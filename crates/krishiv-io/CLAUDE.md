@@ -32,6 +32,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `decode.rs` the sans-IO decoder
 - `write.rs` the encoder: `ArrowWriter` over a drained buffer, Spark codec names and file suffixes
 - nanosecond timestamps: written `INT64 TIMESTAMP(NANOS)` with the precision in the footer's Spark schema (`tests/fixtures/parquet/nanos/`, `intervals.rs`, `schema_map.rs`)
+- `write/int96.rs` INT96 timestamps: marked 12-byte columns, the footer rewritten to INT96
+- `parquet/lzo.rs` reads LZO chunks, which arrow-rs refuses (no LZO write)
 - `geo.rs` top-level GEOMETRY/GEOGRAPHY columns
 - `tests.rs`
 - `protobuf/` Spark's `from_protobuf`/`to_protobuf` outside a file

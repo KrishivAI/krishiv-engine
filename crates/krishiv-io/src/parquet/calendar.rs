@@ -288,7 +288,7 @@ impl Guard {
             let Some(c) = batch.columns().get(i) else {
                 continue;
             };
-            if !ancient(c) {
+            if !ancient(c, Checked::All) {
                 continue;
             }
             return Err(FormatError::Other(match act {
@@ -325,13 +325,37 @@ impl Guard {
     }
 }
 
-/// Whether `a` holds a date before 1582-10-15 or a timestamp (with a time
-/// zone) before 1900-01-01T00:00:00Z, at any depth. Only values a reader
-/// sees count: list and map elements of null (or masked) rows, elements
-/// outside the offsets of a sliced array, and struct fields under a null
-/// struct are not checked.
-pub(crate) fn ancient(a: &ArrayRef) -> bool {
-    ancient_under(a, None)
+/// Which dates and timestamps [`ancient`] looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Checked {
+    /// All of them.
+    All,
+    /// Those an `INT96` write stores as `INT96`: timestamps with a time zone
+    /// in microseconds.
+    Int96,
+    /// The others.
+    NotInt96,
+}
+
+impl Checked {
+    fn takes(self, t: &DataType) -> bool {
+        let int96 = matches!(t, DataType::Timestamp(TimeUnit::Microsecond, Some(_)));
+        match self {
+            Self::All => true,
+            Self::Int96 => int96,
+            Self::NotInt96 => !int96,
+        }
+    }
+}
+
+/// Whether `a` holds, among the values `which` names, a date before
+/// 1582-10-15 or a timestamp (with a time zone) before
+/// 1900-01-01T00:00:00Z, at any depth. Only values a reader sees count:
+/// list and map elements of null (or masked) rows, elements outside the
+/// offsets of a sliced array, and struct fields under a null struct are
+/// not checked.
+pub(crate) fn ancient(a: &ArrayRef, which: Checked) -> bool {
+    ancient_under(a, which, None)
 }
 
 /// The mask of the elements of a list or map whose rows are valid under
@@ -356,7 +380,7 @@ fn element_mask<O: ArrowNativeType>(
 
 /// [`ancient`], with `valid` (when set) masking out the rows of `a` its
 /// parents hide.
-fn ancient_under(a: &ArrayRef, valid: Option<&NullBuffer>) -> bool {
+fn ancient_under(a: &ArrayRef, which: Checked, valid: Option<&NullBuffer>) -> bool {
     fn below<T: arrow_array::ArrowPrimitiveType>(
         a: &dyn Array,
         valid: Option<&NullBuffer>,
@@ -372,12 +396,14 @@ fn ancient_under(a: &ArrayRef, valid: Option<&NullBuffer>) -> bool {
     }
     fn list<O: arrow_array::OffsetSizeTrait>(
         l: &arrow_array::GenericListArray<O>,
+        which: Checked,
         valid: Option<&NullBuffer>,
     ) -> bool {
         let mask = element_mask(l.value_offsets(), valid, l.nulls(), l.values().len());
-        ancient_under(l.values(), Some(&mask))
+        ancient_under(l.values(), which, Some(&mask))
     }
     match a.data_type() {
+        t @ (DataType::Date32 | DataType::Timestamp(_, Some(_))) if !which.takes(t) => false,
         DataType::Date32 => below::<Date32Type>(a.as_ref(), valid, SWITCH_DAY),
         DataType::Timestamp(unit, Some(_)) => match unit {
             TimeUnit::Second => {
@@ -398,15 +424,17 @@ fn ancient_under(a: &ArrayRef, valid: Option<&NullBuffer>) -> bool {
         DataType::Struct(_) => {
             let s = a.as_struct();
             let mask = NullBuffer::union(valid, s.nulls());
-            s.columns().iter().any(|c| ancient_under(c, mask.as_ref()))
+            s.columns()
+                .iter()
+                .any(|c| ancient_under(c, which, mask.as_ref()))
         }
-        DataType::List(_) => list(a.as_list::<i32>(), valid),
-        DataType::LargeList(_) => list(a.as_list::<i64>(), valid),
+        DataType::List(_) => list(a.as_list::<i32>(), which, valid),
+        DataType::LargeList(_) => list(a.as_list::<i64>(), which, valid),
         DataType::Map(_, _) => {
             let m = a.as_map();
             let entries: ArrayRef = std::sync::Arc::new(m.entries().clone());
             let mask = element_mask(m.value_offsets(), valid, m.nulls(), entries.len());
-            ancient_under(&entries, Some(&mask))
+            ancient_under(&entries, which, Some(&mask))
         }
         _ => false,
     }
@@ -468,14 +496,14 @@ mod tests {
         use arrow_array::{Date32Array, ListArray, StructArray, TimestampMillisecondArray};
         let old: ArrayRef = Arc::new(Date32Array::from(vec![Some(SWITCH_DAY - 1), None]));
         let new: ArrayRef = Arc::new(Date32Array::from(vec![SWITCH_DAY]));
-        assert!(ancient(&old) && !ancient(&new));
+        assert!(ancient(&old, Checked::All) && !ancient(&new, Checked::All));
         let ts: ArrayRef = Arc::new(
             TimestampMillisecondArray::from(vec![SWITCH_MICROS / 1_000 - 1]).with_timezone("UTC"),
         );
         let ntz: ArrayRef = Arc::new(TimestampMillisecondArray::from(vec![
             SWITCH_MICROS / 1_000 - 1,
         ]));
-        assert!(ancient(&ts) && !ancient(&ntz));
+        assert!(ancient(&ts, Checked::All) && !ancient(&ntz, Checked::All));
         let st: ArrayRef = Arc::new(StructArray::new(
             vec![Arc::new(arrow_schema::Field::new(
                 "d",
@@ -486,14 +514,14 @@ mod tests {
             vec![Arc::clone(&old)],
             None,
         ));
-        assert!(ancient(&st));
+        assert!(ancient(&st, Checked::All));
         let list: ArrayRef = Arc::new(ListArray::new(
             Arc::new(arrow_schema::Field::new("item", DataType::Date32, true)),
             arrow_buffer::OffsetBuffer::from_lengths([2]),
             old,
             None,
         ));
-        assert!(ancient(&list));
+        assert!(ancient(&list, Checked::All));
         // Every timestamp unit, and large lists.
         let second: ArrayRef = Arc::new(
             arrow_array::TimestampSecondArray::from(vec![SWITCH_MICROS / 1_000_000 - 1])
@@ -503,7 +531,7 @@ mod tests {
             arrow_array::TimestampNanosecondArray::from(vec![SWITCH_MICROS * 1_000])
                 .with_timezone("UTC"),
         );
-        assert!(ancient(&second) && !ancient(&nano));
+        assert!(ancient(&second, Checked::All) && !ancient(&nano, Checked::All));
         let large: ArrayRef = Arc::new(arrow_array::LargeListArray::new(
             Arc::new(arrow_schema::Field::new(
                 "item",
@@ -514,7 +542,7 @@ mod tests {
             second,
             None,
         ));
-        assert!(ancient(&large));
+        assert!(ancient(&large, Checked::All));
         // Elements of a null list slot (a non-empty range, which Arrow
         // allows), and lists under a null struct, are not seen.
         let hidden: ArrayRef = Arc::new(Date32Array::from(vec![SWITCH_DAY - 1, SWITCH_DAY]));
@@ -525,14 +553,14 @@ mod tests {
             Arc::clone(&hidden),
             Some(arrow_buffer::NullBuffer::from(vec![false, true])),
         );
-        assert!(!ancient(&(Arc::new(null_slot) as ArrayRef)));
+        assert!(!ancient(&(Arc::new(null_slot) as ArrayRef), Checked::All));
         let visible: ArrayRef = Arc::new(ListArray::new(
             Arc::clone(&item),
             arrow_buffer::OffsetBuffer::from_lengths([1, 1]),
             hidden,
             None,
         ));
-        assert!(ancient(&visible));
+        assert!(ancient(&visible, Checked::All));
         let under_null: ArrayRef = Arc::new(StructArray::new(
             vec![Arc::new(arrow_schema::Field::new(
                 "l",
@@ -543,7 +571,7 @@ mod tests {
             vec![visible],
             Some(arrow_buffer::NullBuffer::from(vec![false, true])),
         ));
-        assert!(!ancient(&under_null));
+        assert!(!ancient(&under_null, Checked::All));
     }
 
     #[test]
