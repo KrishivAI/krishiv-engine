@@ -97,6 +97,11 @@ impl Session {
             None => None,
         };
         #[cfg(feature = "delta")]
+        if (replacing.is_some() || is_delta_table(&table)) && t.as_query.is_none() {
+            self.check_delta_create(t, &name.quoted(), &name.quoted(), original)
+                .await?;
+        }
+        #[cfg(feature = "delta")]
         if let Some(replaced) = &replacing
             && t.as_query.is_none()
         {
@@ -1153,7 +1158,7 @@ impl Session {
         let target = self
             .row_level_target_checked(table, operation, &env, changes, original)
             .await?;
-        self.exec_row_level_change_on(target, alias, operation, changes, original)
+        self.exec_row_level_change_on(table, target, alias, operation, changes, original)
             .await
     }
 
@@ -1161,6 +1166,7 @@ impl Session {
     /// and checked (`MERGE INTO` falls back here after its own check).
     pub(crate) async fn exec_row_level_change_on(
         &self,
+        table: &DdlName,
         (name, quoted): (TableName, String),
         alias: Option<&krishiv_sql::ast::Ident>,
         operation: &str,
@@ -1226,6 +1232,15 @@ impl Session {
             _ => None,
         };
         if let Some(op) = op {
+            let env = self.query_env();
+            let target_columns = self
+                .target_columns(
+                    &name,
+                    &quoted,
+                    self.declared_write_parts(table, &env)?,
+                    &env,
+                )
+                .await?;
             let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
@@ -1244,7 +1259,28 @@ impl Session {
                     super::row_level::Assignment {
                         nested: parts.len() > 1,
                         column: parts.join("."),
-                        value: (!crate::command::is_bare_default(value)).then(|| slice(value)),
+                        value: if crate::command::is_bare_default(value) {
+                            // `SET c = DEFAULT` takes the column's default (a typed NULL when it has
+                            // none); a nested field has no default of its own and stays refused.
+                            (parts.len() == 1)
+                                .then(|| {
+                                    target_columns.as_ref().and_then(|columns| {
+                                        columns
+                                            .iter()
+                                            .find(|c| c.name.eq_ignore_ascii_case(parts[0]))
+                                            .map(|c| {
+                                                let ty = c.data_type.sql();
+                                                c.default.as_ref().map_or_else(
+                                                    || format!("CAST(NULL AS {ty})"),
+                                                    |d| format!("CAST(({d}) AS {ty})"),
+                                                )
+                                            })
+                                    })
+                                })
+                                .flatten()
+                        } else {
+                            Some(slice(value))
+                        },
                     }
                 })
                 .collect();
@@ -1284,10 +1320,13 @@ impl Session {
         // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
         // statement's own check asked `Modify` on it.
         if let Some(parts) = self.declared_write_parts(table, env)? {
-            return Ok(self
-                .load_declared_target(&parts, env)
-                .await
-                .map(|target| (target.entry().0, target.quoted())));
+            let target = match self.load_declared_target(&parts, env).await {
+                Ok(target) => target,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+            // Asked before the statement reads anything, so a refused write reads no file.
+            self.ensure_declared_writable(&target, env).await?;
+            return Ok(Ok((target.entry().0, target.quoted())));
         }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
@@ -1331,6 +1370,9 @@ impl Session {
                 quoted
             }
             None => {
+                if let Some(refusal) = self.row_level_view_refusal(&name, operation, env).await? {
+                    return Ok(Err(refusal));
+                }
                 if let Err(refusal) = self.table_for_write(&name, operation, env) {
                     return Ok(Err(refusal));
                 }

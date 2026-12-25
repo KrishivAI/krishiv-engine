@@ -150,7 +150,16 @@ impl Resolver<'_> {
             return Err(unsupported("views", p.origin));
         }
         let parts = meta.ident.parts();
-        let qual: Arc<[String]> = Arc::from(parts.clone());
+        // The table behind a local Arrow DataFrame has a generated name that means nothing to
+        // the user: its columns are bare, as Spark's local relation's are.
+        let local = parts
+            .last()
+            .is_some_and(|n| n.starts_with(crate::ARROW_TABLE_PREFIX));
+        let qual: Arc<[String]> = if local {
+            no_qual()
+        } else {
+            Arc::from(parts.clone())
+        };
         let mut out = Vec::new();
         for c in &meta.columns {
             let col = BoundColumn {
@@ -262,6 +271,34 @@ impl Resolver<'_> {
         let mut rel = self.make(p.origin, node, out, &[]);
         self.with_metadata_column(&mut rel, metadata, &no_qual());
         rel
+    }
+
+    /// The columns of [`super::bind::Bindings::connectors`] entry `i`, read by `p`: a scan
+    /// without a qualifier, with fresh attributes. A connector has no file metadata column.
+    pub(super) fn connector(&mut self, p: &LogicalPlan, i: usize) -> Rel {
+        let bound = &self.b.connectors[i];
+        let out: Vec<Attr> = bound
+            .columns
+            .iter()
+            .map(|c| Attr {
+                col: BoundColumn {
+                    id: self.fresh(),
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    nullable: c.nullable,
+                },
+                qual: no_qual(),
+                source: None,
+                duplicate: false,
+            })
+            .collect();
+        let node = PlanNode::Scan(Scan {
+            source: bound.source.clone(),
+            output: out.iter().map(|a| a.col.clone()).collect(),
+            version: None,
+            variant_requests: Vec::new(),
+        });
+        self.make(p.origin, node, out, &[])
     }
 
     /// A read of a local relation: a scan without a qualifier over the

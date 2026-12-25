@@ -59,6 +59,10 @@ pub use krishiv_session::{
 /// Spark SQL data types, for [`Column::cast`].
 pub use krishiv_types::DataType;
 
+/// The connector SDK (experimental, `krishiv.experimental.connectorSdk`): write a source or sink in Rust and
+/// register it with [`Session::with_connector`].
+pub use krishiv_connector_sdk as connector;
+
 /// A result with Krishiv's [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -70,8 +74,8 @@ pub mod arrow {
     pub use arrow_schema as datatypes;
 }
 
-/// Declared `iceberg-rest` catalogs on the session builder (feature `iceberg`).
-#[cfg(feature = "iceberg")]
+/// Declared catalogs on the session builder (features `iceberg`, `unity`).
+#[cfg(any(feature = "iceberg", feature = "unity"))]
 pub use krishiv_catalogs as catalogs;
 /// The Spark Connect server (feature `connect`). It hosts the Python UDF worker pool, which an embedder builds with
 /// the `krishiv-udf-pool` crate: the binary must call `krishiv_udf_pool::run_trampoline_if_requested()` first thing in

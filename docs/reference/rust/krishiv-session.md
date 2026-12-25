@@ -712,6 +712,7 @@ pub struct Authenticated {
     pub credential: Option<InboundCredential>,
     pub read_only: bool,
     pub no_paths: bool,
+    pub program: Option<ConfirmedProgram>,
 }
 ```
 
@@ -726,6 +727,7 @@ pub struct Authenticated {
 | `credential` | `Option<InboundCredential>` | The user token itself, kept for delegated catalogs: an OIDC token or a<br>signed assertion; `None` for a static token, a certificate or plain act-as metadata. |
 | `read_only` | `bool` | Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped<br>in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for<br>less than its role allows. |
 | `no_paths` | `bool` | Whether the caller asked for a session that runs reads, writes and DDL under its grants but<br>uses no path and no client code (WR-1). A read-only request wins over it. |
+| `program` | `Option<ConfirmedProgram>` | The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions<br>that the platform's access check confirms. |
 
 ##### Implementations
 
@@ -735,6 +737,11 @@ pub struct Authenticated {
   pub fn new(principal: Principal, role: Option<Role>, method: Method) -> Self { /* ... */ }
   ```
   An authentication result.
+
+- ```rust
+  pub fn with_program(self: Self, program: ConfirmedProgram) -> Self { /* ... */ }
+  ```
+  The same caller, as the confirmed program `program`.
 
 - ```rust
   pub fn with_read_only(self: Self, read_only: bool) -> Self { /* ... */ }
@@ -1174,6 +1181,12 @@ pub use impersonation::Denial;
 pub use impersonation::ImpersonationConfig;
 ```
 
+#### Re-export `is_name`
+
+```rust
+pub use impersonation::is_name;
+```
+
 #### Re-export `Alg`
 
 ```rust
@@ -1226,6 +1239,18 @@ pub use principals::PrincipalRights;
 
 ```rust
 pub use principals::PrincipalTable;
+```
+
+#### Re-export `ConfirmedProgram`
+
+```rust
+pub use program::ConfirmedProgram;
+```
+
+#### Re-export `ProgramRoles`
+
+```rust
+pub use program::ProgramRoles;
 ```
 
 #### Re-export `RolePolicy`
@@ -2553,6 +2578,7 @@ pub struct IdentityKey {
     pub delegated_by: Option<String>,
     pub limit_key: Option<String>,
     pub name: Option<String>,
+    pub actor: Option<String>,
 }
 ```
 
@@ -2566,6 +2592,7 @@ pub struct IdentityKey {
 | `delegated_by` | `Option<String>` | `Principal::delegated_by`: the service acting for the principal. |
 | `limit_key` | `Option<String>` | The principal without its groups (kind, tenant, name, `delegated_by`): what per-principal<br>limits count by, so a caller cannot get a fresh budget by varying its groups. |
 | `name` | `Option<String>` | `Principal::name` (already part of `principal_id`): the end user a catalog with<br>`option.actAsUser` names; `None` for the server identity. |
+| `actor` | `Option<String>` | `Principal::actor`: the agent that runs the statement for the principal. For audit records;<br>a cache keyed by an identity leaves it out. |
 
 ##### Implementations
 
@@ -3987,6 +4014,7 @@ pub struct QueryRef {
     pub session_id: String,
     pub principal: String,
     pub delegated_by: Option<String>,
+    pub actor: Option<String>,
     pub compute_id: String,
     pub trace_id: Option<String>,
     pub tags: Vec<(String, String)>,
@@ -4005,6 +4033,7 @@ pub struct QueryRef {
 | `session_id` | `String` | The session it ran in. |
 | `principal` | `String` | The principal that ran it. |
 | `delegated_by` | `Option<String>` | The service principal acting for `principal`, if any. |
+| `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
 | `compute_id` | `String` | `krishiv.compute.id`: what the usage is billed to. |
 | `trace_id` | `Option<String>` | The W3C trace id, if the request carried one. |
 | `tags` | `Vec<(String, String)>` | The session's tags and the request's. |
@@ -4802,6 +4831,7 @@ pub struct UsageRecord {
     pub kind: UsageKind,
     pub principal: String,
     pub delegated_by: Option<String>,
+    pub actor: Option<String>,
     pub session_id: String,
     pub compute_id: String,
     pub workload_class: Option<String>,
@@ -4834,6 +4864,7 @@ pub struct UsageRecord {
 | `kind` | `UsageKind` | Sample or final. |
 | `principal` | `String` | The principal charged. |
 | `delegated_by` | `Option<String>` | The service acting for it. |
+| `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
 | `session_id` | `String` | The session. |
 | `compute_id` | `String` | What the usage is billed to. |
 | `workload_class` | `Option<String>` | `interactive`, `batch` and so on, once the query ran. |
@@ -5945,6 +5976,12 @@ pub use args::NumberOrColumn;
 
 ```rust
 pub use generated::*;
+```
+
+#### Re-export `lambda::*`
+
+```rust
+pub use lambda::*;
 ```
 
 ## Module `grants`
