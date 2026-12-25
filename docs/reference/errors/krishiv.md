@@ -153,12 +153,60 @@ SQLSTATE `40001`. Only operators see its details: a server sends a client the me
 The write to <root> conflicts with a commit made after it started (log version <version>). Another writer changed the directory; retry the write.
 ~~~
 
+## KRISHIV_CONNECTOR_CANCELLED
+
+SQLSTATE `57014`.
+
+~~~text
+The connector <connector> stopped because the query was cancelled.
+~~~
+
+## KRISHIV_CONNECTOR_INVALID_OPTION
+
+SQLSTATE `42000`.
+
+~~~text
+The connector <connector> rejected its options: <message>
+~~~
+
+## KRISHIV_CONNECTOR_IO
+
+SQLSTATE `58030`.
+
+~~~text
+The connector <connector> failed while reading or writing: <message>
+~~~
+
+## KRISHIV_CONNECTOR_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+The connector <connector> did not find what was asked for: <message>
+~~~
+
+## KRISHIV_CONNECTOR_UNAVAILABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
+~~~
+
 ## KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE
 
 SQLSTATE `22003`.
 
 ~~~text
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
+~~~
+
+## KRISHIV_EXPERIMENTAL_FEATURE_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+The feature <feature> is experimental and off. Set "<key>" to "true" to use it.
 ~~~
 
 ## KRISHIV_FILE_CHANGED_DURING_READ
@@ -546,6 +594,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
+~~~
+
+## KRISHIV_KINESIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
@@ -1098,6 +1154,14 @@ SQLSTATE `55000`.
 
 ~~~text
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own cloudFiles.schemaLocation; a query with a new checkpoint needs a new one too.
+~~~
+
+## KRISHIV_STREAM_SOURCE_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`.
 ~~~
 
 ## KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED
