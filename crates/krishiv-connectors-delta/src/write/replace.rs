@@ -167,7 +167,7 @@ pub(super) fn commit_replace(
                 crate::commit::commit_info(name, write_id, state.read_version(), user_metadata)
                     .map_err(not_committed)?,
             )),
-            crate::commit::commit_info_schema(user_metadata.is_some()),
+            crate::commit::commit_info_schema(user_metadata.is_some(), false),
         )
         .with_operation_parameters(parameters(rep).map_err(not_committed)?);
     if let Some((files, rows, bytes)) = written.counts {

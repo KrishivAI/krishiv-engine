@@ -582,6 +582,7 @@ impl TableProvider for IcebergTableProvider {
         caps.overwrite_by_filter = writes;
         caps.overwrite_dynamic = writes;
         caps.ingest_marks = writes;
+        caps.stream_position = writes;
         caps
     }
 

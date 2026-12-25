@@ -15,6 +15,7 @@ use krishiv_common::error::UnsupportedFeatureTableOperation;
 use krishiv_plan::Expr;
 
 use super::ingest_mark::IngestMarks;
+use super::stream_position::StreamPosition;
 use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::error::Result;
 
@@ -136,6 +137,15 @@ impl WriteRequest {
         IngestMarks::from_options(&self.options)
     }
 
+    /// The position of a replicated source this write's commit records, carried in the options
+    /// as the ingest marks are; `None` for every other write.
+    ///
+    /// # Errors
+    /// Those of [`StreamPosition::from_options`]: a malformed position is never read as none.
+    pub fn stream_position(&self) -> Result<Option<StreamPosition>> {
+        StreamPosition::from_options(&self.options)
+    }
+
     /// The filter of an [`WriteMode::OverwriteByFilter`] write as the typed
     /// predicate a table decides its removals by, keeping **exactly** the
     /// rows the filter keeps (TRUE where it is TRUE): `None` for another
@@ -183,6 +193,9 @@ pub struct TableCapabilities {
     /// Not a Spark value: an append of this table writes the
     /// [`IngestMarks`] of its request in the same commit as the rows.
     pub ingest_marks: bool,
+    /// Not a Spark value: an append of this table writes the
+    /// [`StreamPosition`] of its request in the same commit as the rows.
+    pub stream_position: bool,
 }
 
 impl TableCapabilities {

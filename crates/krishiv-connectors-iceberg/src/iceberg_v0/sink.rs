@@ -92,7 +92,7 @@ use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
-use krishiv_exec::planner::{IngestMarks, WriteRequest};
+use krishiv_exec::planner::{IngestMarks, STREAM_POSITION_PROPERTY, StreamPosition, WriteRequest};
 use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
@@ -167,6 +167,8 @@ pub(crate) struct IcebergWriteSink {
     idempotency_key: Option<String>,
     /// The push-ingest marks the append moves with its rows.
     ingest_marks: IngestMarks,
+    /// The stream position the append records with its rows.
+    stream_position: Option<StreamPosition>,
     clock: Arc<dyn CommitClock>,
     /// The columns sketched, when the write has statistics (PR-54b).
     sketch_columns: Option<Arc<[SketchColumn]>>,
@@ -299,6 +301,7 @@ impl IcebergWriteSink {
         request: &WriteRequest,
     ) -> Result<Self, KrishivError> {
         let ingest_marks = request.ingest_marks()?;
+        let stream_position = request.stream_position()?;
         let mut sink = Self::build(
             target,
             &request.input_schema,
@@ -308,6 +311,7 @@ impl IcebergWriteSink {
         )?
         .with_idempotency_key(request.idempotency_key());
         sink.ingest_marks = ingest_marks;
+        sink.stream_position = stream_position;
         Ok(sink)
     }
 
@@ -394,6 +398,7 @@ impl IcebergWriteSink {
             write_id,
             idempotency_key: None,
             ingest_marks: IngestMarks::default(),
+            stream_position: None,
             clock: Arc::new(IoClock { handle }),
             sketch_columns,
             overwrite,
@@ -532,6 +537,16 @@ impl IcebergWriteSink {
             new.statistics = union_tasks(columns, sketches, ctx.consumer().reservation());
         }
         new.set_ingest_marks(self.ingest_marks.clone());
+        // The position goes in the snapshot that adds the rows, and its tag moves with it.
+        let position: Vec<(&str, String)> = self
+            .stream_position
+            .iter()
+            .map(|p| (STREAM_POSITION_PROPERTY, p.text().to_owned()))
+            .collect();
+        new.position_tag = self
+            .stream_position
+            .as_ref()
+            .and_then(|p| p.tag().map(str::to_owned));
         // From here the commit loop owns cleanup (design note §7.4).
         written.armed = false;
         let query_id = ctx.query().id().0.to_string();
@@ -545,7 +560,7 @@ impl IcebergWriteSink {
             write_id: &self.write_id,
             query_id: Some(&query_id),
             idempotency_key: self.idempotency_key.as_deref(),
-            extra: &[],
+            extra: &position,
         };
         match &overwrite {
             None => commit_append(t.committer.as_ref(), cx, &t.base, &mut new, ids)

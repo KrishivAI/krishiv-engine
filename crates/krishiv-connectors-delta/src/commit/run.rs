@@ -17,6 +17,7 @@ use delta_kernel::{FilteredEngineData, Snapshot, SnapshotRef};
 use krishiv_common::error::{
     DeltaMaxCommitRetriesExceeded, InternalError, KrishivError, OperationCanceled,
 };
+use krishiv_exec::planner::STREAM_POSITION_PROPERTY;
 
 use super::actions::{self, SchemaOp};
 use super::committer::KrishivCommitter;
@@ -389,7 +390,10 @@ fn transaction(
         )
         .with_commit_info(
             Box::new(KrishivEngineData::new(commit_info_row(p)?)),
-            commit_info_schema(p.staged.user_metadata.is_some()),
+            commit_info_schema(
+                p.staged.user_metadata.is_some(),
+                p.staged.position.is_some(),
+            ),
         );
     if !p.staged.operation_parameters.is_empty() {
         builder = builder.with_operation_parameters(p.staged.operation_parameters.clone());
@@ -566,8 +570,9 @@ fn retries_exceeded(
 }
 
 /// The schema of Krishiv's commitInfo row; with `userMetadata` when the write sets it (the
-/// field is absent otherwise, as delta-spark leaves it out).
-pub(crate) fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
+/// field is absent otherwise, as delta-spark leaves it out) and `krishiv.position` when it
+/// carries a stream's position.
+pub(crate) fn commit_info_schema(user_metadata: bool, position: bool) -> Arc<StructType> {
     let mut fields = vec![
         StructField::nullable("isolationLevel", DataType::STRING),
         StructField::nullable("readVersion", DataType::LONG),
@@ -578,6 +583,12 @@ pub(crate) fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
     ];
     if user_metadata {
         fields.push(StructField::nullable("userMetadata", DataType::STRING));
+    }
+    if position {
+        fields.push(StructField::nullable(
+            STREAM_POSITION_PROPERTY,
+            DataType::STRING,
+        ));
     }
     Arc::new(StructType::new_unchecked(fields))
 }
@@ -595,6 +606,7 @@ fn commit_info_row(p: &Prepared) -> Result<RecordBatch, KrishivError> {
         extra,
         p.read_version,
         p.staged.user_metadata.as_deref(),
+        p.staged.position.as_deref(),
     )
 }
 
@@ -606,16 +618,17 @@ pub(crate) fn commit_info(
     read_version: u64,
     user_metadata: Option<&str>,
 ) -> Result<RecordBatch, KrishivError> {
-    commit_info_tagged(table, write_id, &[], read_version, user_metadata)
+    commit_info_tagged(table, write_id, &[], read_version, user_metadata, None)
 }
 
-/// [`commit_info`] with `extra` tags after the write id's.
+/// [`commit_info`] with `extra` tags after the write id's and a stream's `position`.
 fn commit_info_tagged(
     table: &str,
     write_id: &str,
     extra: &[(String, String)],
     read_version: u64,
     user_metadata: Option<&str>,
+    position: Option<&str>,
 ) -> Result<RecordBatch, KrishivError> {
     let tags = MapData::try_new(
         MapType::new(DataType::STRING, DataType::STRING, true),
@@ -634,8 +647,11 @@ fn commit_info_tagged(
     if let Some(m) = user_metadata {
         row.push(Scalar::String(m.to_owned()));
     }
-    create_many(&commit_info_schema(user_metadata.is_some()), &[row])
-        .map_err(|e| from_kernel(&e, table))
+    if let Some(at) = position {
+        row.push(Scalar::String(at.to_owned()));
+    }
+    let schema = commit_info_schema(user_metadata.is_some(), position.is_some());
+    create_many(&schema, &[row]).map_err(|e| from_kernel(&e, table))
 }
 
 /// A replace (one attempt: its removes and metaData are of `snapshot`) whose commit at

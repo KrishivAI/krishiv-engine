@@ -89,3 +89,38 @@ fn an_empty_create_carries_its_user_metadata() {
         );
     }
 }
+
+/// Each commit holds its position, also one without rows: the source moved past changes that left
+/// none. An append without rows and without a position still commits nothing.
+#[test]
+fn a_stream_position_is_committed_with_and_without_rows() {
+    let env = Env::new();
+    let table = NewDeltaTable::new(
+        env.engine.clone(),
+        &modes_schema(),
+        vec!["p".to_owned()],
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let first = rows(&[(1, "a", Some("x"))]);
+    let none = vec![first[0].slice(0, 0)];
+    env.write(&table, WriteMode::Append, first.clone(), &[])
+        .unwrap();
+    let append = |batches, position: &str| {
+        let options = [("krishiv.write.position", position)];
+        env.write(&env.open().unwrap(), WriteMode::Append, batches, &options)
+            .unwrap();
+    };
+    append(first, "p-1");
+    append(none.clone(), "p-2");
+    assert_eq!(commit_info(&env.log(0)).get("krishiv.position"), None);
+    assert_eq!(commit_info(&env.log(1))["krishiv.position"], "p-1");
+    let empty = env.log(2);
+    assert_eq!(commit_info(&empty)["krishiv.position"], "p-2");
+    assert!(empty.iter().all(|a| a.get("add").is_none()), "{empty:?}");
+
+    env.write(&env.open().unwrap(), WriteMode::Append, none, &[])
+        .unwrap();
+    assert_eq!(env.open().unwrap().version(), 2);
+}

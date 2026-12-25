@@ -326,6 +326,7 @@ impl TableProvider for NewDeltaTable {
             write_id: write_id(request)?,
             idempotency_key: request.idempotency_key(),
             ingest_marks: IngestMarks::default(),
+            position: None,
             reads_target: false,
             limits: RetryLimits::default(),
             files: file_limits(request)?,
@@ -340,6 +341,7 @@ impl TableProvider for NewDeltaTable {
 pub(crate) fn capabilities() -> TableCapabilities {
     let mut c = TableCapabilities::all_write_modes();
     c.ingest_marks = true;
+    c.stream_position = true;
     c
 }
 
@@ -425,6 +427,8 @@ pub(crate) fn writer(
         write_id: write_id(request)?,
         idempotency_key: request.idempotency_key(),
         ingest_marks: request.ingest_marks()?,
+        // The tag names an Iceberg ref; a Delta stream finds its position in the log.
+        position: request.stream_position()?.map(|p| p.text().to_owned()),
         reads_target: request
             .options
             .get(READS_TARGET_OPTION)
@@ -470,6 +474,7 @@ pub(super) fn row_level_sink(
         write_id,
         idempotency_key,
         ingest_marks: IngestMarks::default(),
+        position: None,
         reads_target: true,
         limits,
         files: FileLimits::default(),
@@ -537,6 +542,8 @@ pub struct DeltaWriteSink {
     idempotency_key: Option<String>,
     /// `krishiv.write.ingestMark`: only an append of an existing table has one.
     ingest_marks: IngestMarks,
+    /// `krishiv.write.position`: only an append of an existing table has one.
+    position: Option<String>,
     reads_target: bool,
     limits: RetryLimits,
     files: FileLimits,
@@ -1557,8 +1564,13 @@ impl DeltaWriteSink {
         // writes no version for them (an empty `INSERT INTO`, one reading its own target, a
         // DataFrame append, a dynamic `INSERT OVERWRITE`; probe
         // `ops/reports/2026-11-18-o2-empty-append.md` in krishiv-internal), and the kernel refuses
-        // a blind append without files. A truncate or `replaceWhere` still commits its removes.
-        if matches!(self.mode, Mode::Append | Mode::Dynamic) && written.adds.is_empty() {
+        // a blind append without files. An append that carries a stream's position still commits: it
+        // moves the stream past changes that left no row. A truncate or `replaceWhere` still
+        // commits its removes.
+        if matches!(self.mode, Mode::Append | Mode::Dynamic)
+            && written.adds.is_empty()
+            && self.position.is_none()
+        {
             g.release_writers();
             if !self.ingest_marks.is_empty() {
                 // A caller that took this for a commit would move its stream past rows that a
@@ -1584,6 +1596,7 @@ impl DeltaWriteSink {
             dv_descriptors: HashMap::new(),
             read_set,
             user_metadata: self.options.user_metadata.clone(),
+            position: self.position.clone(),
             sink: None,
             actions: crate::commit::actions::TableActions::default(),
         };

@@ -538,6 +538,45 @@ fn append_into_a_partitioned_table_and_again() {
     append_twice(true);
 }
 
+/// Each commit holds its position and moves the one tag, also a commit without rows: the source
+/// moved past changes that left none.
+#[test]
+fn a_stream_position_is_committed_with_and_without_rows() {
+    let env = env();
+    let t = create(&env, ixn_schema(), false, &[]);
+    let catalog = Catalog::new(&t);
+    let append = |id: &str, position: &str, batches: Vec<Batch>| {
+        let mut r = request(Some(id));
+        for (k, v) in [
+            ("krishiv.write.position", position),
+            ("krishiv.write.positionTag", "krishiv_cdc_x"),
+        ] {
+            r.options.insert(k.to_owned(), v.to_owned());
+        }
+        let sink = provider(&env, &catalog.location(), &catalog)
+            .writer(&r)
+            .unwrap();
+        let (out, _pool, _runner) = run(&env, sink, Batches::new(input_schema(), batches), None);
+        out.unwrap();
+        let m = catalog.metadata();
+        let current = m.current_snapshot().unwrap();
+        assert_eq!(
+            current
+                .summary()
+                .additional_properties
+                .get("krishiv.position")
+                .map(String::as_str),
+            Some(position)
+        );
+        let refs = super::scan::snapshot_refs(&m).unwrap();
+        assert_eq!(refs["krishiv_cdc_x"].snapshot_id, current.snapshot_id());
+    };
+    append("w-1", "p-1", vec![Batch::new(range(0, 10))]);
+    append("w-2", "p-2", Vec::new());
+    assert_eq!(catalog.metadata().snapshots().count(), 2);
+    assert_eq!(read_back(&env, &catalog), expected(0..10));
+}
+
 /// E34: a statement retried with a new write id and the same `krishiv.write.idempotencyKey`
 /// appends once and leaves no file; another key appends.
 #[test]

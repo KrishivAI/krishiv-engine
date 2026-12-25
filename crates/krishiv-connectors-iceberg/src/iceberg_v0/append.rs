@@ -207,6 +207,9 @@ pub(crate) struct NewManifests {
     /// The push-ingest marks this append moves ([`Self::set_ingest_marks`]); the commit loop
     /// compares it with every attempt's base.
     pub(crate) ingest_marks: IngestMarks,
+    /// The tag every attempt puts on its own snapshot, in the request that adds it: it keeps a
+    /// stream's last commit from expiry (`ingest-and-cdc.md` §8.5).
+    pub(crate) position_tag: Option<String>,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -240,6 +243,7 @@ impl NewManifests {
             schema_last_column_id: None,
             properties: Vec::new(),
             ingest_marks: IngestMarks::default(),
+            position_tag: None,
             attempts: 0,
         }
     }
@@ -471,6 +475,7 @@ pub(crate) async fn write_new_manifests(
         schema_last_column_id: None,
         properties: Vec::new(),
         ingest_marks: IngestMarks::default(),
+        position_tag: None,
         attempts: 0,
     })
 }
@@ -584,6 +589,14 @@ pub(crate) async fn prepare(
             feature: format!(
                 "{branch} is a tag, not a branch. Tags cannot be targets for producing snapshots"
             ),
+        })
+        .into());
+    }
+    if let Some(tag) = &new.position_tag
+        && (tag == branch || refs.get(tag).is_some_and(SnapshotReference::is_branch))
+    {
+        return Err(KrishivError::from(KrishivUnsupportedFeature {
+            feature: format!("{tag} is a branch, so it cannot be the tag of a stream position"),
         })
         .into());
     }
@@ -824,6 +837,17 @@ pub(crate) async fn prepare(
             reference: SnapshotReference::new(snapshot_id, retention),
         },
     ]);
+    if let Some(tag) = &new.position_tag {
+        updates.push(TableUpdate::SetSnapshotRef {
+            ref_name: tag.clone(),
+            reference: SnapshotReference::new(
+                snapshot_id,
+                SnapshotRetention::Tag {
+                    max_ref_age_ms: None,
+                },
+            ),
+        });
+    }
     if let Some(update) = put_back_properties(&new.properties) {
         updates.push(update);
     }

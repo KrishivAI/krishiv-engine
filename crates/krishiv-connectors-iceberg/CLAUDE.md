@@ -36,6 +36,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `merge.rs` manifest merging as Java's `MergeAppend`
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
 - push-ingest marks: the table property `krishiv.ingest.<stream>` (`append.rs`, `commit.rs`, `IcebergTable::ingest_mark`)
+- stream positions: the summary property `krishiv.position` and its tag, in the snapshot's own request (`append.rs`, `sink.rs`)
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`
 - `write.rs` `DataFileWriter`, one task's data files for an append
 - `lineage.rs` v3 row lineage: `_row_id` and `_last_updated_sequence_number` as the spec's "Row Lineage" rules

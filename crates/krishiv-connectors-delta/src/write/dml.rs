@@ -913,6 +913,7 @@ pub(crate) async fn stage(
             dv_descriptors,
             read_set,
             user_metadata: plan.user_metadata.clone(),
+            position: None,
             sink: None,
             actions: crate::commit::actions::TableActions::default(),
         }));
@@ -1034,6 +1035,7 @@ pub(crate) async fn stage(
         read_set,
         actions: crate::commit::actions::TableActions::default(),
         user_metadata: plan.user_metadata.clone(),
+        position: None,
         sink: None,
     }))
 }

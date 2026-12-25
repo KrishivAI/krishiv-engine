@@ -45,7 +45,8 @@ use krishiv_exec::physical::{
     StreamExchangePlan, TableWriteRequest,
 };
 use krishiv_exec::planner::{
-    DELETE_WHERE_OPTION, INGEST_MARK_OPTION, TableBase, TableVersion, WriteMode,
+    DELETE_WHERE_OPTION, INGEST_MARK_OPTION, STREAM_POSITION_OPTION, TableBase, TableVersion,
+    WriteMode,
 };
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
@@ -196,6 +197,7 @@ registry! {
     (spark_dpp_filter, SparkDppFilter, POST_MIGRATION_READER_VERSION, Semantic, "A scan's runtime filter marked as Spark's dynamic partition pruning filter (`ScanRuntimeFilter.spark_dpp`, VS-1 note §4 item 2): under a read prefix that may raise, the scan skips the partitions it drops, as Spark never reads them; a reader without it would read them and could raise where Spark does not."),
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
+    (stream_position, StreamPosition, POST_MIGRATION_READER_VERSION, Semantic, "An append that writes the position of a change stream in the commit of its rows (the write option `krishiv.write.position`, design 0.4-postgres-cdc §4a). A reader without it would write the rows and lose the position, so a restarted stream would write them again."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
@@ -308,6 +310,8 @@ pub enum Construct<'a> {
     TableDeleteWhere,
     /// An append that carries the mark of a push ingest stream (`INGEST_MARK_OPTION`).
     IngestMark,
+    /// An append that carries the position of a change stream (`STREAM_POSITION_OPTION`).
+    StreamPosition,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
     /// A scan of a local relation (`ReadSource::Local`).
@@ -704,6 +708,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
         Construct::IngestMark => Some(Feature::IngestMark),
+        Construct::StreamPosition => Some(Feature::StreamPosition),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
@@ -993,6 +998,11 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 && w.options.contains_key(INGEST_MARK_OPTION)
             {
                 f(Construct::IngestMark);
+            }
+            if let TableWriteRequest::Write(w) = request
+                && w.options.contains_key(STREAM_POSITION_OPTION)
+            {
+                f(Construct::StreamPosition);
             }
             if let TableWriteRequest::RowLevel(r) = request
                 && r.options.contains_key(DELETE_WHERE_OPTION)

@@ -56,6 +56,7 @@ mod row_level;
 mod runtime_filter;
 mod scan_facts;
 mod source_filter;
+mod stream_position;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
@@ -87,6 +88,9 @@ pub use row_level::{
     REWRITE_SORT_ORDER_OPTION, REWRITE_WRITE_MAX_OPTION, ROW_WRITE_COLUMN, RewriteGroup,
     RewriteKey, RewriteOrder, RewriteTransform, RowIdScan, RowLevelCapabilities, RowLevelCounts,
     RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, exact_pushdown,
+};
+pub use stream_position::{
+    STREAM_POSITION_OPTION, STREAM_POSITION_PROPERTY, STREAM_POSITION_TAG_OPTION, StreamPosition,
 };
 pub use table::{
     HeldMark, MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,

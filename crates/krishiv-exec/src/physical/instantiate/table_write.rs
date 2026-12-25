@@ -72,6 +72,18 @@ impl Instantiation<'_> {
             }
             .into());
         }
+        // Without the position the next start of the source would read these rows again.
+        if let TableWriteRequest::Write(w) = request
+            && w.stream_position()?.is_some()
+            && !(matches!(w.mode, crate::planner::WriteMode::Append)
+                && provider.capabilities().stream_position)
+        {
+            return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
+                table_name: w.table_name.clone(),
+                operation: "a stream position".to_owned(),
+            }
+            .into());
+        }
         let sink = match request {
             TableWriteRequest::Write(w) => provider.writer(w)?,
             TableWriteRequest::RowLevel(r) => {

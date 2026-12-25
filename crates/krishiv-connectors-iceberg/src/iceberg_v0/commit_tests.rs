@@ -778,6 +778,39 @@ fn mark(expected: Option<i64>, offset: i64) -> IngestMarks {
     IngestMarks::new(vec![IngestMark::new("s", expected, offset).unwrap()]).unwrap()
 }
 
+/// The tag names this write's snapshot, not the base of an earlier attempt, also after a rebase.
+#[test]
+fn a_stream_position_tag_moves_with_its_snapshot() {
+    let mut c = case();
+    c.new.position_tag = Some("krishiv_cdc_x".to_owned());
+    c.cat.script(&[Fault::Stale400]);
+    c.cat
+        .on(When::BeforeRequest(2), c.foreign("f.parquet", 900, "main"));
+    let m = c.run().unwrap();
+    // One refused as stale, one beaten by the other writer, one that lands.
+    assert_eq!(c.cat.requests(), 3);
+    let refs = super::scan::snapshot_refs(&m).unwrap();
+    let tag = &refs["krishiv_cdc_x"];
+    assert!(!tag.is_branch());
+    assert_eq!(Some(tag.snapshot_id), m.current_snapshot_id());
+    c.check(&[INIT, MINE, "900|1|f.parquet"]);
+}
+
+/// Moving a branch as if it were the tag would drop that branch's rows.
+#[test]
+fn a_stream_position_tag_that_is_a_branch_is_refused() {
+    let mut c = case();
+    c.new.position_tag = Some("main".to_owned());
+    let e = c.run().unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert_eq!(c.cat.requests(), 0);
+    c.check(&[INIT]);
+}
+
 /// The mark is a table property set in the request that adds the snapshot, and it survives the
 /// write's own retry and an unrelated winner.
 #[test]

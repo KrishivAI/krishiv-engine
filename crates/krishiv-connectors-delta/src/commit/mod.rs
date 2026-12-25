@@ -175,6 +175,9 @@ pub struct StagedCommit {
     pub read_set: ReadSet,
     /// `commitInfo.userMetadata`: Delta's `userMetadata` write option.
     pub user_metadata: Option<String>,
+    /// `commitInfo`'s `krishiv.position`: how far the change stream that writes this commit has
+    /// read its source.
+    pub position: Option<String>,
     /// A streaming sink's commit (an MV sink's, design `0.4-M3-lake-mvs.md` §3.2): its `txn`
     /// and tags, and the sink's conflict rule in place of the read set's.
     pub sink: Option<SinkTxn>,

@@ -236,6 +236,27 @@ fn a_table_without_the_mode_or_the_statement_refuses_before_writing() {
     assert_eq!(received.rows(), 0);
 }
 
+/// A stream that wrote its rows without its position would write them again after a restart.
+#[test]
+fn a_table_that_cannot_store_a_stream_position_refuses_before_writing() {
+    let (plan, received) = written(|schema| {
+        let mut write = WriteRequest::new(WriteMode::Append, "`t`", schema);
+        write.write_id = Some("w-1".to_owned());
+        write
+            .options
+            .insert("krishiv.write.position".to_owned(), "p".to_owned());
+        TableWriteRequest::Write(write)
+    });
+    let e = run(&plan).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+    assert!(e.to_string().contains("a stream position"), "{e}");
+    assert_eq!(received.rows(), 0);
+}
+
 #[test]
 fn a_request_whose_columns_differ_from_the_input_is_refused() {
     let (plan, received) = written(|_| {
