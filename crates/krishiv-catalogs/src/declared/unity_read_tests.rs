@@ -184,7 +184,7 @@ fn session_answering(dir: &Path, status: u16, body: String) -> (Server, Session)
             r#"{"error_code": "TABLE_NOT_FOUND", "message": "no"}"#.into(),
         ),
     });
-    let session = session_over(&server, threads);
+    let session = session_over(&server, "8");
     (server, session)
 }
 

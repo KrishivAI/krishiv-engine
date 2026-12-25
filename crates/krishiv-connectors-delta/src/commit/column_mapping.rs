@@ -244,8 +244,8 @@ pub fn records_change(field: &StructField, from: &PrimitiveType, to: &PrimitiveT
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A random version-4 UUID string (std's randomly keyed hasher; the crate has no `uuid`
-/// dependency): only the uniqueness of physical names rests on it.
-fn uuid4() -> String {
+/// dependency): only the uniqueness of physical names and staged commit files rests on it.
+pub(super) fn uuid4() -> String {
     let state = std::collections::hash_map::RandomState::new();
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
