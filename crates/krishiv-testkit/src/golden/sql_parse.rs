@@ -30,6 +30,8 @@ pub struct ParseOnlyEngine {
     conf: HashMap<String, String>,
     /// Whether the files come from Spark 4.3 or later.
     spark_4_3: bool,
+    /// Whether the release is older than Spark 4.1.
+    before_4_1: bool,
 }
 
 impl ParseOnlyEngine {
@@ -38,8 +40,9 @@ impl ParseOnlyEngine {
     pub fn with_tag(mut self, tag: &str) -> Self {
         let mut parts = tag.trim_start_matches('v').split('.');
         if let (Some(major), Some(minor)) = (parts.next(), parts.next()) {
-            self.spark_4_3 = SparkProfile::from_line(&format!("{major}.{minor}"))
-                .is_some_and(|p| p >= SparkProfile::V4_3);
+            let profile = SparkProfile::from_line(&format!("{major}.{minor}"));
+            self.spark_4_3 = profile.is_some_and(|p| p >= SparkProfile::V4_3);
+            self.before_4_1 = profile.is_some_and(|p| p < SparkProfile::V4_1);
         }
         self
     }
@@ -47,10 +50,14 @@ impl ParseOnlyEngine {
     /// The parser options of the current session.
     #[must_use]
     pub fn options(&self) -> ParserOptions {
+        let from_conf = ParserOptions::from_conf(|k| self.conf.get(k).map(String::as_str));
         ParserOptions {
             spark_4_3: self.spark_4_3,
             spark_4_3_grammar: self.spark_4_3,
-            ..ParserOptions::from_conf(|k| self.conf.get(k).map(String::as_str))
+            table_constraints: !self.before_4_1,
+            adjacent_quoted_literals: self.before_4_1,
+            consecutive_string_literals: self.before_4_1 || from_conf.consecutive_string_literals,
+            ..from_conf
         }
     }
 
@@ -228,6 +235,11 @@ mod tests {
             let options = ParseOnlyEngine::default().with_tag(tag).options();
             assert_eq!(options.spark_4_3, spark_4_3, "{tag}");
             assert_eq!(options.spark_4_3_grammar, spark_4_3, "{tag}");
+        }
+        for (tag, before_4_1) in [("v3.5.9", true), ("v4.0.5", true), ("v4.1.4", false)] {
+            let options = ParseOnlyEngine::default().with_tag(tag).options();
+            assert_eq!(options.consecutive_string_literals, before_4_1, "{tag}");
+            assert_eq!(options.table_constraints, !before_4_1, "{tag}");
         }
     }
 

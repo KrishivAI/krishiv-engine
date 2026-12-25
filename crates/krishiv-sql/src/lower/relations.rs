@@ -1005,7 +1005,7 @@ impl Lowerer {
                 krishiv_common::error::DatatypeMismatchInvalidJsonTablePath {
                     sql_expr: format!("\"{call_text}\""),
                     location,
-                    path: sql_string_value(path),
+                    path: krishiv_common::names::sql_string_value(path),
                 },
                 at,
             )
@@ -1293,11 +1293,6 @@ fn json_table_path_ok(path: &str, row: bool) -> bool {
 /// The name stands between the quotes as is, so a backslash is a key character.
 fn json_table_default_path(name: &str) -> String {
     format!("$['{name}']")
-}
-
-/// A value as Spark's `toSQLValue` prints a string: quoted, `\` and `'` escaped.
-fn sql_string_value(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 /// `JSON_TABLE(...)` as Spark prints the call in an error: the paths as written and the columns with their SQL

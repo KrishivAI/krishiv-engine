@@ -358,6 +358,8 @@ mod lateral_view_generators;
 mod legacy_interval_literal;
 #[path = "list_compare.rs"]
 mod list_compare;
+#[path = "literal_alter_goldens.rs"]
+mod literal_alter_goldens;
 #[path = "local_path_names.rs"]
 mod local_path_names;
 #[path = "location_swap.rs"]

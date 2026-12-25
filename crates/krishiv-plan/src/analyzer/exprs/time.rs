@@ -28,7 +28,7 @@ impl Resolver<'_> {
         if nanos_literal && digits > usize::from(DataType::TIME_MAX_PRECISION) {
             return Err(AnalysisError::new(
                 krishiv_common::error::InvalidTimeLiteralPrecision {
-                    value: format!("'{value}'"),
+                    value: krishiv_common::names::sql_string_value(value),
                 },
                 e.origin,
             ));
@@ -42,7 +42,7 @@ impl Resolver<'_> {
         let Some(nanos) = parsed else {
             return Err(AnalysisError::new(
                 krishiv_common::error::InvalidTypedLiteral {
-                    value: format!("'{value}'"),
+                    value: krishiv_common::names::sql_string_value(value),
                     value_type: "\"TIME\"".to_owned(),
                 },
                 e.origin,

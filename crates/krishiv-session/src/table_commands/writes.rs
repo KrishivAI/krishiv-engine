@@ -99,8 +99,12 @@ impl Session {
             }
             .into());
         }
-        // ALTER TABLE resolves a table only, so its path has no `system.builtin` (Spark's goldens).
-        let path = if matches!(operation, "ALTER TABLE" | "COMMENT ON TABLE") {
+        // ALTER TABLE resolves a table only, so its path has no `system.builtin` (Spark's goldens);
+        // a `CHECK` constraint's table is a relation to Spark.
+        let path = if operation == "COMMENT ON TABLE"
+            || (operation.starts_with("ALTER TABLE")
+                && operation != super::alter_columns::ADD_CHECK)
+        {
             self.table_search_path()
         } else {
             self.search_path()

@@ -951,3 +951,30 @@ fn an_error_without_a_parameter_index_is_unchanged() {
     assert_eq!(after.to_string(), before.to_string());
     assert_eq!(after.message_parameters(), before.message_parameters());
 }
+
+#[test]
+fn a_missing_table_names_no_search_path_before_spark_4_2() {
+    let e = KrishivError::from(TableOrViewNotFound {
+        relation_name: "`t`".to_owned(),
+        search_path: "[`spark_catalog`.`default`]".to_owned(),
+    });
+    assert!(e.to_string().contains("Search path: [`spark_catalog`"));
+    let old = e.without_search_path();
+    assert_eq!(
+        old.message_parameters(),
+        &[("relationName", "`t`".to_owned())]
+    );
+    let text = old.to_string();
+    assert!(text.contains("`t` cannot be found"), "{text}");
+    assert!(!text.contains("earch path"), "{text}");
+    assert!(text.ends_with("SQLSTATE: 42P01"), "{text}");
+    // Another class keeps its parameters.
+    let other = KrishivError::from(UnsupportedExprForOperator {
+        operator: "Sort".to_owned(),
+        invalid_expr_sqls: "x".to_owned(),
+    });
+    assert_eq!(
+        other.clone().without_search_path().to_string(),
+        other.to_string()
+    );
+}
