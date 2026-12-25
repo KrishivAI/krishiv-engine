@@ -251,6 +251,18 @@ pub(crate) fn mv_schema(
         .map_err(|e| unsupported(format!("the MV's schema as an Iceberg schema: {e}")))
 }
 
+/// The schema of a new table with these columns, in their order, with field ids from 1.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a type that [`mv_schema`] refuses.
+pub(crate) fn new_schema(columns: &StructType) -> Result<Schema, KrishivError> {
+    let s = mv_struct(columns.fields(), None, &mut FreshIds { next: 0 })?;
+    Schema::builder()
+        .with_fields(s.fields().iter().cloned())
+        .build()
+        .map_err(|e| unsupported(format!("the new table's schema as an Iceberg schema: {e}")))
+}
+
 /// §2.5's schema equality (r10 F1): the same column names, case-sensitive, in the same order,
 /// with the same types, nested fields alike. Field ids, docs and `required` are not compared.
 pub(crate) fn same_columns(a: &Schema, b: &Schema) -> bool {

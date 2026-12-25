@@ -294,7 +294,8 @@ impl<L: Loader, C: Changer> Resolver<L, C> {
     }
 }
 
-fn full_name(name: &Target) -> String {
+/// The name as messages show it.
+pub(crate) fn full_name(name: &Target) -> String {
     let mut parts: Vec<&str> = name.namespace.iter().map(String::as_str).collect();
     parts.push(&name.table);
     parts.join(".")

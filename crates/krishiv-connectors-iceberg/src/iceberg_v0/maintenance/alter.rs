@@ -24,6 +24,7 @@ use krishiv_plan::analyzer::TableChange;
 
 use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable};
 use columns::Columns;
+pub(crate) use partition::{is_partition_term, new_spec};
 
 /// Table properties that name a column at the end of their key.
 const COLUMN_PROPERTIES: [&str; 3] = [

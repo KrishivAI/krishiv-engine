@@ -14,9 +14,12 @@
 //! a limit on open files, over the Parquet files of [`files`] and the spill runs of [`runs`].
 //! [`shares`] runs table commits in other tasks. [`requests`] joins the requests to create or change one table.
 //! [`resolve`] keeps a task's tables and the way each type of row is written to them.
+//! [`create`] creates the tables that are missing and changes those that the rows do not fit;
+//! [`partition_by`] reads the partition fields of new tables from their option.
 
 pub(crate) mod attempt;
 pub(crate) mod clean;
+pub(crate) mod create;
 pub(crate) mod dead_letter;
 pub(crate) mod decide;
 pub(crate) mod defer;
@@ -27,6 +30,7 @@ pub(crate) mod intent;
 pub(crate) mod intent_writer;
 pub(crate) mod limits;
 pub(crate) mod options;
+pub(crate) mod partition_by;
 pub(crate) mod payload;
 pub(crate) mod records;
 pub(crate) mod requests;

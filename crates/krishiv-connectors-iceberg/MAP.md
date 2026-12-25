@@ -231,6 +231,10 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `resolve.rs`: `Resolver`, a task's tables by uuid with the answers for the last 10 row types. Rows that do not fit load
   the table, then ask the `Changer` (at most 4 times). A conflict is kept, and looked at again once per epoch.
   `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.
+  `create.rs`: `TableChanger`, the `Changer` over a `Catalog`. It opens the name first and takes the one missing step:
+  namespaces below the sink's own from the top, the table, or a schema commit. An existing table or a lost creation
+  answer means the table is opened and fitted; a lost answer to a schema commit is settled by a load, never sent again.
+  `partition_by.rs`: `parse`, the text of `dynamicPartitionBy` as partition transforms.
 
 ## Known limits (PR-25d review)
 - **Delete files re-read per built scan:** each `build` loads its own `DeleteState`, so a self-join or CTE reading a

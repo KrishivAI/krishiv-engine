@@ -43,7 +43,7 @@ fn two_options_are_enough_and_the_rest_has_the_documented_defaults() {
             namespace: vec!["events".to_owned()],
             payload: None,
             create_tables: true,
-            partition_by: None,
+            partition_by: Vec::new(),
             table_properties: BTreeMap::new(),
             require_property: None,
             evolve: true,
@@ -104,7 +104,7 @@ fn every_option_is_read_whatever_the_case_of_its_name() {
                 schema: text("ddl"),
             }),
             create_tables: false,
-            partition_by: Some(text("days(ts), bucket(16, id)")),
+            partition_by: partition_by::parse("days(ts), bucket(16, id)").unwrap(),
             table_properties: BTreeMap::from([
                 (text("owner"), text("events=1")),
                 (text("write.Format"), text("parquet")),
@@ -201,6 +201,7 @@ fn a_wrong_value_is_refused_and_named() {
     ] {
         refused(option, value);
     }
+    assert!(refused("dynamicPartitionBy", "weeks(ts)").contains("weeks(ts)"));
     assert!(refused("onTableError", "x").contains("`defer` or `fail`"));
 }
 
