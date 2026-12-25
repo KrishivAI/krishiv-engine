@@ -84,7 +84,7 @@ def test_topic_rows_leaves_out_deleted_records(monkeypatch):
 
 
 def test_topic_rows_needs_an_offset_for_every_partition(monkeypatch):
-    for latest in ("t:0:50\n", "t:0:50\nt:1:\n", ""):
+    for latest in ("t:0:50\n", "t:0:50\nt:1:\n", "t:0:50\nt:0:\nt:1:50\n", ""):
         _fake_offsets(monkeypatch, "t:0:0\nt:1:0\n", latest)
         with pytest.raises(RuntimeError, match="latest offsets"):
             nexmark.topic_rows("t")

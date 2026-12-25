@@ -747,7 +747,7 @@ test.
 
 ```bash
 uv run --with <krishiv wheel> python -m krishiv_bench.large_program measure --steps 100,1000,10000 --out large.json
-uv run python -m krishiv_bench.large_program dbt --views 1000 out/large_dbt   # the same program as a dbt project
+uv run python -m krishiv_bench.large_program dbt --views 1000 out/large_dbt   # the same program as a dbt project, in a new or empty folder
 ```
 
 The JSON has the seconds and the cumulative peak RSS of table creation, view creation (parse and analysis) and

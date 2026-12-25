@@ -45,14 +45,12 @@ def test_dbt_project_uses_refs_sources_and_a_macro(tmp_path):
     assert f"- name: {program.tables[0]}" in (tmp_path / "models" / "sources.yml").read_text()
 
 
-def test_a_smaller_dbt_project_replaces_a_larger_one(tmp_path):
-    lp.write_dbt_project(lp.generate(20), tmp_path)
-    for name in ("vendors", "v1"):
-        (tmp_path / "models" / f"{name}.sql").write_text("SELECT 1")
-    small = lp.generate(5)
-    lp.write_dbt_project(small, tmp_path)
-    models = {path.stem for path in (tmp_path / "models").glob("*.sql")}
-    assert models == {view.name for view in small.views} | {"vendors", "v1"}
+def test_a_dbt_project_is_not_written_over_other_files(tmp_path):
+    lp.write_dbt_project(lp.generate(5), tmp_path / "project")
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    with pytest.raises(SystemExit, match="is not empty"):
+        lp.write_dbt_project(lp.generate(3), tmp_path / "project")
+    assert before == {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
 
 
 class _Session:

@@ -130,7 +130,9 @@ def _offsets(name: str, when: str) -> dict[int, int]:
     offsets = {}
     for line in out.split():
         topic, partition, offset = line.rsplit(":", 2)
-        if topic == name and offset:
+        if topic == name:
+            if not offset:
+                raise RuntimeError(f"topic {name}: the {when} offsets are empty for partition {partition}")
             if int(partition) in offsets:
                 raise RuntimeError(f"topic {name}: two {when} offsets for partition {partition}")
             offsets[int(partition)] = int(offset)

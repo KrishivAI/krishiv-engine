@@ -18,7 +18,6 @@ import argparse
 import json
 import math
 import random
-import re
 import subprocess
 import sys
 import tempfile
@@ -89,7 +88,12 @@ def view_sql(view: View) -> str:
 
 
 def write_dbt_project(program: Program, out: Path) -> None:
-    """Write ``program`` as a dbt project: one model per view, the tables as sources, one macro."""
+    """Write ``program`` as a dbt project: one model per view, the tables as sources, one macro.
+
+    ``out`` must be new or empty: another program's models would join this one, and a file there may be the user's.
+    """
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"{out} is not empty: remove it or name another folder")
     (out / "models").mkdir(parents=True, exist_ok=True)
     (out / "macros").mkdir(exist_ok=True)
     (out / "dbt_project.yml").write_text(
@@ -103,12 +107,6 @@ def write_dbt_project(program: Program, out: Path) -> None:
     (out / "macros" / "from_raw.sql").write_text(
         "{% macro from_raw(table) %}{{ source('raw', table) }}{% endmacro %}\n"
     )
-    # A smaller program written over a larger one must not keep the larger one's models.
-    names = {view.name for view in program.views}
-    # Its names have at least six digits (`generate`); any other file is the user's.
-    for model in (out / "models").glob("v*.sql"):
-        if re.fullmatch(r"v\d{6,}", model.stem) and model.stem not in names:
-            model.unlink()
     for view in program.views:
         sql = select_sql(
             view,
