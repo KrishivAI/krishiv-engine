@@ -37,9 +37,10 @@ pub(super) use super::checkpoint::CheckpointSlot;
 use super::checkpoint::spawn_checkpoint;
 pub use super::checkpoint::{checkpoint_failures, checkpoints_skipped};
 use super::dml::RowLevelPlan;
+use super::evolve::Evolution;
 use super::files::{DriverWriter, FileLimits, Plan, Written, delete_files};
 use super::filter::{FilterRefusal, partition_predicate};
-use super::replace::{Replace, ReplaceWritten, commit_replace, plan_replace};
+use super::replace::{Replace, ReplaceKind, ReplaceWritten, commit_replace, plan_replace};
 use super::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
 use crate::commit::replace::ReplaceState;
 use crate::commit::{CommitOperation, ReadSet, RetryLimits, StagedCommit, StagedRemoves, commit};
@@ -205,8 +206,7 @@ impl NewDeltaTable {
             self.replace = Some(Arc::new(Replace {
                 new: Arc::clone(&self.table),
                 old: r.old.clone(),
-                or_create: r.or_create,
-                managed: r.managed,
+                kind: r.kind,
             }));
         }
         self
@@ -217,12 +217,24 @@ impl NewDeltaTable {
     /// (`CREATE OR REPLACE TABLE` when `or_create`, else `REPLACE TABLE`; `managed` is
     /// `operationParameters.isManaged`).
     #[must_use]
-    pub fn replacing(mut self, old: DeltaTable, or_create: bool, managed: bool) -> Self {
+    pub fn replacing(self, old: DeltaTable, or_create: bool, managed: bool) -> Self {
+        self.replacing_as(old, ReplaceKind::Statement { or_create, managed })
+    }
+
+    /// This table as `old` with another schema and partitioning: a DataFrame overwrite with
+    /// `overwriteSchema`, one `WRITE` at `old`'s version + 1 whose metaData keeps `old`'s id,
+    /// name and creation time. The caller passes `old`'s properties and comment as this table's.
+    /// `merge_schema`: the write also gave `mergeSchema`.
+    #[must_use]
+    pub fn overwriting_schema(self, old: DeltaTable, merge_schema: bool) -> Self {
+        self.replacing_as(old, ReplaceKind::OverwriteSchema { merge_schema })
+    }
+
+    fn replacing_as(mut self, old: DeltaTable, kind: ReplaceKind) -> Self {
         self.replace = Some(Arc::new(Replace {
             new: Arc::clone(&self.table),
             old,
-            or_create,
-            managed,
+            kind,
         }));
         self
     }
@@ -414,6 +426,10 @@ pub(crate) fn writer(
             .into());
         }
     }
+    let mut options = UserOptions::of(request);
+    if options.merge_schema {
+        options.evolution = Evolution::of(snapshot, &request.table_name, &request.input_schema)?;
+    }
     Ok(Arc::new(DeltaWriteSink {
         target: Target::Existing(table.clone()),
         mode,
@@ -425,7 +441,7 @@ pub(crate) fn writer(
             .is_some_and(|v| v == "true"),
         limits,
         files: file_limits(request)?,
-        options: UserOptions::of(request),
+        options,
     }))
 }
 
@@ -458,6 +474,7 @@ pub(super) fn row_level_sink(
     idempotency_key: Option<String>,
     limits: RetryLimits,
 ) -> Arc<dyn Sink> {
+    let evolution = plan.evolution.clone();
     Arc::new(DeltaWriteSink {
         target: Target::Existing(table.clone()),
         mode: Mode::RowLevel(Arc::new(plan)),
@@ -466,7 +483,10 @@ pub(super) fn row_level_sink(
         reads_target: true,
         limits,
         files: FileLimits::default(),
-        options: UserOptions::default(),
+        options: UserOptions {
+            evolution,
+            ..UserOptions::default()
+        },
     })
 }
 
@@ -502,6 +522,8 @@ fn file_limits(request: &WriteRequest) -> Result<FileLimits, KrishivError> {
 pub(super) struct UserOptions {
     user_metadata: Option<String>,
     merge_schema: bool,
+    /// What the write adds to the table's schema (`mergeSchema`).
+    evolution: Option<Arc<Evolution>>,
 }
 
 impl UserOptions {
@@ -516,6 +538,7 @@ impl UserOptions {
         Self {
             user_metadata: get("userMetadata"),
             merge_schema: get("mergeSchema").is_some_and(|v| v.eq_ignore_ascii_case("true")),
+            evolution: None,
         }
     }
 }
@@ -607,10 +630,13 @@ impl WriteGlobal {
                 let key = self.idempotency_key.clone();
                 let files = self.files;
                 let user_metadata = self.options.user_metadata.clone();
+                let evolution = self.options.evolution.clone();
                 let planned = self
                     .engine
                     .delta_blocking(move |e| match &target {
-                        Target::Existing(table) => plan_existing(e, table, &mode, files),
+                        Target::Existing(table) => {
+                            plan_existing(e, table, &mode, files, evolution.as_deref())
+                        }
                         Target::Create(new) => plan_create(
                             e,
                             new,
@@ -1196,6 +1222,7 @@ fn plan_existing(
     table: &DeltaTable,
     mode: &Mode,
     files: FileLimits,
+    evolution: Option<&Evolution>,
 ) -> Result<Planned, KrishivError> {
     let check = match mode {
         Mode::Filter(pred, text) => Some((
@@ -1213,6 +1240,7 @@ fn plan_existing(
             table.partition_columns(),
             files,
             check,
+            evolution,
         )?),
         create: Mutex::new(None),
         replace: None,
@@ -1228,14 +1256,15 @@ pub(crate) fn snapshot_plan(
     partition_columns: Vec<String>,
     files: FileLimits,
     check: Option<(PredicateRef, String, Arc<StructType>)>,
+    evolution: Option<&Evolution>,
 ) -> Result<Plan, KrishivError> {
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
-    let mut txn = Arc::clone(snapshot)
-        .update_table(
-            UpdateTableOperation::Write,
-            format!("krishiv {}", env!("CARGO_PKG_VERSION")),
-            true,
-        )
+    let builder = Arc::clone(snapshot).update_table(
+        UpdateTableOperation::Write,
+        format!("krishiv {}", env!("CARGO_PKG_VERSION")),
+        true,
+    );
+    let mut txn = super::evolve::apply_ops(builder, evolution.map_or(&[], |v| v.ops.as_slice()))
         .build(e, Box::new(FileSystemCommitter::new()))
         .map_err(|err| kernel(&err))?;
     // The session fills every column a statement omits with its default before the rows reach
@@ -1243,7 +1272,7 @@ pub(crate) fn snapshot_plan(
     txn.ack_column_defaults();
     let state = txn.write_state().map_err(|err| kernel(&err))?;
     let stats_schema = txn.stats_schema().map_err(|err| kernel(&err))?;
-    let schema = snapshot.schema();
+    let schema = evolution.map_or_else(|| snapshot.schema(), |v| Arc::clone(&v.schema));
     let tight = snapshot
         .table_configuration()
         .protocol()
@@ -1568,7 +1597,15 @@ impl DeltaWriteSink {
             read_set,
             user_metadata: self.options.user_metadata.clone(),
             sink: None,
-            actions: crate::commit::actions::TableActions::default(),
+            actions: crate::commit::actions::TableActions {
+                schema_ops: self
+                    .options
+                    .evolution
+                    .as_ref()
+                    .map(|e| e.ops.clone())
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
         };
         self.commit_staged(g, table, staged, written_paths)
             .await

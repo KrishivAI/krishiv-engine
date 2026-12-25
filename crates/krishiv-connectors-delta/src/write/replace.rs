@@ -5,11 +5,16 @@
 //! (Spark 4.2.0 run, 2026-12-03): the new table's metaData (a new id; schema,
 //! partitioning and properties from the statement only), its files, a remove of every file of
 //! the snapshot the statement read, no protocol unless the new table needs more.
+//!
+//! A DataFrame overwrite with `overwriteSchema` is the same commit under the operation `WRITE`
+//! ([`ReplaceKind::OverwriteSchema`]): its metaData keeps the table's id, name, comment,
+//! properties and creation time (`SCHEMA-EVOLUTION.json` `overwrite_schema`).
 
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use delta_kernel::FilteredEngineData;
+use delta_kernel::table_features::ColumnMappingMode;
 use delta_kernel::transaction::create_table::CreateTableTransaction;
 use delta_kernel::transaction::{CommitResult, UpdateTableOperation};
 use krishiv_common::error::{KrishivError, UnsupportedFeatureTableOperation};
@@ -17,7 +22,7 @@ use krishiv_common::error::{KrishivError, UnsupportedFeatureTableOperation};
 use super::files::FileLimits;
 use super::sink::{Failure, NewTable, Planned, create_builder, ready};
 use crate::commit::replace::{
-    Capture, ProtocolSummary, ReplaceBuild, ReplaceCommitter, ReplaceState,
+    Capture, KeptMetadata, ProtocolSummary, ReplaceBuild, ReplaceCommitter, ReplaceState,
 };
 use crate::commit::{StagedRemoves, WRITE_ID_TAG, winner};
 use crate::engine::{DeltaEngine, KrishivEngineData};
@@ -25,31 +30,88 @@ use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_create, check_write};
 use crate::table::DeltaTable;
 
+/// Which write replaces the table.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ReplaceKind {
+    /// `CREATE OR REPLACE TABLE`, `REPLACE TABLE`.
+    Statement {
+        /// `CREATE OR REPLACE` (else `REPLACE`).
+        or_create: bool,
+        /// A managed table (`operationParameters.isManaged`).
+        managed: bool,
+    },
+    /// An overwrite with `overwriteSchema`: the same table with another schema and partitioning.
+    OverwriteSchema {
+        /// `mergeSchema` was given too (`operationParameters.canMergeSchema`).
+        merge_schema: bool,
+    },
+}
+
 /// A replace: the table the statement makes and the one it read.
 #[derive(Debug)]
 pub(super) struct Replace {
     pub(super) new: Arc<NewTable>,
     pub(super) old: DeltaTable,
-    /// `CREATE OR REPLACE` (else `REPLACE`).
-    pub(super) or_create: bool,
-    /// A managed table (`operationParameters.isManaged`).
-    pub(super) managed: bool,
+    pub(super) kind: ReplaceKind,
 }
 
 impl Replace {
     /// delta-spark's operation name: `CREATE OR REPLACE TABLE` or `REPLACE TABLE`, with
-    /// ` AS SELECT` when the statement has a query.
+    /// ` AS SELECT` when the statement has a query; `WRITE` for `overwriteSchema`.
     pub(super) fn operation(&self, query: bool) -> String {
-        let head = if self.or_create {
-            "CREATE OR REPLACE TABLE"
-        } else {
-            "REPLACE TABLE"
+        let head = match self.kind {
+            ReplaceKind::OverwriteSchema { .. } => return "WRITE".to_owned(),
+            ReplaceKind::Statement {
+                or_create: true, ..
+            } => "CREATE OR REPLACE TABLE",
+            ReplaceKind::Statement { .. } => "REPLACE TABLE",
         };
         if query {
             format!("{head} AS SELECT")
         } else {
             head.to_owned()
         }
+    }
+
+    /// The metadata an `overwriteSchema` commit keeps; `None` for a statement.
+    ///
+    /// # Errors
+    /// `DELTA_CANNOT_MODIFY_APPEND_ONLY`; `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a table
+    /// whose kept properties the new schema would have to follow (column mapping, CHECK
+    /// constraints) or whose removes need change files.
+    fn kept(&self) -> Result<Option<KeptMetadata>, KrishivError> {
+        if matches!(self.kind, ReplaceKind::Statement { .. }) {
+            return Ok(None);
+        }
+        super::sink::append_only_refusal(&self.old)?;
+        let snapshot = self.old.snapshot();
+        let config = snapshot.table_configuration();
+        let read = config.metadata();
+        let what = if config.column_mapping_mode() != ColumnMappingMode::None {
+            Some("column mapping")
+        } else if snapshot.table_properties().enable_change_data_feed == Some(true) {
+            Some("change data feed enabled")
+        } else if read
+            .configuration()
+            .keys()
+            .any(|k| k.starts_with("delta.constraints."))
+        {
+            Some("CHECK constraints")
+        } else {
+            None
+        };
+        if let Some(what) = what {
+            return Err(UnsupportedFeatureTableOperation {
+                table_name: self.new.name.clone(),
+                operation: format!("overwriteSchema on a Delta table with {what}"),
+            }
+            .into());
+        }
+        Ok(Some(KeptMetadata {
+            id: read.id().to_owned(),
+            name: read.name().map(str::to_owned),
+            created_time: read.created_time(),
+        }))
     }
 }
 
@@ -92,6 +154,7 @@ pub(super) fn plan_replace(
         }
         .into());
     }
+    let kept = rep.kept()?;
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
     let state = ReplaceState::new(
         e.table_root().clone(),
@@ -99,6 +162,7 @@ pub(super) fn plan_replace(
         ProtocolSummary::of_snapshot(snapshot),
         new.description.clone(),
         column_defaults,
+        kept,
     );
     if landed_at(e, state.version(), write_id, name)? {
         return Ok(Planned::Landed);
@@ -262,19 +326,35 @@ fn lost(
 
 /// delta-spark's `operationParameters` of a replace: `partitionBy`, `clusterBy`,
 /// `description` (null: Krishiv's statements carry none to the table), `isManaged`,
-/// `properties` (the statement's, as a JSON object).
+/// `properties` (the statement's, as a JSON object). For `overwriteSchema`, those of the overwrite.
 fn parameters(rep: &Replace) -> Result<Vec<(String, Option<String>)>, KrishivError> {
     let json = |v: serde_json::Result<String>| {
         v.map_err(|err| super::sink::internal(&format!("a replace's parameters: {err}")))
     };
+    let partition_by = (
+        "partitionBy".to_owned(),
+        Some(json(serde_json::to_string(&rep.new.partition_columns))?),
+    );
+    let managed = match rep.kind {
+        ReplaceKind::Statement { managed, .. } => managed,
+        ReplaceKind::OverwriteSchema { merge_schema } => {
+            let yes = || Some("true".to_owned());
+            let mut out = vec![
+                ("mode".to_owned(), Some("Overwrite".to_owned())),
+                partition_by,
+                ("canOverwriteSchema".to_owned(), yes()),
+            ];
+            if merge_schema {
+                out.push(("canMergeSchema".to_owned(), yes()));
+            }
+            return Ok(out);
+        }
+    };
     Ok(vec![
-        (
-            "partitionBy".to_owned(),
-            Some(json(serde_json::to_string(&rep.new.partition_columns))?),
-        ),
+        partition_by,
         ("clusterBy".to_owned(), Some("[]".to_owned())),
         ("description".to_owned(), None),
-        ("isManaged".to_owned(), Some(rep.managed.to_string())),
+        ("isManaged".to_owned(), Some(managed.to_string())),
         (
             "properties".to_owned(),
             Some(json(serde_json::to_string(&rep.new.properties))?),

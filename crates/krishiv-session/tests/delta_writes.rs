@@ -509,7 +509,7 @@ fn delta_replace_decides_by_what_is_there() {
 
 /// `REPLACE TABLE` / `CREATE OR REPLACE` over an existing Delta catalog table: one commit each at
 /// the read version + 1 in the table's own location (another location is
-/// `DELTA_TABLE_LOCATION_MISMATCH`); `overwriteSchema` stays refused.
+/// `DELTA_TABLE_LOCATION_MISMATCH`), and an `overwriteSchema` save is one `WRITE` commit there.
 #[test]
 fn delta_replace_commits_in_place() {
     let tmp = tempfile::tempdir().unwrap();
@@ -566,7 +566,7 @@ fn delta_replace_commits_in_place() {
     )
     .unwrap();
     assert_eq!(query(&s, "SELECT id FROM r"), serde_json::json!([[5]]));
-    let e = block_on(
+    block_on(
         block_on(s.sql("SELECT CAST(2 AS BIGINT) AS id"))
             .unwrap()
             .write()
@@ -575,13 +575,8 @@ fn delta_replace_commits_in_place() {
             .option("overwriteSchema", "true")
             .save(&path),
     )
-    .unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::UnsupportedFeatureTableOperation,
-        "{e}"
-    );
-    assert_eq!(versions(&dir), 5);
+    .unwrap();
+    assert_eq!(versions(&dir), 6);
 }
 
 /// A managed Delta table is replaced in its warehouse directory, which a failed replace keeps.

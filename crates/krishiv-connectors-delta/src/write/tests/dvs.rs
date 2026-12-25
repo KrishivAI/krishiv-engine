@@ -538,10 +538,10 @@ fn without_statistics(env: &Env) {
 
 /// delta-spark's rule for a file whose statistics lack `numRecords`
 /// (`tests/fixtures/delta-4.4.1/dvs-no-stats/NOSTATS.json`): the statement commits, the file's
-/// new add carries the footer's row count, and a file whose every row goes keeps a vector of
+/// new add carries statistics computed from its rows, and a file whose every row goes keeps a vector of
 /// all its rows (only statistics prove a file is fully replaced).
 #[test]
-fn a_file_without_statistics_gets_the_footer_count_and_is_never_removed_whole() {
+fn a_file_without_statistics_gets_whole_statistics_and_is_never_removed_whole() {
     let env = Env::fixture("dvs/unpartitioned/before");
     without_statistics(&env);
     let table = env.open().unwrap();
@@ -575,6 +575,9 @@ fn a_file_without_statistics_gets_the_footer_count_and_is_never_removed_whole() 
     assert_eq!(add["deletionVector"]["cardinality"], 3);
     let stats: serde_json::Value = serde_json::from_str(add["stats"].as_str().unwrap()).unwrap();
     assert_eq!(stats["numRecords"], 3);
+    assert_eq!(stats["minValues"]["id"], 1);
+    assert_eq!(stats["maxValues"]["id"], 3);
+    assert_eq!(stats["nullCount"]["id"], 0);
     assert_eq!(stats["tightBounds"], false);
     let left = ids(&env);
     assert!(!left.contains(&1) && !left.contains(&3) && left.contains(&4));

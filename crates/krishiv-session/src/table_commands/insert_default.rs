@@ -14,7 +14,7 @@ impl Session {
     /// default another writer changed, or a table by path (no catalog entry), is read here and
     /// not from a catalog entry's copy.
     #[cfg(feature = "delta")]
-    async fn logged_columns(
+    pub(super) async fn logged_columns(
         &self,
         source: &krishiv_plan::ReadSource,
         label: Option<String>,

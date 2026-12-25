@@ -29,9 +29,10 @@
 //! (fully replaced files that had one), the rows newly marked.
 //!
 //! A file whose statistics lack `numRecords` is never fully replaced (only statistics prove it,
-//! as delta-spark's `isFullyReplaced`); its new add gets `{"numRecords": <the footer's row
-//! count>}` ([`with_footer_stats`]), where delta-spark computes the file's whole statistics
-//! (`getActionsWithStats`), so the kernel's `update_deletion_vectors` has the count it needs.
+//! as delta-spark's `isFullyReplaced`); its new add gets the statistics of all the rows
+//! the file holds ([`file_stats`], [`with_computed_stats`]), as delta-spark's
+//! `getActionsWithStats`: the kernel's `update_deletion_vectors` needs the count, and later
+//! reads skip the file by its bounds.
 //!
 //! Memory: each file's marks are reserved at [`bitmap_bound`] (heap and serialized size) before
 //! a row is marked; the union with an old vector reserves its rows at their load peak and grows
@@ -42,22 +43,29 @@
 //! its data files, and a cancelled one leaves an orphan no snapshot reads.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, BooleanArray, Int64Array, RecordBatch};
+use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use bytes::Bytes;
 use delta_kernel::actions::deletion_vector::{DeletionVectorDescriptor, DeletionVectorStorageType};
 use delta_kernel::actions::deletion_vector_writer::{
     DeletionVector, KernelDeletionVector, StreamingDeletionVectorWriter,
 };
+use delta_kernel::{FileMeta, ParquetHandler as _};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::planner::ROW_WRITE_COLUMN;
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_memory::Reservation;
 use object_store::path::Path;
 
+use super::files::FileLimits;
+use super::sink::snapshot_plan;
+use super::stats::StatsAccumulator;
 use crate::engine::DeltaEngine;
+use crate::engine::data::KrishivEngineData;
+use crate::engine::eval::json::to_json;
 use crate::error::from_kernel;
 use crate::table::{DeltaTable, ScanUnit};
 
@@ -295,47 +303,90 @@ pub(crate) struct DvOutcome {
     pub(crate) removed_vectors: u64,
     /// The bytes of the fully replaced files.
     pub(crate) removed_bytes: u64,
-    /// The row counts read from the footers of files whose statistics lack `numRecords`.
-    pub(crate) footer_records: HashMap<String, u64>,
+    /// The statistics (JSON) computed for the files whose own lack `numRecords`, by path.
+    pub(crate) computed_stats: HashMap<String, String>,
 }
 
-/// The row count of `unit`'s Parquet footer.
-async fn footer_rows(engine: &DeltaEngine, unit: &ScanUnit) -> Result<u64, KrishivError> {
-    use krishiv_io::{FileRef, MetadataNeeds, VersionToken};
-    let url = engine
+/// The whole statistics of `unit`'s file as the log's JSON, computed from every row the file
+/// holds (rows an older vector marks included), as delta-spark's `getActionsWithStats`.
+/// The rows are read batch by batch; `tightBounds` is left out, the kernel writes `false` when
+/// it gives the file a new vector.
+async fn file_stats(
+    engine: &DeltaEngine,
+    table: &DeltaTable,
+    unit: &ScanUnit,
+) -> Result<String, KrishivError> {
+    let location = engine
         .table_root()
         .join(&unit.path)
         .map_err(|e| internal(&format!("the Delta log names an unresolvable path: {e}")))?;
-    let file = FileRef {
-        store: engine.store().clone(),
-        path: engine.root().confine(&url)?,
+    let file = FileMeta {
+        location,
+        last_modified: unit.modification_time,
         size: unit.size,
-        // Delta data files are never rewritten in place.
-        version: VersionToken::Immutable,
-        modified_micros: unit.modification_time.checked_mul(1000),
     };
-    let format = crate::engine::columnar::format()?;
-    let options = crate::engine::columnar::format_options()?;
-    let meta = engine
-        .io()
-        .read_metadata(format.as_ref(), &file, MetadataNeeds::default(), &options)
-        .await?;
-    meta.statistics().rows.exact().copied().ok_or_else(|| {
-        internal(&format!(
-            "the Parquet footer of {} has no row count",
-            unit.path
-        ))
-    })
+    let snapshot = Arc::clone(table.snapshot());
+    let name = table.name().to_owned();
+    engine
+        .delta_blocking(move |e| {
+            let kernel = |err: &delta_kernel::KernelError| from_kernel(err, &name);
+            let physical = Arc::clone(
+                Arc::clone(&snapshot)
+                    .scan_builder()
+                    .build()
+                    .map_err(|err| kernel(&err))?
+                    .physical_schema(),
+            );
+            let stats_schema = snapshot_plan(
+                e,
+                &snapshot,
+                &name,
+                Vec::new(),
+                FileLimits::default(),
+                None,
+                None,
+            )?
+            .stats_schema;
+            let batches = e
+                .parquet()
+                .read_parquet_files(&[file], physical, None)
+                .map_err(|err| kernel(&err))?;
+            let mut stats = StatsAccumulator::default();
+            let mut rows = false;
+            for data in batches {
+                let batch = data
+                    .and_then(KrishivEngineData::from_engine_data)
+                    .map_err(|err| kernel(&err))?
+                    .into_batch();
+                if batch.num_rows() > 0 {
+                    rows = true;
+                    stats.update(&batch, &stats_schema)?;
+                }
+            }
+            if !rows {
+                return Ok("{\"numRecords\":0}".to_owned());
+            }
+            let row: ArrayRef = Arc::new(stats.finish(&stats_schema, false)?);
+            let json = to_json(&row).map_err(|err| kernel(&err))?;
+            let json = arrow_cast::cast(&json, &ArrowType::Utf8)
+                .map_err(|err| internal(&format!("a file's statistics: {err}")))?;
+            let json = json.as_string::<i32>();
+            if json.len() != 1 || json.is_null(0) {
+                return Err(internal("a file's statistics are not one JSON text"));
+            }
+            Ok(json.value(0).to_owned())
+        })
+        .await?
 }
 
-/// `scan_rows` with `{"numRecords": n}` as the `stats` of each row whose path `footer` names
-/// (a file whose statistics lack the count; the kernel widens the bounds of a file it gives a
+/// `scan_rows` with the JSON of `computed` as the `stats` of each row whose path it names
+/// (a file whose statistics lack `numRecords`; the kernel widens the bounds of a file it gives a
 /// new vector).
-pub(crate) fn with_footer_stats(
+pub(crate) fn with_computed_stats(
     scan_rows: RecordBatch,
-    footer: &HashMap<String, u64>,
+    computed: &HashMap<String, String>,
 ) -> Result<RecordBatch, KrishivError> {
-    if footer.is_empty() {
+    if computed.is_empty() {
         return Ok(scan_rows);
     }
     let schema = scan_rows.schema();
@@ -351,8 +402,8 @@ pub(crate) fn with_footer_stats(
     let patched: arrow_array::StringArray = (0..scan_rows.num_rows())
         .map(|i| {
             let path = (!paths.is_null(i)).then(|| paths.value(i));
-            match path.and_then(|p| footer.get(p)) {
-                Some(n) => Some(format!("{{\"numRecords\":{n}}}")),
+            match path.and_then(|p| computed.get(p)) {
+                Some(json) => Some(json.clone()),
                 None => (!stats.is_null(i)).then(|| stats.value(i).to_owned()),
             }
         })
@@ -532,13 +583,12 @@ pub(crate) async fn write(
                 extra.shrink(extra.size());
                 continue;
             }
-            // A file without `numRecords` gets its footer's row count as its statistics, as
-            // delta-spark computes a new vector's file statistics from the file
-            // (`DMLWithDeletionVectorsHelper.scala:263-290`); the kernel needs the count on the
-            // file's new add.
+            // A file without `numRecords` gets statistics computed from its rows, as delta-spark
+            // does (`DMLWithDeletionVectorsHelper.scala:263-290`): the kernel needs the count on
+            // the file's new add, and later reads skip the file by its bounds.
             if unit.records.is_none() {
-                let r = footer_rows(engine, unit).await?;
-                out.footer_records.insert(path.clone(), r);
+                let stats = file_stats(engine, table, unit).await?;
+                out.computed_stats.insert(path.clone(), stats);
             }
             // Serializing holds the bitmap, the kernel's serialized copy and the framed bytes:
             // two more copies at most the bitmap's bound each.

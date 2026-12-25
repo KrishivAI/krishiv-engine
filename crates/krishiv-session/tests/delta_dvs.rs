@@ -20,7 +20,7 @@ use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_session::Session;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn fixtures() -> PathBuf {
     fixtures_of("dvs")
@@ -63,6 +63,27 @@ fn cell(column: &dyn Array, row: usize) -> Value {
         ArrowType::Int32 => Value::from(column.as_primitive::<Int32Type>().value(row)),
         ArrowType::Utf8 => Value::from(column.as_string::<i32>().value(row)),
         ArrowType::Utf8View => Value::from(column.as_string_view().value(row)),
+        ArrowType::List(_) => {
+            let items = column.as_list::<i32>().value(row);
+            (0..items.len()).map(|i| cell(&items, i)).collect()
+        }
+        // The generator's `typed` forms of a map and a struct.
+        ArrowType::Map(_, _) => {
+            let entries = column.as_map().value(row);
+            let pairs: Value = (0..entries.len())
+                .map(|i| Value::Array(entries.columns().iter().map(|c| cell(c, i)).collect()))
+                .collect();
+            json!({ "map": pairs })
+        }
+        ArrowType::Struct(fields) => {
+            let columns = column.as_struct().columns();
+            let values: serde_json::Map<String, Value> = fields
+                .iter()
+                .zip(columns)
+                .map(|(f, c)| (f.name().clone(), cell(c, row)))
+                .collect();
+            json!({ "struct": values })
+        }
         other => panic!("no oracle form for {other}"),
     }
 }
@@ -249,8 +270,8 @@ fn delta_dvs_match_spark() {
 
 /// Files whose statistics lack `numRecords` (`dvs-no-stats/NOSTATS.json`): the statements
 /// commit as delta-spark's do, a file whose every row goes keeps a vector of all its rows, and
-/// each file given a vector carries delta-spark's `numRecords` (from the footer; delta-spark
-/// also computes the bounds, a recorded difference).
+/// each file given a vector carries delta-spark's whole statistics (count, bounds and
+/// null counts over all the rows the file holds).
 #[test]
 fn delta_dvs_without_statistics_match_spark() {
     let mut checked = 0;
@@ -260,15 +281,10 @@ fn delta_dvs_without_statistics_match_spark() {
         assert!(check_step(&step, &run, &mut with_vectors), "{name}");
         checked += 1;
         let ours = commits_from(&run.dir, run.versions);
-        let records = |adds: Vec<&Value>, stats: &dyn Fn(&Value) -> Value| {
+        let statistics = |adds: Vec<&Value>, stats: &dyn Fn(&Value) -> Value| {
             let mut v: Vec<(String, Value)> = adds
                 .into_iter()
-                .map(|a| {
-                    (
-                        a["path"].as_str().unwrap().to_owned(),
-                        stats(a)["numRecords"].clone(),
-                    )
-                })
+                .map(|a| (a["path"].as_str().unwrap().to_owned(), stats(a)))
                 .collect();
             v.sort_by(|a, b| a.0.cmp(&b.0));
             v
@@ -290,16 +306,38 @@ fn delta_dvs_without_statistics_match_spark() {
             .filter(|a| a.get("deletionVector").is_some())
             .collect();
         assert_eq!(
-            records(ours_adds, &|a| serde_json::from_str(
+            statistics(ours_adds, &|a| serde_json::from_str(
                 a["stats"].as_str().unwrap()
             )
             .unwrap()),
-            records(theirs, &|a| a["stats"].clone()),
-            "{name}: numRecords of the files given a vector"
+            statistics(theirs, &|a| a["stats"].clone()),
+            "{name}: statistics of the files given a vector"
         );
     }
     assert_eq!(checked, 4);
     assert!(with_vectors >= 5, "{with_vectors}");
+}
+
+/// A table whose vector is inline in the log, and one with arrays, maps and structs under column
+/// mapping: the same rows, files and vectors as delta-spark's.
+#[test]
+fn delta_dvs_of_other_table_shapes_match_spark() {
+    let mut checked = 0;
+    let mut with_vectors = 0;
+    let mut inline_removed = 0;
+    for (step, run) in run_all("dvs-shapes", "SHAPES.json") {
+        let name = format!("{}/{}", run.scenario, run.step);
+        assert!(check_step(&step, &run, &mut with_vectors), "{name}");
+        checked += 1;
+        inline_removed += commits_from(&run.dir, run.versions)
+            .iter()
+            .flat_map(|commit| of_kind(commit, "remove"))
+            .filter(|r| r["deletionVector"]["storageType"] == "i")
+            .count();
+    }
+    assert_eq!(checked, 11);
+    assert!(with_vectors >= 8, "{with_vectors}");
+    assert_eq!(inline_removed, 4);
 }
 
 /// Compares one step with the oracle (see `delta_dvs_match_spark`); whether it was a step

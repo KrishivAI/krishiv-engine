@@ -1134,6 +1134,7 @@ mod merge {
         MergeStatement {
             target: "`t`".to_owned(),
             target_alias: "t".to_owned(),
+            with_schema_evolution: false,
             source: source.to_owned(),
             source_alias: "src".to_owned(),
             on: "t.id = src.id".to_owned(),

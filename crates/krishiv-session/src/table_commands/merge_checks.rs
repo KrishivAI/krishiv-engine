@@ -23,8 +23,10 @@
 //! - Each new value's type may be stored in its column (Spark's ANSI store assignment, as an
 //!   `UPDATE` checks it).
 //!
-//! - Under `spark.databricks.delta.schema.autoMerge.enabled` a `MERGE` that would add a column
-//!   is refused (schema evolution is not built); `*` takes the target columns the source has.
+//! - Under schema evolution (`spark.databricks.delta.schema.autoMerge.enabled`, `MERGE WITH SCHEMA
+//!   EVOLUTION`) `*` takes the target columns the source has and adds the source's others to a
+//!   Delta table (another table: refused, `merge.rs`); a column named in a `SET` or an `INSERT`
+//!   list is never added.
 //!
 //! The table raises its own classes for these ([`RowLevelTable::error`]); without one the
 //! planner raises Spark's (the analyzer's) or refuses. The conditions' text in the messages is as written, where delta-spark
@@ -82,10 +84,13 @@ pub(super) struct Checks<'a> {
     /// The name the target is read under in the find and rewrite queries.
     pub(super) target_alias: &'a str,
     pub(super) columns: &'a [TableColumn],
+    /// The columns the statement writes: `columns`, then those schema evolution adds.
+    pub(super) evolved: &'a [TableColumn],
     pub(super) source_columns: &'a [String],
     /// The target, which raises its own classes ([`RowLevelTable::error`]).
     pub(super) table: &'a Arc<dyn RowLevelTable>,
-    /// Schema evolution is on (`spark.databricks.delta.schema.autoMerge.enabled`).
+    /// Schema evolution is on (`spark.databricks.delta.schema.autoMerge.enabled` or `MERGE WITH
+    /// SCHEMA EVOLUTION`).
     pub(super) evolve: bool,
     /// The statement's parser options: every text the statement wrote is read again under them.
     pub(super) parser: &'a krishiv_sql::ParserOptions,
@@ -103,17 +108,6 @@ impl Checks<'_> {
         self.table
             .error(RowLevelOperation::Merge, &RowLevelProblem::Unresolved(&e))
             .unwrap_or(e)
-    }
-
-    /// The refusal of a schema change, which needs schema evolution.
-    fn evolution(&self, column: &str) -> KrishivError {
-        KrishivUnsupportedFeature {
-            feature: format!(
-                "MERGE INTO with schema evolution (adding the column {})",
-                ident(column)
-            ),
-        }
-        .into()
     }
 
     /// A name that is no target column.
@@ -284,21 +278,13 @@ impl Checks<'_> {
                 ClauseKind::NotMatched => source,
                 ClauseKind::NotMatchedBySource => target,
             };
-            let mut values: Vec<Option<String>> = vec![None; self.columns.len()];
+            let mut values: Vec<Option<String>> = vec![None; self.evolved.len()];
             // `*`: each target column from the source column of its name. Under schema evolution
             // a target column the source lacks keeps its value (`UPDATE`) or is `NULL`
-            // (`INSERT`), and a source column the target lacks would be added: refused
+            // (`INSERT`), and a source column the target lacks is one of `evolved`
             // (`ResolveDeltaMergeInto.scala:285-345`).
             let star = || -> Result<Vec<Option<String>>, KrishivError> {
-                if self.evolve
-                    && let Some(extra) = self
-                        .source_columns
-                        .iter()
-                        .find(|s| !self.columns.iter().any(|c| c.name.eq_ignore_ascii_case(s)))
-                {
-                    return Err(self.evolution(extra));
-                }
-                self.columns
+                self.evolved
                     .iter()
                     .map(|c| {
                         match self
@@ -351,15 +337,8 @@ impl Checks<'_> {
                             .iter()
                             .position(|c| c.name.eq_ignore_ascii_case(&a.column))
                         else {
-                            // Under schema evolution a key naming a source column adds it.
-                            if self.evolve
-                                && self
-                                    .source_columns
-                                    .iter()
-                                    .any(|s| s.eq_ignore_ascii_case(&a.column))
-                            {
-                                return Err(self.evolution(&a.column));
-                            }
+                            // Schema evolution adds no column for it: only `*` does
+                            // (`SCHEMA-EVOLUTION.json`).
                             return Err(self.no_column(&a.column));
                         };
                         let Some(value) = &a.value else {
@@ -381,6 +360,13 @@ impl Checks<'_> {
                 texts.push(c.clone());
             }
             let (exprs, types) = self.analyse(frame, &texts).await?;
+            // One analysed type per value present; the condition's comes last.
+            let mut next = types.iter();
+            let resolved_types: Vec<Option<DataType>> = values
+                .iter()
+                .map(|v| v.as_ref().and_then(|_| next.next()))
+                .map(|t| t.filter(|_| self.evolve).cloned())
+                .collect();
             if let (Some(c), Some(e)) = (&clause.condition, exprs.last()) {
                 let what = match clause.action {
                     ClauseAction::Delete => "DELETE condition",
@@ -390,14 +376,14 @@ impl Checks<'_> {
                 self.condition(c, e, what)?;
             }
             let assigned = self
-                .columns
+                .evolved
                 .iter()
                 .zip(&values)
                 .filter(|(_, v)| v.is_some())
                 .map(|(c, _)| c);
             for (column, out_type) in assigned.zip(&types) {
                 value_types.push((column.name.clone(), out_type.clone()));
-                if !super::can_store(out_type, &column.data_type) {
+                if !storable(self.evolve, out_type, &column.data_type) {
                     return Err(IncompatibleDataForTableCannotSafelyCast {
                         table_name: self.target.to_owned(),
                         col_name: ident(&column.name),
@@ -443,6 +429,7 @@ impl Checks<'_> {
                 delete,
                 insert,
                 exprs,
+                types: resolved_types,
             });
         }
         Ok((out, value_types))
@@ -507,4 +494,33 @@ fn has_subquery(e: &krishiv_plan::Expr) -> bool {
         x.for_each_child(&mut |c| stack.push(c));
     }
     false
+}
+
+/// Whether a value of type `from` may be stored in `to`.
+#[cfg(not(feature = "delta"))]
+fn storable(_evolve: bool, from: &DataType, to: &DataType) -> bool {
+    super::can_store(from, to)
+}
+
+/// Whether a value of type `from` may be stored in `to`. Under schema evolution struct fields are
+/// paired by name, and a field only the target has is stored as `NULL`.
+#[cfg(feature = "delta")]
+fn storable(evolve: bool, from: &DataType, to: &DataType) -> bool {
+    if !evolve {
+        return super::can_store(from, to);
+    }
+    match (from, to) {
+        (DataType::Struct(from), DataType::Struct(to)) => from.fields().iter().all(|f| {
+            super::delta_evolution::field(to, f.name())
+                .is_some_and(|t| storable(evolve, f.data_type(), t.data_type()))
+        }),
+        (DataType::Array(from), DataType::Array(to)) => {
+            storable(evolve, from.element_type(), to.element_type())
+        }
+        (DataType::Map(from), DataType::Map(to)) => {
+            storable(evolve, from.key_type(), to.key_type())
+                && storable(evolve, from.value_type(), to.value_type())
+        }
+        _ => super::can_store(from, to),
+    }
 }

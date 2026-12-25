@@ -823,6 +823,30 @@ fn a_merge_source_option_error_is_the_reads_error() {
 }
 
 #[test]
+fn options_on_a_merge_target_are_refused_before_anything_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    copy_dir(&fixtures().join("unpartitioned").join("before"), &dir);
+    let session = Session::new().unwrap();
+    let before = (table_rows(&dir), commits_from(&dir, 0).len());
+    let error = sql(
+        &session,
+        &format!(
+            "MERGE INTO delta.`{}` WITH ('mergeSchema' = 'true') t \
+             USING (SELECT CAST(2 AS BIGINT) AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE",
+            dir.display()
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        "{error}"
+    );
+    assert_eq!((table_rows(&dir), commits_from(&dir, 0).len()), before);
+}
+
+#[test]
 fn a_target_or_source_column_named_like_a_presence_marker_keeps_its_values() {
     // The join's presence markers must not take the place of a user column of the same name
     // (case-insensitively): an UPDATE of `v` leaves the target's own Boolean as it was, and the
