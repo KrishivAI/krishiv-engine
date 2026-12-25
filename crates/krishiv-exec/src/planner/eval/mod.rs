@@ -266,6 +266,10 @@ pub(crate) struct EvalEnv {
     /// seeded random streams start at partition `k - 1` (`rand(7)` gives
     /// the seed's first value in round 1, `rand(8)`'s in round 2, ...).
     pub(crate) partition_shift: u32,
+    /// Whether the expression is inside a conditional, whose branches may not run: a constant
+    /// that fails to evaluate there fails only if a row reaches it. Set while compiling, never
+    /// plan data.
+    pub(crate) lazy: bool,
 }
 
 impl EvalEnv {
@@ -349,6 +353,7 @@ impl EvalEnv {
             binary_style,
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
+            lazy: false,
         }
     }
 
@@ -390,6 +395,7 @@ impl EvalEnv {
                 .unwrap_or_default(),
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
+            lazy: false,
         }
     }
 
@@ -669,10 +675,25 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
             if f.id == FunctionId::Builtin(Builtin::And) && f.args.len() == 2 {
                 return conjunction_of(f, input);
             }
+            // Spark's constant folding lets no operand of a conditional fail the query, the first
+            // included (`ConstantFolding`, v4.2.0).
+            let conditional = match &f.id {
+                FunctionId::Builtin(b) => *b == Builtin::When,
+                FunctionId::Registry { name, .. } => matches!(name.as_str(), "coalesce" | "nanvl"),
+                _ => false,
+            };
+            let branch_env = (conditional && !input.env.lazy).then(|| EvalEnv {
+                lazy: true,
+                ..input.env.clone()
+            });
+            let operand = Input {
+                env: branch_env.as_ref().unwrap_or(input.env),
+                ..input
+            };
             let mut args = f
                 .args
                 .iter()
-                .map(|a| compile(a, input))
+                .map(|a| compile(a, operand))
                 .collect::<Result<Vec<_>>>()?;
             // These write an interval as its string, which takes its fields.
             if let FunctionId::Registry { name, .. } = &f.id
@@ -1773,6 +1794,7 @@ mod tests {
             binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
             seed_salt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             partition_shift: 0,
+            lazy: false,
         }
     }
 
