@@ -90,6 +90,9 @@ fn aggregate(rng: &mut Rng, value: &str) -> String {
     }
 }
 
+// The failure messages below name the query and the step, never the error or plan value: the parser and
+// analyzer also carry the secret statements, so CodeQL reads any of their values as sensitive.
+
 /// `sql` resolved over `t` and `u`, then optimized by the IVM pass subset (the refresher's input).
 fn plan(sql: &str) -> Plan {
     let columns = |cols: &[Col]| {
@@ -105,42 +108,46 @@ fn plan(sql: &str) -> Plan {
     let catalog = MemoryCatalog::new("spark_catalog")
         .with_table(&["default"], "t", columns(&T), None)
         .with_table(&["default"], "u", columns(&U), None);
-    let lowered =
+    let Ok(lowered) =
         krishiv_sql::parse_and_lower(sql, &krishiv_sql::ParserOptions::default(), SourceId(0))
-            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
-    let resolved =
+    else {
+        panic!("parse failed: {sql}")
+    };
+    let Ok(analyzed) =
         block_on(DefaultAnalyzer.analyze(&lowered, &context(catalog, ResolutionConf::default())))
-            .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
-            .plan;
-    optimize_with_udfs_options(
-        &resolved,
+    else {
+        panic!("analysis failed: {sql}")
+    };
+    let Ok(optimized) = optimize_with_udfs_options(
+        &analyzed.plan,
         &NoStatistics,
         &UdfLibrary::new(),
         &Config::new(),
         &Options::for_incremental(),
-    )
-    .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+    ) else {
+        panic!("optimization failed: {sql}")
+    };
+    optimized
 }
 
 /// The keys the incremental plan of `sql` promises; empty when every refresh recomputes. Panics when the
 /// rewrite disagrees with `classify`.
 fn promised_keys(sql: &str) -> Option<Vec<Vec<usize>>> {
     let plan = plan(sql);
-    let rewrite =
-        incrementalize(&plan, &IvmOptions::default()).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    let Ok(rewrite) = incrementalize(&plan, &IvmOptions::default()) else {
+        panic!("incremental rewrite failed: {sql}")
+    };
     match (classify(&plan), rewrite) {
         (Classification::Full(a), Rewrite::Full(b)) if a == b => None,
         (Classification::Incremental { annotations, .. }, Rewrite::Incremental(inc))
             if annotations == inc.annotations() =>
         {
-            inc.delta()
-                .operator_ids()
-                .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+            assert!(inc.delta().operator_ids().is_ok(), "operator ids: {sql}");
             let mut keys = inc.unique_keys();
             keys.extend(inc.output_key());
             Some(keys)
         }
-        (c, r) => panic!("{sql}\n  classify {c:?}\n  rewrite  {r:?}"),
+        _ => panic!("the rewrite disagrees with classify: {sql}"),
     }
 }
 
@@ -191,9 +198,9 @@ fn random_queries_keep_the_keys_their_incremental_plan_promises() {
                     },
                 ];
                 let at = format!("seed {seed} query {n} epoch {epoch}: {sql}");
-                let rows = batch
-                    .run_tables(&tables, &sql)
-                    .unwrap_or_else(|e| panic!("{at}: {e}"));
+                let Ok(rows) = batch.run_tables(&tables, &sql) else {
+                    panic!("full recomputation failed: {at}")
+                };
                 for key in &keys {
                     assert_unique(&rows, key, &at);
                 }
