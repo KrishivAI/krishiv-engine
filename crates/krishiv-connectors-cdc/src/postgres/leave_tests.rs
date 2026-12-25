@@ -302,7 +302,12 @@ async fn a_resumed_start_takes_strays_out_of_the_record_first() {
     };
     // Killed at the first drop: the record has let the table go already.
     let found = members_are(&["a", "gone", "old"]);
-    let out = run(&mut open(&store).await, resume, &[found.clone()]).await;
+    let out = run(
+        &mut open(&store).await,
+        resume,
+        std::slice::from_ref(&found),
+    )
+    .await;
     assert!(out.result.is_err());
     let mut slot = open(&store).await;
     assert!(has_left(&slot, "old") && !has_left(&slot, "a"));
