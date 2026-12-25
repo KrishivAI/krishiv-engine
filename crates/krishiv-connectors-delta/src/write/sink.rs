@@ -1396,7 +1396,11 @@ pub(super) fn commit_create(
         None => Failure::Unknown(err),
     })?;
     match (owner, failed) {
-        (Some(Some(id)), _) if id == write_id => Ok(()),
+        // The create landed although its answer was lost: it gets its checksum too.
+        (Some(Some(id)), _) if id == write_id => {
+            checksum_now(e, None, 0, name);
+            Ok(())
+        }
         (Some(_), None) => Err(Failure::NotCommitted(
             TableOrViewAlreadyExists {
                 relation_name: name.to_owned(),
