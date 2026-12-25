@@ -47,7 +47,8 @@ Status per surface. Anything not listed here is unknown and not supported.
 | `spark-submit` and cluster managers (`master('yarn')`, `spark.executor.*` keys) | not yet | Not provided; a script runs in-process. |
 | Spark Streaming and Structured Streaming APIs in Python | not yet | Not provided. |
 | XML file source (`format('xml')`) | not yet | Fails with DATA_SOURCE_NOT_FOUND: xml. |
-| JDBC data source and Hive support | not yet | Not provided. |
+| JDBC data source | not yet | In no release artifact; a source build [writes to PostgreSQL](../connectors/jdbc.md) from Rust. |
+| Hive support | not yet | Not provided. |
 
 ## Object stores
 

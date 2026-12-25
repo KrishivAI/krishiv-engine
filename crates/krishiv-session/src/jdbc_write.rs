@@ -179,7 +179,10 @@ impl Session {
         let planned = rows.action_analysis().await?;
         let env = &planned.env;
         let (_, physical) = self.physical(&planned.analyzed, env).await?;
-        let physical = if planned.analyzed.single_partition {
+        // Spark coalesces the rows to `numPartitions`. One partition can be kept to; a higher number cannot
+        // (as for `coalesce(n)`), and the threads of the engine decide.
+        let one = checked.options.common.num_partitions == Some(1);
+        let physical = if one || planned.analyzed.single_partition {
             physical.map(PhysicalPlan::gathered)
         } else {
             physical
