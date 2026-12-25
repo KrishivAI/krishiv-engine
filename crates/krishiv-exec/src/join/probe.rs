@@ -1155,7 +1155,7 @@ impl Operator for ProbeOp {
             if let Some(freed) = l.flush.spill_merge(target, ctx).await? {
                 return Ok(freed);
             }
-            let chosen = choose(&l.parts, 0, target);
+            let chosen = choose(&l.parts, 0, target, 0);
             if chosen.is_empty() {
                 // Nothing in memory (the grace phase): leave the consumer's
                 // credit alone, it holds a partition's read-back headroom.
