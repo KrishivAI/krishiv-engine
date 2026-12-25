@@ -844,3 +844,8 @@ mod wire {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
+}

@@ -37,27 +37,18 @@ pub mod task;
 pub mod trigger;
 pub mod watermark;
 
-pub use ack::{BarrierAck, EventTimeStats};
-pub use checkpoint_file::WriterId;
-pub use checkpoint_log::CheckpointLog;
-pub use context::StreamTaskContext;
-pub use delivery::{
-    DeliveryMode, SINK_DELIVERY_OPTION, effective_delivery, requested_delivery,
-    requested_delivery_key,
-};
-pub use late::{EventTimeColumn, LateFiltered, LateSplit, late_filter, late_split};
-pub use late_rows::{
-    LateRowsAlert, LateRowsPolicy, LateRowsTally, QuerySurface, side_output_rows,
-    side_output_schema, side_output_table,
-};
-pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
-pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
-pub use output_mode::{JoinKind, OutputMode, ShapeNode, check_streaming};
-pub use propagate::{OutputWatermark, PropNode, StatefulOpId, operator_views};
-pub use released::ReleasedThrough;
-pub use sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
-};
-pub use source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
-pub use watermark::{START_WATERMARK_US, WatermarkPolicy, WatermarkTracker, floor_to_ms};
+pub use ack::exports::*;
+pub use checkpoint_file::exports::*;
+pub use checkpoint_log::exports::*;
+pub use context::exports::*;
+pub use delivery::exports::*;
+pub use late::exports::*;
+pub use late_rows::exports::*;
+pub use manifest::exports::*;
+pub use operator::exports::*;
+pub use output_mode::exports::*;
+pub use propagate::exports::*;
+pub use released::exports::*;
+pub use sink::exports::*;
+pub use source::exports::*;
+pub use watermark::exports::*;

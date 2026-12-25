@@ -187,6 +187,11 @@ pub trait SplitReader: Send {
     fn position(&self) -> SourceOffset;
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
+}
+
 #[cfg(test)]
 mod tests {
     use arrow_schema::Schema;

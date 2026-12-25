@@ -109,6 +109,11 @@ impl EventTimeStats {
     }
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{BarrierAck, EventTimeStats};
+}
+
 #[cfg(test)]
 mod tests {
     use super::EventTimeStats;

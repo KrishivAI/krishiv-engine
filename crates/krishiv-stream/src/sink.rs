@@ -153,6 +153,14 @@ pub enum TxnPayload {
     Staged(Arc<str>),
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{
+        Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
+        TxnPayload,
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

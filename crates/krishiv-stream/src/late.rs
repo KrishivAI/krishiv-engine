@@ -163,5 +163,10 @@ fn bad(what: &str) -> KrishivError {
     .into()
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{EventTimeColumn, LateFiltered, LateSplit, late_filter, late_split};
+}
+
 #[cfg(test)]
 mod tests;

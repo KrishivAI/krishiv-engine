@@ -228,5 +228,13 @@ impl LateRowsTally {
     }
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{
+        LateRowsAlert, LateRowsPolicy, LateRowsTally, QuerySurface, side_output_rows,
+        side_output_schema, side_output_table,
+    };
+}
+
 #[cfg(test)]
 mod tests;

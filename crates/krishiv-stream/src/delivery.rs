@@ -123,5 +123,13 @@ pub fn effective_delivery(
     }
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{
+        DeliveryMode, SINK_DELIVERY_OPTION, effective_delivery, requested_delivery,
+        requested_delivery_key,
+    };
+}
+
 #[cfg(test)]
 mod tests;

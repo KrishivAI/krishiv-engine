@@ -94,3 +94,8 @@ pub enum EmitStep {
     /// Emission for the trigger ended; checkpoint barriers carry the state snapshots.
     Done(Option<Vec<StateSnapshot>>),
 }
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{EmitStep, EmitTrigger, StreamStateOp};
+}
