@@ -11,64 +11,120 @@ use krishiv_common::error::{KrishivCatalogFailure, KrishivError};
 
 use crate::location::{LocationPolicy, check_location};
 
-/// Passes the file or directory that `file` is, not the path it was opened by, through `policy`: on Linux its real
-/// path from `/proc/self/fd`; elsewhere the entry the path names now must be the open one (same device and inode).
+/// Passes the file or directory that `file` is, not the path it was opened by, through `policy`: its real path as
+/// the system gives it for the open descriptor ([`real_path`]). No path is looked up again.
 /// `what` names the entry in a failure ("metadata file", "warehouse directory").
 ///
 /// # Errors
 /// `KRISHIV_CATALOG_LOCATION_REFUSED` from the policy; `KRISHIV_CATALOG_FAILURE` when the open entry cannot be
-/// identified or the path names another entry by now.
+/// identified, always so on a Unix other than Linux and Apple's.
 pub(crate) fn check_opened(
     catalog: &str,
     file: &File,
-    path: &Path,
     relation: &str,
     policy: &dyn LocationPolicy,
     what: &str,
 ) -> Result<(), KrishivError> {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        use std::os::fd::AsRawFd;
-        let real = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
-        let uri = real.map(|p| format!("file://{}", p.display()));
-        let uri = uri.map_err(|e| {
+        let real = real_path(file).map_err(|e| {
             failure(
                 catalog,
                 relation,
                 format!("its {what} cannot be identified ({})", e.kind()),
             )
         })?;
-        let _ = path;
-        check_location(catalog, relation, &uri, policy)
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        use std::os::unix::fs::MetadataExt;
         check_location(
             catalog,
             relation,
-            &format!("file://{}", path.display()),
+            &format!("file://{}", real.display()),
             policy,
-        )?;
-        let same = match (file.metadata(), std::fs::metadata(path)) {
-            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-            _ => false,
-        };
-        if same {
-            Ok(())
-        } else {
-            Err(failure(
-                catalog,
-                relation,
-                format!("its {what} changed while it was opened"),
-            ))
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (catalog, file, relation, policy, what);
+        Ok(())
+    }
+}
+
+/// The real path of what `file` is, from its descriptor: `/proc/self/fd` on Linux, `F_GETPATH` on Apple's systems.
+#[cfg(unix)]
+fn real_path(file: &File) -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let path = rustix::fs::getpath(file)?;
+        Ok(PathBuf::from(std::ffi::OsString::from_vec(
+            path.into_bytes(),
+        )))
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        let _ = file;
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// The names of the entries of the open directory `dir` (`at` its path, for the systems that list by path only), with
+/// whether each is a directory, links followed. Names that are not UTF-8 are left out.
+///
+/// # Errors
+/// The listing's.
+pub(crate) fn list(dir: &File, at: &Path) -> std::io::Result<Vec<(String, bool)>> {
+    let mut out = Vec::new();
+    #[cfg(unix)]
+    {
+        let _ = at;
+        for entry in rustix::fs::Dir::read_from(dir)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if name != "." && name != ".." {
+                let is_dir = kind(dir, name) == Some(rustix::fs::FileType::Directory);
+                out.push((name.to_owned(), is_dir));
+            }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (catalog, file, path, relation, policy, what);
-        Ok(())
+        let _ = dir;
+        for entry in std::fs::read_dir(at)? {
+            let Ok(name) = entry?.file_name().into_string() else {
+                continue;
+            };
+            let is_dir = std::fs::metadata(at.join(&name)).is_ok_and(|m| m.is_dir());
+            out.push((name, is_dir));
+        }
     }
+    Ok(out)
+}
+
+/// Whether `name` in the open directory `dir` (`at` its path) is a regular file, links followed.
+pub(crate) fn has_file(dir: &File, at: &Path, name: &str) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = at;
+        kind(dir, name) == Some(rustix::fs::FileType::RegularFile)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        at.join(name).is_file()
+    }
+}
+
+/// The type of the entry `name` of the open directory `dir`, links followed; `None` when it cannot be read.
+#[cfg(unix)]
+fn kind(dir: &File, name: &str) -> Option<rustix::fs::FileType> {
+    let stat = rustix::fs::statat(dir, name, rustix::fs::AtFlags::empty()).ok()?;
+    Some(rustix::fs::FileType::from_raw_mode(stat.st_mode))
 }
 
 /// A path that names what `file` is (a directory opened earlier): on Linux `/proc/self/fd/<fd>`, so the entries

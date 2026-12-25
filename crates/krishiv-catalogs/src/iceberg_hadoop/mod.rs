@@ -25,7 +25,7 @@ use std::sync::Arc;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 
 use crate::location::LocationPolicy;
-use crate::opened::{anchored, check_opened, failure, open_nonblocking};
+use crate::opened::{anchored, check_opened, failure, has_file, list, open_nonblocking};
 
 #[cfg(test)]
 mod tests;
@@ -73,8 +73,8 @@ impl std::fmt::Debug for HadoopWarehouse {
 
 /// An open directory and the path that reaches entries inside it.
 struct Dir {
-    /// Held open: `at` reaches the entries through this descriptor on Linux.
-    _held: File,
+    /// Its entries are listed through this descriptor, and `at` reaches them through it on Linux.
+    file: File,
     /// Entries below are reached through this path (the open descriptor on Linux).
     at: PathBuf,
 }
@@ -193,12 +193,7 @@ impl HadoopWarehouse {
 
     /// Opens directory `path` (reached as `at`) and checks what was opened; `None` when it is not there or is
     /// not a directory.
-    fn open_dir(
-        &self,
-        at: &Path,
-        shown: &Path,
-        relation: &str,
-    ) -> Result<Option<Dir>, KrishivError> {
+    fn open_dir(&self, at: &Path, relation: &str) -> Result<Option<Dir>, KrishivError> {
         let file = match open_nonblocking(at) {
             Ok(f) => f,
             Err(e)
@@ -223,7 +218,6 @@ impl HadoopWarehouse {
         check_opened(
             &self.catalog,
             &file,
-            shown,
             relation,
             &*self.policy,
             "warehouse directory",
@@ -233,13 +227,13 @@ impl HadoopWarehouse {
             _ => return Ok(None),
         }
         let at = anchored(&file, at);
-        Ok(Some(Dir { _held: file, at }))
+        Ok(Some(Dir { file, at }))
     }
 
     /// The warehouse directory, which must exist.
     fn open_root(&self, relation: &str) -> Result<(Dir, PathBuf), KrishivError> {
         let root = self.local()?;
-        match self.open_dir(root, root, relation)? {
+        match self.open_dir(root, relation)? {
             Some(dir) => Ok((dir, root.to_path_buf())),
             None => Err(failure(
                 &self.catalog,
@@ -258,7 +252,7 @@ impl HadoopWarehouse {
             }
             let at = dir.at.join(part);
             shown.push(part);
-            match self.open_dir(&at, &shown, relation)? {
+            match self.open_dir(&at, relation)? {
                 Some(next) => dir = next,
                 None => return Ok(None),
             }
@@ -278,29 +272,15 @@ impl HadoopWarehouse {
                 ),
             )
         };
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(&dir.at).map_err(fail)? {
-            let entry = entry.map_err(fail)?;
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            let is_dir = std::fs::metadata(dir.at.join(&name)).is_ok_and(|m| m.is_dir());
-            out.push((name, is_dir));
-        }
+        let mut out = list(&dir.file, &dir.at).map_err(fail)?;
         out.sort();
         Ok(out)
     }
 
-    /// Whether directory `name` of `dir` (shown as `shown`) is a table: its `metadata/` holds a `*.metadata.json`.
-    fn is_table(
-        &self,
-        dir: &Dir,
-        shown: &Path,
-        name: &str,
-        relation: &str,
-    ) -> Result<bool, KrishivError> {
+    /// Whether directory `name` of `dir` is a table: its `metadata/` holds a `*.metadata.json`.
+    fn is_table(&self, dir: &Dir, name: &str, relation: &str) -> Result<bool, KrishivError> {
         let at = dir.at.join(name).join("metadata");
-        let Some(meta) = self.open_dir(&at, &shown.join(name).join("metadata"), relation)? else {
+        let Some(meta) = self.open_dir(&at, relation)? else {
             return Ok(false);
         };
         Ok(self
@@ -316,16 +296,15 @@ impl HadoopWarehouse {
     fn listed_as(
         &self,
         dir: &Dir,
-        shown: &Path,
         name: &str,
         relation: &str,
     ) -> Result<Option<bool>, KrishivError> {
         // The entry itself is opened and checked first: a link out need hold no `metadata/`.
         let found = self
-            .open_dir(&dir.at.join(name), &shown.join(name), relation)
+            .open_dir(&dir.at.join(name), relation)
             .and_then(|entry| {
                 entry
-                    .map(|_| self.is_table(dir, shown, name, relation))
+                    .map(|_| self.is_table(dir, name, relation))
                     .transpose()
             });
         match found {
@@ -350,12 +329,12 @@ impl HadoopWarehouse {
         parent: &[String],
     ) -> Result<Option<Vec<Vec<String>>>, KrishivError> {
         let relation = self.relation(parent, None);
-        let Some((dir, shown)) = self.namespace_dir(parent, &relation)? else {
+        let Some((dir, _)) = self.namespace_dir(parent, &relation)? else {
             return Ok(None);
         };
         let mut out = Vec::new();
         for (name, is_dir) in self.entries(&dir, &relation)? {
-            if is_dir && self.listed_as(&dir, &shown, &name, &relation)? == Some(false) {
+            if is_dir && self.listed_as(&dir, &name, &relation)? == Some(false) {
                 let mut ns = parent.to_vec();
                 ns.push(name);
                 out.push(ns);
@@ -373,12 +352,12 @@ impl HadoopWarehouse {
             return Ok(None);
         }
         let relation = self.relation(namespace, None);
-        let Some((dir, shown)) = self.namespace_dir(namespace, &relation)? else {
+        let Some((dir, _)) = self.namespace_dir(namespace, &relation)? else {
             return Ok(None);
         };
         let mut out = Vec::new();
         for (name, is_dir) in self.entries(&dir, &relation)? {
-            if is_dir && self.listed_as(&dir, &shown, &name, &relation)? == Some(true) {
+            if is_dir && self.listed_as(&dir, &name, &relation)? == Some(true) {
                 out.push(name);
             }
         }
@@ -398,12 +377,12 @@ impl HadoopWarehouse {
         let Some((parent, shown)) = self.walk(&outer, relation)? else {
             return Ok(None);
         };
-        if !is_entry_name(last) || self.is_table(&parent, &shown, last, relation)? {
+        if !is_entry_name(last) || self.is_table(&parent, last, relation)? {
             return Ok(None);
         }
         let at = parent.at.join(last.as_str());
         Ok(self
-            .open_dir(&at, &shown.join(last.as_str()), relation)?
+            .open_dir(&at, relation)?
             .map(|d| (d, shown.join(last.as_str()))))
     }
 
@@ -431,7 +410,7 @@ impl HadoopWarehouse {
             format!("v{version}.metadata.json.gz"),
         ]
         .into_iter()
-        .find(|n| dir.at.join(n).is_file())
+        .find(|n| has_file(&dir.file, &dir.at, n))
     }
 
     /// The version the hint names, `None` when it is missing or not a number.
@@ -443,7 +422,6 @@ impl HadoopWarehouse {
         check_opened(
             &self.catalog,
             &file,
-            &at,
             relation,
             &*self.policy,
             "version hint",

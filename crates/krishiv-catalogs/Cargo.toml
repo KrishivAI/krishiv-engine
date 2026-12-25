@@ -49,6 +49,7 @@ session = [
     "dep:async-trait",
     "dep:flate2",
     "dep:libc",
+    "dep:rustix",
     "tokio/rt",
 ]
 # Declared `unity` catalogs on the session's registry (design 0.4-unity §3).
@@ -137,11 +138,13 @@ picky-asn1 = { workspace = true, optional = true }
 picky-asn1-der = { workspace = true, optional = true }
 picky-krb = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+# Gzip-compressed metadata files of the catalogs without a server (feature `session`).
+flate2 = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
-# Gzip-compressed metadata files of the catalogs without a server (feature `session`).
-flate2 = { workspace = true, optional = true }
+# The path of an open file on macOS, and listings of an open directory (feature `session`).
+rustix = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["alloc", "executor"] }
