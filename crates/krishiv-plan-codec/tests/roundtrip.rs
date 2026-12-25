@@ -1895,10 +1895,9 @@ fn a_write_at_a_fixed_version_is_refused_and_never_sent_to_main() {
 }
 
 #[test]
-fn a_write_branch_without_a_name_is_corrupt() {
-    let bytes = encode(&write_to(Canonical::Branch(String::new()))).unwrap();
+fn a_write_branch_without_a_name_is_not_encoded() {
     assert_eq!(
-        decode(&bytes).unwrap_err(),
-        CodecError::Corrupt("a write branch without its name or its table".to_owned())
+        encode(&write_to(Canonical::Branch(String::new()))).unwrap_err(),
+        CodecError::Unsupported("a write to a branch without a name".to_owned())
     );
 }

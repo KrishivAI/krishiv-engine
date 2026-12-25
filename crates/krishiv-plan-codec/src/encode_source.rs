@@ -31,6 +31,9 @@ pub(crate) fn write_branch(source: &ReadSource) -> Result<Option<String>> {
             ..
         } => match target {
             Canonical::Current => Ok(None),
+            Canonical::Branch(name) if name.is_empty() => Err(CodecError::Unsupported(
+                "a write to a branch without a name".to_owned(),
+            )),
             Canonical::Branch(name) => Ok(Some(name.clone())),
             // A fixed version, or a target this encoder does not know:
             // dropping it here would commit to main.

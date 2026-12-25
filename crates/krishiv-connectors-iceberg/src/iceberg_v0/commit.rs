@@ -767,9 +767,6 @@ impl Loop<'_> {
 
     /// §7.3 steps 2 and 3 against the refreshed table `m` (`validate.rs`).
     async fn validate(&self, m: &TableMetadata) -> Result<(), End> {
-        if !self.validation.runs() {
-            return Ok(());
-        }
         // The write was checked against a snapshot of its ref: a ref dropped since must not be made
         // again from the table's other lineage by the next attempt.
         if !self.makes_branch && self.s0.is_some() && self.head(m) == Some(None) {
@@ -781,6 +778,9 @@ impl Loop<'_> {
                     self.ids.branch
                 ),
             ));
+        }
+        if !self.validation.runs() {
+            return Ok(());
         }
         match validate(
             self.cx.io,

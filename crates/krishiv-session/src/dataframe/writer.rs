@@ -597,7 +597,9 @@ impl DataFrameWriter {
 /// no table and no files behind. `append` is `INSERT INTO .. BY NAME`;
 /// `replace` and `create_or_replace` need `using("delta")` and replace a
 /// Delta table in place; `overwrite_partitions` writes a declared catalog's
-/// table; `overwrite`, and `overwrite_partitions` of any other table, fail
+/// table. `overwrite(condition)` is supported for some tables and conditions
+/// (see [`DataFrameWriterV2::overwrite`]). Where it is not, and for
+/// `overwrite_partitions` of any other table, the write fails
 /// with `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `cluster_by`
 /// fails the same way at the write, except for `append`, which ignores it.
 #[derive(Debug, Clone)]

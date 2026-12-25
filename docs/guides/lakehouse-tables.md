@@ -70,6 +70,7 @@ spark.read.option("branch", "audit").table("lake.sales.orders")
 - **Several versions in one query** are allowed, for example a table joined with its own branch.
 - **Iceberg's options** `snapshot-id`, `as-of-timestamp` and `tag` work with the Spark 3.5 and 4.0 profiles. From 4.1 on
   they are refused, as Iceberg does there: use `versionAsOf` or `timestampAsOf`.
+  Unlike `versionAsOf`, these options read with the table's current columns.
 - **Not found.** A snapshot or branch that does not exist is `KRISHIV_TIME_TRAVEL_NOT_FOUND`.
 - **Writes.** See [Writing to a branch](#writing-to-a-branch-of-an-iceberg-table). A tag and a snapshot are read-only.
 
