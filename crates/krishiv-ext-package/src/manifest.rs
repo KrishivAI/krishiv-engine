@@ -60,9 +60,6 @@ pub struct Provides {
     /// Names of the SQL functions.
     #[serde(default)]
     pub functions: Vec<String>,
-    /// Names of the data sources.
-    #[serde(default)]
-    pub sources: Vec<String>,
 }
 
 /// The checked manifest of a package.
@@ -114,17 +111,12 @@ impl Manifest {
             return Err("a native extension lists its platforms".into());
         }
         unique("capability", &self.capabilities)?;
-        let provides = &self.provides;
-        if provides.functions.is_empty() && provides.sources.is_empty() {
+        let functions = &self.provides.functions;
+        if functions.is_empty() {
             return Err("the extension provides nothing".into());
         }
-        for (kind, names) in [
-            ("function", &provides.functions),
-            ("source", &provides.sources),
-        ] {
-            names.iter().try_for_each(|name| check_name(name))?;
-            unique(kind, names)?;
-        }
+        functions.iter().try_for_each(|name| check_name(name))?;
+        unique("function", functions)?;
         Ok(())
     }
 
@@ -143,7 +135,7 @@ impl Manifest {
     }
 }
 
-/// A name of an extension, function or source: `[a-z][a-z0-9_]*`, at most 64 characters.
+/// A name of an extension or function: `[a-z][a-z0-9_]*`, at most 64 characters.
 pub(crate) fn check_name(name: &str) -> Result<(), String> {
     let plain = name.starts_with(|c: char| c.is_ascii_lowercase())
         && name
