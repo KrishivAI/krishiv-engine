@@ -1,0 +1,1117 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "cases": {
+  "view_infer": [
+   {
+    "step": "CREATE TEMPORARY VIEW v USING krange OPTIONS (n '2', Extra 'x')"
+   },
+   {
+    "step": "SELECT * FROM v",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{\"extra\": \"x\", \"n\": \"2\"}"
+     ],
+     [
+      1,
+      "{\"extra\": \"x\", \"n\": \"2\"}"
+     ]
+    ]
+   },
+   {
+    "step": "INSERT INTO v VALUES (1, 'a')",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {
+       "extra": "x",
+       "n": "2"
+      },
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "view_columns_match": [
+   {
+    "step": "CREATE TEMPORARY VIEW v (id BIGINT, opts STRING) USING krange"
+   },
+   {
+    "step": "SELECT * FROM v",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "view_columns_other_case": [
+   {
+    "step": "CREATE TEMPORARY VIEW v (ID BIGINT, Opts STRING) USING krange"
+   },
+   {
+    "step": "SELECT * FROM v",
+    "schema": "struct<ID:bigint,Opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "view_columns_other_type": [
+   {
+    "step": "CREATE TEMPORARY VIEW v (id INT, opts STRING) USING krange"
+   },
+   {
+    "step": "SELECT * FROM v",
+    "schema": "struct<id:int,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "view_columns_other_name": [
+   {
+    "step": "CREATE TEMPORARY VIEW v (a BIGINT, b STRING) USING krange"
+   },
+   {
+    "step": "SELECT * FROM v",
+    "schema": "struct<a:bigint,b:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "view_columns_fewer": [
+   {
+    "step": "CREATE TEMPORARY VIEW v (id BIGINT) USING krange"
+   },
+   {
+    "step": "SELECT * FROM v",
+    "error": {
+     "class": "PythonException",
+     "condition": "PYTHON_EXCEPTION",
+     "sqlstate": "38000",
+     "message": "An exception was thrown from the Python worker:"
+    }
+   }
+  ],
+  "view_provider_upper_case": [
+   {
+    "step": "CREATE TEMPORARY VIEW v USING KRANGE"
+   },
+   {
+    "step": "SELECT id FROM v",
+    "schema": "struct<id:bigint>",
+    "rows": [
+     [
+      0
+     ],
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "table_infer": [
+   {
+    "step": "CREATE TABLE t USING krange OPTIONS (n '2', Extra 'x')"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   },
+   {
+    "step": "DESCRIBE TABLE t",
+    "schema": "struct<col_name:string,data_type:string,comment:string>",
+    "rows": [
+     [
+      "id",
+      "bigint",
+      null
+     ],
+     [
+      "opts",
+      "string",
+      null
+     ]
+    ]
+   },
+   {
+    "step": "DESCRIBE TABLE EXTENDED t",
+    "schema": "struct<col_name:string,data_type:string,comment:string>",
+    "rows": [
+     [
+      "# Detailed Table Information",
+      "",
+      ""
+     ],
+     [
+      "",
+      "",
+      ""
+     ],
+     [
+      "Catalog",
+      "spark_catalog",
+      ""
+     ],
+     [
+      "Database",
+      "default",
+      ""
+     ],
+     [
+      "Namespace",
+      "default",
+      ""
+     ],
+     [
+      "Table Properties",
+      "[]",
+      ""
+     ],
+     [
+      "Table",
+      "t",
+      ""
+     ],
+     [
+      "Type",
+      "MANAGED",
+      ""
+     ],
+     [
+      "id",
+      "bigint",
+      null
+     ],
+     [
+      "opts",
+      "string",
+      null
+     ]
+    ]
+   },
+   {
+    "step": "SHOW CREATE TABLE t",
+    "schema": "struct<createtab_stmt:string>",
+    "rows": [
+     [
+      "CREATE TABLE spark_catalog.default.t (\n  id BIGINT,\n  opts STRING COLLATE UTF8_BINARY)\n"
+     ]
+    ]
+   },
+   {
+    "step": "SHOW TABLES",
+    "schema": "struct<namespace:string,tableName:string,isTemporary:boolean>",
+    "rows": [
+     [
+      "default",
+      "t",
+      false
+     ]
+    ]
+   },
+   {
+    "step": "CREATE TABLE t USING krange",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "TABLE_OR_VIEW_ALREADY_EXISTS",
+     "sqlstate": "42P07",
+     "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `default`.`t` because it already exists."
+    }
+   },
+   {
+    "step": "CREATE TABLE IF NOT EXISTS t USING krange"
+   },
+   {
+    "step": "REFRESH TABLE t"
+   },
+   {
+    "step": "DROP TABLE t"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t` cannot be found. Verify the spelling and correctness of the schema and catalog."
+    }
+   }
+  ],
+  "table_columns_match": [
+   {
+    "step": "CREATE TABLE t (id BIGINT, opts STRING) USING krange"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "table_columns_other_type": [
+   {
+    "step": "CREATE TABLE t (id INT, opts STRING) USING krange"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<id:int,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "table_columns_other_name": [
+   {
+    "step": "CREATE TABLE t (a BIGINT, b STRING) USING krange"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<a:bigint,b:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "table_columns_fewer": [
+   {
+    "step": "CREATE TABLE t (id BIGINT) USING krange"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "error": {
+     "class": "PythonException",
+     "condition": "PYTHON_EXCEPTION",
+     "sqlstate": "38000",
+     "message": "An exception was thrown from the Python worker:"
+    }
+   }
+  ],
+  "table_password_option": [
+   {
+    "step": "CREATE TABLE t USING krange OPTIONS (password 'hunter2', url 'http://u:pw@h/x')"
+   },
+   {
+    "step": "DESCRIBE TABLE EXTENDED t",
+    "schema": "struct<col_name:string,data_type:string,comment:string>",
+    "rows": [
+     [
+      "# Detailed Table Information",
+      "",
+      ""
+     ],
+     [
+      "",
+      "",
+      ""
+     ],
+     [
+      "Catalog",
+      "spark_catalog",
+      ""
+     ],
+     [
+      "Database",
+      "default",
+      ""
+     ],
+     [
+      "Namespace",
+      "default",
+      ""
+     ],
+     [
+      "Table Properties",
+      "[]",
+      ""
+     ],
+     [
+      "Table",
+      "t",
+      ""
+     ],
+     [
+      "Type",
+      "MANAGED",
+      ""
+     ],
+     [
+      "id",
+      "bigint",
+      null
+     ],
+     [
+      "opts",
+      "string",
+      null
+     ]
+    ]
+   },
+   {
+    "step": "SHOW CREATE TABLE t",
+    "schema": "struct<createtab_stmt:string>",
+    "rows": [
+     [
+      "CREATE TABLE spark_catalog.default.t (\n  id BIGINT,\n  opts STRING COLLATE UTF8_BINARY)\n"
+     ]
+    ]
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "table_path_option": [
+   {
+    "step": "CREATE TABLE t USING krange OPTIONS (path '<tmp>/p')"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   },
+   {
+    "step": "DESCRIBE TABLE EXTENDED t",
+    "schema": "struct<col_name:string,data_type:string,comment:string>",
+    "rows": [
+     [
+      "# Detailed Table Information",
+      "",
+      ""
+     ],
+     [
+      "",
+      "",
+      ""
+     ],
+     [
+      "Catalog",
+      "spark_catalog",
+      ""
+     ],
+     [
+      "Database",
+      "default",
+      ""
+     ],
+     [
+      "Namespace",
+      "default",
+      ""
+     ],
+     [
+      "Table Properties",
+      "[]",
+      ""
+     ],
+     [
+      "Table",
+      "t",
+      ""
+     ],
+     [
+      "Type",
+      "MANAGED",
+      ""
+     ],
+     [
+      "id",
+      "bigint",
+      null
+     ],
+     [
+      "opts",
+      "string",
+      null
+     ]
+    ]
+   }
+  ],
+  "table_location": [
+   {
+    "step": "CREATE TABLE t USING krange LOCATION '<tmp>/loc'"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   },
+   {
+    "step": "DESCRIBE TABLE EXTENDED t",
+    "schema": "struct<col_name:string,data_type:string,comment:string>",
+    "rows": [
+     [
+      "# Detailed Table Information",
+      "",
+      ""
+     ],
+     [
+      "",
+      "",
+      ""
+     ],
+     [
+      "Catalog",
+      "spark_catalog",
+      ""
+     ],
+     [
+      "Database",
+      "default",
+      ""
+     ],
+     [
+      "Namespace",
+      "default",
+      ""
+     ],
+     [
+      "Table Properties",
+      "[]",
+      ""
+     ],
+     [
+      "Table",
+      "t",
+      ""
+     ],
+     [
+      "Type",
+      "MANAGED",
+      ""
+     ],
+     [
+      "id",
+      "bigint",
+      null
+     ],
+     [
+      "opts",
+      "string",
+      null
+     ]
+    ]
+   }
+  ],
+  "insert": [
+   {
+    "step": "CREATE TABLE t USING krange"
+   },
+   {
+    "step": "INSERT INTO t VALUES (1, 'a')",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "INSERT INTO t (opts, id) VALUES ('b', 2)",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        2,
+        "b"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "INSERT INTO t BY NAME SELECT 'c' AS opts, 3 AS id",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        3,
+        "c"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "INSERT INTO t VALUES (CAST(4 AS INT), 5)",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        4,
+        "5"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "INSERT INTO t (id) VALUES (6)",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        6,
+        null
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "INSERT INTO t VALUES (7)",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS",
+     "sqlstate": "21S01",
+     "message": "[INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS] Cannot write to `spark_catalog`.`default`.`t`, the reason is not enough data columns:"
+    }
+   },
+   {
+    "step": "INSERT INTO t VALUES ('x', 'a')",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+     "sqlstate": "KD000",
+     "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `spark_catalog`.`default`.`t`: Cannot safely cast `id` \"STRING\" to \"BIGINT\". SQLSTATE: KD000"
+    }
+   },
+   {
+    "step": "INSERT OVERWRITE t VALUES (8, 'o')",
+    "writes": [
+     {
+      "overwrite": true,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        8,
+        "o"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "INSERT INTO t PARTITION (id = 1) VALUES ('p')",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "NON_PARTITION_COLUMN",
+     "sqlstate": "42000",
+     "message": "[NON_PARTITION_COLUMN] PARTITION clause cannot contain the non-partition column: `id`. SQLSTATE: 42000"
+    }
+   },
+   {
+    "step": "INSERT INTO t REPLACE WHERE id = 1 VALUES (1, 'r')",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+     "sqlstate": "0A000",
+     "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `spark_catalog`.`default`.`t` does not support overwrite by filter in batch mode. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000;"
+    }
+   }
+  ],
+  "unknown_provider_view": [
+   {
+    "step": "CREATE TEMPORARY VIEW v USING nosuchsource",
+    "error": {
+     "class": "org.apache.spark.SparkClassNotFoundException",
+     "message": "[DATA_SOURCE_NOT_FOUND] Failed to find the data source: nosuchsource. Make sure the provider name is correct and the package is properly registered and compatible with your Spark version. SQLSTATE: 42K02"
+    }
+   }
+  ],
+  "unknown_provider_table": [
+   {
+    "step": "CREATE TABLE t USING nosuchsource",
+    "error": {
+     "class": "org.apache.spark.SparkClassNotFoundException",
+     "message": "[DATA_SOURCE_NOT_FOUND] Failed to find the data source: nosuchsource. Make sure the provider name is correct and the package is properly registered and compatible with your Spark version. SQLSTATE: 42K02"
+    }
+   }
+  ],
+  "unknown_dotted_provider": [
+   {
+    "step": "CREATE TABLE t USING no.such.Source",
+    "error": {
+     "class": "org.apache.spark.SparkClassNotFoundException",
+     "message": "[DATA_SOURCE_NOT_FOUND] Failed to find the data source: no.such.Source. Make sure the provider name is correct and the package is properly registered and compatible with your Spark version. SQLSTATE: 42K02"
+    }
+   }
+  ],
+  "unsupported": [
+   {
+    "step": "CREATE TABLE t USING krange"
+   },
+   {
+    "step": "CREATE TABLE c USING krange AS SELECT 1L AS id, 'a' AS opts",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "REPLACE TABLE t USING krange"
+   },
+   {
+    "step": "CREATE OR REPLACE TABLE t USING krange"
+   },
+   {
+    "step": "REPLACE TABLE t USING krange AS SELECT 1L AS id, 'a' AS opts",
+    "writes": [
+     {
+      "overwrite": true,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "CREATE TABLE l LIKE t",
+    "error": {
+     "class": "UnsupportedOperationException",
+     "message": "spark_catalog does not support CREATE TABLE LIKE"
+    }
+   },
+   {
+    "step": "ALTER TABLE t ADD COLUMNS (z INT)"
+   },
+   {
+    "step": "ALTER TABLE t SET TBLPROPERTIES (k = 'v')"
+   },
+   {
+    "step": "COMMENT ON TABLE t IS 'c'"
+   },
+   {
+    "step": "MSCK REPAIR TABLE t",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "NOT_SUPPORTED_COMMAND_FOR_V2_TABLE",
+     "sqlstate": "0A000",
+     "message": "[NOT_SUPPORTED_COMMAND_FOR_V2_TABLE] MSCK REPAIR TABLE is not supported for v2 tables. SQLSTATE: 0A000"
+    }
+   },
+   {
+    "step": "ANALYZE TABLE t COMPUTE STATISTICS",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "NOT_SUPPORTED_COMMAND_FOR_V2_TABLE",
+     "sqlstate": "0A000",
+     "message": "[NOT_SUPPORTED_COMMAND_FOR_V2_TABLE] ANALYZE TABLE is not supported for v2 tables. SQLSTATE: 0A000"
+    }
+   },
+   {
+    "step": "TRUNCATE TABLE t",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1121",
+     "message": "Table does not support truncates: krange."
+    }
+   },
+   {
+    "step": "SHOW PARTITIONS t",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "INVALID_PARTITION_OPERATION.PARTITION_MANAGEMENT_IS_UNSUPPORTED",
+     "sqlstate": "42601",
+     "message": "[INVALID_PARTITION_OPERATION.PARTITION_MANAGEMENT_IS_UNSUPPORTED] The partition command is invalid. Table `spark_catalog`.`default`.`t` does not support partition management. SQLSTATE: 42601; line 1 pos 16;"
+    }
+   },
+   {
+    "step": "UPDATE t SET id = 1",
+    "error": {
+     "class": "UnsupportedOperationException",
+     "condition": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+     "sqlstate": "0A000",
+     "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `spark_catalog`.`default`.`t` does not support UPDATE TABLE. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000"
+    }
+   },
+   {
+    "step": "DELETE FROM t WHERE id = 1",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1121",
+     "message": "Table does not support deletes: krange."
+    }
+   },
+   {
+    "step": "SELECT * FROM t VERSION AS OF 1",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "UNSUPPORTED_FEATURE.TIME_TRAVEL",
+     "sqlstate": "0A000",
+     "message": "[UNSUPPORTED_FEATURE.TIME_TRAVEL] The feature is not supported: Time travel on the relation: `default`.`t`. SQLSTATE: 0A000"
+    }
+   }
+  ],
+  "partitioned_by": [
+   {
+    "step": "CREATE TABLE t (id BIGINT, opts STRING) USING krange PARTITIONED BY (opts)"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "clustered_by": [
+   {
+    "step": "CREATE TABLE t (id BIGINT, opts STRING) USING krange CLUSTERED BY (id) INTO 2 BUCKETS"
+   }
+  ],
+  "default_source_conf": [
+   {
+    "step": "SET spark.sql.sources.default=krange",
+    "schema": "struct<key:string,value:string>",
+    "rows": [
+     [
+      "spark.sql.sources.default",
+      "krange"
+     ]
+    ]
+   },
+   {
+    "step": "CREATE TABLE t (id BIGINT, opts STRING)"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ],
+  "builtin_name_clash": [
+   {
+    "step": "CREATE TABLE t (id BIGINT) USING parquet"
+   },
+   {
+    "step": "SELECT * FROM t",
+    "schema": "struct<id:bigint>",
+    "rows": []
+   }
+  ],
+  "dataframe": [
+   {
+    "step": "load(b)",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{\"path\": \"<tmp>/b\"}"
+     ],
+     [
+      1,
+      "{\"path\": \"<tmp>/b\"}"
+     ]
+    ]
+   },
+   {
+    "step": "option(path,a).load()",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{\"path\": \"<tmp>/a\"}"
+     ],
+     [
+      1,
+      "{\"path\": \"<tmp>/a\"}"
+     ]
+    ]
+   },
+   {
+    "step": "option(path,a).load(b)",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1306",
+     "message": "There is a 'path' or 'paths' option set and load() is called with path parameters. Either remove the path option if it's the same as the path parameter, or add it to the load() parameter if you do want to read multiple paths. To ignore this check, set 'spark.sql.legacy.pathOptionBehavior.enabled' to 'true'."
+    }
+   },
+   {
+    "step": "save(p) append",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {
+       "path": "<tmp>/p"
+      },
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "saveAsTable(s)",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "writeTo(w).create()",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "catalog.createTable(k)",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   },
+   {
+    "step": "sql CREATE TABLE t"
+   },
+   {
+    "step": "insertInto(t)",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "step": "writeTo(t).append()",
+    "writes": [
+     {
+      "overwrite": false,
+      "schema": "struct<id:bigint,opts:string>",
+      "options": {},
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "register_parquet": [
+   {
+    "step": "register parquet",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "DATA_SOURCE_ALREADY_EXISTS",
+     "sqlstate": "42710",
+     "message": "[DATA_SOURCE_ALREADY_EXISTS] Data source 'parquet' already exists. Please choose a different name for the new data source. SQLSTATE: 42710"
+    }
+   },
+   {
+    "step": "format(parquet).load()",
+    "error": {
+     "class": "AnalysisException",
+     "condition": "UNABLE_TO_INFER_SCHEMA",
+     "sqlstate": "42KD9",
+     "message": "[UNABLE_TO_INFER_SCHEMA] Unable to infer schema for Parquet. It must be specified manually. SQLSTATE: 42KD9"
+    }
+   }
+  ],
+  "register_delta": [
+   {
+    "step": "register delta"
+   },
+   {
+    "step": "format(delta).load()",
+    "schema": "struct<id:bigint,opts:string>",
+    "rows": [
+     [
+      0,
+      "{}"
+     ],
+     [
+      1,
+      "{}"
+     ]
+    ]
+   }
+  ]
+ }
+}

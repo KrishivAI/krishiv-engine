@@ -1,0 +1,27 @@
+[package]
+name = "krishiv-ext-package"
+description = "Extension packages of Krishiv: the .kext format, its manifest, the publisher allow list and the local store"
+readme = "README.md"
+keywords.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2.workspace = true
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+serde = { workspace = true, features = ["derive", "std"] }
+sha2.workspace = true
+sigstore-verify.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

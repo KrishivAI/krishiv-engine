@@ -162,3 +162,6 @@ AccessControl	READ	SHOW GRANTS
 AccessControl	READ	SHOW GRANTS ON SCHEMA s TO user:ana
 Undrop	DDL	UNDROP TABLE c.s.t WITH ID 'abc'
 ShowDropped	READ	SHOW TABLES DROPPED IN c.s
+InstallExtension	ADMIN	INSTALL geo FROM '/x/geo.kext'
+LoadExtension	ADMIN	LOAD geo
+ShowExtensions	READ	SHOW EXTENSIONS

@@ -39,6 +39,16 @@ impl Session {
             && !self.temp_entry_of(name, env)
         {
             if table.view.is_none() {
+                // A connector's table has no files: only INSERT writes it, and nothing measures it.
+                if crate::table_commands::connector_tables::is_connector_table(&table)
+                    && (operation == "ANALYZE TABLE"
+                        || (access == Access::Write
+                            && !matches!(operation, "INSERT" | "INSERT OVERWRITE")))
+                {
+                    return Err(crate::table_commands::connector_tables::refused(
+                        &table, name, operation,
+                    ));
+                }
                 // INSERT writes through the Delta writer (`delta_writes.rs`), DELETE, UPDATE and
                 // MERGE through its row-level table (`row_level.rs`, `merge.rs`); the other writes
                 // are refused by name (a read command never reaches here as a write).
@@ -280,6 +290,9 @@ impl Session {
         // A Delta table's defaults are the log's now, not the entry's copy (and a table by path has none).
         let table = self.with_logged_defaults(table, &env).await?;
         if replace {
+            if crate::table_commands::connector_tables::is_connector_table(&table) {
+                return Err(table_operation(&name, "overwrite by filter in batch mode"));
+            }
             if c.replace_where.is_some() {
                 // Spark 4.3.0 runs REPLACE WHERE on DSv2 tables only; a Parquet or Hive table (every table
                 // here) fails with this class, with or without a column list
@@ -302,6 +315,15 @@ impl Session {
                 return Err(view_insert::unknown_operation(operation));
             }
             return Err(table_operation(&name, operation));
+        }
+        // Spark: a source's table has no partition column, so the first one named is refused.
+        if let Some(part) = c.partition.as_ref().and_then(|p| p.parts.first())
+            && crate::table_commands::connector_tables::is_connector_table(&table)
+        {
+            return Err(krishiv_common::error::NonPartitionColumn {
+                column_name: crate::partitions::quote_identifier(&part.key.value),
+            }
+            .into());
         }
         let statics = match &c.partition {
             None => Vec::new(),
@@ -678,6 +700,16 @@ impl Session {
             return written
                 .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
         }
+        if crate::table_commands::connector_tables::is_connector_table(table) {
+            if dry {
+                return Ok(());
+            }
+            let written = self.insert_connector(table, &df, target).await;
+            self.state.catalog.store.bump();
+            self.forget_cached(name);
+            return written
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
         let _ = reads_target;
         let key = target
             .options
@@ -922,6 +954,20 @@ impl Session {
             && self.keyed_retry_is_done(&name, &spec, mode, &env).await?
         {
             return Ok(());
+        }
+        // The SDK has no create step, and an overwrite here would leave a file table in its place.
+        if matches!(mode, SaveMode::Append | SaveMode::Overwrite)
+            && !self.temp_entry_of(&name, &env)
+            && self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some_and(|t| crate::table_commands::connector_tables::is_connector_table(&t))
+        {
+            self.authorize_table_write(&name, mode == SaveMode::Overwrite, &env)
+                .await?;
+            return Err(table_operation(&name, "saveAsTable"));
         }
         match (mode, exists) {
             (SaveMode::Ignore, true) => {

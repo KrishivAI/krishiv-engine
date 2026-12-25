@@ -40,5 +40,6 @@
   "run-krishiv-in-docker": "Run Krishiv in Docker",
   "local-lakehouse-docker-compose": "Local lakehouse with docker compose",
   "incremental-views": "Incremental materialized views",
-  "streaming-queries-rust": "Streaming queries from Rust (preview)"
+  "streaming-queries-rust": "Streaming queries from Rust (preview)",
+  "extensions": "Install extensions"
 }

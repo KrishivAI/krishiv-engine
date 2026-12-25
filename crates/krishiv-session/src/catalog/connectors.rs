@@ -7,7 +7,7 @@ use std::sync::{Arc, PoisonError};
 use krishiv_common::error::KrishivError;
 use krishiv_connector_sdk::{OpenMode, OpenRequest};
 use krishiv_exec::connector::{
-    ConnectorRegistry, ConnectorTable, krishiv_error, open_arguments, sdk_options,
+    ConnectorRegistry, ConnectorTable, error_redactions, krishiv_error, open_arguments, sdk_options,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::{LogicalPlan, ReadSource};
@@ -46,7 +46,7 @@ impl QueryCatalog {
                 .into());
             }
             let connector = registry.get(name)?;
-            let opts = sdk_options(name, options)?;
+            let opts = error_redactions(&*connector, sdk_options(name, options)?);
             let schema = Arc::new(arrow_schema::Schema::new(
                 scan.output
                     .iter()
