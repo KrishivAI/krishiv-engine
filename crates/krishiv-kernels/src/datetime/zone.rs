@@ -28,6 +28,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use krishiv_common::error::{InvalidTimezone, KrishivError};
 
+use super::systemv;
 use crate::cast::{FixedOffset, TimeZoneRules};
 
 /// Microseconds in a second.
@@ -456,6 +457,12 @@ fn resolve_uncached(text: &str) -> Result<ZoneRef, KrishivError> {
             hours * 3600
         };
         return Ok(ZoneRef::Fixed(FixedOffset(secs)));
+    }
+    // The JDK's `SystemV/*` ids are not in the IANA database.
+    if padded.starts_with("SystemV/") {
+        return systemv::zone(&padded)
+            .map(|zone| ZoneRef::Named(Region::new(zone)))
+            .ok_or_else(|| invalid(text));
     }
     TimeZone::get(&padded)
         .map_err(|_| invalid(text))

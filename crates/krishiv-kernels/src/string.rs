@@ -40,6 +40,7 @@ mod chars;
 mod charsets;
 pub(crate) mod codec;
 mod collation_key;
+mod java_utf8;
 mod lcase;
 mod like;
 mod mask_table;
