@@ -71,8 +71,8 @@ krishiv server --port 8080 --conf krishiv.coordinator.dir=/var/lib/krishiv/coord
 - **Its own folder.** The server creates the folder when it is missing. It must hold nothing else, and it must be apart
   from every root of `krishiv.io.local.allowedRoots` and from the spill, cache, result, history, event and checkpoint
   folders, in both directions and through links. Otherwise the server does not start and reports
-  [`KRISHIV_COORDINATOR_START_REFUSED`](../reference/errors/k.md). In the container image `/data` is an allowed
-  root by default, so mount a second volume for the record.
+  [`KRISHIV_COORDINATOR_START_REFUSED`](../reference/errors/krishiv.md#krishiv_coordinator_start_refused).
+  In the container image `/data` is an allowed root by default, so mount a second volume for the record.
 - **Copies.** Never start two servers from copies of one folder: both would claim to be the same cluster.
 - **Authentication.** Without `krishiv.auth.*` every client can read and write any file that the server can, this
   record included. The server starts and prints a warning.
