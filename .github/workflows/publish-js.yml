@@ -37,6 +37,9 @@ on:
     tags:
       - "v*"
   pull_request:
+    # A draft runs no job here (owner 2026-12-24); marking it ready starts the run, and converting to
+    # draft cancels the one in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/publish-js.yml
       - .github/scripts/node-addon-build.sh
@@ -69,6 +72,7 @@ env:
 jobs:
   # `@krishivai/krishiv` itself: build the TypeScript, then pack it with the platform packages as optionalDependencies.
   main:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -108,6 +112,7 @@ jobs:
   # One addon per platform, packed as `@krishivai/engine-<platform>`. One job per runner: workflow-lint bans
   # expression runner labels.
   addon-linux-x64:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -148,6 +153,7 @@ jobs:
           if-no-files-found: error
 
   addon-linux-arm64-gnu:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     name: addon (linux-arm64-gnu)
@@ -182,7 +188,7 @@ jobs:
   # On a pull request only with the `ci:macos` label (see macos-arm64 in wheels.yml); smoke-darwin-arm64 needs this
   # job and is skipped with it.
   addon-darwin-arm64:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
+    if: github.event.pull_request.draft != true && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos'))
     runs-on: macos-15
     timeout-minutes: 90
     name: addon (darwin-arm64)
