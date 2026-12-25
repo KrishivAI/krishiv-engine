@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 /// The tools whose calls report progress.
-pub(crate) const TOOLS: [&str; 2] = ["run_query", "explain_analyze"];
+pub(crate) const TOOLS: [&str; 3] = ["run_query", "explain_analyze", "sample_dataset"];
 
 /// Least time between two notifications.
 const EVERY: Duration = Duration::from_secs(1);
