@@ -5,6 +5,7 @@
 //! under it. [`SignInStream`] holds that message's first bytes back until it has decided; after that it
 //! passes everything through.
 
+use crate::limits::SIGN_IN_LIMIT;
 use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
@@ -14,6 +15,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Type byte, length and authentication code.
 const HEAD: usize = 9;
+/// The bytes of the type and the length.
+const HEADER: usize = 5;
 
 /// Authentication codes of the Postgres protocol.
 const OK: u32 = 0;
@@ -82,13 +85,16 @@ fn judge(policy: SignInPolicy, head: &[u8]) -> Option<Result<(), SignInRefused>>
         // An error answer, for example an unknown database: the driver reports it and stops.
         b'E' => Some(Ok(())),
         b'R' => {
-            let &[_, l0, l1, l2, l3, c0, c1, c2, c3] = head else {
+            let &[_, l0, l1, l2, l3, ref code @ ..] = head else {
                 return None;
             };
             // A shorter message has no code: these bytes would belong to the next one.
             if u32::from_be_bytes([l0, l1, l2, l3]) < 8 {
                 return Some(Err(SignInRefused::NotSignIn));
             }
+            let &[c0, c1, c2, c3] = code else {
+                return None;
+            };
             let code = u32::from_be_bytes([c0, c1, c2, c3]);
             Some(match policy {
                 SignInPolicy::ScramOnly if code != SASL => {
@@ -105,6 +111,13 @@ fn judge(policy: SignInPolicy, head: &[u8]) -> Option<Result<(), SignInRefused>>
     }
 }
 
+/// Whether `head` starts a sign-in request longer than any may be.
+fn oversized(head: &[u8]) -> bool {
+    matches!(head, &[b'R', l0, l1, l2, l3, ..]
+        if usize::try_from(u32::from_be_bytes([l0, l1, l2, l3]))
+            .map_or(true, |length| length > SIGN_IN_LIMIT))
+}
+
 #[derive(Debug)]
 enum State {
     Judging {
@@ -117,6 +130,11 @@ enum State {
         at: usize,
     },
     Open,
+    /// The header is being given out to be refused for its length; nothing may follow it.
+    Oversized {
+        head: [u8; HEAD],
+        at: usize,
+    },
     Refused(SignInRefused),
 }
 
@@ -176,6 +194,16 @@ impl<S: AsyncRead + Unpin> AsyncRead for SignInStream<S> {
                     }
                     return Poll::Ready(Ok(()));
                 }
+                State::Oversized { head, at } => {
+                    if *at == HEADER {
+                        this.state = State::Refused(SignInRefused::NotSignIn);
+                        continue;
+                    }
+                    let n = buf.remaining().min(HEADER - *at);
+                    buf.put_slice(&head[*at..*at + n]);
+                    *at += n;
+                    return Poll::Ready(Ok(()));
+                }
                 State::Judging { head, have } => {
                     // One byte first: it tells how many more the decision needs.
                     let want = if *have == 0 { 1 } else { HEAD };
@@ -193,6 +221,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for SignInStream<S> {
                     *have += n;
                     let (head, have) = (*head, *have);
                     match judge(this.policy, &head[..have]) {
+                        // Waiting for the code of a message that is too long would only time
+                        // out: [`crate::limits::BoundedStream`] refuses it by its header.
+                        None if oversized(&head[..have]) => {
+                            this.state = State::Oversized { head, at: 0 };
+                        }
                         None => {}
                         Some(Ok(())) => this.state = State::Replaying { head, have, at: 0 },
                         Some(Err(why)) => this.state = State::Refused(why),
