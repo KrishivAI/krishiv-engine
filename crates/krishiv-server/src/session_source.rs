@@ -242,6 +242,27 @@ impl SessionSource {
             .collect())
     }
 
+    /// The `query_id` and `session_id` of the last query tagged `tag`; `None` when no query carries it or the
+    /// queries cannot be read (the run's result is still answered).
+    async fn query_tagged(&self, tag: &str) -> Option<Row> {
+        let sql = "SELECT query_id, session_id, tags FROM system.queries";
+        let batches = self
+            .session
+            .sql_boxed(sql)
+            .await
+            .ok()?
+            .collect_boxed()
+            .await
+            .ok()?;
+        let mut row = batches_to_rows(&batches).into_iter().rfind(|r| {
+            r.get("tags")
+                .and_then(Value::as_object)
+                .is_some_and(|t| t.contains_key(tag))
+        })?;
+        row.remove("tags");
+        Some(row)
+    }
+
     /// The session `caller` runs statements in, built on first use (and admitted, when
     /// [`Self::with_session_admission`] is set, before anyone may use it).
     async fn session_of(&self, caller: &Caller) -> Result<(String, Session), UiError> {
@@ -955,10 +976,21 @@ impl UiSource for SessionSource {
             let Some(run) = self.run_of(run_id, caller) else {
                 return Ok(None);
             };
-            let r = lock(&run);
-            let mut body = r.outcome.clone().unwrap_or_else(|| serde_json::json!({}));
-            if let Value::Object(m) = &mut body {
-                m.insert("state".into(), Value::String(r.state.to_owned()));
+            let (mut body, ended) = {
+                let r = lock(&run);
+                let mut body = r.outcome.clone().unwrap_or_else(|| serde_json::json!({}));
+                if let Value::Object(m) = &mut body {
+                    m.insert("state".into(), Value::String(r.state.to_owned()));
+                }
+                (body, (r.state != "running").then(|| r.tag.clone()))
+            };
+            // An ended run names its query, so the page can link to it. A statement that never became a query (a
+            // parse error) names none.
+            if let Some(tag) = ended
+                && let Some(query) = self.query_tagged(&tag).await
+                && let Value::Object(m) = &mut body
+            {
+                m.extend(query);
             }
             Ok(Some(body))
         })

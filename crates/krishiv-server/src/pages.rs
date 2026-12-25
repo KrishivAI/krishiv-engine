@@ -608,6 +608,10 @@ pub struct SqlRun {
     error_class: Option<String>,
     /// The error class's SQLSTATE.
     sql_state: Option<String>,
+    /// The query an ended run became; absent for a statement that never became one.
+    query_id: Option<String>,
+    /// The session of that query.
+    session_id: Option<String>,
 }
 
 /// A configured host name that can be matched: not blank and not the wildcard `*` (which is never allowed).

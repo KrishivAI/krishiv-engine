@@ -278,6 +278,8 @@ export interface SqlRun {
   truncated?: boolean;
   error?: string;
   error_class?: string;
+  query_id?: string;
+  session_id?: string;
 }
 
 /**
