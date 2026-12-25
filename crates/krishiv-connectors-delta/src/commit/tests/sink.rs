@@ -10,6 +10,8 @@ use krishiv_exec::mv_table::{MvCommit, SINK_WRITER, SinkLineage, SinkMark, SinkW
 use super::*;
 use crate::commit::writer::WriterTxn;
 
+mod history;
+
 const APP: &str = "00000000-0000-0000-0000-000000000001/mv";
 
 fn sink_commit(write_id: &str, file: &str, epoch: i64) -> StagedCommit {

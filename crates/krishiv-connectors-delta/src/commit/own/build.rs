@@ -26,7 +26,7 @@ use delta_kernel::{Engine, FilteredEngineData, KernelError, KernelResult, Snapsh
 use krishiv_common::error::{DeltaCannotModifyAppendOnly, KrishivError};
 use serde_json::Value;
 
-use crate::commit::actions::{self, Injected};
+use crate::commit::actions::{self, Injected, OnIct};
 use crate::commit::committer::parse;
 use crate::commit::run::Prepared;
 use crate::commit::{StagedRemoves, WRITE_ID_TAG, idempotency_app_id};
@@ -43,11 +43,20 @@ pub(in crate::commit) struct Stamp {
     pub(in crate::commit) now_ms: i64,
     /// The snapshot's in-commit timestamp: set exactly when the table has them enabled.
     pub(in crate::commit) previous_ict: Option<i64>,
+    /// The modification time of the snapshot's commit file, in milliseconds since the epoch:
+    /// read only by a commit that turns in-commit timestamps on. `None`: that file is gone.
+    pub(in crate::commit) previous_file_ms: Option<i64>,
     /// `commitInfo.txnId`: one per attempt that builds new bytes.
     pub(in crate::commit) txn_id: String,
 }
 
-/// The actions of `p` committed on `snapshot`, in the commit file's order.
+/// The property with the first version that has an in-commit timestamp.
+const ICT_VERSION_KEY: &str = "delta.inCommitTimestampEnablementVersion";
+/// The property with that version's in-commit timestamp.
+const ICT_TIMESTAMP_KEY: &str = "delta.inCommitTimestampEnablementTimestamp";
+
+/// The actions of `p` committed on `snapshot`, in the commit file's order. The commit's version is
+/// the one after `snapshot`'s.
 ///
 /// `engine` only parses Krishiv's own actions with its JSON handler; nothing is read or written.
 ///
@@ -61,7 +70,7 @@ pub(in crate::commit) fn build(
     stamp: &Stamp,
 ) -> Result<Vec<RecordBatch>, KrishivError> {
     let table = p.staged.table.as_str();
-    let injected = actions::prepare(snapshot, &p.staged)?;
+    let mut injected = actions::prepare(snapshot, &p.staged, OnIct::Enable)?;
     let removes_rows = !p.staged.removes.is_empty() || !p.staged.dv_descriptors.is_empty();
     if removes_rows
         && p.staged.operation.data_change()
@@ -73,9 +82,52 @@ pub(in crate::commit) fn build(
         }
         .into());
     }
+    let ict = in_commit_timestamp(stamp, &injected);
     check(snapshot, p, &injected)
-        .and_then(|()| all_actions(engine, p, stamp, &injected))
+        .and_then(|()| mark_enablement(snapshot, &mut injected, ict))
+        .and_then(|()| all_actions(engine, p, stamp, ict, &injected))
         .map_err(|e| from_kernel(&e, table))
+}
+
+/// The commit's in-commit timestamp, for a table that has them or gets them in this commit: the
+/// attempt's time, and always later than the version before. When this commit turns them on, that
+/// version's time is its file's, as readers take it for versions before the enablement.
+fn in_commit_timestamp(stamp: &Stamp, injected: &Injected) -> Option<i64> {
+    let previous = if injected.enables_ict {
+        stamp.previous_file_ms
+    } else {
+        Some(stamp.previous_ict?)
+    };
+    let after = previous.map_or(stamp.now_ms, |ms| ms.saturating_add(1));
+    Some(stamp.now_ms.max(after))
+}
+
+/// Writes the version and time of the enablement into the metadata of a commit that turns
+/// in-commit timestamps on, over any the table kept from an earlier enablement. Readers search
+/// the versions before it by file time and the others by in-commit timestamp. Each attempt does
+/// this for its own version.
+fn mark_enablement(
+    snapshot: &Snapshot,
+    injected: &mut Injected,
+    ict: Option<i64>,
+) -> KernelResult<()> {
+    if !injected.enables_ict {
+        return Ok(());
+    }
+    let configuration = injected
+        .metadata
+        .as_mut()
+        .and_then(|m| m.pointer_mut("/metaData/configuration"))
+        .and_then(Value::as_object_mut);
+    let (Some(configuration), Some(ict)) = (configuration, ict) else {
+        return Err(internal(
+            "in-commit timestamps turned on without a metaData that says so",
+        ));
+    };
+    let version = snapshot.version().saturating_add(1);
+    configuration.insert(ICT_VERSION_KEY.to_owned(), version.to_string().into());
+    configuration.insert(ICT_TIMESTAMP_KEY.to_owned(), ict.to_string().into());
+    Ok(())
 }
 
 /// The refusals that only a caller's bug reaches.
@@ -113,11 +165,12 @@ fn all_actions(
     engine: &dyn Engine,
     p: &Prepared,
     stamp: &Stamp,
+    ict: Option<i64>,
     injected: &Injected,
 ) -> KernelResult<Vec<RecordBatch>> {
     let staged = &p.staged;
     let data_change = staged.operation.data_change();
-    let mut out = vec![commit_info(p, stamp, injected)?];
+    let mut out = vec![commit_info(p, stamp, ict, injected)?];
     if let Some(protocol) = &injected.protocol {
         let schema = LOG_PROTOCOL_SCHEMA.clone();
         out.push(parsed(parse(engine, &[protocol], schema))?);
@@ -211,7 +264,12 @@ fn string_map() -> MapType {
 
 /// The `commitInfo` action. `inCommitTimestamp` is its first field when the table has in-commit
 /// timestamps, as the protocol asks. `kernelVersion` is left out: the kernel builds nothing here.
-fn commit_info(p: &Prepared, stamp: &Stamp, injected: &Injected) -> KernelResult<RecordBatch> {
+fn commit_info(
+    p: &Prepared,
+    stamp: &Stamp,
+    ict: Option<i64>,
+    injected: &Injected,
+) -> KernelResult<RecordBatch> {
     let staged = &p.staged;
     let mut fields = Vec::new();
     let mut row = Vec::new();
@@ -221,9 +279,8 @@ fn commit_info(p: &Prepared, stamp: &Stamp, injected: &Injected) -> KernelResult
     };
     let text = |s: &str| Scalar::String(s.to_owned());
 
-    if let Some(previous) = stamp.previous_ict {
-        let next = stamp.now_ms.max(previous.saturating_add(1));
-        put("inCommitTimestamp", DataType::LONG, Scalar::Long(next));
+    if let Some(ict) = ict {
+        put("inCommitTimestamp", DataType::LONG, Scalar::Long(ict));
     }
     put("timestamp", DataType::LONG, Scalar::Long(stamp.now_ms));
     let operation = staged.operation.kernel();
