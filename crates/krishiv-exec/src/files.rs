@@ -48,9 +48,9 @@ use krishiv_common::error::{
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{
-    FileFormat, FileRef, FormatOptions, FormatRegistry, IoContext, IoScheduler, Segment, StoreId,
-    StoreRegistry, is_spark_file_source, parse_object_url, parse_segment, partition_columns,
-    register, register_with_options,
+    FileFormat, FileRef, FormatOptions, FormatRegistry, Held, IoContext, IoScheduler, Segment,
+    StoreId, StoreRegistry, is_spark_file_source, parse_object_url, parse_segment,
+    partition_columns, register, register_with_options,
 };
 use krishiv_plan::analyzer::{FileSchemaResolver, SourceKind, TableColumn};
 use krishiv_types::{DataType, StructType};
@@ -1278,7 +1278,7 @@ impl FileReads {
         let listed = match Box::pin(self.io.list_directory(&at.store, &at.path)).await? {
             Some(listed) => listed,
             // It went after its log was read: the check of the committed files below reports that.
-            None if committed.is_some() => Vec::new(),
+            None if committed.is_some() => Held::default(),
             None => return not_found(),
         };
         let mut seen = 0;

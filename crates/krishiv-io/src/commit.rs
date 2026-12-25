@@ -35,7 +35,7 @@ use object_store::path::Path;
 use crate::commit_log::{AddedFile, CommitLog, CommitMode, Keyed, LOG_DIR, LogEntry};
 use crate::error::{Result, internal};
 use crate::format::FileFormat;
-use crate::io::{IoContext, StoreId};
+use crate::io::{Held, IoContext, StoreId};
 use crate::options::FormatOptions;
 use crate::write::{WriteOptions, WrittenFileInfo, spark_file_name};
 
@@ -151,8 +151,8 @@ impl DirectoryWrite {
         // An append needs no listing: only a file at the path blocks it. A
         // dynamic overwrite lists what it wrote at commit time instead.
         let listed = match mode {
-            SaveMode::Append => Vec::new(),
-            SaveMode::Overwrite if dynamic_overwrite => Vec::new(),
+            SaveMode::Append => Held::default(),
+            SaveMode::Overwrite if dynamic_overwrite => Held::default(),
             _ => io
                 .list(&store, &dir)
                 .await

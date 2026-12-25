@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore};
 
-use super::{IoContext, Result, StoreId};
+use super::{Held, IoContext, Result, StoreId};
 
 impl IoContext {
     /// [`Self::list`] of a directory, `None` when there is no such directory. On an object store
@@ -15,18 +15,18 @@ impl IoContext {
     /// which the listing of its parent names.
     ///
     /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
+    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries, and memory errors.
     pub async fn list_directory(
         &self,
         store: &StoreId,
         path: &Path,
-    ) -> Result<Option<Vec<ObjectMeta>>> {
+    ) -> Result<Option<Held<Vec<ObjectMeta>>>> {
         if store.is_remote() {
             let listed = self.list_after(store, path, None).await?;
             let exists = !listed.is_empty()
                 || path.as_ref().is_empty()
                 || (empty_directories_exist(store) && self.parent_names(store, path).await?);
-            return Ok(exists.then(|| without_markers(path, listed)));
+            return Ok(exists.then(|| listed.map(|l| without_markers(path, l))));
         }
         if !self.is_directory(store, path).await? {
             return Ok(None);
