@@ -132,8 +132,8 @@ use crate::credentials::{CredentialCache, two_credential_sources};
 use crate::error::store_failed;
 use crate::error::{Result, unsupported};
 use crate::{
-    CacheScope, CredentialScope, CredentialSource, DEFAULT_REFRESH_SKEW, StoreId, StorePolicy,
-    StoreSettings,
+    CacheScope, CredentialScope, CredentialSource, DEFAULT_REFRESH_SKEW, StagedStore, StoreId,
+    StorePolicy, StoreSettings,
 };
 #[cfg(feature = "cloud")]
 use crate::{RefreshingProvider, RefreshingStore};
@@ -218,7 +218,8 @@ pub enum ObjectScheme {
     /// ranges. The "bucket" is the authority (`host[:port]`).
     Http,
     /// `hf://datasets/<org>/<name>[@revision]/<path>`: a Krishiv extension
-    /// over the Hugging Face `resolve` endpoint (read-only, ranges).
+    /// over the Hugging Face `resolve` and tree endpoints. Read-only, except
+    /// through [`StoreRegistry::staged_write`].
     HuggingFace,
     /// `hdfs://namenode[:port]/<path>` or `hdfs://<name service>/<path>` (feature `hdfs`,
     /// embedded sessions only). The "bucket" is the authority.
@@ -533,19 +534,14 @@ fn parse_hf(scheme: &str, rest: &str) -> Result<ParsedUrl> {
             && t.chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     };
-    // `@~parquet` and its long form `@refs%2Fconvert%2Fparquet` (the `%2F` keeps the slashes inside one segment).
-    let converted = revision.starts_with('~')
-        || revision
-            .to_ascii_lowercase()
-            .starts_with("refs%2fconvert%2f");
-    if converted {
-        return Err(unsupported(format!(
-            "{scheme} converted-Parquet revisions (the branch is not readable; \
-             name a file of the dataset's own branch, tag or commit: \
-             hf://datasets/<org>/<name>[@revision]/<path to a file>)"
-        )));
-    }
-    if !plain(org) || !plain(name) || !plain(revision) {
+    // `@~parquet`, the Hub's generated Parquet branch, and its long form `@refs%2Fconvert%2Fparquet`
+    // (the `%2F` keeps the slashes inside one segment).
+    let revision = if revision.eq_ignore_ascii_case("refs%2fconvert%2fparquet") {
+        "~parquet"
+    } else {
+        revision
+    };
+    if !plain(org) || !plain(name) || !(revision == "~parquet" || plain(revision)) {
         return Err(unsupported(format!(
             "{scheme} paths other than hf://datasets/<org>/<name>[@revision]/<path>"
         )));
@@ -568,38 +564,6 @@ fn parse_hf(scheme: &str, rest: &str) -> Result<ParsedUrl> {
         store_id: StoreId::new(format!("hf://{authority}")),
         display,
     })
-}
-
-/// Refuses an `hf://` read path that does not name one file: the Hugging Face store has no
-/// listing, so a directory (an empty path or one ending in `/`) or a glob cannot be expanded.
-/// Other schemes pass unchanged.
-///
-/// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming how to write the path, for an `hf://` directory or glob.
-pub fn check_hf_file_path(path: &str) -> Result<()> {
-    let Some(rest) = path
-        .split_once("://")
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("hf"))
-        .map(|(_, rest)| rest)
-    else {
-        return Ok(());
-    };
-    let is_glob = rest.contains(['*', '?', '[', '{']);
-    // `datasets/<org>/<name>[@rev]/<path>`: no path, or a path ending in `/`, is a directory.
-    let is_dir = rest.ends_with('/')
-        || rest
-            .splitn(4, '/')
-            .nth(3)
-            .is_none_or(|file| file.split('/').all(|seg| seg.is_empty() || seg == "."));
-    if is_glob || is_dir {
-        let what = if is_glob { "a glob" } else { "a directory" };
-        return Err(unsupported(format!(
-            "hf:// reading {what} ({path}): hf:// reads only named files and has no listing; \
-             name each file, e.g. hf://datasets/<org>/<name>[@revision]/data/train.parquet, \
-             or pass several paths"
-        )));
-    }
-    Ok(())
 }
 
 /// Builds cloud object stores from the session configuration, one per
@@ -947,6 +911,45 @@ impl StoreRegistry {
             scope: self.cache_scope.clone(),
         })
     }
+
+    /// The store that stages the writes of one job to `text` until it is published: `Some` for
+    /// `hf://`, where one job is one commit, and `None` for every other store.
+    ///
+    /// # Errors
+    ///
+    /// As [`open_with_options`](Self::open_with_options); and for `hf://`, a revision that is not
+    /// an existing branch.
+    pub async fn staged_write(
+        &self,
+        text: &str,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Option<Arc<dyn StagedStore>>> {
+        // Only `hf://` stages. Every other target, local paths included, is not opened here.
+        let is_hf = text
+            .split_once("://")
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("hf"));
+        if !is_hf {
+            return Ok(None);
+        }
+        // Opening first gives the same validation, endpoint and egress checks as a read.
+        self.open_with_options(text, options)?;
+        let url = parse_object_url(text)?;
+        #[cfg(feature = "cloud")]
+        if url.scheme == ObjectScheme::HuggingFace {
+            if url.revision.as_deref() == Some("~parquet") {
+                return Err(unsupported("writing to the converted Parquet of hf://"));
+            }
+            let egress = self.clients.as_ref().filter(|c| c.enforces_egress());
+            let (store, write) = hf_store(&*self.config, options, &url, egress)?;
+            let store = store
+                .staged(write.plain, write.endpoint, write.name)
+                .await
+                .map_err(|e| store_failed(&url.display, 1, &e.to_string()))?;
+            return Ok(Some(Arc::new(store)));
+        }
+        let _ = url;
+        Ok(None)
+    }
 }
 
 impl Drop for StoreRegistry {
@@ -1112,12 +1115,11 @@ fn build(
         // The token is a default header, which the shared clients' fingerprint does not see:
         // this store builds its own client, a policy client when the cache enforces the egress
         // policy (built uncached: default headers are never shared).
-        ObjectScheme::HuggingFace => hf_store(
-            config,
-            options,
-            url,
-            clients.filter(|c| c.enforces_egress()),
-        ),
+        ObjectScheme::HuggingFace => {
+            let egress = clients.filter(|c| c.enforces_egress());
+            let (store, _) = hf_store(config, options, url, egress)?;
+            Ok(Arc::new(store))
+        }
         #[cfg(feature = "hdfs")]
         ObjectScheme::Hdfs => hdfs::hdfs_store(config, options, url, clients),
         #[cfg(not(feature = "hdfs"))]
@@ -1137,16 +1139,20 @@ fn hf_store(
     options: &BTreeMap<String, OptionValue>,
     url: &ParsedUrl,
     egress: Option<&SharedHttpClients>,
-) -> Result<Arc<dyn ObjectStore>> {
+) -> Result<(crate::hf::HfStore, HfWrite)> {
+    use crate::hf::HfStore;
+    use object_store::client::{HttpConnector, ReqwestConnector};
     use object_store::http::HttpBuilder;
     let endpoint =
         text(config, options, HF_ENDPOINT)?.unwrap_or_else(|| "https://huggingface.co".to_owned());
     let endpoint = endpoint.trim_end_matches('/');
-    let base = format!(
-        "{endpoint}/datasets/{}/resolve/{}",
-        url.bucket,
-        url.revision.as_deref().unwrap_or("main")
-    );
+    let revision = match url.revision.as_deref().unwrap_or("main") {
+        "~parquet" => "refs%2Fconvert%2Fparquet",
+        other => other,
+    };
+    let resolve = format!("{endpoint}/datasets/{}/resolve", url.bucket);
+    let api = format!("{endpoint}/api/datasets/{}", url.bucket);
+    let revision = revision.to_owned();
     // A token goes only to the default host, or, with an endpoint override, only when the same per-read
     // options carry the token: `fs.*` keys can be changed by clients (`SET`), so a session endpoint is as
     // caller-controlled as a per-read one, and neither may collect the server's `HF_TOKEN` or a session
@@ -1186,16 +1192,47 @@ fn hf_store(
         headers.insert(http::header::AUTHORIZATION, value);
         client = client.with_default_headers(headers);
     }
-    let mut builder = HttpBuilder::new()
-        .with_url(base)
-        .with_client_options(client);
-    if let Some(clients) = egress {
-        builder = builder.with_http_connector(clients.data_only());
+    let listing = match egress {
+        Some(clients) => clients.data_only().connect(&client),
+        None => ReqwestConnector::default().connect(&client),
     }
-    builder
-        .build()
-        .map(|s| Arc::new(s) as Arc<dyn ObjectStore>)
-        .map_err(|e| store_failed(&url.display, 1, &e.to_string()))
+    .map_err(|e| store_failed(&url.display, 1, &e.to_string()))?;
+    let http = |base: String| {
+        let mut builder = HttpBuilder::new()
+            .with_url(base)
+            .with_client_options(client.clone());
+        if let Some(clients) = egress {
+            builder = builder.with_http_connector(clients.data_only());
+        }
+        builder
+            .build()
+            .map_err(|e| store_failed(&url.display, 1, &e.to_string()))
+    };
+    let files = http(format!("{resolve}/{revision}"))?;
+    let commits = http(resolve)?;
+    // Upload URLs carry their own authorization: a second client without the token.
+    let plain = object_store::ClientOptions::new().with_allow_http(allows_http(Some(endpoint)));
+    let plain = match egress {
+        Some(clients) => clients.data_only().connect(&plain),
+        None => ReqwestConnector::default().connect(&plain),
+    }
+    .map_err(|e| store_failed(&url.display, 1, &e.to_string()))?;
+    let write = HfWrite {
+        plain,
+        endpoint: url::Url::parse(endpoint)
+            .map_err(|_| invalid_option(HF_ENDPOINT, "expected a URL"))?,
+        name: url.bucket.trim_start_matches("datasets/").to_owned(),
+    };
+    let store = HfStore::new(Arc::new(files), Arc::new(commits), listing, api, revision);
+    Ok((store, write))
+}
+
+/// What staging a write to an `hf://` store needs besides the store.
+#[cfg(feature = "cloud")]
+struct HfWrite {
+    plain: object_store::client::HttpClient,
+    endpoint: url::Url,
+    name: String,
 }
 
 /// Whether `endpoint` (`http://host[:port][/...]`) names a loopback host.

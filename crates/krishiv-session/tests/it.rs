@@ -292,8 +292,8 @@ mod grouping_analytics_api;
 mod hash_map_type;
 #[path = "having_resolution.rs"]
 mod having_resolution;
-#[path = "hf_missing.rs"]
-mod hf_missing;
+#[path = "hf.rs"]
+mod hf;
 #[path = "higher_order.rs"]
 mod higher_order;
 #[path = "identifier_clause.rs"]
@@ -350,6 +350,9 @@ mod lateral_join;
 mod lateral_view_generators;
 #[path = "legacy_interval_literal.rs"]
 mod legacy_interval_literal;
+#[path = "lerobot.rs"]
+#[expect(clippy::unwrap_used, reason = "test support")]
+mod lerobot;
 #[path = "list_compare.rs"]
 mod list_compare;
 #[path = "local_path_names.rs"]
@@ -508,6 +511,8 @@ mod range_tvf;
 mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
+#[path = "reader_table_options.rs"]
+mod reader_table_options;
 #[path = "recursion.rs"]
 mod recursion;
 #[path = "regexp_extract_all.rs"]

@@ -4204,6 +4204,8 @@ dependencies = [
  "krishiv-common",
  "object_store",
  "reqwest 0.13.5",
+ "serde_json",
+ "sha2",
  "tokio",
  "url",
  "whoami",

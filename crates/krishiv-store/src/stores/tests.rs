@@ -1057,51 +1057,28 @@ fn azure_host_kinds_and_inline_oauth_keys() {
     ));
 }
 
-/// KN-7: an `hf://` directory or glob is refused with how to name files; `@~parquet` is named.
+/// `@~parquet` and its `%2F` form are one revision, the Hub's generated Parquet branch; directories
+/// and globs parse.
 #[test]
-fn hf_directories_globs_and_the_parquet_branch_get_clear_errors() {
-    for (bad, needle) in [
-        ("hf://datasets/acme/tiny/data/", "a directory"),
-        ("hf://datasets/acme/tiny/data/*.parquet", "a glob"),
-        ("hf://datasets/acme/tiny/./", "a directory"),
-        ("hf://datasets/acme/tiny//", "a directory"),
-        ("hf://datasets/acme/tiny", "a directory"),
-        ("hf://datasets/acme/tiny@v2/", "a directory"),
+fn hf_parquet_branch_and_directories_parse() {
+    let want = "hf://datasets/acme/tiny@~parquet/default/train";
+    for url in [
+        want,
+        "hf://datasets/acme/tiny@refs%2Fconvert%2Fparquet/default/train",
+        "HF://datasets/acme/tiny@refs%2fconvert%2fparquet/default/train/",
     ] {
-        let e = check_hf_file_path(bad).unwrap_err();
-        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-        let text = e.to_string();
-        assert!(text.contains(needle), "{bad}: {text}");
-        assert!(text.contains("only named files"), "{bad}: {text}");
+        let parsed = parse_object_url(url).unwrap();
+        assert_eq!(parsed.revision.as_deref(), Some("~parquet"), "{url}");
+        assert_eq!(parsed.display, want, "{url}");
     }
-    for ok in [
-        "hf://datasets/acme/tiny/data/t.parquet",
-        "hf://datasets/acme/tiny@v2/t.parquet",
-        "s3://bucket/dir/",
-        "/local/*.parquet",
+    parse_object_url("hf://datasets/acme/tiny").unwrap();
+    for bad in [
+        "hf://datasets/acme/tiny@~other/f",
+        "hf://datasets/acme/tiny@~/f",
     ] {
-        check_hf_file_path(ok).unwrap();
+        parse_object_url(bad).unwrap_err();
     }
-    let e = parse_object_url("hf://datasets/acme/tiny@~parquet/default/train/0000.parquet")
-        .unwrap_err();
-    let text = e.to_string();
-    // The message names no revision: a revision can carry a query-string token.
-    assert!(
-        text.contains("converted-Parquet")
-            && text.contains("not readable")
-            && !text.contains("~parquet"),
-        "{text}"
-    );
-    // The `%2F`-escaped form of the same branch gets the same message, not the path-shape one.
-    let e = parse_object_url(
-        "hf://datasets/acme/tiny@refs%2Fconvert%2Fparquet/default/train/0000.parquet",
-    )
-    .unwrap_err();
-    let text = e.to_string();
-    assert!(text.contains("not readable"), "{text}");
-    let e = parse_object_url(
-        "hf://datasets/acme/tiny@refs%2Fconvert%2Fparquet?token=hf_secret/t.parquet",
-    )
-    .unwrap_err();
-    assert!(!e.to_string().contains("hf_secret"), "{e}");
+    // A refusal does not repeat a secret put where the revision goes.
+    let err = parse_object_url("hf://datasets/acme/tiny@?token=hf_secret").unwrap_err();
+    assert!(!err.to_string().contains("hf_secret"), "{err}");
 }
