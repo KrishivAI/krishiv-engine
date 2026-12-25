@@ -6,6 +6,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
@@ -324,4 +325,25 @@ fn hidden_columns_are_read_by_name_only() {
         let read = rows(&format!("SELECT id FROM {table} WHERE {filter}"));
         assert_eq!(ids(&read), expected, "{filter}");
     }
+}
+
+/// The runtime keeps Lance's file metadata across queries, up to
+/// `krishiv.lance.metadataCache.maxBytes`; `0` keeps none.
+#[test]
+fn the_metadata_cache_saves_reads_up_to_its_configured_size() {
+    // The bytes a second query over the same table reads.
+    let second_read = |size: &str| {
+        let s = Session::builder()
+            .config("krishiv.lance.metadataCache.maxBytes", size)
+            .build()
+            .unwrap();
+        let bytes = || s.runtime().io_totals().bytes_read.load(Ordering::Relaxed);
+        assert_eq!(read(&s, &[]).unwrap(), [2]);
+        let first = bytes();
+        assert!(first > 0);
+        assert_eq!(read(&s, &[]).unwrap(), [2]);
+        bytes() - first
+    };
+    let (cached, uncached) = (second_read("64m"), second_read("0"));
+    assert!(cached < uncached, "{cached} < {uncached}");
 }
