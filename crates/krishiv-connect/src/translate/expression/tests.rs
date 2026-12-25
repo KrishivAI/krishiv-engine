@@ -530,10 +530,6 @@ fn unsupported_expression_kinds_are_named() {
         ),
         (ExprType::SortOrder(Box::default()), "sort_order"),
         (
-            ExprType::UnresolvedExtractValue(Box::default()),
-            "unresolved_extract_value",
-        ),
-        (
             ExprType::SubqueryExpression(Default::default()),
             "subquery_expression",
         ),
@@ -551,6 +547,32 @@ fn unsupported_expression_kinds_are_named() {
             "{name}: {}",
             e.message()
         );
+    }
+}
+
+#[test]
+fn extract_value_is_the_call_sql_subscripts_lower_to() {
+    let extract = |child: Option<Expression>, extraction: Option<Expression>| {
+        expr(ExprType::UnresolvedExtractValue(Box::new(
+            expression::UnresolvedExtractValue {
+                child: child.map(Box::new),
+                extraction: extraction.map(Box::new),
+            },
+        )))
+    };
+    let key = lit(LiteralType::String("k".into()));
+    let e = extract(Some(attr_with("m", None)), Some(key.clone()));
+    assert_eq!(text(&e), text_of_sql("m['k']"));
+    let ExprNode::Function(f) = &translate_expression(&e, &conf()).unwrap().node else {
+        panic!("not a call")
+    };
+    assert_eq!(f.sql_operator.as_deref(), Some("unresolvedextractvalue"));
+
+    for unset in [
+        extract(None, Some(key)),
+        extract(Some(attr_with("m", None)), None),
+    ] {
+        assert_eq!(err(&unset).sql_state(), Some("56K00"));
     }
 }
 

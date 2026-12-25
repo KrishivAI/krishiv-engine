@@ -973,6 +973,10 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   not know. `get_all` lists a registered key under its Spark name when it has one, else under its `krishiv.*` name.
   Setting a key the registry marks admin-only answers `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501, gRPC
   `PERMISSION_DENIED`) for a non-admin role (no role exists before authentication, so the local user is the admin).
+- **Column names of a URL with a password.** A column named after a URL literal shows the password as
+  `*********(redacted)` (`parse_url(http://bob:*********(redacted)@h.example/p, HOST)`), where Spark 4.2.0 puts the
+  password itself in the name. The values the query returns are the same as Spark's, so `parse_url(..., 'USERINFO')`
+  still returns it. Give the column an alias to choose its name.
 - **Interrupt by tag** fails with `UNSUPPORTED_FEATURE.INTERRUPT_TYPE` until operation tags can be interrupted.
 - **AddArtifacts.** Names are checked before anything is written and more strictly than Spark: one of the prefixes
   `cache/`, `pyfiles/`, `archives/` or `files/`, `/`-separated, without empty, `.` or `..` segments, `\`, control or

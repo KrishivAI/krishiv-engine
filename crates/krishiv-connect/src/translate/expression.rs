@@ -3,8 +3,8 @@
 //! `SparkConnectPlanner.transformExpression`.
 //!
 //! Supported: literals, attributes (with their `plan_id`), functions and
-//! operators (canonical names), `Alias`, `Cast`, `*`, and sort orders in
-//! `Sort`. SQL strings (`selectExpr`, `where("...")`, `expr()`) need the
+//! operators (canonical names), `Alias`, `Cast`, `*`, field, element and key
+//! access (`UnresolvedExtractValue`), and sort orders in `Sort`. SQL strings (`selectExpr`, `where("...")`, `expr()`) need the
 //! lowering of the SQL parser's syntax tree into the IR, which comes with the
 //! analyzer (P2-T071a): until then they fail with
 //! `KRISHIV_UNSUPPORTED_FEATURE`.
@@ -211,6 +211,21 @@ impl Translator<'_> {
                     mode,
                 }
             }
+            // `col["k"]`, `getItem`, `getField`: the call SQL lowering writes for `base[index]`,
+            // so the analyzer picks a struct field, array element or map value by the child's type.
+            ExprType::UnresolvedExtractValue(x) => ExprNode::Function(FunctionCall {
+                sql_operator: Some("unresolvedextractvalue".to_owned()),
+                name: "__subscript".to_owned(),
+                qualifier: Vec::new(),
+                arg_names: Vec::new(),
+                args: vec![
+                    self.required_expression(x.child.as_deref())?,
+                    self.required_expression(x.extraction.as_deref())?,
+                ],
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+            }),
             ExprType::Extension(any) => match resolve(any, Slot::Expression)? {
                 Extension::Echo(echo) => ExprNode::Literal(Literal::String(echo.message)),
                 // Registered for the command slot only: `resolve` has refused it here.
