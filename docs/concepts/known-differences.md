@@ -221,6 +221,10 @@ column with an alias to read it by name.
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
   zone that does not exist give NULL; Spark refuses the zone.
+- A timestamp arithmetic overflow carries SQLSTATE `22008`; Spark 4.2.0 and 4.3.0 let a Java exception through, with
+  no error class or SQLSTATE.
+- With ANSI on, a cast of binary that is not UTF-8 to string fails with `INVALID_UTF8_STRING`; Spark returns the
+  bytes. Arrow strings, which Krishiv's columns are, must be UTF-8.
 
 ## Spark internal errors, reproduced by class
 
