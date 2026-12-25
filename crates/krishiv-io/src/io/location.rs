@@ -100,7 +100,8 @@ pub(crate) fn place_of(id: &StoreId, place: &StorePlace) -> LocationBytes {
     let scheme = shown
         .split_once("://")
         .map_or(&*shown, |(scheme, _)| scheme);
-    let cloud = match scheme {
+    let scheme = scheme.to_ascii_lowercase();
+    let cloud = match scheme.as_str() {
         "s3" | "s3a" if !place.custom_endpoint => "aws",
         "az" | "azure" | "abfs" | "abfss" => "azure",
         "gs" | "gcs" => "gcp",

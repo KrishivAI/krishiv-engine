@@ -454,8 +454,9 @@ impl QueryHistory {
         }
         // Declared before the lock: a query whose last owner this is drops after it.
         let mut queries = Vec::new();
-        let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
-        for row in &mut rows.rows {
+        let mut guard = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        let Rows { rows, bytes, .. } = &mut *guard;
+        for row in rows {
             if row.ended_ms.is_some() || row.state != "running" || row.started_ms.is_none() {
                 continue;
             }
@@ -468,7 +469,9 @@ impl QueryHistory {
             // Under the rows lock, so no sample follows the query's end event.
             let usage = probe.read(&query);
             let event = self.events.progress(row, &usage);
+            let before = row.heap_bytes();
             row.sampled = Some(Arc::new(usage));
+            *bytes = (*bytes + row.heap_bytes()).saturating_sub(before);
             self.events.emit(event);
             queries.push(query);
         }

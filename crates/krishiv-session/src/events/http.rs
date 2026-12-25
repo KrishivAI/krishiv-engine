@@ -331,14 +331,18 @@ pub(crate) fn next_batch(
             .read_to_end(&mut raw)?;
         let is_newest = cursor.segment == newest;
         let (body, events, lines, used) = cut_lines(&raw, kinds, max_events);
-        if used == 0 && raw.len() > MAX_BODY && !raw.contains(&b'\n') {
+        if used == 0 && raw.len() > MAX_BODY && !raw[..MAX_BODY].contains(&b'\n') {
             // One line is longer than a request body can be: skip it once its end is written.
-            let Some(end) = line_end(&mut file, cursor.offset)? else {
+            if let Some(end) = line_end(&mut file, cursor.offset)? {
+                gaps.oversized += 1;
+                cursor.offset = end;
+                continue;
+            }
+            // Unfinished: the writer may still add to the newest segment. A closed one never
+            // will, so it is skipped below as a tail.
+            if is_newest {
                 return Ok(None);
-            };
-            gaps.oversized += 1;
-            cursor.offset = end;
-            continue;
+            }
         }
         if used == 0 {
             if is_newest {
@@ -438,7 +442,7 @@ fn cut_lines(raw: &[u8], kinds: Kinds, max_events: usize) -> (Vec<u8>, usize, us
         if line.last() != Some(&b'\n') || lines >= max_events {
             break;
         }
-        if used + line.len() > MAX_BODY && lines > 0 {
+        if used + line.len() > MAX_BODY {
             break;
         }
         used += line.len();
@@ -553,6 +557,11 @@ impl<T: Transport> Sender<T> {
         let key = c::EVENTS_FILE_PATH.key;
         let mut lock_name = Cursor::path(&settings.prefix).into_os_string();
         lock_name.push(".lock");
+        let parent = Path::new(&lock_name).parent();
+        if let Some(dir) = parent.filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| bad(key, "", format!("the delivery lock cannot be made: {e}")))?;
+        }
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -630,6 +639,15 @@ impl<T: Transport> Sender<T> {
         }
         self.cursor.segment = to.0;
         self.cursor.offset = to.1;
+        // The head of a segment with sent lines is saved with the offset, so a restart can tell a
+        // replaced file from the one the offset counts in.
+        if self.cursor.offset > 0
+            && self.cursor.head.is_none()
+            && let Ok(mut f) =
+                std::fs::File::open(segment_file(&self.settings.prefix, self.cursor.segment))
+        {
+            self.cursor.head = segment_head(&mut f).ok().flatten();
+        }
         if let Err(e) = self.cursor.save(&self.settings.prefix) {
             // A batch may be sent twice after a restart; that is safe.
             tracing::warn!(error = %e, "the event delivery cursor could not be saved");
