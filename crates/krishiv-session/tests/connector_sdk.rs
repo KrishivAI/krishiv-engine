@@ -4,6 +4,7 @@
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_array::{Int64Array, RecordBatch};
@@ -11,13 +12,16 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use krishiv_common::error::ErrorClass;
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::secret::SecretString;
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, CompareOp, Connector, ConnectorError, ConnectorVersion, Filter,
     FilterSupport, Literal, OpenRequest, Partition, PlanContext, PushdownResult, ReadContext,
     ReadTask, ScanPlan, ScanRequest, Table,
 };
-use krishiv_session::Session;
+use krishiv_session::{
+    EngineRuntime, SecretProvider, SecretProviderFactory, SecretReadError, Session,
+};
 
 const KEY: &str = "krishiv.experimental.connectorSdk";
 
@@ -1155,4 +1159,73 @@ fn a_stored_view_over_a_connector_is_refused_once_the_key_is_off() {
         ErrorClass::KrishivExperimentalFeatureDisabled,
         "{err}"
     );
+}
+
+/// A provider a host registers, with one secret: `rows` = `6`.
+#[derive(Debug)]
+struct Vault;
+
+impl SecretProviderFactory for Vault {
+    fn name(&self) -> &str {
+        "vault"
+    }
+    fn build(
+        &self,
+        _scope: &str,
+        _options: &BTreeMap<String, String>,
+    ) -> Result<Arc<dyn SecretProvider>, KrishivError> {
+        Ok(Arc::new(Vault))
+    }
+}
+
+impl SecretProvider for Vault {
+    fn read<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<SecretString, SecretReadError>> {
+        Box::pin(async move {
+            if key == "rows" {
+                Ok(SecretString::new("6"))
+            } else {
+                Err(SecretReadError::NotFound)
+            }
+        })
+    }
+}
+
+/// `secret('scope', 'key')` in the options of a read: the connector is opened with the value, the
+/// plan shows the reference, and an unknown key is an error of the query.
+#[test]
+fn an_option_of_a_read_takes_a_secret_reference() {
+    let rt = EngineRuntime::builder()
+        .secret_provider(Arc::new(Vault))
+        .config("krishiv.secrets.prod.provider", "vault")
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(rt).build().unwrap();
+    s.with_connector(Range).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    let from = |key: &str| format!("FROM range.`t` WITH ('n' = secret('prod', '{key}'))");
+    assert_eq!(scalar(&s, &format!("SELECT count(*) {}", from("rows"))), 6);
+    let err = block_on(async {
+        s.sql(&format!("SELECT * {}", from("none")))
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivSecretNotFound,
+        "{err}"
+    );
+    // A secret is no string value of a query.
+    let err = block_on(async {
+        s.sql("SELECT secret('prod', 'rows')")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap_err();
+    assert!(!err.to_string().contains('6'), "{err}");
 }

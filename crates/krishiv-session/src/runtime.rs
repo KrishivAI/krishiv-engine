@@ -117,6 +117,8 @@ pub struct EngineRuntime {
     egress: Arc<krishiv_io::egress::EgressPolicy>,
     /// The declared catalogs (design P3-T067 §2.3), shared by every session.
     pub(crate) catalogs: Arc<crate::catalog_registry::CatalogRegistry>,
+    /// The declared secret scopes (`krishiv.secrets.<scope>.*`), shared by every session.
+    pub(crate) secrets: Arc<crate::secrets::SecretScopes>,
     /// Whether the runtime was built for one session that owns it (the
     /// default builder), or supplied by the host.
     private: bool,
@@ -175,6 +177,7 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    secret_providers: Vec<Arc<dyn crate::secrets::SecretProviderFactory>>,
 }
 
 impl fmt::Debug for EngineRuntimeBuilder {
@@ -221,14 +224,31 @@ impl EngineRuntimeBuilder {
         self
     }
 
+    /// Registers a provider of secret values under its own name, which a scope then declares with
+    /// `krishiv.secrets.<scope>.provider` (a later one of the same name replaces it).
+    pub fn secret_provider(
+        mut self,
+        factory: Arc<dyn crate::secrets::SecretProviderFactory>,
+    ) -> Self {
+        self.secret_providers.push(factory);
+        self
+    }
+
     /// The runtime.
     ///
     /// # Errors
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
     /// cannot start; every startup refusal of a catalog declaration
-    /// ([`Self::catalogs`]).
+    /// ([`Self::catalogs`]) or a secret scope (`krishiv.secrets.<scope>.*`).
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
-        EngineRuntime::new(self.pairs, self.executor, false, self.catalogs, self.sinks)
+        EngineRuntime::new(
+            self.pairs,
+            self.executor,
+            false,
+            self.catalogs,
+            self.sinks,
+            &self.secret_providers,
+        )
     }
 
     /// Registers a consumer of the runtime's query events (P3 E9, [`crate::events`]): it gets every
@@ -296,6 +316,7 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            secret_providers: Vec::new(),
         }
     }
 
@@ -340,12 +361,19 @@ impl EngineRuntime {
         &self.catalogs
     }
 
+    /// The secret scopes declared with `minRole = operator`, whose `USAGE` the operator role holds
+    /// ([`crate::auth::RolePolicy::with_operator_scopes`]).
+    #[must_use]
+    pub fn operator_secret_scopes(&self) -> Arc<std::collections::BTreeSet<String>> {
+        Arc::clone(self.secrets.operator_scopes())
+    }
+
     /// The private runtime of a session built without one.
     pub(crate) fn private(
         pairs: Vec<(String, String)>,
         executor: Option<Arc<dyn Executor>>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::new(pairs, executor, true, None, Vec::new())
+        Self::new(pairs, executor, true, None, Vec::new(), &[])
     }
 
     fn new(
@@ -354,6 +382,7 @@ impl EngineRuntime {
         private: bool,
         catalogs: Option<crate::catalog_registry::CatalogSetup>,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        secret_providers: &[Arc<dyn crate::secrets::SecretProviderFactory>],
     ) -> Result<Arc<Self>, KrishivError> {
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
@@ -372,8 +401,20 @@ impl EngineRuntime {
             }
             .into());
         }
+        // The secret scopes are not configuration: taken out here, no session lists them.
+        let (scopes, pairs): (Vec<_>, Vec<_>) = pairs
+            .into_iter()
+            .partition(|(k, _)| crate::secrets::is_secret_declaration_key(k));
         crate::conf::check_pairs(&pairs)?;
         let (config, _) = Config::from_pairs(pairs.iter().cloned())?;
+        let mut others = pairs.clone();
+        others.extend(catalogs.iter().flat_map(|c| c.settings().iter().cloned()));
+        let secrets = Arc::new(crate::secrets::SecretScopes::build(
+            &scopes,
+            &config,
+            &others,
+            secret_providers,
+        )?);
         let executor: Arc<dyn Executor> = match executor {
             Some(e) => e,
             None => TokioExecutor::new(&ExecutorConfig::default().with_config(&config))?,
@@ -506,6 +547,7 @@ impl EngineRuntime {
             io,
             egress,
             catalogs,
+            secrets,
             private,
             delta,
         };
@@ -573,7 +615,9 @@ impl EngineRuntime {
         // In server mode a session never declares a catalog (decision 7).
         let server = self.catalogs.mode() == crate::catalog_decl::DeclMode::Server;
         if let Some((key, _)) = session_pairs.iter().find(|(k, _)| {
-            runtime_owned(k) || (server && crate::catalog_decl::is_declaration_key(k))
+            runtime_owned(k)
+                || crate::secrets::is_secrets_key(k)
+                || (server && crate::catalog_decl::is_declaration_key(k))
         }) {
             return Err(CannotModifyStaticConfig {
                 key: format!("\"{key}\""),

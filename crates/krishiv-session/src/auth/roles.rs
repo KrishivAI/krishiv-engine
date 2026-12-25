@@ -13,7 +13,8 @@
 //! | `Select` on `system.queries`, `system.sessions` (own rows; others' need `Monitor`), `capabilities`, `metrics` | yes | yes | yes |
 //! | `Select` on the other `system.*` tables (`memory`, `operators`, `caches`) | no | yes | yes |
 //! | `Select` on anything else (tables, views, functions, paths) | no (T062 grants) | yes | yes |
-//! | `Usage` on a secret or connection | no | yes | yes |
+//! | `Usage` on a secret scope | no | with the scope's `minRole=operator` | yes |
+//! | `Usage` on a connection | no | yes | yes |
 //! | `Usage` on `System("udf")` (client code) | `udf_min_role` | `udf_min_role` | yes |
 //! | `Monitor` on `System("metrics")` | yes | yes | yes |
 //! | `Monitor` elsewhere (others' rows in `system.*`) | no | yes | yes |
@@ -23,6 +24,9 @@
 //! | `Impersonate` | never part of a role (§5) | | |
 //!
 //! A principal with no role is denied everything (§2).
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
@@ -44,10 +48,12 @@ const VIEWER_SYSTEM_TABLES: [&str; 5] =
     ["queries", "sessions", "streams", "capabilities", "metrics"];
 
 /// The ADR 0046 role matrix for one session's principal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolePolicy {
     role: Option<Role>,
     udf_min_role: Role,
+    /// The secret scopes an operator holds `Usage` on.
+    operator_scopes: Arc<BTreeSet<String>>,
     version: PolicyVersion,
 }
 
@@ -61,8 +67,18 @@ impl RolePolicy {
         Self {
             role,
             udf_min_role,
+            operator_scopes: Arc::default(),
             version,
         }
+    }
+
+    /// The secret scopes an operator may use (`krishiv.secrets.<scope>.minRole=operator`,
+    /// `EngineRuntime::operator_secret_scopes`). Without this call only an admin may use a
+    /// secret scope.
+    #[must_use]
+    pub fn with_operator_scopes(mut self, scopes: Arc<BTreeSet<String>>) -> Self {
+        self.operator_scopes = scopes;
+        self
     }
 
     /// The role, if any.
@@ -74,7 +90,18 @@ impl RolePolicy {
     /// The least role that holds `privilege` on `securable`; `None` when no role does.
     #[must_use]
     pub fn required(&self, securable: &Securable, privilege: Privilege) -> Option<Role> {
-        required(securable, privilege, self.udf_min_role)
+        match (securable, privilege) {
+            // The values of a scope reach whoever may use it: admin unless the declaration
+            // says otherwise.
+            (Securable::Secret { scope }, Privilege::Usage) => {
+                Some(if self.operator_scopes.contains(scope) {
+                    Role::Operator
+                } else {
+                    Role::Admin
+                })
+            }
+            _ => required(securable, privilege, self.udf_min_role),
+        }
     }
 
     /// Whether this policy's role holds `privilege` on `securable`.
@@ -106,7 +133,7 @@ fn required(securable: &Securable, privilege: Privilege, udf_min_role: Role) -> 
         },
         Privilege::Usage if system(SYSTEM_UDF) => Some(udf_min_role.max(Role::Viewer)),
         Privilege::Monitor if system(SYSTEM_METRICS) => Some(Role::Viewer),
-        // Secrets and connections; others' rows in `system.*`; others' running work.
+        // Connections; others' rows in `system.*`; others' running work.
         Privilege::Usage | Privilege::Monitor | Privilege::Operate => Some(Role::Operator),
         Privilege::Modify | Privilege::Create | Privilege::Drop | Privilege::Manage => {
             Some(Role::Admin)

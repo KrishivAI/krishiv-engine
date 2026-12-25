@@ -924,7 +924,8 @@ pub enum TemporalFault {
 pub struct TableOption {
     /// The key.
     pub key: OptionKey,
-    /// The value (an integer, decimal, boolean or string literal).
+    /// The value: an integer, decimal, boolean or string literal, or for a table that is read
+    /// `secret('scope', 'key')` (a Krishiv extension).
     pub value: Option<Expr>,
     /// Source text.
     pub span: Span,

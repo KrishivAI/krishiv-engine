@@ -1273,7 +1273,7 @@ impl Parser<'_> {
                     }
                     (at, clause) => at.or(clause),
                 };
-                let options = self.table_options()?;
+                let options = self.read_options()?;
                 match name {
                     DdlName::Parts(name) => TableFactorKind::Table {
                         name,
@@ -1576,9 +1576,30 @@ impl Parser<'_> {
         }))
     }
 
-    /// `WITH (key [=] value, ...)`, the options of a table.
-    #[inline(never)]
+    /// `WITH (key [=] value, ...)`, the options of a table a statement writes.
     pub(super) fn table_options(&mut self) -> PR<Vec<TableOption>> {
+        self.with_options(false)
+    }
+
+    /// The options of a table in `FROM`: [`Self::table_options`], where a value may also be
+    /// `key = secret('scope', 'key')`. Spark's grammar has only constants there, so its parser
+    /// refuses every statement this accepts more.
+    fn read_options(&mut self) -> PR<Vec<TableOption>> {
+        self.with_options(true)
+    }
+
+    /// Whether the next tokens are exactly `secret('scope', 'key')`.
+    fn secret_reference_at(&self) -> bool {
+        self.kw_at(0, "SECRET")
+            && self.sym_at(1, Sym::LParen)
+            && self.single_string_at(2)
+            && self.sym_at(3, Sym::Comma)
+            && self.single_string_at(4)
+            && self.sym_at(5, Sym::RParen)
+    }
+
+    #[inline(never)]
+    fn with_options(&mut self, references: bool) -> PR<Vec<TableOption>> {
         if !(self.kw_at(0, "WITH") && self.sym_at(1, Sym::LParen)) {
             return Ok(vec![]);
         }
@@ -1594,7 +1615,7 @@ impl Parser<'_> {
                 || (p.kind(0) == Some(TokenKind::DoubleQuoted)
                     && !p.opts.double_quoted_identifiers);
             let value = if equals || literal {
-                if !literal {
+                if !literal && !(references && p.secret_reference_at()) {
                     return p.fail();
                 }
                 Some(p.primary_expr()?)

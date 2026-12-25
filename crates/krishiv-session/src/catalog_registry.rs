@@ -822,6 +822,11 @@ impl CatalogSetup {
         self
     }
 
+    /// The declaration settings, which may name a credential's variable or file.
+    pub(crate) fn settings(&self) -> &[(String, String)] {
+        &self.settings
+    }
+
     /// The factory of one catalog type (a later one of the same type replaces it).
     pub fn factory(mut self, factory: Arc<dyn CatalogFactory>) -> Self {
         self.factories.push(factory);

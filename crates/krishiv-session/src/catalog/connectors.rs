@@ -7,7 +7,8 @@ use std::sync::{Arc, PoisonError};
 use krishiv_common::error::KrishivError;
 use krishiv_connector_sdk::{OpenMode, OpenRequest};
 use krishiv_exec::connector::{
-    ConnectorRegistry, ConnectorTable, krishiv_error, open_arguments, sdk_options,
+    ConnectorRegistry, ConnectorTable, krishiv_error, open_arguments, resolve_references,
+    sdk_options,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::{LogicalPlan, ReadSource};
@@ -20,7 +21,7 @@ impl QueryCatalog {
     /// of `plan` (subqueries included), once per distinct read.
     ///
     /// # Errors
-    /// `DATA_SOURCE_NOT_FOUND`, `KRISHIV_CONNECTOR_*` from the connector's `open`.
+    /// `DATA_SOURCE_NOT_FOUND`, `KRISHIV_SECRET_*`, `KRISHIV_CONNECTOR_*` from the connector's `open`.
     pub(crate) async fn open_connectors(
         &self,
         plan: &LogicalPlan,
@@ -46,14 +47,17 @@ impl QueryCatalog {
                 .into());
             }
             let connector = registry.get(name)?;
-            let opts = sdk_options(name, options)?;
+            // The table is registered under `source`, which keeps the references: only the
+            // connector sees the values.
+            let resolved = resolve_references(options, &self.scans.io).await?;
+            let opts = sdk_options(name, &resolved)?;
             let schema = Arc::new(arrow_schema::Schema::new(
                 scan.output
                     .iter()
                     .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
                     .collect::<Vec<_>>(),
             ));
-            let (request_options, paths) = open_arguments(name, options, Vec::new())?;
+            let (request_options, paths) = open_arguments(name, &resolved, Vec::new())?;
             let mut req = OpenRequest::analyze(request_options, paths, None);
             req.mode = OpenMode::Execute {
                 schema,

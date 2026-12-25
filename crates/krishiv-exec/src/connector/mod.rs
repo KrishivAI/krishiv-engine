@@ -18,6 +18,7 @@ use krishiv_connector_sdk::{
     Connector, ConnectorError, ConnectorErrorKind, OpenRequest, OptionValue as SdkValue, Options,
     Secret,
 };
+use krishiv_io::IoContext;
 use krishiv_plan::analyzer::{BoxFuture, ConnectorResolver, TableColumn};
 use krishiv_types::{DataType, StructType};
 
@@ -103,11 +104,32 @@ impl ConnectorRegistry {
     }
 }
 
-/// The plan's read options as the SDK's.
+/// `options` with every `secret('scope', 'key')` reference replaced by its value, resolved for the
+/// principal of `io`. Call it right before a connector is opened: the result holds plaintext and
+/// must not reach a plan, which keeps the reference.
 ///
 /// # Errors
-/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a `secret('scope', 'key')` reference: 0.4 has no
-/// secret provider to resolve it.
+/// What the secret provider reports: no `USAGE` on the scope, an unknown secret, a provider that
+/// cannot answer.
+pub async fn resolve_references(
+    options: &BTreeMap<String, OptionValue>,
+    io: &IoContext,
+) -> Result<BTreeMap<String, OptionValue>, KrishivError> {
+    let mut out = options.clone();
+    for value in out.values_mut() {
+        if let OptionValue::Secret(SecretValue::Reference { scope, key }) = value {
+            let plain = io.secrets().resolve(io.principal(), scope, key).await?;
+            *value = OptionValue::Secret(SecretValue::Inline(plain));
+        }
+    }
+    Ok(out)
+}
+
+/// The plan's read options as the SDK's, after [`resolve_references`].
+///
+/// # Errors
+/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a `secret('scope', 'key')` reference that was not
+/// resolved.
 pub fn sdk_options(
     connector: &str,
     options: &BTreeMap<String, OptionValue>,
@@ -123,7 +145,7 @@ pub fn sdk_options(
             OptionValue::Secret(SecretValue::Reference { .. }) => {
                 return Err(KrishivConnectorInvalidOption {
                     connector: connector.to_owned(),
-                    message: format!("option `{key}`: secret references are not resolved in 0.4"),
+                    message: format!("option `{key}`: the secret reference was not resolved"),
                 }
                 .into());
             }
@@ -263,13 +285,26 @@ fn url_secret_parts(url: &str) -> Vec<&str> {
 pub struct ConnectorSchemas {
     registry: Arc<ConnectorRegistry>,
     enabled: bool,
+    io: Option<IoContext>,
 }
 
 impl ConnectorSchemas {
     /// A resolver over `registry`; `enabled` is the value of [`SDK_KEY`] for this query.
     #[must_use]
     pub fn new(registry: Arc<ConnectorRegistry>, enabled: bool) -> Self {
-        Self { registry, enabled }
+        Self {
+            registry,
+            enabled,
+            io: None,
+        }
+    }
+
+    /// Resolves the secret references of the options through `io`, for its principal. Without it
+    /// a reference is refused.
+    #[must_use]
+    pub fn with_io(mut self, io: IoContext) -> Self {
+        self.io = Some(io);
+        self
     }
 }
 
@@ -289,7 +324,11 @@ impl ConnectorResolver for ConnectorSchemas {
                 .into());
             }
             let connector = self.registry.get(name)?;
-            let opts = sdk_options(name, options)?;
+            let resolved = match &self.io {
+                Some(io) => resolve_references(options, io).await?,
+                None => options.clone(),
+            };
+            let opts = sdk_options(name, &resolved)?;
             let user_schema = schema.map(|s| {
                 let fields: Vec<_> = s
                     .fields()
@@ -298,7 +337,7 @@ impl ConnectorResolver for ConnectorSchemas {
                     .collect();
                 Arc::new(arrow_schema::Schema::new(fields))
             });
-            let (request_options, paths) = open_arguments(name, options, Vec::new())?;
+            let (request_options, paths) = open_arguments(name, &resolved, Vec::new())?;
             let req = OpenRequest::analyze(request_options, paths, user_schema);
             let table = connector
                 .open(&req)

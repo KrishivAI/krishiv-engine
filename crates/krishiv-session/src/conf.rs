@@ -588,6 +588,7 @@ pub(crate) fn is_modifiable(key: &str, profile: SparkProfile) -> bool {
         None => {
             !krishiv_common::config::spark_default(profile.line(), key).is_some_and(|e| e.is_static)
                 && !krishiv_common::config::is_spark_core_key(key)
+                && !crate::secrets::is_secrets_key(key)
         }
     }
 }

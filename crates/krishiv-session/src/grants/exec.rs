@@ -312,6 +312,13 @@ impl Session {
             }
             GrantObject::Path(p) => Securable::Path(p.clone()),
             GrantObject::Connection(c) => Securable::Connection(c.clone()),
+            GrantObject::SecretScope(s) if !krishiv_common::secret::is_valid_scope(s) => {
+                return Err(krishiv_common::error::KrishivSecretNotFound {
+                    scope: s.clone(),
+                    key: "*".to_owned(),
+                }
+                .into());
+            }
             GrantObject::SecretScope(s) => Securable::Secret { scope: s.clone() },
             _ => return Err(empty()),
         })

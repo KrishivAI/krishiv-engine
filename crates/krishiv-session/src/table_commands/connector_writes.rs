@@ -17,7 +17,7 @@ use krishiv_common::error::{
 use krishiv_common::secret::OptionValue;
 use krishiv_connector_sdk::OpenRequest;
 use krishiv_exec::connector::{
-    ConnectorTable, SDK_KEY, krishiv_error, open_arguments, sdk_options,
+    ConnectorTable, SDK_KEY, krishiv_error, open_arguments, resolve_references, sdk_options,
 };
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{WriteMode, WriteRequest};
@@ -71,8 +71,9 @@ impl Session {
             _ => return Err(unsupported("the ignore save mode of a connector's table")),
         };
         let connector = self.state.connectors.get(format)?;
-        let opts = sdk_options(format, options)?;
-        let (request_options, paths) = open_arguments(format, options, paths)?;
+        let resolved = resolve_references(options, &analysis.env.io).await?;
+        let opts = sdk_options(format, &resolved)?;
+        let (request_options, paths) = open_arguments(format, &resolved, paths)?;
         let table = connector
             .open(&OpenRequest::analyze(request_options, paths, None))
             .await

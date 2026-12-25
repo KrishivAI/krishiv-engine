@@ -1208,11 +1208,23 @@ impl Session {
     }
 
     /// The I/O context of this session's principal (E15, E12).
-    fn scoped_io(&self) -> krishiv_io::IoContext {
-        self.state
+    pub(crate) fn scoped_io(&self) -> krishiv_io::IoContext {
+        let io = self
+            .state
             .io
             .context()
-            .with_principal(Arc::clone(&self.state.principal))
+            .with_principal(Arc::clone(&self.state.principal));
+        let scopes = &self.runtime().secrets;
+        if scopes.is_empty() {
+            return io;
+        }
+        io.with_refreshed_secrets(
+            Arc::new(crate::secrets::SessionSecrets {
+                scopes: Arc::clone(scopes),
+                policy: Arc::clone(&self.state.policy),
+            }),
+            scopes.refresh(),
+        )
     }
 
     /// A store registry reading with this session's credential scope (E15).
@@ -1377,10 +1389,13 @@ impl Session {
             table_functions: Arc::clone(&udtfs) as _,
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
-            connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
-                Arc::clone(&self.state.connectors),
-                krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
-            ))),
+            connectors: Some(Arc::new(
+                krishiv_exec::connector::ConnectorSchemas::new(
+                    Arc::clone(&self.state.connectors),
+                    krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
+                )
+                .with_io(io.clone()),
+            )),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.

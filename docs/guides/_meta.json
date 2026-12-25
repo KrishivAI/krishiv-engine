@@ -21,6 +21,7 @@
   "migrating-jvm-udfs": "Migrating JVM UDFs",
   "lakehouse-tables": "Iceberg and Delta tables, and catalogs",
   "access-control": "Access control",
+  "secret-scopes": "Secret scopes",
   "flight-sql": "Arrow Flight SQL",
   "mcp": "Query your data from an AI agent (MCP)",
   "bi-tools": "BI and SQL tools: DBeaver and Apache Superset",
