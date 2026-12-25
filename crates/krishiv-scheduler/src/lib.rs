@@ -7,10 +7,12 @@
 
 #![forbid(unsafe_code)]
 
+mod connectors;
 mod deal;
 mod fragment;
 mod stages;
 
+pub use connectors::ConnectorDealer;
 pub use deal::TableDealer;
 pub use fragment::{FragmentOptions, Stage, StageInput, fragment, fragment_with, streaming_scans};
 pub use stages::{Partials, StageRunner, StageSplits, merge_partials, produced, stage_tasks};

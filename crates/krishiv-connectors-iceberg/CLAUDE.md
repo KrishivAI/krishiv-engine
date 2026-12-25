@@ -44,7 +44,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `row_delta.rs` merge-on-read DELETE/UPDATE/MERGE as Spark's `SparkPositionDeltaWrite`
 - `mor_sink.rs` the `Sink` of a merge-on-read statement
 - `delete_write.rs` the delete files: `dv_puffin`, `dv_file`, `write_position_deletes`, `partition_struct`
-- `sink.rs` `IcebergWriteSink`, an append as `krishiv-exec`'s `FileWriteSink`
+- `sink.rs` `IcebergWriteSink`, an append as `krishiv-exec`'s `FileWriteSink`, in one process or several
+- `write_message.rs` the versioned bytes in which one process of a write sends its files to the one that commits
 - `deletes.rs` reads each position delete file once per scan and each DV by range, into one `RowSelection` per data file
 - `eq_deletes.rs` reads each equality delete file once per scan into a key set in Arrow's row format
 - `scan.rs` metadata → `TableSnapshot`, manifest list and manifests fetched through the `FileIO` and parsed with iceberg-rust's public parsers

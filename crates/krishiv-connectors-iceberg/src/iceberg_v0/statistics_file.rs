@@ -149,10 +149,18 @@ pub(crate) fn sketch_columns(schema: &Schema) -> Vec<SketchColumn> {
         .collect()
 }
 
+/// One column's sketch.
+enum TaskSketch {
+    /// Taking rows.
+    Building(ThetaSketch),
+    /// Read from another process's message: takes no more rows.
+    Closed(CompactThetaSketch),
+}
+
 /// One write task's sketches, their memory held until they are dropped.
 pub(crate) struct TaskSketches {
     columns: Arc<[SketchColumn]>,
-    sketches: Vec<ThetaSketch>,
+    sketches: Vec<TaskSketch>,
     _mem: Reservation,
 }
 
@@ -178,7 +186,7 @@ impl TaskSketches {
         }
         let sketches = columns
             .iter()
-            .map(|_| new_sketch())
+            .map(|_| new_sketch().map(TaskSketch::Building))
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             columns,
@@ -190,11 +198,69 @@ impl TaskSketches {
     /// Adds the rows of `batch` (of the table's top-level columns); `false` when a column is not of a type its
     /// Iceberg type is carried in (the caller drops the sketches).
     pub(crate) fn update(&mut self, batch: &RecordBatch) -> bool {
-        self.columns.iter().zip(&mut self.sketches).all(|(c, s)| {
-            batch
-                .columns()
-                .get(c.index)
-                .is_some_and(|a| update_column(s, a.as_ref(), &c.ty))
+        self.columns
+            .iter()
+            .zip(&mut self.sketches)
+            .all(|(c, s)| match s {
+                TaskSketch::Building(s) => batch
+                    .columns()
+                    .get(c.index)
+                    .is_some_and(|a| update_column(s, a.as_ref(), &c.ty)),
+                TaskSketch::Closed(_) => false,
+            })
+    }
+
+    /// Each column's field id and compact sketch, as the process that commits the write gets them
+    /// (`write_message.rs`).
+    pub(crate) fn to_bytes(&self) -> Vec<(i32, Vec<u8>)> {
+        self.columns
+            .iter()
+            .zip(&self.sketches)
+            .map(|(c, s)| {
+                let bytes = match s {
+                    TaskSketch::Building(s) => s.compact(true).serialize(),
+                    TaskSketch::Closed(s) => s.serialize(),
+                };
+                (c.field_id, bytes)
+            })
+            .collect()
+    }
+
+    /// The sketches of [`TaskSketches::to_bytes`], charged to `mem`; `None` (the write then has no statistics) when
+    /// they are not of `columns`, do not decode or the reservation is refused.
+    #[must_use]
+    pub(crate) fn from_bytes(
+        columns: Arc<[SketchColumn]>,
+        parts: &[(i32, Vec<u8>)],
+        mut mem: Reservation,
+    ) -> Option<Self> {
+        if !columns
+            .iter()
+            .map(|c| c.field_id)
+            .eq(parts.iter().map(|(id, _)| *id))
+        {
+            task_dropped("a task's sketches are of other columns");
+            return None;
+        }
+        if mem
+            .try_grow(columns.len().saturating_mul(SKETCH_BYTES))
+            .is_err()
+        {
+            task_dropped("the memory for a task's sketches was refused");
+            return None;
+        }
+        let sketches = parts
+            .iter()
+            .map(|(_, bytes)| CompactThetaSketch::deserialize(bytes).map(TaskSketch::Closed))
+            .collect::<Result<Vec<_>, _>>();
+        let Ok(sketches) = sketches else {
+            task_dropped("a task's sketch does not decode");
+            return None;
+        };
+        Some(Self {
+            columns,
+            sketches,
+            _mem: mem,
         })
     }
 }
@@ -260,8 +326,10 @@ pub(crate) fn union_tasks(
     for (i, c) in columns.iter().enumerate() {
         let merged = union().and_then(|mut u| {
             for t in &tasks {
-                if let Some(s) = t.sketches.get(i) {
-                    u.update(s).map_err(sketch_error)?;
+                match t.sketches.get(i) {
+                    Some(TaskSketch::Building(s)) => u.update(s).map_err(sketch_error)?,
+                    Some(TaskSketch::Closed(s)) => u.update(s).map_err(sketch_error)?,
+                    None => {}
                 }
             }
             Ok(u.to_sketch(true))

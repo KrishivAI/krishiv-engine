@@ -83,7 +83,7 @@ fn the_switch_and_the_table_property() {
 }
 
 /// The provider of the table at `location` committing through `catalog`, under `config`.
-fn provider_with(
+pub(super) fn provider_with(
     env: &Env,
     location: &str,
     catalog: &Arc<Catalog>,
@@ -192,7 +192,7 @@ fn a_ctas_has_statistics_and_an_append_unions_them() {
 }
 
 /// A config with statistics on (the default is off until U3's write-cost number, review of 2026-11-17).
-fn on() -> Config {
+pub(super) fn on() -> Config {
     let mut c = Config::new();
     c.set("krishiv.iceberg.write.statistics.enabled", "true")
         .unwrap();

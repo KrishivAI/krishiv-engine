@@ -67,12 +67,19 @@
 //! an `OverwriteFiles` or `ReplacePartitions` through [`commit_validated`]
 //! with what it removes and its [`Validation`]; a dynamic overwrite takes
 //! its partitions from the files written and commits nothing when it wrote
-//! none. A
-//! distributed write would need the `WrittenDataFile`s of
-//! every worker's tasks gathered to one place that runs the commit once; the
-//! `Sink` contract commits once per pipeline run of one process, which is what
-//! this sink does.
+//! none.
+//!
+//! **Several processes.** `finalize` is two steps: [`IcebergWriteSink::prepare`]
+//! closes this process's files, [`IcebergWriteSink::settle`] commits the files
+//! of all of them once. Between the two, a process that does not commit sends
+//! its files as bytes ([`IcebergWriteSink::message`], `write_message.rs`), and
+//! the committing one reads them back ([`IcebergWriteSink::settle_messages`]).
+//! The files belong to the sender until the message is made and to whoever
+//! holds the message after that. The `Sink` contract commits once per pipeline
+//! run of one process, so nothing sends a message yet: the exchange that
+//! carries them is not built.
 
+use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -95,13 +102,14 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::append::{WriteIds, write_new_manifests};
 use super::commit::{CommitClock, CommitContext, CommitTable, commit_append, commit_validated};
-use super::data_file::{WrittenDataFile, data_file};
+use super::data_file::{WrittenDataFile, check_partition, data_file};
 use super::filter::{Removals, partition_key};
 use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_tasks};
 use super::storage::Registered;
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds, attempt_id};
+use super::write_message::WriteMessage;
 
 /// The branch an append commits to.
 const BRANCH: &str = "main";
@@ -400,17 +408,19 @@ impl IcebergWriteSink {
         check_required(&self.table, batch)
     }
 
-    /// Finishes every combined writer, then commits (module docs).
-    async fn commit(&self, global: &SinkGlobal, ctx: &TaskContext) -> Result<(), KrishivError> {
+    /// Finishes every combined writer's files: this process's part of the write. Dropping it deletes them.
+    ///
+    /// # Errors
+    /// The first writer's error; every file of the write in this process is deleted.
+    pub(crate) async fn prepare(
+        &self,
+        global: &GlobalState,
+    ) -> Result<PreparedWrite, KrishivError> {
+        let global = global
+            .downcast_ref::<SinkGlobal>()
+            .ok_or_else(|| internal("wrong global state for IcebergWrite".to_owned()))?;
         let writers = std::mem::take(&mut *lock(&global.writers));
-        let t = &self.target;
-        let mut written = Written {
-            file_io: t.file_io.clone(),
-            runtime: t.registered.io.scheduler().runtime().cloned(),
-            data: Vec::new(),
-            manifests: Vec::new(),
-            armed: true,
-        };
+        let mut written = Written::new(self.target.file_io.clone(), &self.target.registered);
         let mut keeps = Vec::with_capacity(writers.len());
         let mut files: Vec<WrittenDataFile> = Vec::new();
         let mut sketches = Vec::with_capacity(writers.len());
@@ -432,7 +442,7 @@ impl IcebergWriteSink {
             }
         }
         // Each task deletes its own files unless told to keep them; once
-        // kept, they are this finalize's to delete.
+        // kept, they are this guard's to delete (no await in between).
         let keep = first_error.is_none();
         for k in keeps {
             let _ = k.send(keep);
@@ -441,6 +451,154 @@ impl IcebergWriteSink {
             return Err(e);
         }
         written.data = files.iter().map(|f| f.location.clone()).collect();
+        Ok(PreparedWrite {
+            files,
+            sketches,
+            written,
+        })
+    }
+
+    /// `prepared` as bytes for the process that commits the write. From here
+    /// on the files are the message's: nothing in this process deletes them.
+    ///
+    /// # Errors
+    /// An internal error when the files cannot be described; they are deleted.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "sdk-lakehouse: the exchange of a distributed write calls it"
+        )
+    )]
+    pub(crate) fn message(&self, prepared: PreparedWrite) -> Result<Vec<u8>, KrishivError> {
+        let PreparedWrite {
+            files,
+            sketches,
+            mut written,
+        } = prepared;
+        let bytes = WriteMessage {
+            table: self.target.base.uuid().to_string(),
+            schema_id: self.target.base.current_schema_id(),
+            write_id: self.write_id.clone(),
+            files,
+            sketches: sketches
+                .into_iter()
+                .map(|s| s.map(|s| s.to_bytes()))
+                .collect(),
+        }
+        .encode()?;
+        written.armed = false;
+        Ok(bytes)
+    }
+
+    /// Commits the files of every process's [`message`](Self::message), once.
+    ///
+    /// # Errors
+    /// As [`settle`](Self::settle), and an internal error for a message that
+    /// does not decode, is of another table, schema or write, or repeats a
+    /// file. Nothing is committed then and the files of the good messages are
+    /// deleted; those of a refused one are left, as they may be another write's.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "sdk-lakehouse: the exchange of a distributed write calls it"
+        )
+    )]
+    pub(crate) async fn settle_messages(
+        &self,
+        messages: &[Vec<u8>],
+        ctx: &TaskContext,
+    ) -> Result<(), KrishivError> {
+        let mut prepared = Vec::with_capacity(messages.len());
+        let mut seen = HashSet::new();
+        let mut first_error = None;
+        for bytes in messages {
+            match self.read_message(bytes, &mut seen, ctx) {
+                Ok(p) => prepared.push(p),
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        if let Some(e) = first_error {
+            for p in &mut prepared {
+                p.written.delete().await;
+            }
+            return Err(e);
+        }
+        self.settle(prepared, ctx).await
+    }
+
+    /// One message's files, checked against this sink's table and write.
+    fn read_message(
+        &self,
+        bytes: &[u8],
+        seen: &mut HashSet<String>,
+        ctx: &TaskContext,
+    ) -> Result<PreparedWrite, KrishivError> {
+        let base = &self.target.base;
+        let m = WriteMessage::decode(bytes)?;
+        if m.table != base.uuid().to_string()
+            || m.schema_id != base.current_schema_id()
+            || m.write_id != self.write_id
+        {
+            return Err(internal(format!(
+                "an Iceberg write message of table {}, schema {} and write {} reached write {} of table {}, schema {}",
+                m.table,
+                m.schema_id,
+                m.write_id,
+                self.write_id,
+                base.uuid(),
+                base.current_schema_id()
+            )));
+        }
+        for f in &m.files {
+            // iceberg-rust panics on a tuple that is not of its spec.
+            let spec = base.partition_spec_by_id(f.spec_id).ok_or_else(|| {
+                internal(format!("{} has the unknown spec {}", f.location, f.spec_id))
+            })?;
+            check_partition(spec, base.current_schema(), &f.partition)?;
+            if !seen.insert(f.location.clone()) {
+                return Err(internal(format!("{} was sent twice", f.location)));
+            }
+        }
+        let sketches = m
+            .sketches
+            .into_iter()
+            .map(|task| {
+                let columns = self.sketch_columns.as_ref()?;
+                TaskSketches::from_bytes(Arc::clone(columns), &task?, ctx.consumer().reservation())
+            })
+            .collect();
+        let mut written = Written::new(self.target.file_io.clone(), &self.target.registered);
+        written.data = m.files.iter().map(|f| f.location.clone()).collect();
+        Ok(PreparedWrite {
+            files: m.files,
+            sketches,
+            written,
+        })
+    }
+
+    /// Commits the files of `prepared`, every process's part, in one snapshot
+    /// (module docs).
+    ///
+    /// # Errors
+    /// The commit's; until it starts, a failure deletes the files.
+    pub(crate) async fn settle(
+        &self,
+        prepared: Vec<PreparedWrite>,
+        ctx: &TaskContext,
+    ) -> Result<(), KrishivError> {
+        let t = &self.target;
+        let mut written = Written::new(t.file_io.clone(), &t.registered);
+        let mut files: Vec<WrittenDataFile> = Vec::new();
+        let mut sketches = Vec::new();
+        for mut p in prepared {
+            written.data.append(&mut p.written.data);
+            files.append(&mut p.files);
+            sketches.append(&mut p.sketches);
+        }
         if let Err(e) = ctx.query().check_cancelled() {
             written.delete().await;
             return Err(e);
@@ -602,6 +760,14 @@ fn replaced_partitions(
         text: format!("[{}]", paths.into_iter().collect::<Vec<_>>().join(", ")),
     });
     Ok(())
+}
+
+/// One process's part of a write: its closed files, not committed. Dropping it deletes them.
+pub(crate) struct PreparedWrite {
+    files: Vec<WrittenDataFile>,
+    /// Per writer task; `None` for a task without sketches.
+    sketches: Vec<Option<TaskSketches>>,
+    written: Written,
 }
 
 /// The files of a write not yet handed to the commit loop: deleted on
@@ -819,10 +985,8 @@ impl Sink for IcebergWriteSink {
         ctx: &'a TaskContext,
     ) -> BoxFuture<'a, krishiv_exec::Result<()>> {
         Box::pin(async move {
-            let global = global
-                .downcast_ref::<SinkGlobal>()
-                .ok_or_else(|| internal("wrong global state for IcebergWrite".to_owned()))?;
-            self.commit(global, ctx).await
+            let prepared = self.prepare(global).await?;
+            self.settle(vec![prepared], ctx).await
         })
     }
 }

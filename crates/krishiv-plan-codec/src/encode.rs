@@ -896,7 +896,11 @@ impl Encoder {
     }
 
     pub(crate) fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
-        if node.decided.is_some() {
+        // A connector's decision travels with the task's splits (`ConnectorSplits`), so the node
+        // is written without it.
+        if node.decided.is_some()
+            && !matches!(node.scan.source, krishiv_plan::ReadSource::Connector { .. })
+        {
             return Err(CodecError::Unsupported(
                 "a Python data source in a distributed plan".to_owned(),
             ));

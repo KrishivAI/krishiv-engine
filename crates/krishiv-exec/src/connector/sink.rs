@@ -657,7 +657,9 @@ impl Sink for ConnectorSink {
                     };
                     let outcome = match began.write.commit(&id, by_partition.clone()).await {
                         Ok(()) => Ok(()),
-                        Err(CommitError::StateUnknown(e)) => Err(shared.error(&e)),
+                        Err(CommitError::StateUnknown(e)) => {
+                            Err(shared.commit_state_unknown(&id, &e))
+                        }
                         Err(CommitError::Failed(e)) => {
                             job.abort_once(&shared, &id, by_partition).await;
                             Err(shared.error(&e))

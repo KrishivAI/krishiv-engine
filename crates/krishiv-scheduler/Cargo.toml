@@ -23,6 +23,7 @@ krishiv-types = { path = "../krishiv-types" }
 
 [dev-dependencies]
 arrow-array.workspace = true
+krishiv-connector-sdk = { path = "../krishiv-connector-sdk" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-optimizer = { path = "../krishiv-optimizer" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }

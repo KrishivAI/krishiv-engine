@@ -21,6 +21,9 @@ Paths are relative to this crate.
   `exchange_filters`, ADR 0040) keeps the cross-stage filters off the exchanges, dropped on both sides.
 - `src/deal.rs` `TableDealer`: a `StageSplits` dealing the listed files of named tables (P2-T178), used by the tests
   and the simulation's coordinator.
+- `src/connectors.rs` `ConnectorDealer`: a `StageSplits` dealing the partitions of the planned SDK connector scans as contiguous ranges
+  (a task with none gets an explicit empty entry), other scans left to the dealer it wraps. `StageRunner` plans them once per query;
+  a connector write is in the root stage, so it is one task. `krishiv-sim`'s cluster does not plan connector scans.
 - `src/stages.rs` `StageRunner`: a `krishiv_exec::Scheduler` running the stages bottom-up over a `LocalShuffle`
   (on disk in the worker's spill scope), each task its own instantiation from a `TaskSpec`; the root stage is one
   task on the caller's query context. `StageSplits` deals leaf scans to tasks (the session's split planning plugs in
@@ -29,6 +32,7 @@ Paths are relative to this crate.
   `krishiv.exec.join.sharedBroadcastBytes`); a build past it falls back to one build per task (`broadcast_fallbacks`
   counts those). A map task's metrics end with it, so the runner sums its spill bytes (`task_spill_bytes`) and its
   operators' named counters (`task_counter`, e.g. `broadcast_shared` / `broadcast_fallback`, `spilled_partitions`).
+- `tests/connector_stages.rs` an SDK connector on stages: planned once, each partition read once, one commit or one abort.
 - `tests/tpch_stages.rs` TPC-H SF0.01 on stages (4 partitions, whole and dealt scans; 8 partitions under a 16 MiB
   pool) equals one worker.
 

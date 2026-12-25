@@ -179,12 +179,12 @@ pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
-    CallTypes, Catalog, CatalogResolver, ConnectorResolver, Constant, DenyAll, FileMetadata,
-    FileSchemaResolver, FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType,
-    Inputs, MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
-    ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
-    TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
-    TableMeta, TableState,
+    CallTypes, Catalog, CatalogResolver, ConnectorResolver, ConnectorSchema, Constant, DenyAll,
+    FileMetadata, FileSchemaResolver, FunctionEntry, FunctionLookup, FunctionRegistry,
+    InputBuilder, InputType, Inputs, MemoryCatalog, NameForm, Operator, PolicyVersion, Principal,
+    PrincipalKind, Privilege, ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend,
+    TableColumn, TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent,
+    TableKind, TableMeta, TableState,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};

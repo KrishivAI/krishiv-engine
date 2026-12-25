@@ -53,7 +53,7 @@ use krishiv_udf_sdk::UdfLibrary;
 use super::{
     AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, Partitioning, PhysNode, PhysicalPlan,
     Residual, ScanId, ScanNode, ScanSplits, SharedPlan, SortMergeJoinPlan, StreamExchangePlan,
-    SubqueryPlan, ValueId, Version, WritePlan, files_of, partitions_of,
+    SubqueryPlan, TaskSecrets, ValueId, Version, WritePlan, files_of, partitions_of,
 };
 use crate::aggregate::{AggInput, AggregateExpr, AggregateOutput, CollectMetrics, HashAggregate};
 use crate::error::{Result, internal};
@@ -191,6 +191,9 @@ pub struct TaskSpec {
     /// partition of the task's value service, so that service must count
     /// one producer for it (the default).
     pub filters: BTreeMap<FilterId, Vec<u8>>,
+    /// The values of the secret slots of the plan's bytes, for the worker
+    /// that decodes them. The plan the task runs already holds them.
+    pub secrets: TaskSecrets,
 }
 
 /// What one task reads from one exchange of another stage.
@@ -219,6 +222,7 @@ impl TaskSpec {
             exchanges: BTreeMap::new(),
             output: None,
             filters: BTreeMap::new(),
+            secrets: TaskSecrets::default(),
         }
     }
 }
@@ -243,6 +247,12 @@ impl WorkerContext {
             execution_reads: None,
             fuse_aggregates: true,
         }
+    }
+
+    /// Where the plan's scans find their tables.
+    #[must_use]
+    pub fn tables(&self) -> &Arc<dyn TableProviderResolver> {
+        &self.tables
     }
 
     /// The same context invoking session UDFs from `udfs`. A plan calling
@@ -1498,6 +1508,7 @@ impl Instantiation<'_> {
                 let batches = store.resolve(&relation.hash, range.clone())?;
                 factory.with_memory_batches(batches)
             }
+            ScanSplits::Connector(splits) => factory.with_connector_splits(splits),
         }
     }
 

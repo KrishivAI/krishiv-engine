@@ -64,6 +64,10 @@ pub(super) struct BoundConnector {
     pub(super) source: ReadSource,
     /// The version of the connector that reported `columns`.
     pub(super) version: crate::ConnectorVersion,
+    /// The snapshot the columns were read from, when the connector has snapshots.
+    pub(super) snapshot: Option<u64>,
+    /// The options as the plan carries them; `source` keeps the ones the query stated.
+    pub(super) options: std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
     pub(super) columns: Vec<TableColumn>,
 }
 
@@ -1767,7 +1771,7 @@ async fn bind_connector(
     if server_scoped(options) {
         authorize_store_options(ctx, b, checked, origin).await?;
     }
-    let columns = connectors
+    let reported = connectors
         .schema(name, options, user_schema.as_ref())
         .await
         .map_err(|e| AnalysisError::new(e, origin))?;
@@ -1777,7 +1781,9 @@ async fn bind_connector(
     b.connectors.push(BoundConnector {
         source: source.clone(),
         version,
-        columns,
+        snapshot: reported.snapshot,
+        options: reported.options,
+        columns: reported.columns,
     });
     Ok(())
 }

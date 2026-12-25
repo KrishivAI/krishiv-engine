@@ -27,8 +27,8 @@ use krishiv_common::error::{
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, ScanId, SplitFileRef, TaskSpec, assign_batch_splits,
-    assign_file_splits, plan_file_partitions,
+    PhysNode, PhysicalPlan, PlannedConnectorScan, ScanId, SplitFileRef, TaskSpec,
+    assign_batch_splits, assign_file_splits, plan_file_partitions,
 };
 use krishiv_exec::planner::{FileTable, MemoryTable, TableProvider, TableProviderResolver};
 use krishiv_io::IoContext;
@@ -685,6 +685,24 @@ impl QueryCatalog {
         tasks: usize,
         total_slots: u64,
     ) -> Result<Vec<TaskSpec>, KrishivError> {
+        self.task_specs_with(plan, tasks, total_slots, &BTreeMap::new())
+    }
+
+    /// [`Self::task_specs`] with the plan's connector scans, `planned` once by the driver.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the distributed scheduler is the caller; unit tests cover it until then"
+        )
+    )]
+    pub(crate) fn task_specs_with(
+        &self,
+        plan: &PhysicalPlan,
+        tasks: usize,
+        total_slots: u64,
+        planned: &BTreeMap<ScanId, PlannedConnectorScan>,
+    ) -> Result<Vec<TaskSpec>, KrishivError> {
         if tasks == 0 {
             return Err(InternalError {
                 message: "a stage without tasks".to_owned(),
@@ -822,6 +840,8 @@ impl QueryCatalog {
                         },
                     ));
                 }
+                // Dealt below; one the driver did not plan would ask the connector in each task.
+                ReadSource::Connector { .. } if planned.contains_key(&scan.id) => {}
                 _ => {
                     return Err(unsupported("this scan"));
                 }
@@ -836,6 +856,7 @@ impl QueryCatalog {
                 ..TaskSpec::whole()
             })
             .collect();
+        connectors::deal(&mut specs, plan, planned);
         for (id, kind) in assigned {
             match kind {
                 ScanSplitsKind::Files { files, partitions } => {

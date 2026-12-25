@@ -47,6 +47,7 @@ pub(crate) mod testing;
 pub(crate) mod types;
 pub(crate) mod validate;
 pub(crate) mod write;
+mod write_message;
 pub(crate) mod write_metrics;
 
 #[cfg(test)]
@@ -146,5 +147,7 @@ mod type_golden_tests;
 mod validate_tests;
 #[cfg(test)]
 mod write_conformance_tests;
+#[cfg(test)]
+mod write_message_tests;
 #[cfg(test)]
 mod write_tests;

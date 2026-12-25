@@ -17,7 +17,8 @@ use krishiv_common::error::{
 use krishiv_common::secret::OptionValue;
 use krishiv_connector_sdk::OpenRequest;
 use krishiv_exec::connector::{
-    ConnectorTable, SDK_KEY, krishiv_error, open_arguments, sdk_options,
+    ConnectorTable, SDK_KEY, handed_options, krishiv_error, mark_sensitive, open_arguments,
+    sdk_options,
 };
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{WriteMode, WriteRequest};
@@ -71,8 +72,11 @@ impl Session {
             _ => return Err(unsupported("the ignore save mode of a connector's table")),
         };
         let connector = self.state.connectors.get(format)?;
-        let opts = sdk_options(format, options)?;
-        let (request_options, paths) = open_arguments(format, options, paths)?;
+        // Marked as an analyzed read's options are: the target is part of the plan.
+        let options = mark_sensitive(connector.as_ref(), options);
+        let opts = sdk_options(format, &options)?;
+        let handed = handed_options(connector.as_ref(), &options);
+        let (request_options, paths) = open_arguments(format, &handed, paths)?;
         let table = connector
             .open(&OpenRequest::analyze(request_options, paths, None))
             .await
@@ -83,7 +87,7 @@ impl Session {
 
         // The target is keyed by a write id no read can carry, so a read of the same format and
         // options (a different path) never finds this table.
-        let mut target_options = options.clone();
+        let mut target_options = options;
         target_options.insert(
             WRITE_TARGET_KEY.to_owned(),
             OptionValue::Plain(crate::session::job_uuid()),

@@ -157,8 +157,8 @@ mod analysis {
     use super::{options, plan, read};
     use crate::analyzer::testing::{block_on, context};
     use crate::analyzer::{
-        AnalyzedPlan, Analyzer as _, BoxFuture, ConnectorResolver, DefaultAnalyzer, MemoryCatalog,
-        ResolutionConf, TableColumn,
+        AnalyzedPlan, Analyzer as _, BoxFuture, ConnectorResolver, ConnectorSchema,
+        DefaultAnalyzer, MemoryCatalog, ResolutionConf, TableColumn,
     };
     use crate::{ConnectorVersion, PlanNode, ReadSource};
 
@@ -175,7 +175,7 @@ mod analysis {
             _: &'a str,
             _: &'a BTreeMap<String, OptionValue>,
             _: Option<&'a StructType>,
-        ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
+        ) -> BoxFuture<'a, Result<ConnectorSchema, KrishivError>> {
             let refuse = self.0;
             Box::pin(async move {
                 if refuse {
@@ -185,10 +185,17 @@ mod analysis {
                     }
                     .into());
                 }
-                Ok(vec![
-                    TableColumn::new("id", DataType::Long, false),
-                    TableColumn::new("name", DataType::String, true),
-                ])
+                Ok(ConnectorSchema {
+                    columns: vec![
+                        TableColumn::new("id", DataType::Long, false),
+                        TableColumn::new("name", DataType::String, true),
+                    ],
+                    snapshot: Some(41),
+                    options: BTreeMap::from([(
+                        "marked".to_owned(),
+                        OptionValue::Plain("by the resolver".to_owned()),
+                    )]),
+                })
             })
         }
     }
@@ -211,9 +218,10 @@ mod analysis {
         assert!(matches!(&a.plan.root().node, PlanNode::Scan(s)
         if matches!(s.source, ReadSource::Connector {
             version: Some(ConnectorVersion { major: 2, minor: 7 }),
-            snapshot: None,
+            snapshot: Some(41),
+            ref options,
             ..
-        })));
+        } if options.keys().eq(["marked"]))));
     }
 
     #[test]

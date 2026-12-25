@@ -95,6 +95,9 @@ pub enum ScanSplits {
         /// The batch indexes this task reads (possibly empty).
         range: Range<usize>,
     },
+    /// The partitions of an SDK connector's scan this task reads (possibly
+    /// none), with the pushdown the driver decided.
+    Connector(Arc<super::ConnectorSplits>),
 }
 
 /// Plans the [`FilePartition`]s of `files` (in listing order) with `cfg`:
@@ -192,6 +195,7 @@ pub fn files_of(splits: &ScanSplits) -> Result<Vec<krishiv_io::FileRef>> {
             Ok(files.iter().map(SplitFileRef::to_file_ref).collect())
         }
         ScanSplits::Batches { .. } => Err(internal("a batch split has no files".to_owned())),
+        ScanSplits::Connector(_) => Err(internal("a connector split has no files".to_owned())),
     }
 }
 
@@ -205,6 +209,9 @@ pub fn partitions_of(splits: &ScanSplits) -> Result<Vec<FilePartition>> {
         ScanSplits::Batches { .. } => {
             Err(internal("a batch split has no file partitions".to_owned()))
         }
+        ScanSplits::Connector(_) => Err(internal(
+            "a connector split has no file partitions".to_owned(),
+        )),
     }
 }
 
@@ -360,7 +367,9 @@ mod tests {
             for s in &assigned {
                 match s {
                     ScanSplits::Batches { range, .. } => seen.push(range.clone()),
-                    ScanSplits::Files { .. } => panic!("batch splits: {s:?}"),
+                    ScanSplits::Files { .. } | ScanSplits::Connector(_) => {
+                        panic!("batch splits: {s:?}")
+                    }
                 }
             }
             let covered: Vec<usize> = seen.iter().flat_map(Clone::clone).collect();
