@@ -1397,6 +1397,18 @@ Krishiv never matches such strings by bytes.
 
 Two smaller differences in `UTF8_LCASE` `LIKE`: case folding uses Rust's Unicode tables, which are newer than the JDK 17/21 tables Spark runs on, so a case pair added after Unicode 15 matches in Krishiv and not in Spark; and a malformed pattern (invalid or trailing escape) is reported with the case-folded pattern text, where Spark reports it as written. Java's matching is one-directional for a few characters (the pattern `ß` matches only `ß`, the pattern `ẞ` matches both), which a folded comparison cannot express: the value `ẞ` against the pattern `ß` matches in Krishiv and not in Spark.
 
+## `replace` and `translate` over ICU collations
+
+Both find what Spark finds, except as follows. Thai (`th`, `th_CI`, ...) is refused with `KRISHIV_UNSUPPORTED_FEATURE`:
+Spark's own search misses text there that is present. The accent-insensitive collations of Greenlandic, Lakota,
+Lingala, Northern Sami, Inari Sami and Yiddish (`kl_CI_AI`, `lkt_CI_AI`, `ln_CI_AI`, `se_CI_AI`, `smn_CI_AI`,
+`yi_CI_AI`) are refused too: Krishiv's ICU library does not know those languages' own letters and takes them for
+accented ones. Comparing, grouping and sorting in those languages follow the general Unicode order for the same reason,
+where Spark follows the language: `'ȟ' = 'h' COLLATE lkt_CI_AI` is true in Krishiv and false in Spark. In Vietnamese
+`vi_CI_AI`, Spark finds `ô` in `ơ` followed by a separate circumflex and Krishiv does not. In the languages whose search normalizes text first
+(such as `bn`, `hi` and `ta`), a letter followed by several marks in a non-standard order may be found by Spark and
+not by Krishiv.
+
 ## Comparing arrays and structs of collated strings
 
 Equality (`=`, `<=>`) of an array or struct that holds a collated string is supported where every operand carries

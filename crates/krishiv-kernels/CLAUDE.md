@@ -27,6 +27,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `float_sum`: FP SUM/AVG accumulators for weighted inputs, not the batch path
 - `binary_style`: `spark.sql.binaryOutputStyle` printing and Spark 4.1+'s `getBinaryParser` read-back
 - `string/collation_key.rs`: the collation key of a string and of nested values
+- `string/icu_search.rs`: `replace` and `translate` over ICU collations (`icu_search/off.rs` without `collations-icu`)
 - `variant/shred_schema.rs`: `ShreddedType` and Spark's shredding-schema inference, two algorithms
 - `reference`: row-at-a-time oracle for property tests, the fuzz target and benches (`tests/props.rs`, `fuzz/`)
 

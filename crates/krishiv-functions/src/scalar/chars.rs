@@ -49,6 +49,8 @@ pub(super) const NAMES: &[&str] = &[
     "__like_fold_pattern",
     "__replace_lcase",
     "__translate_lcase",
+    "__replace_icu",
+    "__translate_icu",
     "__split_part_lcase",
     "__substring_index_lcase",
     "position",
@@ -235,6 +237,24 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
         ("__translate_lcase", "SSS") => Binding::new(DataType::Utf8, |x| {
             let (s, a, b) = (x.str(0)?, x.str(1)?, x.str(2)?);
             Ok(utf8(string::translate_lcase(
+                s.operand(),
+                a.operand(),
+                b.operand(),
+            )?))
+        }),
+        ("__replace_icu", "ISSS") => Binding::new(DataType::Utf8, |x| {
+            let (id, s, a, b) = (x.int(0)?, x.str(1)?, x.str(2)?, x.str(3)?);
+            Ok(utf8(string::replace_icu(
+                id.operand(),
+                s.operand(),
+                a.operand(),
+                b.operand(),
+            )?))
+        }),
+        ("__translate_icu", "ISSS") => Binding::new(DataType::Utf8, |x| {
+            let (id, s, a, b) = (x.int(0)?, x.str(1)?, x.str(2)?, x.str(3)?);
+            Ok(utf8(string::translate_icu(
+                id.operand(),
                 s.operand(),
                 a.operand(),
                 b.operand(),

@@ -40,6 +40,8 @@ mod chars;
 mod charsets;
 pub(crate) mod codec;
 mod collation_key;
+#[cfg_attr(not(feature = "collations-icu"), path = "string/icu_search/off.rs")]
+mod icu_search;
 mod java_utf8;
 mod lcase;
 mod like;
@@ -69,6 +71,7 @@ pub use codec::{
 pub use collation_key::{
     collation_key, collation_key_type, keyed_map, keyed_map_type, push_collation_key,
 };
+pub use icu_search::{replace_icu, translate_icu};
 pub use lcase::{
     icu_case, like_fold, like_fold_pattern, replace_lcase, split_part_lcase, substring_index_lcase,
     translate_lcase, trim_collated, trim_mode,
