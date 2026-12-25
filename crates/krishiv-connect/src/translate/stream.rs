@@ -13,7 +13,7 @@ use super::errors::{not_set, unsupported_field};
 use crate::proto::v4_3 as pb;
 use crate::proto::v4_3::write_stream_operation_start::{SinkDestination, Trigger};
 
-/// A `Read` with `is_streaming`: the state of PySpark's `DataStreamReader` when `load` is called.
+/// A `Read` with `is_streaming`: the state of PySpark's `DataStreamReader` when `load` or `table` is called.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamRead {
     /// The source's format as the client wrote it.
@@ -24,6 +24,8 @@ pub struct StreamRead {
     pub paths: Vec<String>,
     /// The reader's options.
     pub options: BTreeMap<String, String>,
+    /// The name of `readStream.table(name)`; then the format, schema and paths are not used.
+    pub table: Option<String>,
 }
 
 /// How often a started query runs.

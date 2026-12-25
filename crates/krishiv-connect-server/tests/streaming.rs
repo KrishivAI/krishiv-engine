@@ -195,3 +195,66 @@ async fn a_query_starts_is_listed_and_stops() {
         .expect("stop");
     assert!(!is_active(&run.channel, &id).await);
 }
+
+fn stream_table(name: &str) -> pb::Relation {
+    pb::Relation {
+        rel_type: Some(RelType::Read(pb::Read {
+            is_streaming: true,
+            read_type: Some(pb::read::ReadType::NamedTable(pb::read::NamedTable {
+                unparsed_identifier: name.to_owned(),
+                ..Default::default()
+            })),
+        })),
+        ..Default::default()
+    }
+}
+
+/// `readStream.table` over a temporary view of a stream; the lookup runs inside the translation, here on a
+/// multi-threaded runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_table_starts_a_query() {
+    use pb::streaming_query_command::Command;
+    let run = start().await;
+    let view = pb::CreateDataFrameViewCommand {
+        input: Some(rate()),
+        name: "ticks_view".to_owned(),
+        ..Default::default()
+    };
+    collect(
+        &run.channel,
+        command(pb::command::CommandType::CreateDataframeView(Box::new(
+            view,
+        ))),
+    )
+    .await
+    .expect("view");
+    let started = |input| pb::WriteStreamOperationStart {
+        input: Some(input),
+        format: "noop".to_owned(),
+        ..Default::default()
+    };
+    let ResponseType::WriteStreamOperationStartResult(r) = answer(
+        &run.channel,
+        pb::command::CommandType::WriteStreamOperationStart(Box::new(started(stream_table(
+            "ticks_view",
+        )))),
+    )
+    .await
+    .expect("start") else {
+        panic!("not a start result");
+    };
+    let id = r.query_id.expect("id");
+    assert!(is_active(&run.channel, &id).await);
+    query(&run.channel, &id, Command::Stop(true))
+        .await
+        .expect("stop");
+
+    let missing = answer(
+        &run.channel,
+        pb::command::CommandType::WriteStreamOperationStart(Box::new(started(stream_table(
+            "nope",
+        )))),
+    )
+    .await;
+    assert!(missing.is_err_and(|e| e.message().contains("TABLE_OR_VIEW_NOT_FOUND")));
+}

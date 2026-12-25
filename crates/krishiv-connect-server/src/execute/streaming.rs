@@ -62,12 +62,15 @@ fn unsupported(feature: &str) -> KrishivError {
     .into()
 }
 
-/// The plan leaf of a streaming read: what `readStream...load` builds.
+/// The plan leaf of a streaming read: what `readStream...load` or `readStream...table` builds.
 pub(crate) fn read(session: &Session, read: StreamRead) -> Result<PlanNode, KrishivError> {
     let mut reader = session
         .read_stream()
         .format(&read.format)
         .options(read.options.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    if let Some(name) = read.table {
+        return Ok(wait(reader.table(&name))?.plan().node.clone());
+    }
     if let Some(schema) = read.schema {
         reader = reader.schema(schema);
     }
@@ -77,6 +80,18 @@ pub(crate) fn read(session: &Session, read: StreamRead) -> Result<PlanNode, Kris
         _ => return Err(unsupported("more than one path in a streaming read")),
     };
     Ok(df.plan().node.clone())
+}
+
+/// Waits for `f` inside the synchronous translation. `readStream.table` looks the table up on the session's own
+/// executor, so this thread only waits; on a multi-threaded runtime its other tasks move to another worker meanwhile.
+fn wait<F: Future>(f: F) -> F::Output {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    let run = || futures::executor::block_on(f);
+    match Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(run),
+        _ => run(),
+    }
 }
 
 /// Starts a query over `source` and answers its ids.
