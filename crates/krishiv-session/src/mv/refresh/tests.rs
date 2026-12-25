@@ -116,6 +116,113 @@ fn refresh_reasons(session: &Session) -> Vec<String> {
     last.reasons.clone()
 }
 
+/// The view's stored state, and the newest refresh record of view `v`.
+fn times(session: &Session) -> (MvState, RefreshRecord) {
+    let store = &session.runtime().mvs.store;
+    let state = store.get(&name(session)).unwrap().unwrap().entry.state;
+    let history = store.history(&name(session)).unwrap();
+    let last = history.into_iter().max_by_key(|r| r.started_us).unwrap();
+    (state, last)
+}
+
+fn edit_state(session: &Session, edit: impl FnOnce(&mut MvState)) {
+    let store = &session.runtime().mvs.store;
+    let mut stored = store.get(&name(session)).unwrap().unwrap();
+    edit(&mut stored.entry.state);
+    store
+        .replace(stored.entry, stored.revision)
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn an_idle_view_moves_its_data_time_and_not_its_source_commit_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let start = now_us();
+    let source = view_over_source(dir.path(), &session, "a");
+    let (first, record) = times(&session);
+    let t1 = first.data_time_us.unwrap();
+    assert!(t1 >= start && t1 <= now_us());
+    assert_eq!(record.data_time_before_us, None);
+    assert_eq!(record.data_time_after_us, Some(t1));
+    let committed = first.source_commit_time_us.unwrap();
+
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+    let (second, record) = times(&session);
+    let t2 = second.data_time_us.unwrap();
+    assert!(t2 > t1);
+    assert_eq!(second.source_commit_time_us, Some(committed));
+    assert_eq!(record.data_time_before_us, Some(t1));
+    assert_eq!(record.data_time_after_us, Some(t2));
+
+    // Delta's commit times are in milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    let (third, _) = times(&session);
+    assert!(third.data_time_us.unwrap() > t2);
+    assert!(third.source_commit_time_us.unwrap() > committed);
+}
+
+#[test]
+fn a_view_over_a_view_is_as_old_as_that_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    let upstream = times(&session).0.data_time_us;
+    assert!(upstream.is_some());
+    let query = format!(
+        "SELECT v.a FROM delta.`{}` v JOIN {source} s ON v.a = s.a",
+        dir.path().join("mv").display()
+    );
+    let create = |view: &str| {
+        let parts = [view.to_owned()];
+        let definition = definition(&session, &query, "auto");
+        let table = dir.path().join(view);
+        block_on(session.create_materialized_view(&parts, definition, &table)).unwrap();
+        let store = &session.runtime().mvs.store;
+        let stored = store.get(&session.mv_name(&parts)).unwrap().unwrap();
+        stored.entry.state.data_time_us
+    };
+    assert_eq!(create("w"), upstream);
+    edit_state(&session, |state| state.data_time_us = None);
+    assert_eq!(create("x"), None);
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_data_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(
+        dir.path(),
+        &session,
+        "IF(a < 5, a, raise_error('too big')) AS a",
+    );
+    let before = times(&session).0;
+    sql(&session, &format!("INSERT INTO {source} VALUES (7)")).unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    let (after, record) = times(&session);
+    assert_eq!(after, before);
+    assert!(matches!(record.outcome, RefreshOutcome::Failed { .. }));
+    assert_eq!(record.data_time_before_us, before.data_time_us);
+    assert_eq!(record.data_time_after_us, before.data_time_us);
+}
+
+#[test]
+fn a_clock_set_back_does_not_move_the_data_time_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    let ahead = Some(now_us() + 3_600_000_000);
+    edit_state(&session, |state| state.data_time_us = ahead);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+    assert_eq!(times(&session).0.data_time_us, ahead);
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(times(&session).0.data_time_us, ahead);
+}
+
 #[test]
 fn a_refresh_runs_again_when_a_source_changed() {
     let dir = tempfile::tempdir().unwrap();

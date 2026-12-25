@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
@@ -26,6 +26,7 @@ use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
 use crate::dataframe::{Analysis, DataFrame};
+use crate::mv::data_time::{Before, now_us};
 use crate::mv::store::{
     ENTRY_FORMAT_VERSION, MvDefinition, MvEntry, MvFormat, MvName, MvOwner, MvState, MvStorage,
     RefreshOutcome, RefreshRecord, RefreshTrigger, StoredMv,
@@ -55,10 +56,13 @@ enum Refreshed {
         source_versions: BTreeMap<String, String>,
         /// The reason code of what the external-write check found, if anything.
         found: Option<&'static str>,
+        /// The view's data time, `None` when unknown.
+        data_time_us: Option<i64>,
     },
     /// Nothing had changed: nothing was written.
     Skipped {
         source_versions: BTreeMap<String, String>,
+        data_time_us: Option<i64>,
     },
 }
 
@@ -68,6 +72,8 @@ struct Inputs {
     plan_fp: String,
     /// `None` when the query's result can change while these do not: it is never skipped.
     source_versions: Option<BTreeMap<String, String>>,
+    /// The root of every Delta table read at its latest version, and when that was committed.
+    sources: Vec<(String, Option<i64>)>,
 }
 
 fn internal(message: impl Into<String>) -> KrishivError {
@@ -207,9 +213,8 @@ impl Session {
             .ok_or_else(|| internal("the materialized view was removed during its refresh"))?;
         let id = stored.entry.id.clone();
         let initial = stored.entry.state.refreshed_def.is_none();
-        let started_us = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
+        let data_time_before_us = stored.entry.state.data_time_us;
+        let started_us = now_us();
         let start = Instant::now();
         let result = self.refresh_once(stored, full).await;
         let (outcome, source_versions) = match &result {
@@ -225,9 +230,9 @@ impl Session {
                 },
                 source_versions.clone(),
             ),
-            Ok(Refreshed::Skipped { source_versions }) => {
-                (RefreshOutcome::Skipped, source_versions.clone())
-            }
+            Ok(Refreshed::Skipped {
+                source_versions, ..
+            }) => (RefreshOutcome::Skipped, source_versions.clone()),
             Err(e) => (
                 RefreshOutcome::Failed {
                     class: e.error_class().name().to_owned(),
@@ -246,14 +251,22 @@ impl Session {
             Ok(Refreshed::Committed { found, .. }) => *found,
             _ => None,
         };
+        let data_time_after_us = match &result {
+            Ok(
+                Refreshed::Committed { data_time_us, .. } | Refreshed::Skipped { data_time_us, .. },
+            ) => *data_time_us,
+            Err(_) => data_time_before_us,
+        };
         let reasons = reason.into_iter().chain(found).map(str::to_owned).collect();
         let record = RefreshRecord {
-            started_us: i64::try_from(started_us).unwrap_or(i64::MAX),
+            started_us,
             duration_us: u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX),
             trigger,
             reasons,
             source_versions,
             outcome,
+            data_time_before_us,
+            data_time_after_us,
         };
         let recorded = store.record(name, &id, record, HISTORY_KEEP);
         // The refresh's own error is the one to report.
@@ -275,6 +288,8 @@ impl Session {
             }
             .into());
         }
+        // Before the query resolves any source, so the data time is never newer than the rows.
+        let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
         let df = self.mv_frame(&entry.definition.query).await?;
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
@@ -285,7 +300,15 @@ impl Session {
             && sink == SinkState::AsRecorded
             && let Some(source_versions) = unchanged(&entry, &inputs)
         {
-            return Ok(Refreshed::Skipped { source_versions });
+            // Nothing new is also news: the view is now known to be complete up to a later time.
+            let query = entry.definition.query.clone();
+            before.record(&mut entry.state, &query, &inputs.sources);
+            let data_time_us = entry.state.data_time_us;
+            self.save(entry, revision)?;
+            return Ok(Refreshed::Skipped {
+                source_versions,
+                data_time_us,
+            });
         }
         let (schema, rows) = mv_rows(df).await?;
         let count = rows.iter().map(|b| b.num_rows() as u64).sum();
@@ -335,7 +358,11 @@ impl Session {
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);
-        entry.state.refreshed_def = Some(entry.definition.query.clone());
+        let query = entry.definition.query.clone();
+        // Before `refreshed_def` changes: it says whether the last refresh ran this definition.
+        before.record(&mut entry.state, &query, &inputs.sources);
+        let data_time_us = entry.state.data_time_us;
+        entry.state.refreshed_def = Some(query);
         entry.state.epoch = epoch;
         entry.state.plan_fp = Some(inputs.plan_fp);
         let source_versions = inputs.source_versions.unwrap_or_default();
@@ -346,6 +373,7 @@ impl Session {
             rows: count,
             source_versions,
             found: sink.reason(),
+            data_time_us,
         })
     }
 
@@ -478,6 +506,7 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
             plan_fingerprint(plan, env.analysis.profile, &env.analysis.conf).as_u128()
         ),
         source_versions,
+        sources: env.catalog.delta_sources(plan.root()).await?,
     })
 }
 
