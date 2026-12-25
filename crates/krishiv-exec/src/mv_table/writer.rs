@@ -228,6 +228,22 @@ mod tests {
         answers[0]
     }
 
+    /// Stamps in tables' logs: the numbers come from an xxHash64 written apart from this crate
+    /// (xxhash.com's test vectors), so a change of the format fails here.
+    #[test]
+    fn the_delta_stamp_is_a_fixed_format() {
+        let uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        for (w, stamp) in [
+            (writer(Some("prod-eu"), 7, 2), 1_904_431_637_697_921_026),
+            (
+                writer(Some(uuid), u64::MAX, u32::MAX),
+                5_728_832_348_129_067_007,
+            ),
+        ] {
+            assert_eq!(w.delta_stamp(), stamp, "{w}");
+        }
+    }
+
     #[test]
     fn the_text_form_round_trips_and_nothing_else_reads() {
         for w in [

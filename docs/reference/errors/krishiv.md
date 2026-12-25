@@ -940,6 +940,14 @@ SQLSTATE `42501`.
 This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows.
 ~~~
 
+## KRISHIV_SINK_WRITER_CONFLICT
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
+~~~
+
 ## KRISHIV_SPILL_CAP_EXCEEDED
 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
