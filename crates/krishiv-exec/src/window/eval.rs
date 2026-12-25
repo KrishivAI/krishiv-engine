@@ -739,9 +739,11 @@ pub(super) fn snapshot_width(plan: &WindowPlan, batch: &RecordBatch) -> usize {
             if let Some(col) = batch.columns().get(i) {
                 let per = crate::aggregate::kept_bytes(col).div_ceil(rows);
                 // The encoded key: its value's size, but more for an array.
+                // A `mode` also hashes a nested value in a buffer of its own.
                 let key = |per: usize| {
                     let whole = crate::aggregate::Kept::whole(col, false, true);
                     per.max(whole.encoded.div_ceil(rows))
+                        .saturating_add(whole.widest.div_ceil(rows))
                 };
                 width = width.max(if keyed {
                     per.saturating_add(key(per))

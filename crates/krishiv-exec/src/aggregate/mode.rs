@@ -74,13 +74,16 @@
 //!
 //! An aggregation's ties are replayed while its result is made, a group at a
 //! time: the accumulator's size holds what the group with the most values
-//! takes for it ([`replay_bytes`]) from the start. Several readers can make
+//! takes for it ([`replay_bytes`], and the room its longest nested value is
+//! hashed in) from the start. Several readers can make
 //! parts of one result at the same time; the replays of large groups take
 //! turns, so that one allowance is enough ([`TURNS_FROM`]).
 
 mod generic_row;
 mod table;
 mod unsafe_row;
+
+pub(super) use unsafe_row::row_lens;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -182,7 +185,8 @@ const WINNER_BYTES: usize = 2 * size_of::<(u32, Option<Sample>)>() + 2;
 /// The bytes a row of a running window takes in a [`ModeAcc`] when every row
 /// is a distinct pair with a snapshot: `width` is twice the bytes of its value
 /// (`window::eval::snapshot_width`), for the kept value and for its encoding
-/// in a buffer that doubled. The rest: the pair's group and markers, its
+/// in a buffer that doubled, and the row's share of the room the longest
+/// nested value is hashed in, which doubled too. The rest: the pair's group and markers, its
 /// offset, hash and count, each doubled, its link, three index buckets of five
 /// bytes (a doubled table after a step), its slots in Spark's table and the
 /// snapshot's winner. A function's first slots come on top
@@ -256,6 +260,9 @@ pub(super) struct ModeAcc {
     rows: ChainedRows,
     /// The number of the first pair of each batch of `rows`.
     firsts: Vec<u32>,
+    /// The bytes of the longest value as Spark's row, at most: 0 if the type
+    /// is not hashed so.
+    widest: usize,
     /// The winner each snapshot group took.
     winners: HashMap<u32, Option<Sample>>,
     /// The group the last snapshot was taken of: the rows of a window come a
@@ -293,6 +300,7 @@ impl ModeAcc {
             counts: Vec::new(),
             rows: ChainedRows::default(),
             firsts: Vec::new(),
+            widest: 0,
             winners: HashMap::new(),
             leader: None,
             turn: Mutex::new(()),
@@ -316,15 +324,19 @@ impl ModeAcc {
             + self.counts.capacity() * size_of::<u64>()
             + self.firsts.capacity() * size_of::<u32>()
             + self.running_size()
-            + self.replay_size(0)
+            + self.replay_size(0, self.widest)
     }
 
-    /// The bytes a replay takes at most once `rows` more values are in.
-    fn replay_size(&self, rows: usize) -> usize {
+    /// The bytes a replay takes at most once `rows` more values are in and
+    /// the longest nested one hashes as `widest` bytes.
+    fn replay_size(&self, rows: usize, widest: usize) -> usize {
         if !self.replays() {
             return 0;
         }
-        replay_bytes(self.rows.longest().saturating_add(rows))
+        let values = self.rows.longest().saturating_add(rows);
+        // A single value is no tie. The buffer doubles as it grows.
+        let hashed = if values > 1 { widest } else { 0 };
+        replay_bytes(values).saturating_add(hashed.saturating_mul(2))
     }
 
     /// Whether ties are replayed: through more than one of Spark's tables, or
@@ -334,10 +346,17 @@ impl ModeAcc {
         self.hashed && (self.tables > 1 || self.built != BuiltValue::Read)
     }
 
-    /// The bytes its snapshots hold.
+    /// Whether a result may wait for another reader's: see [`TURNS_FROM`].
+    pub(super) fn takes_turns(&self) -> bool {
+        self.replays() && self.rows.longest() >= TURNS_FROM
+    }
+
+    /// The bytes its snapshots hold, with the room their values are hashed in.
     fn running_size(&self) -> usize {
-        let table = self.leader.as_ref().and_then(|l| l.table.as_ref());
-        self.winners.len() * WINNER_BYTES + table.map_or(0, SparkTable::size)
+        let leader = self.leader.as_ref().map_or(0, |l| {
+            l.bytes.capacity() + l.table.as_ref().map_or(0, SparkTable::size)
+        });
+        self.winners.len() * WINNER_BYTES + leader
     }
 
     /// [`size`](Self::size) after [`resize`](Self::resize) to `new` more
@@ -363,7 +382,7 @@ impl ModeAcc {
             .saturating_add(grown(&self.counts, rows) * size_of::<u64>())
             .saturating_add(grown(&self.firsts, usize::from(rows > 0)) * size_of::<u32>())
             .saturating_add(self.running_size())
-            .saturating_add(self.replay_size(rows))
+            .saturating_add(self.replay_size(rows, self.widest.max(kept.widest)))
     }
 
     /// Adds groups up to `n` with empty states.
@@ -445,7 +464,12 @@ impl ModeAcc {
                         fresh.push(row);
                     }
                 }
-                batch = self.rows.push(narrowed(values, &fresh)?)?;
+                let fresh = narrowed(values, &fresh)?;
+                if self.hashed {
+                    let longest = row_lens(fresh.as_ref()).into_iter().max();
+                    self.widest = self.widest.max(longest.unwrap_or(0));
+                }
+                batch = self.rows.push(fresh)?;
                 self.firsts.push(
                     u32::try_from(before)
                         .map_err(|_| internal("a mode state past 2^32 values".to_owned()))?,
@@ -986,6 +1010,20 @@ mod tests {
 
     fn longs(n: i64, v: fn(i64) -> i64) -> ArrayRef {
         ints((0..n).map(v).collect())
+    }
+
+    /// `n` structs of a text, all different, the first a long one.
+    fn records(n: usize) -> ArrayRef {
+        let text = |i: usize| {
+            let width = if i == 0 { 20_000 } else { 30 };
+            format!("{i:0>width$}")
+        };
+        let texts = arrow_array::StringViewArray::from_iter_values((0..n).map(text));
+        let field = arrow_schema::Field::new("s", DataType::Utf8View, true);
+        Arc::new(arrow_array::StructArray::from(vec![(
+            Arc::new(field),
+            Arc::new(texts) as ArrayRef,
+        )]))
     }
 
     fn floats(n: i64, v: fn(i64) -> f64) -> ArrayRef {
@@ -1767,7 +1805,8 @@ mod tests {
     #[test]
     fn a_running_fold_is_within_its_price_a_row() {
         let wide = |i: i64| format!("{i:0>60}");
-        let cols: [ArrayRef; 2] = [
+        let cols: [ArrayRef; 3] = [
+            records(3_000),
             ints((0..3_000).collect()),
             Arc::new(arrow_array::StringViewArray::from_iter_values(
                 (0..3_000).map(wide),
@@ -1787,7 +1826,11 @@ mod tests {
                     snapshots: &snapshots,
                 };
                 a.fold(&of, &col, &|_| true, Some(&run)).unwrap();
-                let width = 2 * crate::aggregate::kept_bytes(&col).div_ceil(n as usize);
+                // As `window::eval::snapshot_width`.
+                let per = crate::aggregate::kept_bytes(&col).div_ceil(n as usize);
+                let whole = Kept::whole(&col, false, true);
+                let key = per.max(whole.encoded.div_ceil(n as usize));
+                let width = per + key + whole.widest.div_ceil(n as usize);
                 let price = n as usize * running_row_bytes(width.max(16));
                 // A batch's handles and the least buffers.
                 let held = a.size() - groups;
@@ -1830,6 +1873,19 @@ mod tests {
             assert!(replay >= held, "{n} values: {replay}");
             assert!(replay <= 4 * held, "{n} values: {replay}");
         }
+        // A nested value is hashed in a buffer, which may double as it grows.
+        for (n, buffers) in [(1, 0), (2, 1), (90, 1)] {
+            let col = records(n);
+            let mut a = ModeAcc::new(col.data_type().clone(), &AggregateFunction::Mode).unwrap();
+            a.resize(1);
+            a.fold(&vec![0; n], &col, &|_| true, None).unwrap();
+            let window = a.size();
+            a.in_phases();
+            let widest = row_lens(&col).into_iter().max().unwrap();
+            assert!(widest >= 20_000);
+            let want = replay_bytes(n) + buffers * 2 * widest;
+            assert_eq!(a.size() - window, want, "{n} values");
+        }
         let mut a = ModeAcc::new(DataType::Int64, &AggregateFunction::ModeMin).unwrap();
         a.resize(1);
         a.fold(&[0; 9], &longs(9, |i| i), &|_| true, None).unwrap();
@@ -1848,7 +1904,16 @@ mod tests {
         let groups: Vec<u32> = (0..2 * small + 1).map(|i| u32::from(i >= small)).collect();
         let col = longs(i64::from(2 * small + 1), |i| i);
         a.fold(&groups, &col, &|_| true, None).unwrap();
+        assert!(!a.takes_turns(), "one table");
         a.in_phases();
+        assert!(a.takes_turns());
+        let mut few = acc();
+        few.resize(1);
+        let one = vec![0; small as usize];
+        few.fold(&one, &col.slice(0, one.len()), &|_| true, None)
+            .unwrap();
+        few.in_phases();
+        assert!(!few.takes_turns(), "small groups");
         let want = a.evaluate(&[1]).unwrap();
         let (send, got) = std::sync::mpsc::channel();
         std::thread::scope(|threads| {
@@ -1866,25 +1931,29 @@ mod tests {
     /// A projection covers what the fold or merge after it holds.
     #[test]
     fn projections_cover_what_an_update_holds() {
-        projections_cover(acc);
-        projections_cover(|| {
-            let mut a = acc();
-            a.in_phases();
-            a
-        });
+        let again = arrow_array::UInt32Array::from_iter_values((0..3_000).map(|i| i % 700));
+        let nested = arrow_select::take::take(&records(700), &again, None).unwrap();
+        for col in [longs(3_000, |i| i % 700), nested] {
+            let new = || ModeAcc::new(col.data_type().clone(), &AggregateFunction::Mode).unwrap();
+            projections_cover(&col, new);
+            projections_cover(&col, || {
+                let mut a = new();
+                a.in_phases();
+                a
+            });
+        }
     }
 
-    fn projections_cover(new: fn() -> ModeAcc) {
-        let col = ints((0..3_000).map(|i| i % 700).collect());
+    fn projections_cover(col: &ArrayRef, new: impl Fn() -> ModeAcc) {
         let groups: Vec<u32> = (0..3_000).map(|i| i % 11).collect();
         let mut a = new();
         let mut b = new();
         let ids: Vec<u32> = (0..11).collect();
         for new in [11, 0, 0] {
-            let want = a.projected(new, Some(&col), false);
+            let want = a.projected(new, Some(col), false);
             a.reserve(new);
             a.resize(11);
-            a.fold(&groups, &col, &|_| true, None).unwrap();
+            a.fold(&groups, col, &|_| true, None).unwrap();
             assert!(a.size() <= want, "{} > {want}", a.size());
             let states = a.state(&ids).unwrap();
             let want = b.projected(new, Some(&states[0]), true);

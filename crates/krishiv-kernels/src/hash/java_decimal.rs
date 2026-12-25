@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `Decimal.hashCode`, which orders Spark's hash maps of decimals.
 
+use std::io::Write as _;
+
 use crate::cast::text::java_shortest;
 
 /// The `hashCode` of Spark's `Decimal` of `unscaled x 10^-scale`, which is Scala's `BigDecimal.hashCode`
@@ -84,7 +86,14 @@ fn as_double(unscaled: i128, scale: i32) -> Option<f64> {
     let digits = u64::try_from(unscaled.unsigned_abs())
         .ok()
         .filter(|&d| d < 100_000_000_000_000_000)?;
-    let v: f64 = format!("{unscaled}e-{scale}").parse().ok()?;
+    // On the stack: every leading row of a `mode` over decimals comes here. A sign, 17 digits, `e-` and
+    // the scale fit with room to spare.
+    let mut buf = [0_u8; 32];
+    let mut rest = buf.as_mut_slice();
+    write!(rest, "{unscaled}e-{scale}").ok()?;
+    let unused = rest.len();
+    let text = buf.get(..buf.len().saturating_sub(unused))?;
+    let v: f64 = std::str::from_utf8(text).ok()?.parse().ok()?;
     let mut s = java_shortest(v)?;
     let mut exp = s.exp.wrapping_sub(i64::from(s.len)).wrapping_add(1);
     while s.digits != 0 && s.digits.is_multiple_of(10) {

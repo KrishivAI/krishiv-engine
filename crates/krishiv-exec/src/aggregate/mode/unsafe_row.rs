@@ -19,6 +19,7 @@
 use arrow_array::cast::AsArray;
 use arrow_array::types::Decimal128Type;
 use arrow_array::{Array, ArrayRef};
+use arrow_buffer::ArrowNativeType;
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 use krishiv_types::DataType as SparkType;
 
@@ -188,6 +189,74 @@ fn write_items<'a>(
         )?;
     }
     Ok(())
+}
+
+/// An upper bound of the bytes [`write`] appends for each row of `a`: a NULL
+/// inside takes what a value does. Empty if its type is not [`known`].
+pub(in crate::aggregate) fn row_lens(a: &dyn Array) -> Vec<usize> {
+    if known(a.data_type()) {
+        nested_lens(a)
+    } else {
+        Vec::new()
+    }
+}
+
+/// [`row_lens`] of a struct or array column.
+fn nested_lens(a: &dyn Array) -> Vec<usize> {
+    let slots = |n: usize, slot: usize| n.div_ceil(64) * 8 + (n * slot).next_multiple_of(8);
+    if let Some(a) = a.as_struct_opt() {
+        let mut lens = vec![slots(a.num_columns(), 8); a.len()];
+        for c in a.columns() {
+            for (l, c) in lens.iter_mut().zip(lens_behind(c.as_ref())) {
+                *l += c;
+            }
+        }
+        return lens;
+    }
+    let Some(a) = a.as_list_opt::<i32>() else {
+        return vec![0; a.len()];
+    };
+    let (offsets, values) = (a.value_offsets(), a.values());
+    let slot = width(values.data_type()).unwrap_or(8);
+    let first = offsets.first().map_or(0, |o| o.as_usize());
+    let last = offsets.last().map_or(0, |o| o.as_usize());
+    let values = values.slice(first, last.saturating_sub(first));
+    let mut behind = lens_behind(values.as_ref()).into_iter();
+    spans(offsets)
+        .map(|n| 8 + slots(n, slot) + behind.by_ref().take(n).sum::<usize>())
+        .collect()
+}
+
+/// The bytes behind the slots for each row of `a`, at most.
+fn lens_behind(a: &dyn Array) -> Vec<usize> {
+    fn padded(len: usize) -> usize {
+        len.next_multiple_of(8)
+    }
+    let views = |views: &[u128]| {
+        let len = |v: &u128| usize::try_from(v & 0xFFFF_FFFF).unwrap_or(0);
+        views.iter().map(|v| padded(len(v))).collect()
+    };
+    match a.data_type() {
+        t if width(t).is_some() => vec![0; a.len()],
+        DataType::Decimal128(..) => vec![WIDE_BYTES; a.len()],
+        DataType::Utf8 => spans(a.as_string::<i32>().value_offsets())
+            .map(padded)
+            .collect(),
+        DataType::Binary => spans(a.as_binary::<i32>().value_offsets())
+            .map(padded)
+            .collect(),
+        DataType::Utf8View => views(a.as_string_view().views()),
+        DataType::BinaryView => views(a.as_binary_view().views()),
+        _ => nested_lens(a),
+    }
+}
+
+/// How many items each row of `offsets` has.
+fn spans(offsets: &[i32]) -> impl Iterator<Item = usize> {
+    offsets.windows(2).map(|w| {
+        let n = w.first().zip(w.last());
+        n.map_or(0, |(s, e)| e.as_usize().saturating_sub(s.as_usize()))
+    })
 }
 
 /// Writes `bytes` over those at `at`.
@@ -536,6 +605,39 @@ pub(super) mod tests {
     }
 
     /// Two equal values one of which is a slice with other offsets.
+    #[test]
+    fn a_row_is_no_longer_than_its_bound() {
+        for Case { name, col, .. } in cases() {
+            for col in [Arc::clone(&col), col.slice(7, 90)] {
+                let lens = row_lens(col.as_ref());
+                assert_eq!(lens.len(), col.len(), "{name}");
+                let mut bytes = Vec::new();
+                for (i, &len) in lens.iter().enumerate() {
+                    hash(&col, i, &mut bytes).unwrap();
+                    assert!(bytes.len() <= len, "{name} {i}: {} > {len}", bytes.len());
+                }
+            }
+        }
+        // Without a NULL or a wide decimal, to the byte.
+        let long = "x".repeat(1001);
+        let texts = ["", "a", "eight by", &long].map(Some);
+        let texts: ArrayRef = Arc::new(StringViewArray::from_iter(texts));
+        let ints: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3, 4]));
+        let list = |a: ArrayRef| {
+            let offsets = OffsetBuffer::from_lengths([0, 3, 1]);
+            let item = Arc::new(Field::new("element", a.data_type().clone(), true));
+            Arc::new(ListArray::new(item, offsets, a, None)) as ArrayRef
+        };
+        let row = record(vec![texts, Arc::clone(&ints)]);
+        for col in [Arc::clone(&row), list(row), list(ints)] {
+            let mut bytes = Vec::new();
+            for (i, len) in row_lens(col.as_ref()).into_iter().enumerate() {
+                hash(&col, i, &mut bytes).unwrap();
+                assert_eq!(bytes.len(), len, "{} {i}", col.data_type());
+            }
+        }
+    }
+
     #[test]
     fn a_slice_hashes_as_its_values() {
         for Case {
