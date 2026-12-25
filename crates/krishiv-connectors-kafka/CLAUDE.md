@@ -8,7 +8,8 @@ Kafka source (P4-T020) on krafka, a pure-Rust Kafka client (no librdkafka, no Op
 krafka is `=`-pinned (ADR 0016 update 2026-12-17: rdkafka needs OpenSSL for TLS, which is banned).
 Implements `krishiv_stream::StreamSource`: one split per topic partition (`<topic>-<partition>`), offsets as
 little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns. The sink is a later task.
-Not yet reachable from `readStream`/sessions (that wiring waits on the S9 secrets and system-connector designs).
+`readStream.format("kafka")` reaches it through `KafkaSourceFactory` (feature `session`), registered with
+`EngineRuntimeBuilder::stream_source`; the facade feature `kafka` re-exports this crate. No server, CLI or Python entry yet.
 
 ## Layout
 - `src/lib.rs` crate root and re-exports.
@@ -21,8 +22,12 @@ Not yet reachable from `readStream`/sessions (that wiring waits on the S9 secret
 - `src/ranges.rs` Spark's `KafkaOffsetRangeCalculator`: cuts for `maxRecordsPerPartition`, then `minPartitions`. The
   latter needs all ranges of an epoch, so only `StreamSource::read_epoch_units` applies it, `read_units` does not.
 - `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries), offset
-  resolution, read-unit planning, data-loss checks (`failOnDataLoss`), best-effort group commits that never move the
+  resolution, read-unit planning, data-loss checks (`failOnDataLoss`), the end offsets
+  `Trigger.AvailableNow` fixes at the start (lost ones are `KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`), best-effort group commits that never move the
   group back, also after a restart (the first commit reads the group's offsets); tests in `src/source/tests.rs`.
+- `src/factory.rs` (feature `session`) `KafkaSourceFactory`: schema, build, the `KafkaV2[..]` description and read limit.
+  Refuses a secret reference outside `kafka.*`, a user schema, an enforced egress policy (krafka dials the brokers
+  itself) and, on a server, options that name local files. Tests in `src/factory/tests.rs`.
 - `src/reader.rs` the split reader: fetches a unit's offset range and builds Spark's columns (key, value, topic,
   partition, offset, timestamp, timestampType, headers); a bounded read that gets nothing for
   `kafkaConsumer.pollTimeoutMs` fails, or is data loss when its partition is gone.
@@ -36,9 +41,10 @@ Not yet reachable from `readStream`/sessions (that wiring waits on the S9 secret
   seek (opening the reader, also from a checkpoint, and the reader's own `reseek` and `restart`) until its next records:
   an offset carries no epoch.
 - `tests/source.rs` end-to-end tests against krafka's in-process `FakeBroker` (feature `test-broker`, dev only).
+- `tests/session.rs` (feature `session`) `readStream` to a sink over the same `FakeBroker`.
 
 ## Invariants
-- No Cargo feature: krafka is pure Rust; exactly-once sinks per ADR 0016 when the sink lands.
+- One Cargo feature, `session` (the factory; pulls in `krishiv-session`): krafka is pure Rust; exactly-once sinks per ADR 0016 when the sink lands.
 - `kafka.*` option values never appear in errors (they may hold credentials).
 - Client failures are `KRISHIV_KAFKA_CLIENT_ERROR`; data loss uses Spark's `KAFKA_DATA_LOSS.*` classes.
 - `#![forbid(unsafe_code)]`.

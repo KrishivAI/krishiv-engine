@@ -7,13 +7,15 @@
 //! anything is cloned; step 3a checks each candidate's plan features, key groups and snapshot
 //! records (D5: a newer state format or an unknown backend is a hard error, a bad record checksum
 //! is damage), then the plan (D1, D2), and verifies the candidates from the newest down, falling
-//! back under an effective `previous`, and writes `generations/<g>.restore`.
+//! back under an effective `previous`, and writes `generations/<g>.restore`. Before step 3a the
+//! plan's sources get their ids from the newest `.restore` (D9, [`crate::source_ids`]).
 //!
 //! The plan checks, the snapshots' ancestry and their verification come from the caller
 //! ([`StartChecks`]): the runtime implements it over the analyzed plan and the state backend.
 //! Not here yet: the replay conditions (i), (ii) and (iv) of step 3a (they need S2's epoch
-//! records and source logs). The background `Full` check a `Structure` start owes is
-//! [`Started::background`] ([`super::background`]).
+//! records and source logs), and matching the sources with the newest epoch record: a checkpoint
+//! that has one is refused until this build reads it. The background `Full` check a `Structure`
+//! start owes is [`Started::background`] ([`super::background`]).
 //!
 //! A refused start, and one that fails after it took its generation (a store error, a concurrent
 //! update, a failed `.restore`), writes its end record itself, with `state_removed: true` (it
@@ -27,7 +29,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, InternalError, InvalidLogVersionMaxSupportedVersion,
     KrishivError, KrishivStreamCheckpointPlanFeatures, KrishivStreamStateAncestryLimit,
-    StreamingCheckpointMissingMetadataFile,
 };
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::StateSnapshot;
@@ -42,6 +43,8 @@ use crate::generation::{
     SkippedManifest, VerifyDepth, VerifyOutcome,
 };
 use crate::manifest::Manifest;
+use crate::record::record_path;
+use crate::source_ids::{PlanSources, SourceEntry, SourceMatch, match_sources};
 
 /// Above this ancestry depth a start warns and submits the compaction before catch-up (design
 /// D3: 4K = 32).
@@ -75,6 +78,8 @@ pub struct StartConfig {
     /// The ADR 0040 plan features this build implements (E22); a manifest that needs another one
     /// is refused, never fallen back from (D5). `ReaderFeatures::all()` outside tests.
     pub plan_features: ReaderFeatures,
+    /// The plan's sources, matched with the checkpoint's (design D9).
+    pub sources: PlanSources,
     /// When the start began, in milliseconds since the Unix epoch.
     pub started_at_ms: i64,
 }
@@ -148,6 +153,10 @@ pub struct Started {
     /// The background `Full` check this start owes: a `Structure` start under an effective
     /// `previous` that restores state (S0 §5.4 step 3a r28).
     pub background: Option<BackgroundCheck>,
+    /// The plan's sources with their ids, in plan order (design D9).
+    pub sources: Vec<SourceEntry>,
+    /// The checkpoint's sources the plan no longer has, for the start's log.
+    pub removed_sources: Vec<SourceEntry>,
 }
 
 impl Started {
@@ -191,10 +200,13 @@ pub fn full_due_after(end: Option<&Result<GenerationEnd, CheckpointFileError>>) 
 /// # Errors
 /// - `STREAMING_CHECKPOINT_MISSING_METADATA_FILE` (step 1);
 /// - `CONCURRENT_STREAM_LOG_UPDATE` when another start took the generation, or a live older
-///   coordinator writes or retires manifests during this one;
+///   coordinator writes or retires manifests during this one, or a later start may have given
+///   this one's new source ids too;
 /// - `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION` for a newer build's manifest or generation (D5);
 /// - `KRISHIV_STREAM_FAILED_STARTS_LIMIT`, `KRISHIV_STREAM_STATE_ANCESTRY_LIMIT` (D3);
 /// - the plan check's refusal (D1, D2);
+/// - `INTERNAL_ERROR` when the sources cannot get their ids (D9): the newest `.restore` does not
+///   read or is missing, or the checkpoint has epoch records;
 /// - `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` when no manifest is usable, or the newest is not
 ///   under an effective `fail`;
 /// - the store's error.
@@ -204,13 +216,8 @@ pub async fn start<C: StartChecks + Sync>(
     checks: &C,
 ) -> Result<Started, KrishivError> {
     // Step 1.
-    if !log.has_metadata().await?
-        && (log.has_epoch_records().await? || !log.manifest_epochs().await?.is_empty())
-    {
-        return Err(StreamingCheckpointMissingMetadataFile {
-            checkpoint_location: log.location(),
-        }
-        .into());
+    if !log.has_metadata().await? {
+        log.check_no_epochs().await?;
     }
 
     // Step 2.
@@ -303,6 +310,10 @@ async fn restore_point<C: StartChecks + Sync>(
     if let Err(e) = failed_starts.check(config.max_failed_starts) {
         return Err(refusal.failed(e).await);
     }
+    let matched = match source_ids(log, config, b_max).await? {
+        Ok(m) => m,
+        Err(e) => return Err(refusal.failed(e).await),
+    };
 
     // Step 3a.
     let mut skipped = Vec::new();
@@ -406,9 +417,18 @@ async fn restore_point<C: StartChecks + Sync>(
         &GenerationRestore {
             restored_from: restored.as_ref().map(|m| m.epoch.0),
             fall_back: fall_back.clone(),
+            sources: matched.sources.clone(),
+            next_source_id: matched.next_source_id,
         },
     )
     .await?;
+    // A start that took a later generation may have read the ids before this `.restore` was
+    // there and given the same ones: the later start goes on, this one must not write a log.
+    if matched.allocated
+        && let Some(newer) = log.newest_generation().await?.filter(|g| *g > generation)
+    {
+        return Err(concurrent_update(&GenerationStart::path(newer)));
+    }
     let background = restored
         .as_ref()
         .filter(|m| {
@@ -429,7 +449,58 @@ async fn restore_point<C: StartChecks + Sync>(
         failed_starts,
         depth,
         background,
+        sources: matched.sources,
+        removed_sources: matched.removed,
     })
+}
+
+/// The plan's sources with their ids (design D9); the inner error refuses the start.
+async fn source_ids(
+    log: &CheckpointLog,
+    config: &StartConfig,
+    b_max: Option<u64>,
+) -> Result<Result<SourceMatch, KrishivError>, KrishivError> {
+    let refused = |what: String| {
+        Ok(Err(InternalError {
+            message: format!("{what} (checkpoint at {})", log.location()),
+        }
+        .into()))
+    };
+    // The newest record, also when the start falls back to an older manifest: its ids are in use.
+    let record = match log.newest_record().await? {
+        None => None,
+        Some((_, Ok(r))) => Some(r),
+        Some((_, Err(e @ CheckpointFileError::Version { .. }))) => return Ok(Err(e.into())),
+        Some((epoch, Err(e))) => {
+            return refused(format!(
+                "the newest epoch record, `{}`, holds the query's source ids and does not read: {e}",
+                record_path(epoch)
+            ));
+        }
+    };
+    let restore = match log.newest_restore().await? {
+        None if b_max.is_some() => {
+            return refused("there are manifests but no `generations/<g>.restore`".to_owned());
+        }
+        None => None,
+        Some((_, Ok(r))) => Some(r),
+        Some((_, Err(e @ CheckpointFileError::Version { .. }))) => return Ok(Err(e.into())),
+        // An older file could give an id that is in use again.
+        Some((g, Err(e))) => {
+            return refused(format!(
+                "`{}` holds the query's source ids and does not read: {e}",
+                GenerationRestore::path(g)
+            ));
+        }
+    };
+    let restore = restore
+        .as_ref()
+        .map(|r| (r.sources.as_slice(), r.next_source_id));
+    let record = record.as_ref().map(|r| r.sources.as_slice());
+    match match_sources(&config.sources, record, restore) {
+        Ok(m) => Ok(Ok(m)),
+        Err(e) => refused(e.to_string()),
+    }
 }
 
 /// The manifests newest first, each read once and on demand.

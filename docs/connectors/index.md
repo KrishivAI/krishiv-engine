@@ -23,14 +23,14 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | `http://`, `https://` | limited | no | batch | yes | yes | yes | [Object stores](object-stores.md#http-and-https) |
 | Connector SDK (Rust, experimental) | yes | yes | batch | no (from 0.4, registered from Rust) | n/a | n/a | [Connector SDK](sdk.md) |
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
-| Kafka | no | no | n/a | no | no | no | [Kafka](kafka.md) |
+| Kafka | no (from 0.4, `readStream` from Rust, preview) | no | from 0.4: micro-batch source | no | no | no | [Kafka](kafka.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 
 ## Not available in 0.3
 
 - **JDBC.** `format("jdbc")` and `USING jdbc` are recognised as Spark's JDBC source and fail: there is no JDBC reader or writer. Use a
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
-- **Kafka and CDC.** The crates exist and hold no code yet; see [Kafka](kafka.md) and [CDC](cdc.md).
+- **Kafka and CDC.** The crates hold no code in 0.3. From 0.4 a Rust program can read Kafka as a stream; see [Kafka](kafka.md) and [CDC](cdc.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.
 

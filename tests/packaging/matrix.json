@@ -293,46 +293,46 @@
         {
           "artifact": "wheel",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
+          "reason": "the Python package cannot start a streaming query yet"
         },
         {
           "artifact": "wheel-cp314t",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
+          "reason": "the Python package cannot start a streaming query yet"
         },
         {
           "artifact": "cli-release",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
+          "reason": "the server cannot start a streaming query yet"
         },
         {
           "artifact": "docker",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
+          "reason": "the server cannot start a streaming query yet"
         },
         {
           "artifact": "cargo-install",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
+          "reason": "the CLI cannot start a streaming query yet"
         },
         {
           "artifact": "crate",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
+          "reason": "opt-in feature `kafka`"
         },
         {
           "artifact": "crate-full",
-          "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "npm",
           "available": false,
-          "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
+          "reason": "the addon cannot start a streaming query yet"
         }
       ],
       "key": "kafka",
-      "name": "Kafka sources and sinks"
+      "name": "Kafka source for `readStream` (preview)"
     },
     {
       "cells": [

@@ -295,6 +295,13 @@ impl Display for NodeLine<'_> {
                 scan.version
                     .map_or(Ok(()), |v| write!(f, " @ version {}", v.0))
             }
+            PlanNode::StreamScan(scan) => {
+                write!(f, "StreamScan {} [", SourceText(&scan.source))?;
+                for (i, c) in scan.output.iter().enumerate() {
+                    write!(f, "{}{}#{}", sep(i), c.name, c.id.0)?;
+                }
+                f.write_str("]")
+            }
             PlanNode::Project { exprs, .. } => write!(f, "Project [{}]", List(exprs)),
             PlanNode::WithColumns { columns, .. } => {
                 f.write_str("WithColumns [")?;
