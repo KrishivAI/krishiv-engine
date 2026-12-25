@@ -536,10 +536,47 @@ fn a_url_is_https_or_this_machine() {
                 std::fs::write(&token, text).unwrap();
             }
             let error = sinks_of(&with_auth).unwrap_err();
-            assert!(error.contains("authHeaderFile"), "{error}");
+            assert!(
+                error.contains("krishiv.openlineage.authHeaderFile"),
+                "{error}"
+            );
         }
         std::fs::write(&token, "Bearer t\n").unwrap();
         assert_eq!(sinks_of(&with_auth), Ok(1));
+    }
+}
+
+#[test]
+fn the_job_namespace_is_the_configured_one_or_krishiv() {
+    for (setting, expected) in [(None, "krishiv"), (Some("prod"), "prod")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut builder = crate::EngineRuntime::builder().config(
+            "krishiv.openlineage.file.path",
+            dir.path().join("ol").display().to_string(),
+        );
+        if let Some(namespace) = setting {
+            builder = builder.config("krishiv.openlineage.namespace", namespace);
+        }
+        let rt = builder.build().unwrap();
+        let sinks = sinks(&rt.config, rt.catalogs()).unwrap();
+        let [sink] = sinks.as_slice() else {
+            panic!("one sink, not {}", sinks.len());
+        };
+        sink.deliver(&[Arc::new(EngineEvent::Query(finished(
+            "finished",
+            vec![table("a", "s3://lake/db/a")],
+            Vec::new(),
+        )))]);
+        sink.flush();
+        let text: String = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect();
+        let namespaces: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["job"]["namespace"].clone())
+            .collect();
+        assert_eq!(namespaces, [expected, expected]);
     }
 }
 
