@@ -624,6 +624,18 @@ jobs:
         run: "for t in v4.3.0 v4.2.1 v4.1.4 v4.0.5 v3.5.9; do bash tests/scripts/import_spark_golden.sh $t; done"
       - name: Golden ratchet per Spark version
         run: "cargo test -p krishiv-testkit --release --locked --test golden_profiles -- --ignored"
+      # docs/reference/compat/datafusion-spark.md is generated from both reports (DFS-4b).
+      - name: Spark conformance summary page is current
+        run: |
+          cargo build --release --locked -p krishiv-testkit --bin golden-report
+          report="${CARGO_TARGET_DIR:-target}/release/golden-report"
+          "$report" --engine session --tag v4.2.0 --out "$RUNNER_TEMP/v42.json"
+          "$report" --engine session --tag dfspark/v56.1.0 --spark-tag v4.2.0 --out "$RUNNER_TEMP/dfspark.json"
+          cargo xtask compat-summary \
+            --name "datafusion-spark v56.1.0 (Spark 4.2)" --report "$RUNNER_TEMP/dfspark.json" \
+            --known tests/spark-golden/dfspark/v56.1.0 --skips tests/spark-golden/dfspark/v56.1.0/skips.json \
+            --name "Spark 4.2 goldens" --report "$RUNNER_TEMP/v42.json" --known tests/spark-golden \
+            --check docs/reference/compat/datafusion-spark.md
 
   # Apache's Rust Spark Connect client against `krishiv server` (P3-T089, PR-40). A standalone crate
   # with its own lockfile (tests/rust-client): the client pulls an Arrow major the workspace does not.

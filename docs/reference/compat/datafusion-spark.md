@@ -9,5 +9,5 @@ known failures by the kind of their category (see the `kind` field of the files 
 
 | Source | Statements | Not failing | Unsupported | Intended divergence | Bug | Skipped |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| datafusion-spark v56.1.0 (Spark 4.2) | 3917 | 3790 | 0 | 16 | 111 | 192 |
-| Spark 4.2 goldens | 19272 | 18824 | 346 | 102 | 0 | 0 |
+| datafusion-spark v56.1.0 (Spark 4.2) | 3917 | 3808 | 0 | 16 | 93 | 192 |
+| Spark 4.2 goldens | 19272 | 18833 | 337 | 102 | 0 | 0 |
