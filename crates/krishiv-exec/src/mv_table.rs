@@ -25,6 +25,8 @@ mod delta;
 pub use self::delta::{
     DeltaAttempt, DeltaCounts, KeyEncoder, MAX_DELTA_ATTEMPTS, MvDelta, commit_delta,
 };
+mod lost_mark;
+pub use self::lost_mark::{GroupAction, GroupCommit, OnLostMark, mark_lost};
 
 /// Iceberg snapshot-summary key holding the writing query's id (commit protocol D-8).
 pub const ICEBERG_QUERY_ID: &str = "krishiv.query-id";

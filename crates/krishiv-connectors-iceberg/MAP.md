@@ -72,6 +72,10 @@ The production `CommitTable` is `rest_commit.rs`'s (krishiv-catalogs attaches it
 applies requests as `append_tests` does, with scripted faults per request and foreign writers at chosen points,
 on virtual time; the §10 36a cases; merged first attempts committed, rebased, failed and left unknown; the sweep
 merging in one schedule in three; table invariants and the store's files checked after each case)
+· `commit.rs`, an expired history: after a request whose snapshot is not in the loaded metadata, "not applied" follows
+only when `validate.rs`'s `history_complete` walks from the branch head to the attempt's base (or, after a rollback, one of its
+ancestors); a gap ends the write `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`, an append too, before any conflict check, with
+every file kept. Tests `commit_history_tests.rs`
 · `validate.rs` (PR-36b unit 1, design note §7.3 steps 2–3) commit validation as Java's `MergingSnapshotProducer`
 (apache-iceberg 1.12.0): `Validation` (checks, isolation level, conflict filter, files removed / referenced / DV'd,
 `max_intervening`), `walk` from the branch head to S0 along parent ids (Java's "Cannot determine history ..." when it
