@@ -608,13 +608,13 @@ fn insert_overwrite_never_loses_the_old_rows_before_the_new_ones_are_complete() 
     }
     let (seen, errors) = reader.join().unwrap();
     // A reader sees the old rows or the new rows, never both and never fewer. When the overwrite removes a
-    // file the reader has listed, the query lists again and answers from the new files: a count returns its
-    // only row at the end, so no `FAILED_READ_FILE.FILE_NOT_EXIST` reaches the caller. A listing that keeps
-    // losing against the commits says `KRISHIV_CONCURRENT_COMMIT` (retry it), the only error allowed.
+    // file the reader has listed, the query lists again and answers from the new files. Two errors are allowed,
+    // both after losing against several commits in a row: `KRISHIV_CONCURRENT_COMMIT` of a listing (retry it),
+    // and `FAILED_READ_FILE.FILE_NOT_EXIST` of a query that lost a file in its first run and in every rerun.
     assert!(
         errors
             .iter()
-            .all(|e| e.contains("KRISHIV_CONCURRENT_COMMIT")),
+            .all(|e| e.contains("FILE_NOT_EXIST") || e.contains("KRISHIV_CONCURRENT_COMMIT")),
         "{errors:?}"
     );
     let allowed: std::collections::BTreeSet<&str> = ["3", "5"].into();

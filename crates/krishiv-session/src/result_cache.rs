@@ -765,8 +765,22 @@ mod tests {
         assert_eq!(sum(), 45);
         assert_eq!(key_of(&s, sql).unwrap(), first, "unchanged files, same key");
 
+        // Of the same size, at another time.
+        let size = std::fs::metadata(file("a.parquet")).unwrap().len();
+        write_ids(&file("a.parquet"), 10);
+        let written = std::fs::File::options()
+            .write(true)
+            .open(file("a.parquet"))
+            .unwrap();
+        assert_eq!(written.metadata().unwrap().len(), size);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        written.set_modified(later).unwrap();
+        drop(written);
+        let rewritten = key_of(&s, sql).unwrap();
+        assert_ne!(rewritten, first, "a rewritten file of the same size");
+
         write_ids(&file("a.parquet"), 100);
-        assert_ne!(key_of(&s, sql).unwrap(), first);
+        assert_ne!(key_of(&s, sql).unwrap(), rewritten);
         assert_eq!(sum(), 4950, "a replaced file");
         write_ids(&file("b.parquet"), 10);
         assert_eq!(sum(), 4995, "an added file");
