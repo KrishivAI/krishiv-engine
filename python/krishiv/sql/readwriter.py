@@ -556,9 +556,11 @@ class DataFrameWriterV2:
     ``TABLE_OR_VIEW_ALREADY_EXISTS``; ``append`` is ``INSERT INTO`` by
     position. File-source tables cannot be replaced, so ``replace`` and
     ``createOrReplace`` fail as ``REPLACE TABLE AS SELECT`` does
-    (``UNSUPPORTED_FEATURE.TABLE_OPERATION``); ``overwrite`` and
-    ``overwritePartitions`` always fail with ``KRISHIV_UNSUPPORTED_FEATURE``
-    naming ``INSERT OVERWRITE``; partitioned or clustered
+    (``UNSUPPORTED_FEATURE.TABLE_OPERATION``); ``overwrite``
+    always fails with ``KRISHIV_UNSUPPORTED_FEATURE`` naming
+    ``INSERT OVERWRITE``; ``overwritePartitions`` replaces the partitions
+    present in the data of a Delta table (the whole table when it has no
+    partitions) and fails on other tables; partitioned or clustered
     tables fail the same way, as ``CREATE TABLE ... PARTITIONED BY`` does.
     """
 

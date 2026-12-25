@@ -177,17 +177,16 @@ pub(super) fn pretty_node(
             format!("{}.{}", k[0], name)
         }
         // As written (`update_fields(base, ...)`): the `shown` form of an
-        // update, before the analyzer rewrites it.
+        // update, before the analyzer rewrites it. Spark names neither field.
         ExprNode::UpdateFields { ops, .. } => {
             let mut values = k[1..].iter();
             let rendered: Vec<String> = ops
                 .iter()
                 .map(|op| match op {
-                    FieldOp::With { name, .. } => format!(
-                        "WithField({name}, {})",
-                        values.next().copied().unwrap_or("?")
-                    ),
-                    FieldOp::Drop { name } => format!("DropField({name})"),
+                    FieldOp::With { .. } => {
+                        format!("WithField({})", values.next().copied().unwrap_or("?"))
+                    }
+                    FieldOp::Drop { .. } => "dropfield()".to_owned(),
                 })
                 .collect();
             format!("update_fields({}, {})", k[0], rendered.join(", "))

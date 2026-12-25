@@ -226,6 +226,21 @@ impl Translator<'_> {
                 filter: None,
                 within_group: Vec::new(),
             }),
+            // `withField` (with a value) and `dropFields` (without), one field per message.
+            ExprType::UpdateFields(u) => {
+                let base = self.required_expression(u.struct_expression.as_deref())?;
+                let base = (*base).clone();
+                // Spark's `UpdateFields.nameParts`: an empty name is a field named "".
+                let parts = if u.field_name.is_empty() {
+                    vec![String::new()]
+                } else {
+                    parse_multipart_identifier(&u.field_name)?
+                };
+                return Ok(Arc::new(match u.value_expression.as_deref() {
+                    Some(value) => base.with_field(&parts, (*self.expression(value)?).clone()),
+                    None => base.drop_field(&parts),
+                }));
+            }
             ExprType::Extension(any) => match resolve(any, Slot::Expression)? {
                 Extension::Echo(echo) => ExprNode::Literal(Literal::String(echo.message)),
                 // Registered for the command slot only: `resolve` has refused it here.

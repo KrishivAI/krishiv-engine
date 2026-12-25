@@ -1,0 +1,611 @@
+{
+ "delta.by_path": {
+  "ok": true,
+  "rows": [
+   [
+    10,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ]
+  ]
+ },
+ "delta.conf_static": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "isDynamicPartitionOverwrite": "true",
+    "mode": "Overwrite",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": [
+   [
+    10,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "delta.extra_column": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "DELTA_METADATA_MISMATCH",
+   "message": "[DELTA_METADATA_MISMATCH] A metadata mismatch was detected when writing to the Delta table.",
+   "sqlState": "42KDG"
+  },
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "mode": "Append",
+    "partitionBy": "[]"
+   }
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "delta.missing_column": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "DELTA_NON_PARTITION_COLUMN_ABSENT",
+   "message": "[DELTA_NON_PARTITION_COLUMN_ABSENT] Data written into Delta needs to contain at least one non-partitioned column.",
+   "sqlState": "KD005"
+  },
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "mode": "Append",
+    "partitionBy": "[]"
+   }
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "delta.missing_data_column": {
+  "ddl": "CREATE TABLE t (id int, x int, p string) USING delta PARTITIONED BY (p)",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "isDynamicPartitionOverwrite": "true",
+    "mode": "Overwrite",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": [
+   [
+    10,
+    null,
+    "a"
+   ]
+  ]
+ },
+ "delta.no_partition_column": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "DELTA_PARTITION_COLUMN_NOT_FOUND",
+   "message": "[DELTA_PARTITION_COLUMN_NOT_FOUND] Partition column `p` not found in schema [id]",
+   "sqlState": "42703"
+  },
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "mode": "Append",
+    "partitionBy": "[]"
+   }
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "delta.option_static": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "isDynamicPartitionOverwrite": "true",
+    "mode": "Overwrite",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": [
+   [
+    10,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "delta.partitioned": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "isDynamicPartitionOverwrite": "true",
+    "mode": "Overwrite",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": [
+   [
+    10,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "delta.partitioned_empty": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "mode": "Append",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "delta.partitioned_new_partition": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "isDynamicPartitionOverwrite": "true",
+    "mode": "Overwrite",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    40,
+    "z"
+   ]
+  ]
+ },
+ "delta.partitioned_null_partition": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "isDynamicPartitionOverwrite": "true",
+    "mode": "Overwrite",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    30,
+    null
+   ]
+  ]
+ },
+ "delta.reordered_columns": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta PARTITIONED BY (p)",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "isDynamicPartitionOverwrite": "true",
+    "mode": "Overwrite",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": [
+   [
+    10,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "delta.unpartitioned": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "isDynamicPartitionOverwrite": "true",
+    "mode": "Overwrite",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": [
+   [
+    10,
+    "a"
+   ]
+  ]
+ },
+ "delta.unpartitioned_empty": {
+  "ddl": "CREATE TABLE t (id int, p string) USING delta",
+  "history": {
+   "operation": "WRITE",
+   "parameters": {
+    "isDynamicPartitionOverwrite": "true",
+    "mode": "Overwrite",
+    "partitionBy": "[]"
+   }
+  },
+  "ok": true,
+  "rows": []
+ },
+ "missing_table": {
+  "ddl": null,
+  "error": {
+   "class": "AnalysisException",
+   "condition": "TABLE_OR_VIEW_NOT_FOUND",
+   "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nope` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+   "sqlState": "42P01"
+  }
+ },
+ "parquet.conf_static": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.extra_column": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.missing_column": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.no_partition_column": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.partitioned": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.partitioned_empty": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.partitioned_new_partition": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.partitioned_null_partition": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.reordered_columns": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet PARTITIONED BY (p)",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.unpartitioned": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "parquet.unpartitioned_empty": {
+  "ddl": "CREATE TABLE t (id int, p string) USING parquet",
+  "error": {
+   "class": "AnalysisException",
+   "condition": "_LEGACY_ERROR_TEMP_1012",
+   "message": "Cannot write into v1 table: `spark_catalog`.`default`.`t`.",
+   "sqlState": null
+  },
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    3,
+    null
+   ]
+  ]
+ },
+ "temp_view": {
+  "ddl": null,
+  "error": {
+   "class": "AnalysisException",
+   "condition": "VIEW_WRITE_NOT_ALLOWED",
+   "message": "[VIEW_WRITE_NOT_ALLOWED] Cannot write into view `tv`, please write into a table instead. SQLSTATE: 42809",
+   "sqlState": "42809"
+  }
+ }
+}

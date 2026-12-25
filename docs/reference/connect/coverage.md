@@ -78,7 +78,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Expression.expr_type
 
-22 arms: 7 done, 8 partial, 6 missing, 1 out of scope.
+22 arms: 8 done, 8 partial, 5 missing, 1 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -94,7 +94,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 10 | lambda_function | partial | a parameter with a qualified name; a body that reads a column named like a parameter (an attribute, `x.field` or `expr()` without a plan id) is refused with KRISHIV_UNSUPPORTED_FEATURE, since the analyzer would bind it to the parameter; a DataFrame column (df['x']) with a plan id still reads the column | Lambda (the analyzer binds it as the argument of a higher-order function) | P3-T012 | 2 |
 | 11 | window | done |  | ExprNode::Window | P3-T012 | 0 |
 | 12 | unresolved_extract_value | done |  | ExprNode::Function `__subscript`, as SQL's `base[extraction]` | P3-T012 | 0 |
-| 13 | update_fields | missing |  | UpdateFields | P3-T012 | 2 |
+| 13 | update_fields | done |  | UpdateFields, a multi-part field name nested | P3-T012 | 0 |
 | 14 | unresolved_named_lambda_variable | done |  | Column read by the lambda's binding (CONNECT_INVALID_PLAN.UNRESOLVED_NAMED_LAMBDA_VARIABLE_REQUIRES_NAME_PART without a name) | P3-T012 | 2 |
 | 15 | common_inline_user_defined_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250 (scalar), 204/251 (scalar iterator) and 202/217/252/254 (grouped aggregate), additional_includes | Function over the session's encoded name of an unregistered Python UDF (PythonUdf), its payload registered with the session's UDF workers; Usage on System(udf) before any worker starts | P3-T014 | 6 |
 | 16 | call_function | done |  | Function (as #3, by name) | P3-T012 | 1 |

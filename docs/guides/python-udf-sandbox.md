@@ -77,11 +77,21 @@ A UDF that breaks a limit gets an error, and the worker is replaced. The server 
 | `krishiv.python.worker.maxPerSession` | `8` | Most workers one session runs at once. More calls wait. |
 | `krishiv.python.worker.maxTotal` | `64` | Most workers the server runs over all sessions. |
 | `krishiv.python.worker.maxPerTenant` | `32` | Most workers, and most running calls, of one tenant over all its sessions. More calls wait; one tenant cannot take every worker or call thread. Sessions without a tenant count per principal; with authentication off (one local principal) there is no cap, only `maxTotal` and `maxPerSession`. |
-| `krishiv.python.worker.memoryLimit` | `1GB` | Address-space limit per worker. A UDF that allocates past it gets a `MemoryError`, or its worker ends. |
+| `krishiv.python.worker.memoryLimit` | `1GB` | Address-space limit per worker (`2GB` for a free-threaded interpreter when unset). A UDF that allocates past it gets a `MemoryError`, or its worker ends. |
 | `krishiv.python.worker.tenantMemoryLimit` | unset | Address-space limit per worker of a tenant, when lower than `memoryLimit`. |
 | `krishiv.python.worker.sandbox.allowFork` | `false` | Lets a UDF fork (`multiprocessing`, `os.fork`). The other limits still apply to the forked processes. |
 
 All of these are set at start-up. Restart the server after a change.
+
+A worker starts with `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and `MKL_NUM_THREADS` set to `1`: NumPy and similar
+libraries would otherwise start one thread per core, which does not fit the memory limit on a machine with many
+cores. The server already runs several workers at once. A UDF that wants more threads can raise the number with
+[`threadpoolctl`](https://github.com/joblib/threadpoolctl), if the worker's interpreter has it. `OMP_NUM_THREADS`
+also bounds any other OpenMP user in the worker, so a UDF that relied on such a library's own parallelism now runs
+on one thread.
+
+Up to 0.3.2 these variables are not set. If every UDF fails with `KRISHIV_PYTHON_WORKER_EXITED` and OpenBLAS
+`blas_thread_init` errors, start the server with `--conf krishiv.python.worker.memoryLimit=2GB`.
 
 ## Persisting a function
 

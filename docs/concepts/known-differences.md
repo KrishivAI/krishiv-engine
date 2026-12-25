@@ -665,6 +665,8 @@ setting was on is refused at the call, as in Spark. Pinned by `crates/krishiv-se
   With `relativeError` above 0 the result may differ from Spark's Greenwald-Khanna summary in the last rank;
   `relativeError=0` is exact. An empty `probabilities` raises `CANNOT_BE_EMPTY` (Spark fails with a
   `NullPointerException`).
+- Over Spark Connect, `randomSplit` and `sample` with replacement are not supported yet and fail with
+  `KRISHIV_UNSUPPORTED_FEATURE`. The rest of this list about `randomSplit` is the embedded Python API.
 - `sample`, `randomSplit` and `sampleBy` draw one number per row from Spark's `XORShiftRandom` (`rand(seed)`, seeded
   with `seed + partition`) and keep the rows Spark keeps only when the partitions and the order of the rows inside
   them are Spark's. Krishiv ignores `numSlices` (`spark.range(0, 20, 1, 4)` is one partition), reads a `union` as one
@@ -1014,9 +1016,8 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   cases has not been checked against Spark yet: Krishiv reports `CANCELLED` for an `ExecutePlan` whose client went
   away during analysis, `FAILED` for one that failed there, and `TERMINATING` for an interrupted operation that has
   not stopped yet.
-- **`ml_command.clean_cache` answers with no result.** PySpark sends it when its process exits; Krishiv has no ML
-  cache, so the operation succeeds with no response (only `result_complete` when reattachable). Spark sends an
-  `ml_command_result`, whose content for this command is not verified; PySpark ignores it. Its operation id is not
+- **`ml_command.clean_cache` has nothing to clean.** PySpark sends it when its process exits; Krishiv has no ML
+  cache and answers with the integer 0, as Spark does when it removed nothing. Its operation id is not
   remembered after it ends, so the same id may be reused (Spark refuses a reused id with `OPERATION_ABANDONED`;
   clients send fresh ids). Every other `ml_command` fails with SQLSTATE 56K00.
 - **A raw-proto `lateral_join` with a right, full, semi or anti join type** fails with `INVALID_LATERAL_JOIN_TYPE`

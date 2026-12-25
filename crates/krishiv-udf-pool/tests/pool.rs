@@ -395,7 +395,7 @@ fn udf_clean_env_and_fds() {
     // While the UDF runs, the only memfd is the batch's own input (open twice: the received descriptor and
     // the one `mmap` duplicates); any other descriptor, a memfd too, would be inherited.
     assert_eq!(
-        out, "|HOME,LC_ALL,TMPDIR|1",
+        out, "|HOME,LC_ALL,MKL_NUM_THREADS,OMP_NUM_THREADS,OPENBLAS_NUM_THREADS,TMPDIR|1",
         "inherited fd {fd_no} or server env leaked"
     );
     drop(leaked);
@@ -529,7 +529,8 @@ fn sandbox_off_runs_with_limits_and_hygiene() {
     let mut config = config(&py);
     config.sandbox = false;
     config.capabilities = Some(Capabilities::new(0, false));
-    config.memory_limit = Some(1 << 30);
+    config.memory_limit = Some(2 << 30);
+    config.free_threaded_memory_limit = None;
     let pool = Pool::new(config).expect("pool");
     assert!(
         pool.refusal().is_none(),
@@ -553,7 +554,54 @@ fn sandbox_off_runs_with_limits_and_hygiene() {
         .expect("string")
         .value(0)
         .to_owned();
-    assert_eq!(out, format!("{}|HOME,LC_ALL,TMPDIR", 1_u64 << 30));
+    let names = "HOME,LC_ALL,MKL_NUM_THREADS,OMP_NUM_THREADS,OPENBLAS_NUM_THREADS,TMPDIR";
+    assert_eq!(out, format!("{}|{names}", 2_u64 << 30));
+}
+
+#[test]
+fn numeric_libraries_start_no_threads_in_a_worker() {
+    let Some(py) = python() else { return };
+    let body = "import os, threading\n\
+        def f(x):\n    \
+        import numpy as np\n    \
+        a = np.ones((512, 512))\n    \
+        a.dot(a)\n    \
+        names = ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS')\n    \
+        native = 0\n    \
+        try:\n        \
+        native = len(os.listdir('/proc/self/task')) - threading.active_count()\n    \
+        except PermissionError:\n        \
+        native = 'hidden'\n    \
+        return ','.join(os.environ.get(n, '') for n in names) + f'|{native}'";
+    for sandbox in [true, false] {
+        let mut config = config(&py);
+        if !sandbox {
+            config.sandbox = false;
+            config.capabilities = Some(Capabilities::new(0, false));
+        }
+        let udfs = SessionUdfs::new(Pool::new(config).expect("pool"), owner("s1"));
+        let out = call(
+            &udfs,
+            command(&py, body, "StringType()"),
+            ARROW_BATCHED,
+            ArrowType::Utf8View,
+            longs(&[Some(1)]),
+        )
+        .expect("runs");
+        let out = out
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .expect("string");
+        let (values, native) = out.value(0).split_once('|').expect("two parts");
+        assert_eq!(values, "1,1,1", "sandbox {sandbox}");
+        // The sandbox hides the thread list, so the threads are counted with it off. pyarrow keeps one native
+        // thread of its own; a numeric library with a thread per core adds many.
+        if sandbox {
+            assert_eq!(native, "hidden");
+        } else {
+            assert!(native.parse::<u32>().expect("a count") <= 1, "{native}");
+        }
+    }
 }
 
 #[test]
@@ -561,6 +609,7 @@ fn a_udf_over_its_memory_limit_fails_the_call_not_the_server() {
     let Some(py) = python() else { return };
     let mut config = config(&py);
     config.memory_limit = Some(1 << 30);
+    config.free_threaded_memory_limit = None;
     let pool = Pool::new(config).expect("pool");
     let udfs = SessionUdfs::new(pool, owner("s1"));
     let err = call(
@@ -1075,6 +1124,7 @@ fn two_tenants_never_share_a_worker_and_each_has_its_memory_limit() {
     let mut config = config(&py);
     config.memory_limit = Some(4 << 30);
     config.tenant_memory_limit = Some(2 << 30);
+    config.free_threaded_memory_limit = None;
     let pool = Pool::new(config).expect("pool");
     let acme = SessionUdfs::new(pool.clone(), tenant_owner("acme", "s1"));
     let acme2 = SessionUdfs::new(pool.clone(), tenant_owner("acme", "s2"));

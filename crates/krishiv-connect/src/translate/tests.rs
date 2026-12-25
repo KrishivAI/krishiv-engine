@@ -80,6 +80,16 @@ fn commands_compressed_plans_and_empty_plans_are_not_relations() {
         "{}",
         e.message()
     );
+    for streaming in [
+        pb::command::CommandType::WriteStreamOperationStart(Box::default()),
+        pb::command::CommandType::StreamingQueryManagerCommand(Box::default()),
+    ] {
+        let e = command_not_supported(&pb::Command {
+            command_type: Some(streaming),
+        });
+        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+        assert!(e.message().contains("streaming queries"), "{}", e.message());
+    }
     let compressed = pb::Plan {
         op_type: Some(OpType::CompressedOperation(Box::default())),
     };
