@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use krishiv_common::error::{FailedToParseTooComplex, TableOrViewNotFound};
 use krishiv_common::stack::on_big_stack;
+use krishiv_types::Metadata;
 
 use super::bind::{Bindings, BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
@@ -319,6 +320,8 @@ pub(super) struct Resolver<'a> {
     pub(super) declared: HashMap<AttrId, Arc<str>>,
     /// The attributes that carry a column comment, by id (Spark's `comment` field metadata; see `comments`).
     pub(super) comments: HashMap<AttrId, Arc<str>>,
+    /// The attributes with explicit field metadata (`ExprNode::WithMetadata`), by id. Its comment is in `comments` too.
+    pub(super) field_metadata: HashMap<AttrId, Arc<krishiv_types::Metadata>>,
     /// The attributes that hold one `session_window` range per row (Spark's `spark.sessionWindow` column
     /// metadata), by id: see `refuse_session_range`.
     pub(super) session_ranges: std::collections::HashSet<AttrId>,
@@ -337,6 +340,7 @@ type Resolved = (
     Vec<String>,
     Vec<Option<String>>,
     Vec<Option<String>>,
+    Vec<Metadata>,
     Option<super::prefix::PrefixEntry>,
     bool,
     (std::collections::HashSet<u64>, bool),
@@ -394,6 +398,7 @@ pub(super) fn resolve(
         folded_limits: Vec::new(),
         declared: HashMap::new(),
         comments: HashMap::new(),
+        field_metadata: HashMap::new(),
         session_ranges: std::collections::HashSet::new(),
         window_columns: std::collections::HashSet::new(),
         saw_hint: false,
@@ -460,6 +465,17 @@ pub(super) fn resolve(
         .iter()
         .map(|a| r.comments.get(&a.col.id).map(ToString::to_string))
         .collect();
+    let metadata = rel
+        .out
+        .iter()
+        .map(|a| match r.field_metadata.get(&a.col.id) {
+            Some(m) => m.as_ref().clone(),
+            None => r
+                .comments
+                .get(&a.col.id)
+                .map_or_else(Metadata::empty, |c| Metadata::with_comment(c.as_ref())),
+        })
+        .collect();
     let uses = b
         .securables
         .iter()
@@ -477,6 +493,7 @@ pub(super) fn resolve(
         warnings,
         declared,
         comments,
+        metadata,
         entry,
         r.warm_started,
         hinted,
@@ -1516,23 +1533,34 @@ impl Resolver<'_> {
         let cs = self.ctx.conf.case_sensitive;
         let mut exprs = Vec::new();
         let mut taken = HashSet::new();
+        // The bound value has no metadata node: the alias takes it from the item as written.
+        let value = |i: usize| {
+            let expr = Arc::clone(&news[i].1.expr);
+            match super::char_varchar::explicit_metadata(Some(&columns[i].1)) {
+                Some(metadata) => Arc::new(Expr::new(ExprNode::WithMetadata {
+                    expr,
+                    metadata: metadata.clone(),
+                })),
+                None => expr,
+            }
+        };
         for a in c.out.iter() {
             match news.iter().rposition(|(n, _)| same(n, &a.col.name, cs)) {
                 Some(i) => {
                     taken.insert(i);
                     exprs.push(Arc::new(Expr::new(ExprNode::Alias {
-                        expr: Arc::clone(&news[i].1.expr),
+                        expr: value(i),
                         name: news[i].0.clone(),
                     })));
                 }
                 None => exprs.push(self.pass_expr(&a.col)),
             }
         }
-        for (i, (name, b)) in news.iter().enumerate() {
+        for (i, (name, _)) in news.iter().enumerate() {
             let later = news[i + 1..].iter().any(|(n, _)| same(n, name, cs));
             if !taken.contains(&i) && !later {
                 exprs.push(Arc::new(Expr::new(ExprNode::Alias {
-                    expr: Arc::clone(&b.expr),
+                    expr: value(i),
                     name: name.clone(),
                 })));
             }

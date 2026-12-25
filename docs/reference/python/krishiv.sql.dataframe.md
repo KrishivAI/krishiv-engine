@@ -2039,6 +2039,15 @@ Rename with an empty dictionary (no-op)
 +---+-----+
 ```
 
+### `withMetadata`
+
+```python
+def withMetadata(self, columnName: str, metadata: dict[str, Any]) -> DataFrame
+```
+
+This DataFrame with `metadata` as the metadata of the column `columnName`, in place of
+what the column had (its comment included). An unknown column is an analysis error.
+
 ### `withWatermark`
 
 ```python

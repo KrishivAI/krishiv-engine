@@ -318,6 +318,8 @@ mod information_schema;
 mod inline_values;
 #[path = "input_file_goldens.rs"]
 mod input_file_goldens;
+#[path = "input_files.rs"]
+mod input_files;
 #[path = "insert_overwrite_directory.rs"]
 mod insert_overwrite_directory;
 #[path = "insert_replace_where.rs"]
@@ -670,6 +672,8 @@ mod system_streams;
 mod system_tables;
 #[path = "table_commands.rs"]
 mod table_commands;
+#[path = "table_functions.rs"]
+mod table_functions;
 #[path = "table_ref_options.rs"]
 mod table_ref_options;
 #[path = "tablesample.rs"]
@@ -810,6 +814,8 @@ mod window_range;
 mod window_range_interval_keys;
 #[path = "window_range_month_goldens.rs"]
 mod window_range_month_goldens;
+#[path = "with_metadata.rs"]
+mod with_metadata;
 #[path = "write_modes_oracle.rs"]
 mod write_modes_oracle;
 #[path = "write_under_file.rs"]

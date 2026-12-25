@@ -1293,16 +1293,10 @@ impl Translator<'_> {
                     .into(),
                 );
             };
-            if alias.metadata.as_deref().is_some_and(|m| !m.is_empty()) {
-                return Err(unsupported_field(
-                    "Expression.Alias",
-                    "metadata",
-                    "column aliases with metadata",
-                ));
-            }
+            let value = self.required_expression(alias.expr.as_deref())?;
             columns.push((
                 name.clone(),
-                self.required_expression(alias.expr.as_deref())?,
+                super::expression::with_metadata(value, alias.metadata.as_deref())?,
             ));
         }
         let input = self.input("WithColumns", w.input.as_deref())?;

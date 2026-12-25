@@ -200,13 +200,13 @@ fn narrowed(p: &Arc<LogicalPlan>) -> Arc<LogicalPlan> {
     if keep.len() == out.len() || keep.is_empty() {
         return Arc::clone(p);
     }
-    Arc::new(LogicalPlan {
-        node: PlanNode::Project {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Project {
             input: Arc::clone(p),
             exprs: keep.into_iter().map(column).collect(),
-        },
-        origin: p.origin,
-    })
+        })
+        .with_origin(p.origin),
+    )
 }
 
 /// A union, set operation, recursive CTE (its anchor and recursive term)
@@ -1034,13 +1034,13 @@ fn project_below(
             },
         ))));
     }
-    Arc::new(LogicalPlan {
-        node: PlanNode::Project {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Project {
             input: Arc::clone(input),
             exprs,
-        },
-        origin,
-    })
+        })
+        .with_origin(origin),
+    )
 }
 
 /// The base for a new projection below `input`: an input that only
@@ -1154,13 +1154,13 @@ fn rewrite_project(
     let cols: Vec<BoundColumn> = map.into_iter().map(|(_, c)| c).collect();
     let base = absorb(input, &keep);
     let new_input = project_below(&base, &unique, &cols, &keep, node.origin);
-    Arc::new(LogicalPlan {
-        node: PlanNode::Project {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Project {
             input: new_input,
             exprs: rebuilt,
-        },
-        origin: node.origin,
-    })
+        })
+        .with_origin(node.origin),
+    )
 }
 
 fn rewrite_filter(
@@ -1194,13 +1194,13 @@ fn rewrite_filter(
     let cols: Vec<BoundColumn> = map.into_iter().map(|(_, c)| c).collect();
     let base = absorb(input, &keep);
     let new_input = project_below(&base, &unique, &cols, &keep, node.origin);
-    Arc::new(LogicalPlan {
-        node: PlanNode::Filter {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Filter {
             input: new_input,
             predicate,
-        },
-        origin: node.origin,
-    })
+        })
+        .with_origin(node.origin),
+    )
 }
 
 /// All aggregate function nodes inside `e` (subquery plans excluded).
@@ -1318,15 +1318,15 @@ fn rewrite_aggregate(node: &Arc<LogicalPlan>, next: &mut Fresh<'_>) -> Arc<Logic
     let cols: Vec<BoundColumn> = map.into_iter().map(|(_, c)| c).collect();
     let base = absorb(input, &keep);
     let new_input = project_below(&base, &unique, &cols, &keep, node.origin);
-    Arc::new(LogicalPlan {
-        node: PlanNode::Aggregate {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Aggregate {
             input: new_input,
             grouping: krishiv_plan::Grouping::GroupBy(keys_out),
             aggregates: aggs_out,
             unsorted_map_keys_from: *unsorted_map_keys_from,
-        },
-        origin: node.origin,
-    })
+        })
+        .with_origin(node.origin),
+    )
 }
 
 #[cfg(test)]

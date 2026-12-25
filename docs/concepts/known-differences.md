@@ -1494,8 +1494,11 @@ Each line names what does not work and what to use instead.
   `NOT_IMPLEMENTED`. Make the module importable by the Python process itself. For a server, see
   [Python artifacts in server mode](#python-artifacts-in-server-mode). (`addTag` works; see
   [Tags and global views](#tags-and-global-views).)
-- **`spark.tvf`, `df.inputFiles()` (the Python API) and the XML and JDBC readers and writers** raise an error. Call
-  table functions in SQL, keep your own list of input paths, and exchange data through Parquet, CSV or JSON files.
+- **The XML and JDBC readers and writers** raise an error. Exchange data through Parquet, CSV or JSON files.
+- **`spark.tvf.collations()` and `spark.tvf.python_worker_logs()`** fail at the first action: the engine does not have
+  these two table functions, in SQL either.
+- **`df.inputFiles()`** lists the files of file reads and file-backed tables, those of a subquery included (Spark
+  leaves them out), and no files of Iceberg and Delta tables. Partition filters do not shorten the list.
   A Spark Connect client's `inputFiles()` works: the server's `AnalyzePlan` `input_files` returns the scan paths as
   written (not the files under them) and needs `Select` on them.
 - **Streaming** (`spark.readStream`, `spark.streams`, `df.writeStream`, `withWatermark`,
@@ -1573,3 +1576,17 @@ what Spark 3.5.9, 4.0.0 and 4.1.0 return:
 
 Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
 result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.
+
+## `DataFrame.mergeInto` without schema evolution
+
+`df.mergeInto(table, condition)` runs as the SQL `MERGE INTO` does, on the same tables. Two parts of the builder fail
+with `KRISHIV_UNSUPPORTED_FEATURE` before anything is written: `withSchemaEvolution()`, and
+`whenNotMatchedBySource().updateAll()`. Name the columns with `update({...})` in place of the second.
+
+A source that reads the target table under the target's own name has to be given an alias, or its columns named as
+`df["c"]`; a column qualified by the name both sides share is refused.
+
+## Column metadata over Spark Connect
+
+A Spark Connect client's `withColumn("c", col("c"))` keeps the metadata of the column it reads; Spark's own server
+drops it unless the client sends metadata. `withMetadata` and `alias(..., metadata=...)` give the same result on both.

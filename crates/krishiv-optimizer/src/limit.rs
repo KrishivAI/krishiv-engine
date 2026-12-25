@@ -177,15 +177,15 @@ pub(crate) fn push_limit(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
             } else {
                 (Arc::clone(left), side)
             };
-            let join = Arc::new(LogicalPlan {
-                node: PlanNode::Join {
+            let join = Arc::new(
+                LogicalPlan::new(PlanNode::Join {
                     left,
                     right,
                     kind: *kind,
                     condition: condition.clone(),
-                },
-                origin: input.origin,
-            });
+                })
+                .with_origin(input.origin),
+            );
             with_input(&node, join)
         }
         _ => node,
@@ -194,13 +194,13 @@ pub(crate) fn push_limit(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
 
 /// `LIMIT limit` over `input`, with `like`'s origin.
 fn limited(like: &LogicalPlan, input: &Arc<LogicalPlan>, limit: Arc<Expr>) -> Arc<LogicalPlan> {
-    Arc::new(LogicalPlan {
-        node: PlanNode::Limit {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Limit {
             input: Arc::clone(input),
             limit,
-        },
-        origin: like.origin,
-    })
+        })
+        .with_origin(like.origin),
+    )
 }
 
 #[cfg(test)]

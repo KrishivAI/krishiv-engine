@@ -586,10 +586,10 @@ def table(self, tableName: str) -> DataFrame
 
 ```python
 @property
-def tvf(self) -> Any
+def tvf(self) -> TableValuedFunction
 ```
 
-Not available: the `TableValuedFunction` namespace (`NOT_IMPLEMENTED`).
+The table-valued functions as methods that return a `DataFrame`: `spark.tvf.explode(...)`.
 
 ### `udf`
 

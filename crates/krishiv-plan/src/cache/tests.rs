@@ -853,6 +853,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         output: vec![bound(1, "a")],
         output_declared: Vec::new(),
         output_comments: Vec::new(),
+        output_metadata: Vec::new(),
         pins: BTreeMap::new(),
         securables: Vec::new(),
         input_key: plan.structural_hash(),

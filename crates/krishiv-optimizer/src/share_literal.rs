@@ -823,10 +823,7 @@ impl Unorigin {
         let out = if rebuilt.origin == Origin::UNKNOWN {
             rebuilt
         } else {
-            Arc::new(LogicalPlan {
-                node: rebuilt.node.clone(),
-                origin: Origin::UNKNOWN,
-            })
+            Arc::new(LogicalPlan::new(rebuilt.node.clone()).with_origin(Origin::UNKNOWN))
         };
         self.done.insert(Arc::as_ptr(p), Arc::clone(&out));
         out
