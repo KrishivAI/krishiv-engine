@@ -15,6 +15,7 @@ pub mod batch_stream;
 pub mod expr_diff;
 pub mod file_format;
 pub mod fn_matrix;
+pub mod fn_replay;
 pub mod golden;
 pub mod hash_fixture;
 pub mod kernel_eval;
