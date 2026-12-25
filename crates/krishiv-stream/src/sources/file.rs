@@ -10,7 +10,8 @@
 //! The file system and the file decoder are the caller's ([`FileStore`], [`FileDecoder`]); the
 //! source owns selection (hidden names, `maxFileAge`, identity, `latestFirst`, the read limits),
 //! the log and `cleanSource`. The log is in memory: [`FileSource::log`] and [`FileSource::restore`]
-//! are how the coordinator persists it under `sources/<id>/`.
+//! are how the coordinator persists it under `sources/<id>/`. A directory written by Spark's
+//! streaming file sink is read through its `_spark_metadata` log ([`FileSource::with_sink_log_conf`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,6 +25,10 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
+
+mod sink_log;
+
+use sink_log::SinkLog;
 
 const FORMAT: &str = "file";
 const SPLIT: &str = "0";
@@ -248,6 +253,7 @@ pub struct FileSource {
     options: FileSourceOptions,
     /// The parts of the input path: names below it are tested for hiding, not the path itself.
     input_parts: Vec<String>,
+    sink_log: SinkLog,
     log: Mutex<Log>,
 }
 
@@ -284,6 +290,7 @@ impl FileSource {
             decoder,
             options,
             input_parts: path_parts(input_path),
+            sink_log: SinkLog::new(input_path),
             log: Mutex::new(Log::new()),
         })
     }
@@ -328,6 +335,14 @@ impl FileSource {
         } else {
             path.to_owned()
         }
+    }
+
+    /// Whether the logged file `entry` is one an earlier batch already holds.
+    fn was_read(&self, entry: &str) -> bool {
+        let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+        let log = self.lock();
+        let wanted = name(entry);
+        log.seen.iter().any(|identity| name(identity) == wanted)
     }
 
     /// Selects the next batch from `listed` and appends it; the newest batch id after.
@@ -383,7 +398,7 @@ impl FileSource {
             // Batches above the start exist already: adopt them, select nothing new.
             return Ok(self.lock().last());
         }
-        let listed = self.store.list().await?;
+        let listed = self.through_sink_log(self.store.list().await?).await?;
         self.select(listed, limit)
     }
 
