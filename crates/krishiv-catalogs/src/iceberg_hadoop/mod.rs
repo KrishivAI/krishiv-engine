@@ -37,11 +37,11 @@ mod tests;
 pub(crate) use commit::HadoopCommit;
 
 /// The hint file in a table's `metadata/` directory.
-const HINT: &str = "version-hint.text";
+pub(crate) const HINT: &str = "version-hint.text";
 /// The most bytes of a hint read (a number).
-const HINT_BYTES: u64 = 64;
+pub(crate) const HINT_BYTES: u64 = 64;
 /// The most versions past the hint followed in one load.
-const MAX_FOLLOWED: u64 = 100_000;
+pub(crate) const MAX_FOLLOWED: u64 = 100_000;
 
 /// Where the warehouse is.
 #[derive(Debug, Clone)]
@@ -91,7 +91,7 @@ fn is_entry_name(part: &str) -> bool {
 }
 
 /// The `N` of `v<N>.metadata.json` or `v<N>.gz.metadata.json`.
-fn version_of(name: &str) -> Option<u64> {
+pub(crate) fn version_of(name: &str) -> Option<u64> {
     let rest = name.strip_prefix('v')?;
     let digits = rest
         .strip_suffix(".gz.metadata.json")

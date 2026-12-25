@@ -18,10 +18,11 @@ use krishiv_connectors_iceberg::PointerStore;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
-use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, LoadedDeclared};
+use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, LoadedDeclared, ScanInputs};
 
 use super::local_iceberg::{Found, MetadataReader, loaded_within};
 use super::path_commit::PathPointerStore;
+use super::path_objects::{ObjectPointerStore, ProvenStores, find as find_object};
 use super::quoted;
 use crate::iceberg_hadoop::HadoopWarehouse;
 use crate::location::{LocationPolicy, LocationRule, check_location};
@@ -64,9 +65,15 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// What every file of a table opened by its path is confined to.
+pub(super) trait Root: LocationPolicy + std::fmt::Debug + Send + Sync {
+    /// Whether `location` is the root itself.
+    fn is_at(&self, location: &str) -> bool;
+}
+
 /// The directory a table was opened by. As a [`LocationPolicy`] it accepts the local files in it and nothing else.
 #[derive(Debug)]
-pub(super) struct TableRoot {
+struct TableRoot {
     /// As the caller named it.
     written: PathBuf,
     /// With links resolved.
@@ -84,9 +91,10 @@ impl TableRoot {
             canonical: written.canonicalize()?,
         })
     }
+}
 
-    /// Whether `location` is this directory itself.
-    pub(super) fn is_at(&self, location: &str) -> bool {
+impl Root for TableRoot {
+    fn is_at(&self, location: &str) -> bool {
         local_path(location).is_some_and(|p| resolve(p).as_ref() == Some(&self.canonical))
     }
 }
@@ -110,9 +118,16 @@ impl LocationPolicy for TableRoot {
 }
 
 /// The table's directory, inside what the server allows at all.
-struct RootedPolicy {
-    root: Arc<TableRoot>,
+pub(super) struct RootedPolicy {
+    root: Arc<dyn Root>,
     inner: Arc<dyn LocationPolicy + Send + Sync>,
+}
+
+impl RootedPolicy {
+    /// `root`, inside `inner`.
+    pub(super) fn new(root: Arc<dyn Root>, inner: Arc<dyn LocationPolicy + Send + Sync>) -> Self {
+        Self { root, inner }
+    }
 }
 
 impl std::fmt::Debug for RootedPolicy {
@@ -134,7 +149,7 @@ impl LocationPolicy for RootedPolicy {
 #[derive(Debug)]
 pub(super) struct RootedPaths {
     inner: Arc<dyn PathLocator>,
-    root: Arc<TableRoot>,
+    root: Arc<dyn Root>,
     catalog: String,
     relation: String,
 }
@@ -143,7 +158,7 @@ impl RootedPaths {
     /// `inner`, confined to `root`, for the table errors name `relation`.
     pub(super) fn new(
         inner: Arc<dyn PathLocator>,
-        root: Arc<TableRoot>,
+        root: Arc<dyn Root>,
         catalog: &str,
         relation: &str,
     ) -> Self {
@@ -205,6 +220,8 @@ pub(super) struct PathCatalog {
     /// Moved by `invalidate`, so plans that read a table are analyzed again.
     epoch: Arc<AtomicU64>,
     writes: bool,
+    /// The stores a conditional put was proved on.
+    proven: ProvenStores,
 }
 
 impl std::fmt::Debug for PathCatalog {
@@ -231,6 +248,7 @@ impl PathCatalog {
             max_metadata_bytes,
             epoch: Arc::new(AtomicU64::new(0)),
             writes,
+            proven: ProvenStores::default(),
         }
     }
 }
@@ -239,7 +257,7 @@ impl PathCatalog {
 struct PathTable {
     found: Found,
     /// What its files are confined to.
-    root: Arc<TableRoot>,
+    root: Arc<dyn Root>,
     /// The table's directory, as the warehouse its versions are read and committed through.
     warehouse: HadoopWarehouse,
     /// `root`, inside what the server allows.
@@ -259,7 +277,8 @@ fn find(
         return Err(KrishivCatalogTableUnsupported {
             catalog: quoted(catalog),
             relation_name: relation,
-            feature: "opening an Iceberg table on an object store by its path".to_owned(),
+            feature: "opening an Iceberg table on an object store by its path outside a query"
+                .to_owned(),
         }
         .into());
     }
@@ -268,7 +287,7 @@ fn find(
     };
     // Before the directory is touched: a path the server does not serve is not told to exist or not.
     check_location(catalog, &relation, path, &*policy)?;
-    let root = match TableRoot::open(written) {
+    let root: Arc<dyn Root> = match TableRoot::open(written) {
         Ok(root) => Arc::new(root),
         Err(e)
             if matches!(
@@ -286,10 +305,8 @@ fn find(
             ));
         }
     };
-    let policy: Arc<dyn LocationPolicy + Send + Sync> = Arc::new(RootedPolicy {
-        root: Arc::clone(&root),
-        inner: policy,
-    });
+    let policy: Arc<dyn LocationPolicy + Send + Sync> =
+        Arc::new(RootedPolicy::new(Arc::clone(&root), policy));
     let warehouse = HadoopWarehouse::new(catalog, path, Arc::clone(&policy))
         .map_err(|reason| failure(catalog, &relation, reason.to_owned()))?;
     let Some(current) = warehouse.current_at_root(&relation)? else {
@@ -367,6 +384,48 @@ impl CallerCatalog for PathCatalog {
                     table.warehouse,
                     table.policy,
                     Arc::clone(&self.epoch),
+                )) as Arc<dyn PointerStore>
+            });
+            loaded_within(
+                &self.name,
+                id,
+                version,
+                table.found,
+                quoted(&id.name),
+                "the Iceberg table opened by its path",
+                pointer,
+                Some(table.root),
+            )
+            .map(Some)
+        })
+    }
+
+    fn load_declared_with<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        version: Option<TableVersion>,
+        form: NameForm,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
+        // An object store is reached through the query's own stores and credentials.
+        let Some(inputs) = inputs.filter(|_| has_other_scheme(&id.name)) else {
+            return self.load_declared(caller, id, version, form);
+        };
+        Box::pin(async move {
+            if form.temporary_only || !id.namespace.is_empty() {
+                return Ok(None);
+            }
+            let (policy, max) = (Arc::clone(&self.policy), self.max_metadata_bytes);
+            let Some(table) = find_object(&self.name, &id.name, policy, max, &inputs).await? else {
+                return Ok(None);
+            };
+            // A pinned version is read, never written.
+            let pointer = (self.writes && version.is_none()).then(|| {
+                Arc::new(ObjectPointerStore::new(
+                    &table,
+                    Arc::clone(&self.epoch),
+                    Arc::clone(&self.proven),
                 )) as Arc<dyn PointerStore>
             });
             loaded_within(

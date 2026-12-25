@@ -35,6 +35,7 @@ session = [
     "dep:krishiv-plan",
     "dep:krishiv-exec",
     "dep:krishiv-connectors-iceberg",
+    "dep:krishiv-io",
     "dep:async-trait",
     "dep:libc",
     "tokio/rt",

@@ -19,7 +19,7 @@ use krishiv_plan::analyzer::{
 use krishiv_session::catalog_registry::{DeclaredTable, LoadedDeclared, ScanInputs};
 
 use super::hadoop_commit::METADATA_PATH;
-use super::path_tables::{RootedPaths, TableRoot};
+use super::path_tables::{Root, RootedPaths};
 use super::table::{OpenTable, open_iceberg};
 use super::{quoted, unsupported};
 use crate::location::{LocationPolicy, check_location};
@@ -47,7 +47,7 @@ pub(super) struct MetadataReader<'a> {
     pub(super) catalog: &'a str,
     /// The catalog kind as errors name it ("SQL catalog").
     pub(super) kind: &'a str,
-    pub(super) policy: &'a dyn LocationPolicy,
+    pub(super) policy: &'a (dyn LocationPolicy + Send + Sync),
     pub(super) max_bytes: u64,
 }
 
@@ -98,18 +98,35 @@ impl MetadataReader<'_> {
         file.take(self.max_bytes.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| fail(format!("its metadata file cannot be read ({})", e.kind())))?;
+        self.parse(&bytes, relation)
+    }
+
+    /// The refusal of a metadata file past `max_bytes`.
+    pub(super) fn too_large(&self, relation: &str) -> KrishivError {
+        KrishivCatalogLimitExceeded {
+            source: format!(
+                "The metadata file of {relation} in the {} {}",
+                self.kind,
+                quoted(self.catalog)
+            ),
+            limit: "bytes".to_owned(),
+            value: self.max_bytes.to_string(),
+            config: "krishiv.catalog.maxMetadataBytes".to_owned(),
+        }
+        .into()
+    }
+
+    /// The metadata document in `bytes`, the whole of a metadata file.
+    ///
+    /// # Errors
+    /// [`Self::read`]'s for what the file holds.
+    pub(super) fn parse(
+        &self,
+        bytes: &[u8],
+        relation: &str,
+    ) -> Result<IcebergMetadata, KrishivError> {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > self.max_bytes {
-            return Err(KrishivCatalogLimitExceeded {
-                source: format!(
-                    "The metadata file of {relation} in the {} {}",
-                    self.kind,
-                    quoted(self.catalog)
-                ),
-                limit: "bytes".to_owned(),
-                value: self.max_bytes.to_string(),
-                config: "krishiv.catalog.maxMetadataBytes".to_owned(),
-            }
-            .into());
+            return Err(self.too_large(relation));
         }
         // `write.metadata.compression-codec = gzip` (PyIceberg and Iceberg Java write `*.gz.metadata.json`).
         if bytes.starts_with(&[0x1f, 0x8b]) {
@@ -119,8 +136,13 @@ impl MetadataReader<'_> {
                 self.kind
             )));
         }
-        let value = serde_json::from_slice(&bytes)
-            .map_err(|e| fail(format!("its metadata file is not JSON ({e})")))?;
+        let value = serde_json::from_slice(bytes).map_err(|e| {
+            failure(
+                self.catalog,
+                relation,
+                format!("its metadata file is not JSON ({e})"),
+            )
+        })?;
         IcebergMetadata::from_json(value)
     }
 }
@@ -153,7 +175,7 @@ pub(super) fn loaded_within(
     relation: String,
     what: &'static str,
     pointer: Option<Arc<dyn PointerStore>>,
-    root: Option<Arc<TableRoot>>,
+    root: Option<Arc<dyn Root>>,
 ) -> Result<LoadedDeclared, KrishivError> {
     let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
     let snapshot = found.metadata.snapshot(&spec)?;
@@ -207,7 +229,7 @@ pub(super) fn loaded_within(
 struct LocalTable {
     catalog: String,
     /// The directory every file of the table has to lie in, for a table opened by its path.
-    root: Option<Arc<TableRoot>>,
+    root: Option<Arc<dyn Root>>,
     relation: String,
     namespace: Vec<String>,
     name: String,
@@ -239,7 +261,7 @@ const DATA_PATHS: [&str; 3] = [
 impl LocalTable {
     /// Refuses a write to a table opened by its path that would leave its directory `root`, or that the commit there
     /// does not carry out.
-    fn check_path_write(&self, root: &TableRoot) -> Result<(), KrishivError> {
+    fn check_path_write(&self, root: &dyn Root) -> Result<(), KrishivError> {
         let metadata = &self.found.metadata;
         let location = as_uri(metadata.location());
         check_location(&self.catalog, &self.relation, &location, root)?;
@@ -287,7 +309,7 @@ impl DeclaredTable for LocalTable {
                  cluster's configuration sets it)"
                     .to_owned(),
             )),
-            Some(root) => self.check_path_write(root),
+            Some(root) => self.check_path_write(&**root),
         }
     }
 

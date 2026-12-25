@@ -154,11 +154,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   would replace another writer's version. Limit: Spark commits by a rename, which on a local file system can replace a version made here.
   `hadoop_commit_tests.rs`, `hadoop_spark_tests.rs` (steps of `iceberg_hadoop_catalog.sh`), `iceberg_hadoop/commit_tests.rs`.
 - `src/declared/local_iceberg.rs` (feature `session`) what `sql.rs` and `hadoop.rs` share: `MetadataReader` (a local metadata file through the
-  policy, then `check_opened`, capped at `max_response_bytes`, gzip and object stores `KRISHIV_UNSUPPORTED_FEATURE`), `loaded` (the
+  policy, then `check_opened`, capped at `max_response_bytes`, gzip and object stores `KRISHIV_UNSUPPORTED_FEATURE`;
+  `parse` is its half for bytes already read, which `path_objects.rs` uses), `loaded` (the
   `LoadedDeclared` of a found table) and its `DeclaredTable` (`open_iceberg` at the loaded version).
 - `src/declared/path_tables.rs` (feature `session`) `PathCatalog`, the internal catalog of Iceberg tables opened by their path
-  (`IcebergHadoopFactory::build_paths`); the relation is the qualified path (`file:/a/b`). Local only: an object store's path is
-  `KRISHIV_CATALOG_TABLE_UNSUPPORTED`. The server's location policy is asked about the path before the directory is touched. Rule: every file the
+  (`IcebergHadoopFactory::build_paths`); the relation is the qualified path (`file:/a/b`). An object store's URL goes to
+  `path_objects.rs`. The server's location policy is asked about the path before the directory is touched. Rule: every file the
   table's metadata names must lie in the directory that was asked for and authorized, not in the metadata's `location`: `TableRoot` compares whole
   path segments and the resolved path, `RootedPolicy` applies it to the metadata file, `RootedPaths` to the `PathLocator` of the scan (on top of
   the server's `ConfinedPaths`). A refusal names the table, never the outside path. Tests: `path_tables_tests.rs`.
@@ -167,6 +168,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   two writers wins and the other retries. Refused before the first byte (`LocalTable::check_path_write`): a `location` that is not the directory asked
   for, a data path property outside it, `write.metadata.path`, compressed metadata, and `write.metadata.delete-after-commit.enabled` (a limit: the
   clean-up does not run here). Tests: `path_commit_tests.rs`.
+- `src/declared/path_objects.rs` (feature `session`) the same tables on an object store. `find`: the policy is asked before any request; the hint is
+  read only up to 64 bytes, else the `metadata/` listing decides; later versions than the hint's are followed; the size is checked before the read.
+  `try_swap`: a conditional put of `v<N+1>.metadata.json`, after `prove`: two creates of one new `metadata/_krishiv-probe-<random>`, of which the
+  second must answer that it exists. The proof is kept per store in the process; a failed one is not. Rules: no probe for a read, `EXPLAIN`, a
+  denied caller or with the writes key off; never fall back to a plain put. After an error the object is read back: same bytes is a commit, others a
+  conflict, none is unknown and keeps the staged file. Tests: `path_objects_tests.rs`, on `s3_test_server.rs`, whose `on_create` makes a create
+  ignore or reject the condition, fail, lose its answer or lose a race.
 - `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
   registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` is ignored (as Spark), `storage = vended` (UC-3) builds a
   `VendedRead` per loaded table (keyed as Iceberg REST's, with the catalog's `Instance`) whose first answer is fetched at the first open, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with

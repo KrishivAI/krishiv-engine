@@ -24,8 +24,25 @@ pub struct S3Seen {
     pub key_id: Option<String>,
 }
 
+/// How the stand-in answers a `PUT` with `If-None-Match: *` ([`S3Server::on_create`]). Without one it honours the
+/// condition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum S3Create {
+    /// The condition is ignored: the object is replaced, as a store without conditional writes does.
+    Ignored,
+    /// 501, nothing stored.
+    Rejected,
+    /// The object is stored when absent, and the answer is a 500 all the same.
+    Lost,
+    /// 500, nothing stored.
+    Failed,
+    /// Another writer's bytes land at the object first, so the condition fails.
+    Raced(Vec<u8>),
+}
+
 #[derive(Debug, Default)]
 struct State {
+    creates: Vec<(String, S3Create)>,
     objects: BTreeMap<String, Vec<u8>>,
     seen: Vec<S3Seen>,
     denied: BTreeSet<String>,
@@ -69,19 +86,33 @@ impl S3Server {
     }
 
     /// Holds `bytes` at `object` (`bucket/key`), as an unsigned `PUT` would, without a request.
-    #[cfg_attr(
-        all(test, not(feature = "unity-session"), not(feature = "testing")),
-        expect(
-            dead_code,
-            reason = "only the Unity vended read tests put objects directly"
-        )
-    )]
     pub fn put(&self, object: &str, bytes: Vec<u8>) {
         self.state
             .lock()
             .unwrap()
             .objects
             .insert(object.to_owned(), bytes);
+    }
+
+    /// The bytes held at `object` (`bucket/key`), without a request.
+    #[must_use]
+    pub fn get(&self, object: &str) -> Option<Vec<u8>> {
+        self.state.lock().unwrap().objects.get(object).cloned()
+    }
+
+    /// Answers every create (`PUT` with `If-None-Match: *`) of an object whose `bucket/key` contains `part` as
+    /// `create` says, from now on. The latest call that fits an object counts.
+    pub fn on_create(&self, part: &str, create: S3Create) {
+        self.state
+            .lock()
+            .unwrap()
+            .creates
+            .insert(0, (part.to_owned(), create));
+    }
+
+    /// Creates are honoured again, whatever [`Self::on_create`] said.
+    pub fn honour_creates(&self) {
+        self.state.lock().unwrap().creates.clear();
     }
 
     /// The `bucket/key` of every object held.
@@ -243,9 +274,11 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) {
     }
     match r.method.as_str() {
         "PUT" => {
-            if r.header("if-none-match") == Some("*") && st.objects.contains_key(&object) {
+            if r.header("if-none-match") == Some("*")
+                && let Some(status) = refused_create(&mut st, &object, &r.body)
+            {
                 drop(st);
-                answer(&mut stream, "412 Precondition Failed", &[], b"");
+                answer(&mut stream, status, &[], b"");
                 return;
             }
             let headers = object_headers(&r.body);
@@ -311,6 +344,28 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) {
             answer(&mut stream, "501 Not Implemented", &[], b"");
         }
     }
+}
+
+/// The status of a create that is not answered with 200, after what it leaves behind; `None` stores it as a plain
+/// `PUT`.
+fn refused_create(st: &mut State, object: &str, body: &[u8]) -> Option<&'static str> {
+    let create = st
+        .creates
+        .iter()
+        .find(|(part, _)| object.contains(part.as_str()))
+        .map(|(_, create)| create.clone());
+    let exists = st.objects.contains_key(object);
+    let left = match create {
+        Some(S3Create::Ignored) => return None,
+        Some(S3Create::Rejected) => return Some("501 Not Implemented"),
+        Some(S3Create::Failed) => return Some("500 Internal Server Error"),
+        _ if exists => return Some("412 Precondition Failed"),
+        Some(S3Create::Lost) => (body.to_vec(), "500 Internal Server Error"),
+        Some(S3Create::Raced(theirs)) => (theirs, "412 Precondition Failed"),
+        None => return None,
+    };
+    st.objects.insert(object.to_owned(), left.0);
+    Some(left.1)
 }
 
 /// DeleteObjects: removes every `<Key>` of `request` from `bucket` and lists each as deleted. Keys with XML

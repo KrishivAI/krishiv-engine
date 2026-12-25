@@ -58,7 +58,7 @@ see [the known difference](../concepts/known-differences.md#a-declared-schema-on
 
 An Iceberg table is read through a [declared catalog](#declare-a-catalog) (`SELECT * FROM lake.sales.orders`).
 Iceberg is in the Docker image and, from 0.3.1, in the Python wheel (the 0.3.0 wheel does not have it; the release binary does). A table in a
-local directory can also be opened [by its path](#open-an-iceberg-table-by-its-path), with no catalog. To try a catalog,
+local directory or on an object store can also be opened [by its path](#open-an-iceberg-table-by-its-path), with no catalog. To try a catalog,
 point a declared one at an Iceberg REST catalog you run, or at [a SQLite catalog file PyIceberg
 wrote](#share-a-sqlite-catalog-with-pyiceberg). Reads cover position deletes, deletion vectors and equality deletes.
 
@@ -195,7 +195,7 @@ link cannot lead a read out of those folders.
 ### Open an Iceberg table by its path
 
 `spark.read.format("iceberg").load("/data/lake/orders")` reads the table in that directory, the one that holds
-`metadata/`, with no catalog declared.
+`metadata/`, with no catalog declared. An object store URL (`s3://bucket/lake/orders`) works the same way.
 
 ```python
 orders = spark.read.format("iceberg").load("/data/lake/orders")
@@ -204,7 +204,7 @@ updates.write.format("iceberg").mode("append").save("/data/lake/orders")
 
 - **The directory is a table of Spark's file-system layout** (`v<N>.metadata.json`, `version-hint.text`), as the tables
   of a [`hadoop` catalog](#read-a-spark-hadoop-catalog-warehouse) are. A server opens it only under
-  `krishiv.io.local.allowedRoots`. A path on an object store is refused.
+  `krishiv.io.local.allowedRoots`. On an object store the prefix takes the directory's place.
 - **Every file must be inside the directory.** A metadata, manifest, data or delete file elsewhere is refused, also when
   a link leads there. A table that was copied or moved still names its old directory and is refused as well.
 - **Saving is off by default.** Set `krishiv.iceberg.pathTables.writes = true` when the server or session starts; `SET`
@@ -213,6 +213,10 @@ updates.write.format("iceberg").mode("append").save("/data/lake/orders")
 - **Refused before anything is written**: a table that puts data or metadata outside its directory
   (`write.data.path`, `write.metadata.path`), keeps compressed metadata files, or sets
   `write.metadata.delete-after-commit.enabled = true`.
+- **Saving to an object store needs conditional puts** (`If-None-Match: *`), so that of two writers only one creates the
+  next version. Before its first commit to a store, a server creates a small object `_krishiv-probe-...` twice under the
+  table's `metadata/` and deletes it. When the store accepts the second create, or refuses the condition, the save fails
+  and the table is unchanged. The writer needs permission to create and delete objects there.
 - **Do not write one table from Spark and Krishiv at the same time**, for the reason given for a `hadoop` catalog.
 - A metadata table by path (`load("/data/lake/orders#snapshots")`) is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
 - SQL on a path (`` SELECT * FROM iceberg.`/data/lake/orders` ``), and `UPDATE`, `DELETE`, `MERGE` and procedures on

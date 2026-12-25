@@ -359,6 +359,7 @@ mod local_iceberg;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 mod path_commit;
+mod path_objects;
 mod path_tables;
 #[cfg(feature = "sqlite")]
 mod sql;
@@ -404,6 +405,9 @@ mod metastore_test_tables;
 #[cfg(test)]
 #[cfg(unix)]
 mod path_commit_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod path_objects_tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod path_tables_tests;
