@@ -276,43 +276,153 @@ fn a_merge_races_an_insert_of_its_key_as_in_spark() {
     }
 }
 
-/// E34 for `MERGE`: the append of an insert-only statement and the rewrite of an upsert each
-/// record the key, and a retry writes nothing.
+/// The two values of `write.merge.mode`.
+const MERGE_MODES: [&str; 2] = ["copy-on-write", "merge-on-read"];
+
+/// E34 for `MERGE`: the append of an insert-only statement and the change of an upsert each
+/// record the key, and a retry writes nothing, in both modes.
 #[test]
 fn a_merge_repeated_with_the_same_idempotency_key_applies_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let table = write_table(dir.path()).unwrap();
-    let (server, _lake) = catalog(&table, &[]);
-    let s = writable(&server);
-    let source = "MERGE INTO lake.db.t t USING (SELECT 4L AS id, 'd' AS name) s ON t.id = s.id";
-    for (key, clauses, expected, commits) in [
-        ("ins", "WHEN NOT MATCHED THEN INSERT *", "d", vec!["append"]),
-        (
-            "ups",
-            "WHEN MATCHED THEN UPDATE SET name = concat(t.name, 'x') WHEN NOT MATCHED THEN INSERT *",
-            "dx",
-            vec!["append", "overwrite"],
-        ),
-    ] {
-        s.conf().set("krishiv.write.idempotencyKey", key).unwrap();
-        for attempt in ["first", "retry"] {
-            run(&s, &format!("{source} {clauses}")).unwrap();
-            assert_eq!(
-                read_back(&s),
-                pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, expected)]),
-                "{key} {attempt}"
-            );
-            assert_eq!(operations(&server), commits, "{key} {attempt}");
+    for mode in MERGE_MODES {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        table.metadata["properties"]["write.merge.mode"] = mode.into();
+        let (server, _lake) = catalog(&table, &[]);
+        let s = writable(&server);
+        let source = "MERGE INTO lake.db.t t USING (SELECT 4L AS id, 'd' AS name) s ON t.id = s.id";
+        for (key, clauses, expected, commits) in [
+            ("ins", "WHEN NOT MATCHED THEN INSERT *", "d", vec!["append"]),
+            (
+                "ups",
+                "WHEN MATCHED THEN UPDATE SET name = concat(t.name, 'x') \
+                 WHEN NOT MATCHED THEN INSERT *",
+                "dx",
+                vec!["append", "overwrite"],
+            ),
+        ] {
+            s.conf().set("krishiv.write.idempotencyKey", key).unwrap();
+            for attempt in ["first", "retry"] {
+                run(&s, &format!("{source} {clauses}")).unwrap();
+                let mut got = read_back(&s);
+                got.sort();
+                assert_eq!(
+                    got,
+                    pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, expected)]),
+                    "{mode} {key} {attempt}"
+                );
+                assert_eq!(operations(&server), commits, "{mode} {key} {attempt}");
+            }
         }
     }
 }
 
-/// A `MERGE` into a merge-on-read table is refused before anything is written.
+/// The same `MERGE` leaves the same rows in both modes, whatever clauses it has, and only the
+/// merge-on-read one adds delete files.
 #[test]
-fn merge_into_a_merge_on_read_table_is_refused() {
+fn a_merge_gives_the_same_rows_in_both_modes() {
+    let source = "MERGE INTO lake.db.t t USING \
+                  (SELECT * FROM VALUES (1L, 'x'), (2L, 'y'), (4L, 'z') AS v(id, name)) s \
+                  ON t.id = s.id";
+    // The clauses and the rows after them; each changes at least one row of the table.
+    let cases = [
+        (
+            "WHEN MATCHED AND s.id = 1 THEN UPDATE SET * WHEN MATCHED THEN DELETE \
+             WHEN NOT MATCHED THEN INSERT *",
+            pairs(&[(1, "x"), (3, "c"), (4, "z")]),
+        ),
+        (
+            "WHEN MATCHED THEN UPDATE SET name = concat(t.name, s.name) \
+             WHEN NOT MATCHED BY SOURCE THEN DELETE",
+            pairs(&[(1, "ax"), (2, "by")]),
+        ),
+        (
+            "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, 'new') \
+             WHEN NOT MATCHED BY SOURCE THEN UPDATE SET name = 'gone'",
+            pairs(&[(1, "a"), (2, "b"), (3, "gone"), (4, "new")]),
+        ),
+        (
+            "WHEN MATCHED AND s.id = 2 THEN DELETE",
+            pairs(&[(1, "a"), (3, "c")]),
+        ),
+    ];
+    for (clauses, expected) in cases {
+        for mode in MERGE_MODES {
+            let dir = tempfile::tempdir().unwrap();
+            let mut table = write_table(dir.path()).unwrap();
+            table.metadata["properties"]["write.merge.mode"] = mode.into();
+            let (server, lake) = catalog(&table, &[]);
+            let s = writable(&server);
+            run(&s, &format!("{source} {clauses}")).unwrap_or_else(|e| panic!("{mode}: {e}"));
+            let mut got = read_back(&s);
+            got.sort();
+            assert_eq!(got, expected, "{mode}: {clauses}");
+            assert_eq!(operations(&server).len(), 1, "{mode}: {clauses}");
+            let lake = lake.lock().unwrap();
+            let snapshots = lake.metadata["snapshots"].as_array().unwrap();
+            let deletes = &snapshots.last().unwrap()["summary"]["added-position-deletes"];
+            assert_eq!(
+                deletes.is_string(),
+                mode == "merge-on-read",
+                "{mode}: {clauses}: {deletes}"
+            );
+        }
+    }
+}
+
+/// A merge-on-read `MERGE` with only `WHEN NOT MATCHED` clauses is an append, as a
+/// copy-on-write one is.
+#[test]
+fn an_insert_only_merge_on_read_merge_appends() {
     let dir = tempfile::tempdir().unwrap();
     let mut table = write_table(dir.path()).unwrap();
     table.metadata["properties"]["write.merge.mode"] = "merge-on-read".into();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    run(
+        &s,
+        "MERGE INTO lake.db.t t \
+         USING (SELECT * FROM VALUES (1L, 'x'), (4L, 'd') AS v(id, name)) s ON t.id = s.id \
+         WHEN NOT MATCHED THEN INSERT *",
+    )
+    .unwrap();
+    let mut got = read_back(&s);
+    got.sort();
+    assert_eq!(got, pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d")]));
+    assert_eq!(operations(&server), ["append"]);
+}
+
+/// Two source rows that change one row of the table fail the statement in both modes, and
+/// nothing is committed.
+#[test]
+fn a_merge_cardinality_violation_commits_nothing_in_either_mode() {
+    for mode in MERGE_MODES {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        table.metadata["properties"]["write.merge.mode"] = mode.into();
+        let (server, _lake) = catalog(&table, &[]);
+        let s = writable(&server);
+        let e = run(
+            &s,
+            "MERGE INTO lake.db.t t \
+             USING (SELECT * FROM VALUES (1L, 'x'), (1L, 'y') AS v(id, name)) s ON t.id = s.id \
+             WHEN MATCHED THEN UPDATE SET *",
+        )
+        .unwrap_err();
+        let class = e.error_class();
+        assert_eq!(class.name(), "MERGE_CARDINALITY_VIOLATION", "{mode}: {e}");
+        assert!(operations(&server).is_empty(), "{mode}");
+        let mut got = read_back(&s);
+        got.sort();
+        assert_eq!(got, pairs(&[(1, "a"), (2, "b"), (3, "c")]), "{mode}");
+    }
+}
+
+/// An unknown `write.merge.mode` fails the statement instead of choosing a mode.
+#[test]
+fn a_merge_under_an_unknown_mode_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut table = write_table(dir.path()).unwrap();
+    table.metadata["properties"]["write.merge.mode"] = "sideways".into();
     let (server, _lake) = catalog(&table, &[]);
     let s = writable(&server);
     let e = run(
@@ -321,8 +431,7 @@ fn merge_into_a_merge_on_read_table_is_refused() {
          WHEN MATCHED THEN DELETE",
     )
     .unwrap_err();
-    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
-    assert!(e.to_string().contains("merge-on-read"), "{e}");
+    assert!(e.to_string().contains("sideways"), "{e}");
     assert!(operations(&server).is_empty());
 }
 

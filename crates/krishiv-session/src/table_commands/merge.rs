@@ -50,7 +50,7 @@
 //!
 //! Not here yet: schema evolution (`WITH SCHEMA EVOLUTION` does not parse; under
 //! `spark.databricks.delta.schema.autoMerge.enabled` a `MERGE` that would add a column is
-//! refused), a merge-on-read table under Spark's rule (refused), `spark.sql.caseSensitive = true`
+//! refused), `spark.sql.caseSensitive = true`
 //! (refused), nested assignment keys and column defaults for an omitted `INSERT` column (its
 //! default, else `NULL`, is written).
 
@@ -289,12 +289,6 @@ impl Session {
         }
         // Spark's own rule: Delta's settings below do not apply to such a table.
         let spark_rule = caps.cardinality == CardinalityRule::SparkMergeCardinality;
-        if spark_rule && caps.merge_on_read {
-            return Err(KrishivUnsupportedFeature {
-                feature: "MERGE INTO a table whose write.merge.mode is merge-on-read".to_owned(),
-            }
-            .into());
-        }
         // The flags come from the statement's own snapshot, the one its probe analysis read.
         let conf = &probe.env.config;
         let flag =

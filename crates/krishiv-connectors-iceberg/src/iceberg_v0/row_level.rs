@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Copy-on-write `DELETE`, `UPDATE` and `MERGE` on an Iceberg table (P3-T027,
+//! Row-level `DELETE`, `UPDATE` and `MERGE` on an Iceberg table (P3-T027,
 //! PR-36b part 2a; design note §8 item 2), as Spark's `SparkWrite`
 //! copy-on-write operation (`table.newOverwrite()`, iceberg-spark 1.12.0
 //! `SparkWrite.java:416-537`): [`IcebergRowLevel`], the
@@ -23,6 +23,10 @@
 //!   their reserved ids; a rewrite without them is refused
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`), never new ids for untouched rows (§8
 //!   item 3).
+//!   A merge-on-read statement (`write.{delete,update,merge}.mode`) commits a
+//!   `RowDelta` through `mor_sink.rs` instead: `DELETE` and `UPDATE` by the
+//!   shape of their rows, `MERGE` ([`RowLevelTable::merge_on_read`]) by the
+//!   request's [`MERGE_ON_READ_OPTION`] mark.
 //! - **Validation** on every rebase (`SparkWrite.java:495-536`, Java's
 //!   `BaseOverwriteFiles.validate` with no row filter, `:136-179`): from S0
 //!   (the snapshot the provider pinned), with the conflict filter the
@@ -54,14 +58,16 @@ use std::sync::Arc;
 use iceberg::spec::FormatVersion;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
-    CardinalityRule, INSERT_ONLY_OPTION, RowIdScan, RowLevelCapabilities, RowLevelOperation,
-    RowLevelTable, RowLevelWrite,
+    CardinalityRule, INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION, RowIdScan, RowLevelCapabilities,
+    RowLevelOperation, RowLevelTable, RowLevelWrite,
 };
 use krishiv_exec::{ScanPushdown, Sink};
 
 use krishiv_io::PushdownExpr;
+use krishiv_plan::Expr;
 
 use super::filter::{Compaction, DeleteKey, Removals};
+use super::mor_sink::{MergeOnReadSink, RowShape, is_merge_input, is_merge_on_read_input};
 use super::provider::IcebergTableProvider;
 use super::scan::{partition_specs, schema_fields};
 use super::sink::{IcebergWriteSink, Overwrite};
@@ -168,6 +174,44 @@ impl IcebergRowLevel {
     }
 }
 
+impl IcebergRowLevel {
+    /// The shape of a merge-on-read statement's rows (`mor_sink.rs`); `None`: copy-on-write, or
+    /// an insert-only `MERGE`.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a `MERGE` whose mark and rows disagree, or its rows in another
+    /// statement: taken for the other kind, its deletes would be lost or its kept rows deleted.
+    fn merge_on_read_shape(
+        &self,
+        request: &RowLevelWrite,
+    ) -> Result<Option<RowShape>, KrishivError> {
+        let schema = &request.input_schema;
+        if self.op != RowLevelOperation::Merge && !is_merge_input(schema) {
+            return Ok(is_merge_on_read_input(schema).then_some(
+                if self.op == RowLevelOperation::Delete {
+                    RowShape::Delete
+                } else {
+                    RowShape::Update
+                },
+            ));
+        }
+        let marked = request
+            .options
+            .get(MERGE_ON_READ_OPTION)
+            .is_some_and(|v| v == "true");
+        if self.op != RowLevelOperation::Merge
+            || marked != is_merge_input(schema)
+            || is_merge_on_read_input(schema)
+        {
+            return Err(krishiv_common::error::InternalError {
+                message: "a MERGE whose merge-on-read mark does not match its rows".to_owned(),
+            }
+            .into());
+        }
+        Ok(marked.then_some(RowShape::Merge))
+    }
+}
+
 impl RowLevelTable for IcebergRowLevel {
     fn capabilities(&self) -> RowLevelCapabilities {
         let mut c = RowLevelCapabilities::copy_on_write(CardinalityRule::SparkMergeCardinality);
@@ -180,6 +224,12 @@ impl RowLevelTable for IcebergRowLevel {
             )
         });
         c
+    }
+
+    /// `MERGE` only: `DELETE` and `UPDATE` take the session's one-query path
+    /// ([`RowLevelCapabilities::merge_on_read`]).
+    fn merge_on_read(&self, _condition: Option<&Expr>, _qualifier: Option<&str>) -> bool {
+        self.op == RowLevelOperation::Merge && self.capabilities().merge_on_read
     }
 
     fn has_idempotency_key<'a>(
@@ -205,11 +255,10 @@ impl RowLevelTable for IcebergRowLevel {
     }
 
     fn rewriter(&self, request: &RowLevelWrite) -> krishiv_exec::Result<Arc<dyn Sink>> {
-        // A merge-on-read statement's rows end with the row id (`mor_sink.rs`).
-        if super::mor_sink::is_merge_on_read_input(&request.input_schema) {
+        if let Some(shape) = self.merge_on_read_shape(request)? {
             // Before anything runs, as copy-on-write does: rows without the lineage columns
             // fail only when a batch has some, so an empty UPDATE would commit.
-            if self.op != RowLevelOperation::Delete {
+            if shape != RowShape::Delete {
                 self.require_lineage(request)?;
             }
             let write = super::row_delta::MergeOnReadWrite::new(
@@ -219,9 +268,7 @@ impl RowLevelTable for IcebergRowLevel {
                 request.write_id.clone(),
                 request.idempotency_key(),
             )?;
-            return Ok(Arc::new(super::mor_sink::MergeOnReadSink::new(
-                write, self.op,
-            )));
+            return Ok(Arc::new(MergeOnReadSink::new(write, shape)));
         }
         let target = Arc::clone(self.provider.write_target().ok_or_else(|| {
             KrishivError::from(krishiv_common::error::InternalError {

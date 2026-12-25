@@ -595,7 +595,8 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     ///
     /// This is the find-then-mark path (Delta deletion vectors). A table whose
     /// [`RowLevelCapabilities::merge_on_read`] is set takes the session's one-query path instead
-    /// (Iceberg position deletes) for `DELETE` and `UPDATE`, and never reaches this method there.
+    /// (Iceberg position deletes) for `DELETE` and `UPDATE`, and never reaches this method there;
+    /// a `MERGE` asks every table.
     /// The default is `false`: copy-on-write.
     fn merge_on_read(&self, condition: Option<&Expr>, qualifier: Option<&str>) -> bool {
         let _ = (condition, qualifier);
