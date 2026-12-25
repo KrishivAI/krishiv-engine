@@ -1007,6 +1007,125 @@ fn the_admin_v1_surface_is_served_behind_the_guard() {
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
 }
 
+/// A stand-in for the platform's check on a loopback port: allows the callers in `members`.
+/// Returns its URL. The thread ends with the test process.
+#[cfg(feature = "ui")]
+fn platform_stub(members: &'static [&'static str]) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("header");
+                let line = line.trim().to_ascii_lowercase();
+                if let Some(n) = line.strip_prefix("content-length:") {
+                    length = n.trim().parse().expect("length");
+                }
+                if line.is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).expect("body");
+            let body = String::from_utf8(body).expect("utf-8");
+            let answer = if members.iter().any(|m| body.contains(&format!("\"{m}\""))) {
+                r#"{"allowed":true}"#
+            } else {
+                r#"{"allowed":false,"reason":"no_run"}"#
+            };
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .expect("answer");
+        }
+    });
+    format!("http://{addr}/internal/compute/v1/access:check")
+}
+
+/// The settings of a compute the platform runs, its check at `url`, with an operator token for each
+/// `(name, token)` of `callers`. The secrets are files in `dir`.
+#[cfg(feature = "ui")]
+fn platform_compute(dir: &std::path::Path, url: &str, callers: &[(&str, &str)]) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let secret = |name: &str, value: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, value).expect("write secret");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        path.display().to_string()
+    };
+    let mut conf = vec![
+        format!("krishiv.platform.accessCheck.url={url}"),
+        format!(
+            "krishiv.platform.accessCheck.tokenFile={}",
+            secret("compute", "compute-member-token-0123456789")
+        ),
+        "krishiv.compute.id=cmp-1".to_owned(),
+    ];
+    for (name, token) in callers {
+        conf.extend([
+            format!(
+                "krishiv.auth.tokens.{name}.secret=file:{}",
+                secret(name, token)
+            ),
+            format!("krishiv.auth.tokens.{name}.principal={name}"),
+            format!("krishiv.auth.tokens.{name}.role=operator"),
+        ]);
+    }
+    conf
+}
+
+/// On a compute the platform runs, an install-wide role opens the admin listener's `Monitor`
+/// routes only for a caller the platform allows on this compute; `/metrics` asks nothing.
+#[cfg(feature = "ui")]
+#[test]
+fn a_role_alone_does_not_open_the_console_of_a_platform_compute() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (member, outsider) = (
+        "member-token-0123456789abcdef0123456789",
+        "outsider-token-0123456789abcdef01234567",
+    );
+    let conf = platform_compute(
+        dir.path(),
+        &platform_stub(&["member"]),
+        &[("member", member), ("outsider", outsider)],
+    );
+    let server = start_with(dir.path(), &conf);
+    for path in ["/api/internal/queries", "/api/internal/sessions"] {
+        let refused = http_get_as(&server.admin, path, Some(outsider));
+        assert!(refused.starts_with("HTTP/1.1 403"), "{path}: {refused}");
+        let served = http_get_as(&server.admin, path, Some(member));
+        assert!(served.starts_with("HTTP/1.1 200"), "{path}: {served}");
+    }
+    let metrics = http_get_as(&server.admin, "/metrics", Some(outsider));
+    assert!(metrics.starts_with("HTTP/1.1 200"), "{metrics}");
+}
+
+/// A platform that does not answer is "try again", neither a yes nor a refusal.
+#[cfg(feature = "ui")]
+#[test]
+fn the_console_of_a_platform_compute_is_unavailable_while_the_platform_is_away() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Bound and never accepted from, so no other process can answer on the port.
+    let away = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!(
+        "http://{}/internal/compute/v1/access:check",
+        away.local_addr().expect("addr")
+    );
+    let token = "member-token-0123456789abcdef0123456789";
+    let conf = platform_compute(dir.path(), &url, &[("member", token)]);
+    let server = start_with(dir.path(), &conf);
+    let queries = http_get_as(&server.admin, "/api/internal/queries", Some(token));
+    assert!(queries.starts_with("HTTP/1.1 503"), "{queries}");
+    let metrics = http_get_as(&server.admin, "/metrics", Some(token));
+    assert!(metrics.starts_with("HTTP/1.1 200"), "{metrics}");
+}
+
 /// Unpadded base64url.
 fn b64url(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
