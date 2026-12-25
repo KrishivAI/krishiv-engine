@@ -1928,6 +1928,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+mod connector_writes;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
@@ -1946,9 +1947,12 @@ pub(crate) use delta::{delta_write_refused, is_delta_table};
 #[cfg(feature = "delta")]
 mod delta_alter;
 #[cfg(feature = "delta")]
+mod delta_defaults;
+#[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;
+mod insert_default;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, delta_source};
 

@@ -33,7 +33,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
   of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
   a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
-  restores, more tasks, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
+  restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
   `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
 - `aggregate.rs` (P4-T030, S12 part B): `StreamAggregate`, a plain `GROUP BY` in update mode (every group the epoch touched)
   or complete mode (the whole state every batch); a group's state is krishiv-exec's partial-aggregate row

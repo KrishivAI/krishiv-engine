@@ -4,7 +4,7 @@
 //! A batch goes through late filter, one-sided predicate and key, reads the other side's stored rows in budgeted slices,
 //! and is stored on its own side after its last slice, so a pair that arrives in one epoch meets once whatever the
 //! order. Writes wait in an [`Overlay`] until the next checkpoint barrier; every barrier drops the state the watermark
-//! passed. An outer join returns its unmatched rows as they are evicted ([`outer`]); a left semi join returns a left row
+//! passed. An outer join returns its unmatched rows as they are evicted (`outer`); a left semi join returns a left row
 //! at its first match and keeps it no longer. Built for joins whose state is laid out by time buckets.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

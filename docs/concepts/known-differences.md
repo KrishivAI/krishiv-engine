@@ -539,6 +539,14 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 - In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
   of the printed group; Spark prints it as its Parquet form.
 
+## Bytes of a shredded `VARIANT` read back
+
+A variant read from a shredded Parquet file (plain Parquet, Delta or Iceberg) is rebuilt from `value` and
+`typed_value` with a new metadata dictionary, and integers at their smallest width. It is the same value as Spark's
+(the same `to_json`, the same types), but its bytes can differ: Spark keeps the file's dictionary, so the field ids
+differ where the order of keys does. The bytes show only where a client sees them, such as PySpark's `VariantVal`
+(`value`, `metadata`).
+
 ## Variant fields read in the scan, and which partitions raise
 
 With `spark.sql.variant.pushVariantIntoScan` on, a strict `variant_get` or cast of a Parquet variant runs in the scan,
@@ -1522,6 +1530,7 @@ an enclosing `AND`, `OR` or `BETWEEN` decides anything. Under ANSI mode an error
 even when the short circuit would have skipped it. Observed on Spark 4.2.0 (a real run, 2026-12-16; Spark 3.5 and 4.0/4.1 were not checked and may not evaluate the argument early). With a table whose column `m` is 0 on some row:
 
 ```sql
+CREATE TEMPORARY VIEW t AS SELECT 0 AS m, 1 AS i;
 SELECT (false AND nullif(m % m, m % i) = 0) FROM t;   -- Spark: REMAINDER_BY_ZERO; Krishiv: false
 SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 ```
@@ -1529,3 +1538,38 @@ SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
+
+## Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse
+
+The 3.5 and 4.0 profiles accept some features that Spark 3.5 or 4.0 refuse, mostly ones from later Spark versions. Choose a profile with `--spark-profile`
+(`krishiv server`), `krishiv.connect.sparkProfile`, or `SessionBuilder::profile` in an embedded session; the default
+for Spark Connect clients is `auto`. A query that runs here under those profiles may fail on Spark 3.5.9 or 4.0.0.
+Of the 234 checks in Krishiv's Spark compatibility tests, 26 work under profile 3.5 where Spark 3.5.9 fails, and 11 work under
+profile 4.0 where Spark 4.0.0 fails. Those counts cover all areas of those tests, not only SQL syntax. The SQL syntax
+includes recursive CTEs, pipe syntax (`|>`), `QUALIFY`, `SELECT * EXCEPT`, scripting, session variables and SQL user-defined
+functions (`CREATE FUNCTION`). Other areas include `toArrow`, `lateralJoin`, `asTable`, `arrow_udf`, `applyInArrow`,
+XML round trips and store assignment with STRICT and CHECK on Parquet (3.5), and VARIANT, store assignment, CHECK
+and `arrow_udf` (4.0). `from_avro` is counted on 4.0 and later only, because Spark 3.5 refuses it without the Avro package. Test a
+query under the profile of the Spark version it will run on before you rely on it.
+
+## Plain Python UDFs with a loose return type
+
+A plain `@udf` whose returned value does not match its declared return type gives another result than Spark 3.5.9,
+4.0.0 and 4.1.0. Krishiv always runs Python UDFs on the Arrow path and does not follow the Spark setting
+`spark.sql.execution.pythonUDF.arrow.enabled`, which is `false` by default on those three versions and `true` on 4.2.
+Under the 3.5, 4.0 and 4.1 profiles, Krishiv converts the value as Spark 4.2 does. Examples; the Spark column shows
+what Spark 3.5.9, 4.0.0 and 4.1.0 return:
+
+| Declared type, returned value | Spark 3.5.9, 4.0.0, 4.1.0 | Krishiv (3.5, 4.0, 4.1 profiles) |
+|---|---|---|
+| `int`, `"1"` | `NULL` | `1` |
+| `int`, `"q"` | `NULL` | error |
+| `int`, `1.5` | `NULL` | `1` |
+| `int`, `2**40` | `0` | error |
+| `double`, `1` | `NULL` | `1.0` |
+| `boolean`, `1` | `NULL` | `True` |
+| `string`, a `date` | Java calendar text | `2024-01-02` |
+| `string`, `{"a": 1}` | `{a=1}` | `{'a': 1}` |
+
+Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
+result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.
