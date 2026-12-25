@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The exported functions as a page calls them. CI also runs this file under Miri.
-#![expect(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "test helpers sit outside #[test] fns"
-)]
+#![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
 use std::ptr;
 
@@ -21,12 +17,8 @@ fn put(bytes: &[u8]) -> (*mut u8, usize) {
 }
 
 /// Reads an answer and frees it.
-///
-/// The null check is an `if`, because `CodeQL` does not see one inside `assert!`.
 fn take(at: *mut u8) -> String {
-    if at.is_null() {
-        panic!("the answer is null");
-    }
+    assert!(!at.is_null(), "the answer is null");
     // SAFETY: an answer starts with its length in `PREFIX` bytes, that many bytes follow, and it
     // is freed once, after the copy.
     unsafe {
