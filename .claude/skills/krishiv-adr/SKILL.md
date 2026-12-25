@@ -34,5 +34,10 @@ only through an ADR; the spec (`../krishiv-internal/spec/`) must stay consistent
    Status/Validation in place with a dated note.
 
 ## Commit
-Commit in krishiv-internal directly (`git -C ../krishiv-internal add adr spec plans && git -C ../krishiv-internal commit`)
-with the session trailer. Then note the ADR in `STATUS.md` (blockers section if awaiting user acceptance).
+Write and commit in a detached worktree of krishiv-internal, not in the shared checkout (a hook refuses commits there):
+`W=~/krishiv-data/tmp/wt-<lane>-<topic>` (an absolute path), then
+`git -C ../krishiv-internal fetch origin && git -C ../krishiv-internal worktree add --detach "$W" origin/main`.
+Write the ADR in `$W`, and note it in `$W/STATUS.md` (blockers section if awaiting user acceptance). Then
+`git -C "$W" add <files>`, `git -C "$W" commit -s -- <files>` (name the files, not whole directories; no AI
+attribution lines) and `~/krishiv-data/keeper/bin/push-internal "$W"`. Once it reports the push,
+`git -C ../krishiv-internal worktree remove "$W"`.
