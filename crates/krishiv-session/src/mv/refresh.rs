@@ -275,7 +275,7 @@ impl Session {
             }
             .into());
         }
-        let df = self.mv_frame(&entry.definition.query).await?;
+        let df = self.mv_frame(&entry.definition.query).await?.refreshing();
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;

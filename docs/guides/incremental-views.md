@@ -50,8 +50,9 @@ A window function recomputes the partitions a change touches. Without `PARTITION
 A `NEAREST BY` join is ranked by such a window; the join it reads must itself be one that refreshes incrementally.
 
 `ORDER BY` with a literal `LIMIT` or `OFFSET` keeps the sorted rows and updates the ones in range. Rows that tie on the
-`ORDER BY` columns are ordered by the remaining columns, so every refresh keeps the same rows. An `ASOF JOIN` whose
-match condition looks backward (`>=` or `>`) on two values of one type updates the left rows whose match changed.
+`ORDER BY` columns are ordered by the remaining columns, so every refresh keeps the same rows. An `ASOF JOIN`
+that looks backward (`>=` or `>`) or forward (`<=` or `<`) on two values of one type updates the left rows whose
+match changed.
 
 An inner join without an equality, a cross join, and an uncorrelated scalar subquery over an aggregate without
 `GROUP BY` keep both inputs. A change to one side reads the rows of the other side it can match: with a range condition
@@ -78,15 +79,15 @@ Sketch aggregates and user-defined aggregates are not incremental.
 | `semi_join` | IN, EXISTS, INTERSECT or LEFT SEMI JOIN (semi join) | write an IN or EXISTS subquery as an inner join on a distinct key |
 | `anti_join` | NOT IN, NOT EXISTS, EXCEPT or LEFT ANTI JOIN (anti join) | accept a full refresh |
 | `non_equi_join` | a join with no equality condition | add an equality key |
-| `cross_join` | CROSS JOIN, a join with no condition, or an uncorrelated scalar subquery | add a join key |
+| `cross_join` | a scalar subquery that is not an aggregate without GROUP BY | aggregate the subquery, for example with max(...) |
 | `non_linear_aggregate` | an aggregate with no incremental rule, such as a user-defined aggregate | use an aggregate from the incremental list |
 | `multi_distinct_aggregate` | several DISTINCT argument sets in one aggregate (no longer reported) | accept a full refresh |
 | `limit` | LIMIT, OFFSET or TAIL with no ORDER BY | accept a full refresh |
-| `sort_limit` | ORDER BY with LIMIT, OFFSET or TAIL (top-N) | accept a full refresh |
+| `sort_limit` | ORDER BY with TAIL, with a LIMIT or OFFSET that is not a literal, or over a column without a total order | accept a full refresh |
 | `window` | a window function (no longer reported) | accept a full refresh |
-| `asof_join` | ASOF JOIN | accept a full refresh |
+| `asof_join` | an as-of join that is nearest or within a tolerance, or compares two types | accept a full refresh |
 | `nearest_by_join` | NEAREST BY join (no longer reported) | accept a full refresh |
-| `recursive_cte` | a recursive CTE | accept a full refresh |
+| `recursive_cte` | a recursive CTE with a limit, or whose recursive term reads the previous round other than row by row and through inner or cross joins | accept a full refresh |
 | `python_udtf` | a Python table function, or mapInPandas, mapInArrow, applyInPandas or cogroup | accept a full refresh |
 | `unroutable_key_type` | a group, join or DISTINCT key of struct, array, map, time or calendar interval type, or of an unresolved type | key on a scalar column |
 | `sample` | TABLESAMPLE | accept a full refresh |

@@ -49,7 +49,9 @@ impl DataFrame {
                 .filter(|_| !self.session.state.cache.would_substitute(&a.analyzed))
                 // An internal run takes no result cap, so what it produces must never reach the
                 // shared cache, where a later plain read would be served it uncapped.
-                .filter(|_| !self.is_internal());
+                .filter(|_| !self.is_internal())
+                // A view's recompute has its own choice among rows tied at a limit.
+                .filter(|_| !self.is_refreshing());
             // While draining nothing is replayed: the run path refuses a query that reads more than
             // `system.*` (design P3-T066 §5.1), and a cached answer must not get around that.
             if let Some((settings, key)) = &result

@@ -107,7 +107,7 @@ impl NonIncrementalOp {
             ),
             Self::Window => ("a window function (no longer reported)", ACCEPT),
             Self::AsOfJoin => (
-                "an as-of join that is nearest, forward or within a tolerance, or compares two types",
+                "an as-of join that is nearest or within a tolerance, or compares two types",
                 ACCEPT,
             ),
             Self::NearestByJoin => ("NEAREST BY join (no longer reported)", ACCEPT),
