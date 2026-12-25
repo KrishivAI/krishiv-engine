@@ -598,6 +598,29 @@ fn invalid_defaults_raise_their_error_classes() {
     }
 }
 
+#[test]
+fn replace_columns_refuses_a_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").to_string_lossy().into_owned();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE t (id BIGINT, v INT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    let sql = "ALTER TABLE t REPLACE COLUMNS (id BIGINT, v INT DEFAULT 4)";
+    let e = run(&s, sql).expect_err(sql);
+    assert_eq!(
+        e.error_class().name(),
+        "UNSUPPORTED_DEFAULT_VALUE.WITHOUT_SUGGESTION",
+        "{e}"
+    );
+    assert_eq!(e.sql_state(), Some("0A000"), "{e}");
+}
+
 /// Appends a commit that carries the log's last `metaData` with `from` replaced by `to` (what
 /// another writer's `ALTER COLUMN .. SET DEFAULT` leaves), behind the session's catalog entry.
 fn rewrite_default(dir: &Path, from: &str, to: &str) {

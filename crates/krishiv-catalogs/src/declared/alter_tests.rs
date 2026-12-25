@@ -279,6 +279,12 @@ fn refusals_carry_class_and_sqlstate() {
             "NOT_SUPPORTED_CHANGE_SAME_COLUMN",
             Some("0A000"),
         ),
+        // A default is refused before the repeated name (Spark's order).
+        (
+            "ALTER TABLE lake.db.t REPLACE COLUMNS (a INT, A INT DEFAULT 4)",
+            "UNSUPPORTED_DEFAULT_VALUE.WITHOUT_SUGGESTION",
+            Some("0A000"),
+        ),
         (
             "ALTER TABLE lake.db.t REPLACE COLUMNS (a INT, A STRING)",
             "COLUMN_ALREADY_EXISTS",
