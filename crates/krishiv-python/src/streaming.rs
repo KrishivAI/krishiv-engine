@@ -11,9 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arrow_array::{RecordBatch, RecordBatchIterator};
-use krishiv_common::error::{
-    InvalidSchemaNonStructType, KrishivError, LegacyErrorTemp3262, PythonException,
-};
+use krishiv_common::error::{InvalidSchemaNonStructType, KrishivError, PythonException};
 use krishiv_session::stream::{StreamingQuery, StreamingQueryManager, StreamingQueryProgress};
 use krishiv_session::{ForeachWriter, Trigger};
 use pyo3::prelude::*;
@@ -23,9 +21,6 @@ use crate::errors::{block_on, to_py, wait_on};
 use crate::session::PySession;
 use crate::stream::ArrowStream;
 use crate::udf::runtime::python_error;
-
-/// Microseconds in a day: Spark counts a trigger's days as 24 hours.
-const MICROS_PER_DAY: i64 = 86_400_000_000;
 
 /// `(id, run_id, name, timestamp_ms, batch_id, batch_duration_ms)`.
 type Progress = (String, String, Option<String>, i64, u64, i64);
@@ -115,26 +110,10 @@ pub(crate) fn _streams(session: &PySession) -> PyStreamingQueryManager {
     }
 }
 
-/// A trigger's interval text in milliseconds, as Spark's `Triggers.convert`: calendar-interval text
-/// without months, days of 24 hours, microseconds truncated. The sign is the caller's to check.
-fn interval_ms(text: &str) -> Result<i64, KrishivError> {
-    let (interval, _) = krishiv_types::interval_parse::parse_string(text)?;
-    if interval.months != 0 {
-        return Err(LegacyErrorTemp3262 {
-            interval: text.to_owned(),
-        }
-        .into());
-    }
-    // In 128 bits the sum cannot overflow, and in milliseconds it always fits 64.
-    let micros =
-        i128::from(interval.days) * i128::from(MICROS_PER_DAY) + i128::from(interval.micros);
-    Ok(i64::try_from(micros / 1000).unwrap_or(i64::MAX))
-}
-
-/// [`interval_ms`] for `DataStreamWriter.trigger`, which refuses a bad interval at once.
+/// [`Trigger::parse_interval_ms`] for `DataStreamWriter.trigger`, which refuses a bad interval at once.
 #[pyfunction]
 pub(crate) fn _stream_interval_ms(py: Python<'_>, text: &str) -> PyResult<i64> {
-    interval_ms(text).map_err(|e| to_py(py, &e))
+    Trigger::parse_interval_ms(text).map_err(|e| to_py(py, &e))
 }
 
 /// The trigger of a `(kind, milliseconds)` pair; Python has checked that the interval is not negative.

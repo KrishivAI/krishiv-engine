@@ -165,3 +165,45 @@ fn spark_time_reads_sparks_units() {
     assert_eq!(spark_time("5 weeks"), None);
     assert_eq!(spark_time("5 s"), None);
 }
+
+#[test]
+fn an_interval_text_is_milliseconds_with_days_of_24_hours() {
+    for (text, ms) in [
+        ("10 seconds", 10_000),
+        ("interval 2 minutes", 120_000),
+        ("1.5 seconds", 1_500),
+        ("1 day 2 hours", 93_600_000),
+        ("1999 microseconds", 1),
+        ("-1 second", -1_000),
+    ] {
+        assert_eq!(
+            StreamTrigger::parse_interval_ms(text).ok(),
+            Some(ms),
+            "{text}"
+        );
+    }
+}
+
+/// `trigger-processing-time-month` and `-unparsable` of the streaming error goldens (Spark 4.2.0 run).
+#[test]
+fn an_interval_with_months_or_no_interval_is_refused_as_in_spark() {
+    let class = |text| {
+        StreamTrigger::parse_interval_ms(text)
+            .err()
+            .map(|e| e.error_class().name().to_owned())
+    };
+    assert_eq!(class("1 month").as_deref(), Some("_LEGACY_ERROR_TEMP_3262"));
+    assert_eq!(class("1 year").as_deref(), Some("_LEGACY_ERROR_TEMP_3262"));
+    assert_eq!(
+        class("abc").as_deref(),
+        Some("INVALID_INTERVAL_FORMAT.UNRECOGNIZED_NUMBER")
+    );
+    let message = StreamTrigger::parse_interval_ms("1 month")
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        message.contains("Doesn't support month or year interval: 1 month"),
+        "{message}"
+    );
+}
