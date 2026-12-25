@@ -261,6 +261,33 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "pubsub",
+        name: "Google Pub/Sub sources and sinks",
+        source: Source::Crate("krishiv-connectors-pubsub"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "rabbitmq",
+        name: "RabbitMQ sources and sinks",
+        source: Source::Crate("krishiv-connectors-rabbitmq"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "mqtt",
+        name: "MQTT sources and sinks",
+        source: Source::Crate("krishiv-connectors-mqtt"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "cdc",
         name: "Change data capture sources",
         source: Source::Crate("krishiv-connectors-cdc"),

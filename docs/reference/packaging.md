@@ -16,6 +16,9 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Hive metastore catalogs | no | no | no | no | no | no | no | no |
 | Kafka sources and sinks | no | no | no | no | no | no | no | no |
 | Amazon Kinesis sources and sinks | no | no | no | no | no | no | no | no |
+| Google Pub/Sub sources and sinks | no | no | no | no | no | no | no | no |
+| RabbitMQ sources and sinks | no | no | no | no | no | no | no | no |
+| MQTT sources and sinks | no | no | no | no | no | no | no | no |
 | Change data capture sources | no | no | no | no | no | no | no | no |
 | Spark Connect server | yes | yes | yes | yes | no | no | yes | no |
 | Arrow Flight SQL server | no | no | yes | yes | no | no | yes | no |
@@ -65,6 +68,18 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### Amazon Kinesis sources and sinks
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066).
+
+### Google Pub/Sub sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066).
+
+### RabbitMQ sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066).
+
+### MQTT sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066).
 
 ### Change data capture sources
 

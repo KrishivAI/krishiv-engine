@@ -500,6 +500,12 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_MQTT_CLIENT_ERROR" : {
+    "message" : [
+      "The MQTT client could not <operation>: <reason>. Check the options of the topics and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR" : {
     "message" : [
       "The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again."
@@ -556,6 +562,12 @@
       "Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise \"<limitName>\"."
     ],
     "sqlState" : "53400"
+  },
+  "KRISHIV_PUBSUB_CLIENT_ERROR" : {
+    "message" : [
+      "The Google Pub/Sub client could not <operation>: <reason>. Check the options of the subscription and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
@@ -635,6 +647,12 @@
       "The query <queryId> ran longer than its limit of <limit>, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
+  },
+  "KRISHIV_RABBITMQ_CLIENT_ERROR" : {
+    "message" : [
+      "The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED" : {
     "message" : [

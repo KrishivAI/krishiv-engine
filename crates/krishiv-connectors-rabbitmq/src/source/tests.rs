@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The stream source against the in-memory broker of `crate::fake`.
+
+use arrow_array::Array as _;
+use arrow_array::cast::AsArray;
+use arrow_array::types::{Int64Type, TimestampMicrosecondType};
+use krishiv_common::error::ErrorClass;
+use krishiv_stream::source::SplitEvent;
+use krishiv_types::batch::Batch;
+
+use super::*;
+use crate::fake::{Fake, Fault, Kind, record, scope};
+
+type Offsets = BTreeMap<SplitId, SourceOffset>;
+
+const ORDERS: (&str, &str) = ("stream", "orders");
+const EARLIEST: (&str, &str) = ("startingOffsets", "earliest");
+const GO_ON: (&str, &str) = ("failOnDataLoss", "false");
+
+fn source(fake: &Fake, options: &[(&str, &str)]) -> RabbitmqStreamSource {
+    RabbitmqStreamSource::try_new(SourceId(1), &fake.stream_options(options), scope()).unwrap()
+}
+
+async fn orders() -> Fake {
+    let fake = Fake::start().await;
+    fake.stream("orders");
+    fake
+}
+
+fn add(fake: &Fake, stream: &str, time: i64, bodies: &[&str]) {
+    let records: Vec<_> = bodies.iter().map(|body| record(body)).collect();
+    fake.append(stream, time, &records);
+}
+
+async fn starts(source: &RabbitmqStreamSource) -> Result<Offsets> {
+    let mut found = Offsets::new();
+    for split in source.splits().await? {
+        let start = source.initial_offset(split.clone(), true).await?;
+        found.insert(split, start);
+    }
+    Ok(found)
+}
+
+async fn cut(source: &RabbitmqStreamSource, start: &Offsets) -> Offsets {
+    source.latest_offset(start, &ReadLimit::All).await.unwrap()
+}
+
+fn of(offsets: &Offsets, split: &str) -> u64 {
+    Position::decode(&offsets[&SplitId::new(split)]).unwrap().0
+}
+
+fn at(offset: u64) -> Offsets {
+    [(SplitId::new("orders"), Position(offset).encode())].into()
+}
+
+/// The batches of `split` from `from` to `to`, and the position after them.
+async fn batches(
+    source: &RabbitmqStreamSource,
+    split: &str,
+    from: u64,
+    to: u64,
+) -> Result<(Vec<Batch>, u64)> {
+    let (from, to) = (Position(from).encode(), Position(to).encode());
+    let units = source
+        .read_units(SplitId::new(split), from, Some(to))
+        .await?;
+    let [unit] = <[ReadUnit; 1]>::try_from(units).unwrap();
+    let mut reader = source.reader(unit).await?;
+    let mut found = Vec::new();
+    loop {
+        match reader.next().await? {
+            SplitEvent::Data(batch) => found.push(batch),
+            SplitEvent::End => break,
+            _ => {}
+        }
+    }
+    Ok((found, Position::decode(&reader.position())?.0))
+}
+
+fn values(batches: &[Batch]) -> Vec<String> {
+    let values = batches
+        .iter()
+        .flat_map(|b| b.data()["value"].as_binary_view().iter());
+    values
+        .map(|v| String::from_utf8(v.unwrap().to_vec()).unwrap())
+        .collect()
+}
+
+/// The values of `orders` from `from` to `to`.
+async fn read(source: &RabbitmqStreamSource, from: u64, to: u64) -> Vec<String> {
+    let (found, end) = batches(source, "orders", from, to).await.unwrap();
+    assert_eq!(end, to);
+    values(&found)
+}
+
+#[tokio::test]
+async fn an_epoch_has_the_messages_up_to_its_end_and_the_next_one_goes_on() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b"]);
+    add(&fake, "orders", 2, &["c", "d", "e"]);
+    let source = source(&fake, &[ORDERS, EARLIEST]);
+    let start = starts(&source).await.unwrap();
+    assert_eq!(of(&start, "orders"), 0);
+    let end = cut(&source, &start).await;
+    assert_eq!(of(&end, "orders"), 5);
+    add(&fake, "orders", 3, &["f"]);
+    assert_eq!(read(&source, 0, 5).await, ["a", "b", "c", "d", "e"]);
+    let next = cut(&source, &end).await;
+    assert_eq!(read(&source, 5, of(&next, "orders")).await, ["f"]);
+    assert!(!source.data_lost());
+}
+
+#[tokio::test]
+async fn a_position_inside_a_chunk_skips_the_messages_before_it() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b", "c", "d"]);
+    let source = source(&fake, &[ORDERS]);
+    assert_eq!(read(&source, 1, 3).await, ["b", "c"]);
+}
+
+#[tokio::test]
+async fn a_row_has_the_parts_of_its_message() {
+    let fake = orders().await;
+    add(&fake, "orders", 1_700_000_000_123, &["a", "b"]);
+    let source = source(&fake, &[ORDERS, ("includeHeaders", "true")]);
+    let (found, _) = batches(&source, "orders", 0, 2).await.unwrap();
+    let batch = found[0].data();
+    assert_eq!(batch.schema(), StreamSource::schema(&source));
+    assert_eq!(
+        batch["offset"].as_primitive::<Int64Type>().values(),
+        &[0, 1]
+    );
+    let time = batch["timestamp"].as_primitive::<TimestampMicrosecondType>();
+    assert_eq!(time.value(1), 1_700_000_000_123_000);
+    assert_eq!(batch["stream"].as_string_view().value(0), "orders");
+    assert!(batch["messageId"].is_null(0) && batch["contentType"].is_null(0));
+    assert_eq!(batch["headers"].as_list::<i32>().value(0).len(), 0);
+}
+
+#[tokio::test]
+async fn offsets_that_the_broker_used_for_itself_are_passed_over() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a"]);
+    fake.track("orders", 2);
+    add(&fake, "orders", 3, &["b"]);
+    fake.track("orders", 4);
+    let source = source(&fake, &[ORDERS, EARLIEST]);
+    let end = cut(&source, &starts(&source).await.unwrap()).await;
+    // The last chunk has no message, so the epoch must not wait for it.
+    assert_eq!(of(&end, "orders"), 3);
+    assert_eq!(read(&source, 0, 3).await, ["a", "b"]);
+}
+
+#[tokio::test]
+async fn a_super_stream_has_one_split_for_each_partition() {
+    let fake = Fake::start().await;
+    fake.super_stream("orders", &["orders-0", "orders-1"]);
+    add(&fake, "orders-0", 1, &["a", "b"]);
+    add(&fake, "orders-1", 1, &["c"]);
+    let source = source(&fake, &[("superStream", "orders"), EARLIEST]);
+    let start = starts(&source).await.unwrap();
+    let end = cut(&source, &start).await;
+    assert_eq!((of(&end, "orders-0"), of(&end, "orders-1")), (2, 1));
+    let (found, _) = batches(&source, "orders-1", 0, 1).await.unwrap();
+    assert_eq!(values(&found), ["c"]);
+    // A partition that is added later is read from its first message.
+    fake.super_stream("orders", &["orders-0", "orders-1", "orders-2"]);
+    add(&fake, "orders-2", 1, &["d"]);
+    assert_eq!(source.splits().await.unwrap().len(), 3);
+    let late = source.initial_offset(SplitId::new("orders-2"), false).await;
+    assert_eq!(Position::decode(&late.unwrap()).unwrap().0, 0);
+}
+
+#[tokio::test]
+async fn a_query_without_a_start_reads_what_comes_later() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b"]);
+    let source = source(&fake, &[ORDERS]);
+    let start = starts(&source).await.unwrap();
+    assert_eq!(of(&start, "orders"), 2);
+    let end = cut(&source, &start).await;
+    assert_eq!(end, start);
+    add(&fake, "orders", 2, &["c"]);
+    let end = cut(&source, &start).await;
+    assert_eq!(read(&source, 2, of(&end, "orders")).await, ["c"]);
+}
+
+#[tokio::test]
+async fn an_empty_stream_starts_at_zero() {
+    let fake = orders().await;
+    for start in ["latest", "earliest"] {
+        let source = source(&fake, &[ORDERS, ("startingOffsets", start)]);
+        let start = starts(&source).await.unwrap();
+        assert_eq!(of(&start, "orders"), 0);
+        assert_eq!(cut(&source, &start).await, start);
+    }
+}
+
+#[tokio::test]
+async fn a_start_can_be_an_offset_or_a_time() {
+    let fake = orders().await;
+    add(&fake, "orders", 1_000, &["a", "b"]);
+    add(&fake, "orders", 2_000, &["c"]);
+    let of_option = async |name: &str, value: &str| {
+        let source = source(&fake, &[ORDERS, (name, value)]);
+        starts(&source).await.map(|start| of(&start, "orders"))
+    };
+    let offsets = "startingOffsets";
+    assert_eq!(of_option(offsets, r#"{"orders": 1}"#).await.unwrap(), 1);
+    assert_eq!(of_option("startingTimestamp", "1500").await.unwrap(), 2);
+    assert_eq!(of_option("startingTimestamp", "9000").await.unwrap(), 3);
+    for (wrong, text) in [
+        (r#"{"orders": 4}"#, "ends at 3"),
+        (r#"{"other": 1}"#, "no such stream"),
+        (r#"{"orders": 1, "other": 1}"#, "no such stream"),
+    ] {
+        let error = of_option(offsets, wrong).await.unwrap_err().to_string();
+        assert!(error.contains(offsets) && error.contains(text), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn an_epoch_has_at_most_as_many_messages_as_allowed() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b", "c", "d", "e"]);
+    let source = source(&fake, &[ORDERS, EARLIEST, ("maxOffsetsPerTrigger", "3")]);
+    let start = starts(&source).await.unwrap();
+    let end = cut(&source, &start).await;
+    assert_eq!(of(&end, "orders"), 3);
+    assert_eq!(of(&cut(&source, &end).await, "orders"), 5);
+    let two = source
+        .latest_offset(&start, &ReadLimit::MaxRows(2))
+        .await
+        .unwrap();
+    assert_eq!(of(&two, "orders"), 2);
+}
+
+#[tokio::test]
+async fn removed_messages_are_an_error_or_are_reported() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b"]);
+    add(&fake, "orders", 2, &["c"]);
+    fake.trim("orders", 1);
+    let strict = source(&fake, &[ORDERS]);
+    let error = batches(&strict, "orders", 0, 3).await.err().unwrap();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+    assert!(error.to_string().contains("orders"), "{error}");
+    assert!(!strict.may_lose());
+
+    let tolerant = source(&fake, &[ORDERS, GO_ON]);
+    assert!(tolerant.may_lose() && !tolerant.data_lost());
+    assert_eq!(read(&tolerant, 0, 3).await, ["c"]);
+    assert!(tolerant.data_lost());
+}
+
+#[tokio::test]
+async fn an_epoch_whose_messages_are_all_gone_ends() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b"]);
+    add(&fake, "orders", 2, &["c"]);
+    fake.trim("orders", 1);
+    let source = source(&fake, &[ORDERS, GO_ON]);
+    assert!(read(&source, 0, 2).await.is_empty());
+    assert!(source.data_lost());
+}
+
+#[tokio::test]
+async fn a_stream_that_was_created_again_is_lost_data() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["new"]);
+    let strict = source(&fake, &[ORDERS]);
+    let error = strict
+        .latest_offset(&at(7), &ReadLimit::All)
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+    let tolerant = source(&fake, &[ORDERS, GO_ON]);
+    assert_eq!(of(&cut(&tolerant, &at(7)).await, "orders"), 1);
+    assert!(tolerant.data_lost());
+}
+
+#[tokio::test]
+async fn a_broken_connection_repeats_and_loses_nothing() {
+    let fake = orders().await;
+    let source = source(&fake, &[ORDERS]);
+    let bodies: Vec<String> = (0..200).map(|n| n.to_string()).collect();
+    for (time, body) in (1..).zip(&bodies[..100]) {
+        add(&fake, "orders", time, &[body]);
+    }
+    let units = source
+        .read_units(
+            SplitId::new("orders"),
+            Position(0).encode(),
+            Some(Position(200).encode()),
+        )
+        .await
+        .unwrap();
+    let mut reader = source.reader(units[0].clone()).await.unwrap();
+    let mut found = Vec::new();
+    let mut cuts = 0;
+    loop {
+        match reader.next().await.unwrap() {
+            SplitEvent::Data(batch) => {
+                found.push(batch);
+                if cuts == 0 {
+                    cuts += 1;
+                    fake.cut();
+                    for (time, body) in (101..).zip(&bodies[100..]) {
+                        add(&fake, "orders", time, &[body]);
+                    }
+                }
+            }
+            SplitEvent::End => break,
+            _ => {}
+        }
+    }
+    assert_eq!(values(&found), bodies);
+    assert_eq!(cuts, 1);
+}
+
+#[tokio::test]
+async fn a_passing_error_is_tried_again() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a"]);
+    // 6: the stream is not available.
+    for kind in [Kind::Metadata, Kind::Stats, Kind::Subscribe, Kind::Login] {
+        fake.fault(kind, Fault::Lost);
+        if kind != Kind::Login {
+            fake.fault(kind, Fault::Code(6));
+        }
+    }
+    let source = source(&fake, &[ORDERS, EARLIEST]);
+    let end = cut(&source, &starts(&source).await.unwrap()).await;
+    assert_eq!(read(&source, 0, of(&end, "orders")).await, ["a"]);
+    assert!(fake.faultless());
+}
+
+#[tokio::test]
+async fn an_error_names_a_code_and_no_secret() {
+    let fake = orders().await;
+    let missing = source(&fake, &[("stream", "missing")]);
+    let mut options = fake.stream_options(&[ORDERS]);
+    options.insert("password".to_owned(), "hunter2".to_owned());
+    let wrong = RabbitmqStreamSource::try_new(SourceId(1), &options, scope()).unwrap();
+    for (source, code) in [(missing, "2"), (wrong, "8")] {
+        let error = starts(&source).await.unwrap_err();
+        assert_eq!(error.error_class(), ErrorClass::KrishivRabbitmqClientError);
+        let text = format!("{error} {error:?}");
+        assert!(text.contains(code), "{text}");
+        for secret in ["hunter2", "secret", "server text"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert!(!format!("{source:?}").contains("hunter2"));
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_chunk_is_an_error() {
+    let fake = orders().await;
+    fake.append("orders", 1, &[Bytes::from_static(b"no AMQP 1.0 message")]);
+    let source = source(&fake, &[ORDERS]);
+    let error = batches(&source, "orders", 0, 1).await.err().unwrap();
+    assert_eq!(error.error_class(), ErrorClass::KrishivRabbitmqClientError);
+}

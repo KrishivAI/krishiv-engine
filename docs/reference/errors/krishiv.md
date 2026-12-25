@@ -652,6 +652,14 @@ SQLSTATE `42501`.
 A read-only session runs read statements only; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_MQTT_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The MQTT client could not <operation>: <reason>. Check the options of the topics and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -722,6 +730,14 @@ SQLSTATE `53400`.
 
 ~~~text
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
+~~~
+
+## KRISHIV_PUBSUB_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Google Pub/Sub client could not <operation>: <reason>. Check the options of the subscription and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
@@ -826,6 +842,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_RABBITMQ_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED
