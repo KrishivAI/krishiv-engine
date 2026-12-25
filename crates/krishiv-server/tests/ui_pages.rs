@@ -232,6 +232,9 @@ async fn the_editor_runs_a_statement_and_returns_rows() {
     let done = wait_state(addr, &run, "finished", Duration::from_secs(20)).await;
     assert_eq!(done["columns"], json!(["answer", "s", "d"]));
     assert_eq!(done["rows"], json!([[42, "x", "2024-02-03"]]));
+    // The page links a result to its query.
+    assert!(done["query_id"].is_string(), "{done}");
+    assert!(done.get("tags").is_none(), "{done}");
 
     let (_, body) = post(addr, "/api/internal/sql", r#"{"sql": "SELECT FROM WHERE"}"#).await;
     let run = body["run_id"].as_str().unwrap().to_owned();

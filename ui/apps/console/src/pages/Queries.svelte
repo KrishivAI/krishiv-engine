@@ -36,7 +36,16 @@
       queries = body.queries;
       status = "live";
     });
-    source.onerror = () => (status = "lost");
+    source.onerror = () => {
+      status = "lost";
+      // The event stream does not say why it ended: one ordinary request does (no answer, or signed out).
+      api("/api/internal/health").then(
+        () => {},
+        (e) => {
+          if (status === "lost") message = (e as Error).message;
+        },
+      );
+    };
     return () => {
       clearInterval(tick);
       source.close();
@@ -78,7 +87,7 @@
   {#if shown.length !== queries.length}<span class="text-muted-foreground" data-query-count>{shown.length} of {queries.length} shown</span>{/if}
   {#if message}<span class="text-muted-foreground wrap-anywhere">{message}</span>{/if}
 </div>
-<ResponsiveTable {columns} rows={shown} rowKey={keyOf(shown, (q) => q.query_id)} empty={queries.length ? "No running query matches." : consoleInfo.mode === "embedded" ? "No query of this session is running." : "No query is running."}>
+<ResponsiveTable {columns} rows={shown} rowKey={keyOf(shown, (q) => q.query_id)} empty={status === "lost" && !queries.length ? "The running queries are unknown while the connection is lost." : queries.length ? "No running query matches." : consoleInfo.mode === "embedded" ? "No query of this session is running." : "No query is running."}>
   {#snippet cell(q, c)}
     {#if c.key === "query"}
       <a class="flex min-h-11 items-center underline underline-offset-4" href={queryHref(q.query_id, q.session_id)}>{oneLine(q.query_text, 80)}</a>

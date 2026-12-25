@@ -3,7 +3,7 @@
   import { api, ApiError, initSession } from "./api";
   import { consoleInfo, loadConsole, pagesOf } from "./console.svelte";
   import { applyTheme, embedLink, listenForTheme, validateTheme } from "./embed";
-  import { parseRoute } from "./routes";
+  import { parseRoute, ROUTES } from "./routes";
   import Catalog from "./pages/Catalog.svelte";
   import Editor from "./pages/Editor.svelte";
   import Environment from "./pages/Environment.svelte";
@@ -123,6 +123,8 @@
       ? route.page
       : pages[0],
   );
+  // An address that names no page at all says so; a page this mode merely lacks opens the first one silently.
+  const unknown = $derived(!ROUTES.some((r) => r.split("/")[1] === route.page));
   const linkClass = (id: string, wide: boolean) =>
     cn(
       "rounded-md px-3 text-sm font-medium text-text-2 no-underline hover:bg-accent",
@@ -219,6 +221,9 @@
         browser's session is kept, so the address with the token is not needed again.
       </p>
       <Button onclick={() => open(false)}>Try again</Button>
+    {:else if unknown}
+      <h1 class="mb-4">No page at this address</h1>
+      <p class="text-muted-foreground"><a class="underline underline-offset-4" href={`#/${pages[0]}`}>Open {labels[pages[0]]}</a></p>
     {:else if page === "queries" && route.id}
       <QueryDetail id={route.id} session={route.session} />
     {:else if page === "queries"}
