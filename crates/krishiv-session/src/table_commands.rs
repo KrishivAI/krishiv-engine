@@ -1967,6 +1967,8 @@ mod delta_defaults;
 mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;
+#[cfg(feature = "hudi")]
+mod hudi_writes;
 mod insert_default;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, delta_source};

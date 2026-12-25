@@ -31,6 +31,7 @@ use object_store::ObjectStore;
 use object_store::path::Path;
 use url::Url;
 
+use crate::address::Addressed;
 use crate::error::{from_hudi, internal, refused};
 use crate::options::{HudiQuery, HudiReadOptions, PART};
 use crate::partitions;
@@ -43,11 +44,14 @@ const SIZING: usize = 16;
 /// The value of [`PART`] for the slices without log files, and for the others.
 const SETTLED: &str = "settled";
 const VERSIONS: &str = "versions";
+/// The same two, with the address of each row for a row-level statement.
+const SETTLED_ADDRESSED: &str = "settled, addressed";
+const VERSIONS_ADDRESSED: &str = "versions, addressed";
 
 /// A Hudi table at one instant. Cheap to clone.
 #[derive(Clone)]
 pub struct HudiTable {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 /// How the slices with log files are read.
@@ -79,7 +83,7 @@ pub(crate) struct Slice {
 pub(crate) struct Inner {
     pub(crate) ctx: IoContext,
     pub(crate) store: StoreId,
-    root: Path,
+    pub(crate) root: Path,
     /// The table's name in errors.
     pub(crate) name: String,
     pub(crate) table: Table,
@@ -87,6 +91,10 @@ pub(crate) struct Inner {
     source: ReadSource,
     /// The columns, as the engine reads them.
     pub(crate) schema: SchemaRef,
+    /// The columns, as the files store them.
+    pub(crate) stored: Schema,
+    /// Whether this is the table as it is now, and not a read of its past.
+    latest: bool,
     /// The columns of `schema` that a partition's path tells.
     pub(crate) told: Vec<usize>,
     /// Their values, by partition path.
@@ -182,6 +190,7 @@ impl HudiTable {
         .map_err(failed)?;
         let schema = engine_schema(&stored, &name)?;
         let query = &read.query;
+        let latest = matches!(query, HudiQuery::Snapshot);
         let read = read_options(query);
         let whole = matches!(read.query_type(), Ok(QueryType::Incremental));
         refuse_incomplete(&table, query, &name).await?;
@@ -242,6 +251,8 @@ impl HudiTable {
                 read,
                 source,
                 schema,
+                stored,
+                latest,
                 told,
                 partitions,
                 settled,
@@ -275,52 +286,32 @@ impl HudiTable {
     /// two reads [`TableProvider::merge_on_read`] split it into.
     #[must_use]
     pub fn provider(&self, options: &BTreeMap<String, OptionValue>) -> Arc<dyn TableProvider> {
-        let part = match options.get(PART).and_then(OptionValue::as_plain) {
-            Some(SETTLED) => Part::Settled,
-            Some(VERSIONS) => Part::Versions,
+        let (part, addressed) = match options.get(PART).and_then(OptionValue::as_plain) {
+            Some(SETTLED) => (Part::Settled, false),
+            Some(VERSIONS) => (Part::Versions, false),
+            Some(SETTLED_ADDRESSED) => (Part::Settled, true),
+            Some(VERSIONS_ADDRESSED) => (Part::Versions, true),
             _ => return Arc::new(self.clone()),
         };
         Arc::new(PartProvider {
             table: self.clone(),
             part,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Part {
-    Settled,
-    Versions,
-}
-
-/// One of the two reads of a table with log files.
-#[derive(Debug)]
-struct PartProvider {
-    table: HudiTable,
-    part: Part,
-}
-
-impl TableProvider for PartProvider {
-    fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
-        let inner = &self.table.inner;
-        Ok(match self.part {
-            Part::Settled => Arc::new(inner.settled_scan()?),
-            Part::Versions => Arc::new(SliceScan::new(Arc::clone(inner), Some(inner.hidden()))),
-        })
-    }
-}
-
-impl TableProvider for HudiTable {
-    fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
-        // With slices to merge, the planner uses this scan's schema only; it refuses to read.
-        Ok(if self.inner.slices.is_empty() {
-            Arc::new(self.inner.settled_scan()?)
-        } else {
-            Arc::new(SliceScan::new(Arc::clone(&self.inner), None))
+            addressed,
         })
     }
 
-    fn merge_on_read(&self) -> Option<MergeOnRead> {
+    /// Whether this is the table as it is now: only then can it be written.
+    pub(crate) fn is_latest(&self) -> bool {
+        self.inner.latest
+    }
+
+    /// [`TableProvider::merge_on_read`] with the address of each row.
+    pub(crate) fn addressed_reads(&self) -> Option<MergeOnRead> {
+        self.reads(SETTLED_ADDRESSED, VERSIONS_ADDRESSED)
+    }
+
+    /// The two reads of a table with log files, named `settled` and `versions`.
+    fn reads(&self, settled: &str, versions: &str) -> Option<MergeOnRead> {
         let inner = &self.inner;
         if inner.whole || inner.slices.is_empty() {
             return None;
@@ -334,8 +325,8 @@ impl TableProvider for HudiTable {
         };
         let hidden = inner.hidden();
         Some(MergeOnRead {
-            settled: (!inner.settled.is_empty()).then(|| part(SETTLED)),
-            versions: part(VERSIONS),
+            settled: (!inner.settled.is_empty()).then(|| part(settled)),
+            versions: part(versions),
             merge: NamedMerge {
                 key: Hidden::key(),
                 sequence: Hidden::SEQUENCE.to_owned(),
@@ -352,6 +343,52 @@ impl TableProvider for HudiTable {
                 .map(|&c| inner.schema.field(c).name().clone())
                 .collect(),
         })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Part {
+    Settled,
+    Versions,
+}
+
+/// One of the two reads of a table with log files.
+#[derive(Debug)]
+struct PartProvider {
+    table: HudiTable,
+    part: Part,
+    /// Whether the rows carry their address.
+    addressed: bool,
+}
+
+impl TableProvider for PartProvider {
+    fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+        let inner = &self.table.inner;
+        let scan: Arc<dyn ScanPushdown> = match self.part {
+            Part::Settled => Arc::new(inner.settled_scan()?),
+            Part::Versions => Arc::new(SliceScan::new(Arc::clone(inner), Some(inner.hidden()))),
+        };
+        Ok(if self.addressed {
+            // A version that deletes by position has no key.
+            Arc::new(Addressed::new(scan, matches!(self.part, Part::Versions)))
+        } else {
+            scan
+        })
+    }
+}
+
+impl TableProvider for HudiTable {
+    fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+        // With slices to merge, the planner uses this scan's schema only; it refuses to read.
+        Ok(if self.inner.slices.is_empty() {
+            Arc::new(self.inner.settled_scan()?)
+        } else {
+            Arc::new(SliceScan::new(Arc::clone(&self.inner), None))
+        })
+    }
+
+    fn merge_on_read(&self) -> Option<MergeOnRead> {
+        self.reads(SETTLED, VERSIONS)
     }
 
     /// The base files' rows, when the listing knows them: an estimate that leaves the log files out.

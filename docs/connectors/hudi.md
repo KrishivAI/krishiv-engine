@@ -1,10 +1,10 @@
 ---
-description: "Read Apache Hudi tables, copy-on-write and merge-on-read, by path: snapshot, read-optimized, time travel and incremental reads."
+description: "Read and write Apache Hudi tables, copy-on-write and merge-on-read: snapshot, time travel and incremental reads, upserts, SQL DML and catalog tables."
 ---
 
 # Apache Hudi
 
-**Source (read): yes. Sink (write): no.** Batch only. The feature `hudi` is off by default and is in no released wheel, binary, image or
+**Source (read): yes. Sink (write): yes.** Batch only. The feature `hudi` is off by default and is in no released wheel, binary, image or
 crates.io build yet: build Krishiv from its repository with `--features hudi`.
 
 Krishiv reads copy-on-write and merge-on-read tables of Hudi table versions 6, 8 and 9 (written by Hudi 0.14 and later). The rows are checked
@@ -35,6 +35,12 @@ A query reads every table at one instant, also when it names the table twice.
 As in Spark, a read of the past fails when its answer could still change or is gone: time travel to a write that has not finished or
 past it, time travel to an instant whose files were cleaned, and on table version 6 an incremental read past an unfinished write.
 
+As in Spark, an incremental read merges only what was written in its window. An update with a lower ordering value than an older row is
+returned, although a snapshot does not show it.
+
+Time travel to the last write before a compaction that has not finished, on table version 6, shows that write. Spark 4.1 with Hudi 1.2.1 left it out
+in the one table we compared.
+
 ## How merge-on-read tables are read
 
 Krishiv merges log records with the base files itself, in an operator that spills to disk like a sort. It follows Hudi's rules for commit
@@ -46,13 +52,71 @@ As in Spark, a `NULL` ordering value counts as 0 in an `INT` column and fails th
 
 A filter on a partition column skips partitions. Other filters run after the merge.
 
+## Writes
+
+<!-- no-run: needs the feature `hudi` -->
+```python
+(df.write.format("hudi")
+   .option("hoodie.table.name", "trips")
+   .option("hoodie.datasource.write.recordkey.field", "id")
+   .option("hoodie.table.ordering.fields", "ts")
+   .mode("append").save("s3://bucket/trips"))
+```
+
+An append to a table with record keys is an upsert; `hoodie.datasource.write.operation` chooses another operation. `UPDATE`, `DELETE`
+and `MERGE INTO` work on a path and on a catalog table. Each write is one commit.
+
+<!-- no-run: needs the feature `hudi` -->
+```sql
+CREATE TABLE trips (id INT, fare DOUBLE, ts BIGINT, day STRING) USING hudi
+PARTITIONED BY (day) TBLPROPERTIES (type = 'mor', primaryKey = 'id', orderingFields = 'ts');
+INSERT INTO trips VALUES (1, 9.5, 10, '2026-12-01');
+```
+
+`CREATE TABLE ... USING hudi LOCATION` over an existing table takes the table's columns.
+
+A write to a merge-on-read table compacts it after five delta commits (`hoodie.compact.inline`, `hoodie.compact.inline.max.delta.commits`).
+To compact at any time: `CALL run_compaction(op => 'run', table => 'trips')`, or with `path => '...'`. Compaction plans that wait for a later
+call (`op => 'schedule'`) are refused.
+
+As in Hudi, an `UPDATE` cannot assign a record key or partition column. The save mode `ignore` leaves an existing table alone without an
+error, where Spark with Hudi 1.2.1 fails.
+
+`UPDATE`, `DELETE` and `MERGE INTO` also work on a table without a record key: a row keeps the key Hudi made for it.
+
+When several source rows of a `MERGE INTO` match one row, the one with the highest ordering value is written, or the last one if the table has no
+ordering column. As in Hudi there is no error.
+
+On a merge-on-read table a `MERGE INTO` can use the stored values in an update (`SET price = t.price + s.price`). Spark with Hudi 1.2.1 fails
+for that.
+
+Spark with Hudi 1.2.1 loses changes in some statements without an error. Krishiv refuses these and changes nothing:
+
+- `MERGE INTO` with a `DELETE` clause: Spark can keep or update the matched rows. It works on a copy-on-write table with an
+  ordering column when the clause is the only `MATCHED` one and has no condition. Otherwise use `DELETE`.
+- `MERGE INTO` that changes the record key or the partition of a row: Spark keeps the old row.
+- `MERGE INTO` with `NOT MATCHED BY SOURCE`.
+
+Limits of writes:
+
+- `overwrite` replaces the rows in one commit. It keeps the table's keys, partitioning and columns, where Spark deletes the folder.
+- An append does not add columns to the table.
+- The rows of one write must fit in the query's memory.
+- Writers of Krishiv take turns through a lock of Krishiv's own. Other engines do not honour it: do not let them write the table at the same time.
+- An `UPDATE` that gives a row a lower ordering value keeps the stored row, as Hudi's event time ordering does.
+- Old file versions are not cleaned, so storage grows until another engine cleans the table.
+- `krishiv.write.idempotencyKey` is refused.
+
 ## Not supported
 
-- Writes, and catalog tables (`CREATE TABLE ... USING hudi`): read by path.
+- Clustering, change data capture tables, streaming writes, custom key generators, `ALTER TABLE`, bucketed tables, and
+  `INSERT OVERWRITE` with only some of the partition columns given, or of a named partition with no rows.
 - Streaming reads and change data capture (`hoodie.datasource.query.incremental.format=cdc`).
 - `TIMESTAMP AS OF` and `VERSION AS OF`: use `as.of.instant`.
 - Table version 5 and older (before Hudi 0.14), metadata-only bootstrap tables, columns renamed or dropped with Hudi's
   schema-on-read, base files that are not Parquet, and tables that leave their partition columns out of the files.
+- A column that later writes changed from a number to text: base files that still store numbers fail with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`. Spark reads them as text.
 - Hudi's metadata table is not used to skip files by column statistics.
 - Distributed execution: a query over a Hudi table runs on one node.
 

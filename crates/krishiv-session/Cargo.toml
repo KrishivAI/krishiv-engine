@@ -157,6 +157,10 @@ name = "hudi_tables"
 required-features = ["hudi"]
 
 [[test]]
+name = "hudi_writes"
+required-features = ["hudi"]
+
+[[test]]
 name = "delta_tables"
 required-features = ["delta"]
 

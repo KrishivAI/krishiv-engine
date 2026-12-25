@@ -420,7 +420,7 @@ impl Session {
     /// Asks `privileges` on the already qualified root `qualified` of a table or view: a `file:`
     /// root through [`Self::authorize_path`] (links resolved), an object-store root as its
     /// qualified path.
-    pub(super) async fn authorize_qualified_root(
+    pub(crate) async fn authorize_qualified_root(
         &self,
         qualified: &str,
         privileges: &[Privilege],

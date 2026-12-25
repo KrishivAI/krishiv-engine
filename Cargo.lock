@@ -2788,7 +2788,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 [[package]]
 name = "hudi-core"
 version = "0.7.0"
-source = "git+https://github.com/KrishivAI/hudi-rs?rev=66b4366d2e93d350d4a5dd6fabb1e605d2369c48#66b4366d2e93d350d4a5dd6fabb1e605d2369c48"
+source = "git+https://github.com/KrishivAI/hudi-rs?rev=ee5bd0fea2a17bcfb7cc946d17a6e23aa57cc6c9#ee5bd0fea2a17bcfb7cc946d17a6e23aa57cc6c9"
 dependencies = [
  "apache-avro 0.21.0",
  "apache-avro-derive",
@@ -3751,6 +3751,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
+ "arrow-select 60.2.0",
  "async-trait",
  "bytes",
  "futures",

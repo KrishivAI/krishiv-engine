@@ -127,6 +127,23 @@ impl Session {
             partition_by: &partition_names,
             bucket: t.bucket.as_ref(),
         };
+        #[cfg(feature = "hudi")]
+        if crate::hudi::handles(&table.provider) && t.as_query.is_none() {
+            table.columns = self.declared_columns(t, original, &typed_partitions)?;
+            if !table.columns.is_empty() {
+                table.layout = crate::partitions::table_layout(
+                    &name,
+                    &mut table.columns,
+                    layout.partition_by,
+                    layout.bucket,
+                    env.analysis.conf.case_sensitive,
+                )?;
+            }
+            // The table first: a failure leaves no entry without one.
+            self.new_hudi_entry(&mut table, None).await?;
+            self.add_table(table, mode, true).await?;
+            return self.empty_frame().await;
+        }
         match &t.as_query {
             Some(query) => {
                 self.create_table_as(table, query, mode, &layout, ids, replacing.as_ref())
@@ -394,6 +411,8 @@ impl Session {
         let lower = provider.to_lowercase();
         if PROVIDERS.contains(&lower.as_str()) || crate::delta::handles(&lower) {
             Ok(lower)
+        } else if crate::hudi::handles(&lower) {
+            Ok(crate::hudi::HUDI.to_owned())
         } else {
             Err(DataSourceNotFound { provider }.into())
         }
@@ -724,6 +743,16 @@ impl Session {
                 Some(r) => self.replace_entry(&r.old, table)?,
                 None => self.add_table(table, mode, true).await?,
             }
+            return Ok(());
+        }
+        #[cfg(feature = "hudi")]
+        if crate::hudi::handles(&table.provider) && replace.is_none() {
+            drop(pre.take());
+            self.new_hudi_entry(&mut table, Some(&df)).await?;
+            if let Some(owned) = owned {
+                owned.keep();
+            }
+            self.add_table(table, mode, true).await?;
             return Ok(());
         }
         if replace.is_some() {

@@ -23,6 +23,7 @@ library = ["dep:hudi-core"]
 arrow-array.workspace = true
 arrow-cast.workspace = true
 arrow-schema.workspace = true
+arrow-select.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["std"] }
@@ -35,7 +36,7 @@ krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 object_store.workspace = true
-tokio = { workspace = true, features = ["macros", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 url.workspace = true
 
 [dev-dependencies]

@@ -418,6 +418,12 @@ struct Scanned {
 }
 
 impl QueryCatalog {
+    /// The Hudi tables this query reads or writes.
+    #[cfg(feature = "hudi")]
+    pub(crate) fn hudi(&self) -> &crate::hudi::HudiReads {
+        &self.scans.hudi
+    }
+
     /// The query's SQL path snapshot.
     pub(crate) fn sql_path_snapshot(&self) -> Vec<Vec<String>> {
         self.path.clone()

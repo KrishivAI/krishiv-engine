@@ -4,18 +4,18 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_io::{FileRef, IoContext, StoreId};
+use krishiv_io::{FileRef, IoContext, PutIfAbsent, StoreId};
 use object_store::path::Path;
 use object_store::{
     CopyOptions, Error as StoreError, GetOptions, GetResult, GetResultPayload, ListResult,
-    MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions, PutOptions, PutPayload,
+    MultipartUpload, ObjectMeta, ObjectStore, PutMode, PutMultipartOptions, PutOptions, PutPayload,
     PutResult, Result as StoreResult,
 };
 
@@ -27,11 +27,17 @@ const NAME: &str = "krishiv";
 /// Files whose size and version are remembered, per store.
 const REMEMBERED_FILES: usize = 4096;
 
+/// A larger file is uploaded in parts.
+const ONE_REQUEST: usize = 8 << 20;
+
+/// Deletes one `delete_stream` runs at once.
+const DELETES_AT_ONCE: usize = 16;
+
 /// The folder of a table's metadata, whose files are replaced in place.
 const METADATA: &str = ".hoodie";
 
-/// The store of one table for one query, as the library wants it: read only, and only below the table's
-/// folder.
+/// The store of one table for one query, as the library wants it: only below the table's folder, and read
+/// only unless made by [`writable`](Self::writable).
 ///
 /// A ranged read needs the file's size and version, which the library does not pass on: the first read of a
 /// data file asks for them (one HEAD), later reads use the remembered answer.
@@ -39,7 +45,8 @@ pub(crate) struct IoStore {
     ctx: IoContext,
     id: StoreId,
     root: Path,
-    known: Mutex<KnownFiles>,
+    writes: bool,
+    known: Arc<Mutex<KnownFiles>>,
 }
 
 impl IoStore {
@@ -48,7 +55,56 @@ impl IoStore {
             ctx,
             id,
             root,
-            known: Mutex::default(),
+            writes: false,
+            known: Arc::default(),
+        }
+    }
+
+    /// A store that writes and deletes too.
+    pub(crate) fn writable(ctx: IoContext, id: StoreId, root: Path) -> Self {
+        Self {
+            writes: true,
+            ..Self::new(ctx, id, root)
+        }
+    }
+
+    fn may_write(&self, path: &Path, what: &str) -> StoreResult<()> {
+        if self.writes {
+            self.check(path)
+        } else {
+            Err(unsupported(what))
+        }
+    }
+
+    async fn write(&self, location: &Path, bytes: Bytes, mode: PutMode) -> StoreResult<()> {
+        match mode {
+            PutMode::Overwrite if bytes.len() > ONE_REQUEST => {
+                let mut upload = self
+                    .ctx
+                    .upload(&self.id, location.clone())
+                    .map_err(failed)?;
+                if let Err(e) = upload.write(bytes).await {
+                    upload.abort().await;
+                    return Err(failed(e));
+                }
+                upload.finish().await.map(drop).map_err(failed)
+            }
+            PutMode::Overwrite => {
+                let put = self.ctx.put_object(&self.id, location, bytes).await;
+                put.map_err(failed)
+            }
+            PutMode::Create => {
+                let put = self.ctx.put_if_absent(&self.id, location, bytes).await;
+                match put.map_err(failed)? {
+                    PutIfAbsent::Created => Ok(()),
+                    PutIfAbsent::Exists => Err(StoreError::AlreadyExists {
+                        path: location.to_string(),
+                        source: "the object exists".into(),
+                    }),
+                    PutIfAbsent::Unsupported => Err(unsupported("a put if absent")),
+                }
+            }
+            PutMode::Update(_) => Err(unsupported("a conditional update")),
         }
     }
 
@@ -125,16 +181,33 @@ impl fmt::Display for IoStore {
 
 #[async_trait]
 impl ObjectStore for IoStore {
-    async fn put_opts(&self, _: &Path, _: PutPayload, _: PutOptions) -> StoreResult<PutResult> {
-        Err(unsupported("a write"))
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        options: PutOptions,
+    ) -> StoreResult<PutResult> {
+        self.may_write(location, "a write")?;
+        let put = self
+            .write(location, Bytes::from(payload), options.mode)
+            .await;
+        // A read may have remembered the file that was there before.
+        self.known().remove(location);
+        put?;
+        Ok(PutResult {
+            e_tag: None,
+            version: None,
+            extensions: Default::default(),
+        })
     }
 
+    /// The library puts whole files where a store has no multipart uploads; `put` splits large ones.
     async fn put_multipart_opts(
         &self,
         _: &Path,
         _: PutMultipartOptions,
     ) -> StoreResult<Box<dyn MultipartUpload>> {
-        Err(unsupported("a write"))
+        Err(unsupported("a multipart upload"))
     }
 
     async fn get_opts(&self, location: &Path, options: GetOptions) -> StoreResult<GetResult> {
@@ -171,9 +244,32 @@ impl ObjectStore for IoStore {
 
     fn delete_stream(
         &self,
-        _: BoxStream<'static, StoreResult<Path>>,
+        locations: BoxStream<'static, StoreResult<Path>>,
     ) -> BoxStream<'static, StoreResult<Path>> {
-        stream::once(async { Err(unsupported("a delete")) }).boxed()
+        if !self.writes {
+            return stream::once(async { Err(unsupported("a delete")) }).boxed();
+        }
+        let store = Arc::new(Self {
+            ctx: self.ctx.clone(),
+            id: self.id.clone(),
+            root: self.root.clone(),
+            writes: true,
+            known: Arc::clone(&self.known),
+        });
+        locations
+            .map(move |location| {
+                let store = Arc::clone(&store);
+                async move {
+                    let location = location?;
+                    store.check(&location)?;
+                    store.known().remove(&location);
+                    let deleted = store.ctx.delete(&store.id, &location).await;
+                    deleted.map_err(failed)?;
+                    Ok(location)
+                }
+            })
+            .buffered(DELETES_AT_ONCE)
+            .boxed()
     }
 
     /// The whole listing is held here, not counted in the query's memory: `IoContext` lists into a `Vec`.
@@ -244,7 +340,7 @@ fn missing(path: &Path, source: Box<dyn std::error::Error + Send + Sync>) -> Sto
 
 fn unsupported(what: &str) -> StoreError {
     StoreError::NotSupported {
-        source: format!("{what} is not supported by a Hudi read").into(),
+        source: format!("{what} is not supported by a Hudi table's store").into(),
     }
 }
 
@@ -281,8 +377,6 @@ impl KnownFiles {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use krishiv_io::{IoConfig, IoScheduler};
     use object_store::ObjectStoreExt;
     use object_store::memory::InMemory;
@@ -334,6 +428,35 @@ mod tests {
                 assert_eq!(store.get(&path).await.unwrap().bytes().await.unwrap(), seen);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_writable_store_writes_and_deletes_in_the_tables_folder_only() {
+        let (read, inner) = table_store();
+        let store = IoStore::writable(read.ctx.clone(), read.id.clone(), read.root.clone());
+        let path = Path::from("t/a");
+        let large = Bytes::from(vec![7_u8; ONE_REQUEST + 1]);
+        for bytes in [Bytes::from_static(b"small"), large, Bytes::new()] {
+            store.put(&path, bytes.clone().into()).await.unwrap();
+            // What an earlier turn read is forgotten.
+            let got = store.get(&path).await.unwrap().bytes().await.unwrap();
+            assert_eq!(got, bytes);
+            assert_eq!(
+                inner.get(&path).await.unwrap().bytes().await.unwrap(),
+                bytes
+            );
+        }
+        let again = store
+            .put_opts(&path, "x".into(), PutMode::Create.into())
+            .await;
+        assert!(matches!(again, Err(StoreError::AlreadyExists { .. })));
+        let outside = Path::from("t2/x");
+        store.put(&outside, "x".into()).await.unwrap_err();
+        inner.put(&outside, "x".into()).await.unwrap();
+        store.delete(&outside).await.unwrap_err();
+        store.delete(&path).await.unwrap();
+        inner.get(&path).await.unwrap_err();
+        inner.get(&outside).await.unwrap();
     }
 
     #[tokio::test]

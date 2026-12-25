@@ -68,6 +68,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/partition_keys.rs` the partition columns of `key=value` directories, for a `CREATE TABLE... LOCATION` without columns
 - `src/partitions.rs` partitioned and bucketed tables
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
+- `src/table_commands/hudi_writes.rs` writes to Hudi tables: saves, `CREATE TABLE .. USING hudi`, `INSERT`
+- `src/call/hudi.rs` `CALL run_compaction` of a Hudi table
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
 - `src/table_commands/ingest.rs` `Session::ingest`

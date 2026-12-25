@@ -1,6 +1,6 @@
 # Hudi tables and Spark's answers
 
-Read by `crates/krishiv-session/tests/hudi_tables.rs`.
+Read by `crates/krishiv-session/tests/hudi_tables.rs` and `hudi_writes.rs`.
 
 - `rules.zip`: 119 small merge-on-read tables, one per merge rule, ordering type and table version. Versions 8 and 9 were written by
   Spark 4.1.0 with Hudi 1.2.1, version 6 (`v6_*`) by Spark 3.5.9 with Hudi 0.15.0.
@@ -8,5 +8,6 @@ Read by `crates/krishiv-session/tests/hudi_tables.rs`.
 - `reads.zip`: tables from the test data of [hudi-rs](https://github.com/apache/hudi-rs) 0.7.0 (`crates/test/data`, Apache-2.0, Copyright
   The Apache Software Foundation), repacked without checksum files: every key generator, versions 6, 8 and 9.
 - `READS.json`: per table, the rows of every query kind as `DataFrame.toJSON` gives them, or Spark's error. `no_answer` marks a read in which Spark's process died, twice.
+- `WRITES.json`: per case, the writes made to one table and the rows Spark 4.1.0 with Hudi 1.2.1 reads after each, or its error.
 
-`tests/scripts/gen_hudi_reads.py` records `READS.json`'s answers; its header says how to run it.
+`tests/scripts/gen_hudi_writes.py` records `WRITES.json` and has Spark read the tables Krishiv wrote. `tests/scripts/gen_hudi_reads.py` records `READS.json`'s answers; its header says how to run it.

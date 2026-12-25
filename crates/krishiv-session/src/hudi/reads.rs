@@ -5,8 +5,11 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::FutureExt as _;
-use krishiv_common::error::KrishivError;
-use krishiv_connectors_hudi::{HudiOpen, HudiReadOptions, HudiTable};
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_connectors_hudi::{
+    HudiCreate, HudiOpen, HudiReadOptions, HudiTable, HudiWriteOptions, NewHudiTable,
+    WritableHudiTable,
+};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::TableColumn;
@@ -115,6 +118,59 @@ impl HudiReads {
         fields_columns(self.open(source).await?.schema())
     }
 
+    /// The columns of the table a write to `source` finds, `None` when there is no table.
+    ///
+    /// # Errors
+    /// As [`Self::columns`], but for a missing table.
+    pub(crate) async fn existing_columns(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Option<Vec<TableColumn>>, KrishivError> {
+        match self.columns(source).await {
+            Ok(columns) => Ok(Some(columns)),
+            // The writer looks for the table again before it makes one.
+            Err(e) if e.error_class() == ErrorClass::FailedReadFileFileNotExist => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The table `source` reads, for a change that is not a query.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) async fn writable(
+        &self,
+        source: &ReadSource,
+    ) -> Result<WritableHudiTable, KrishivError> {
+        let table = self.open(source).await?;
+        Ok(table.writable(self.inputs.runtime.clone()))
+    }
+
+    /// The table a write makes at `source` with the columns of `schema`. Nothing is written before its
+    /// writer runs.
+    ///
+    /// # Errors
+    /// Options that make no table.
+    pub(crate) fn new_table(
+        &self,
+        source: &ReadSource,
+        schema: arrow_schema::SchemaRef,
+        write: HudiWriteOptions,
+    ) -> Result<NewHudiTable, KrishivError> {
+        let ReadSource::Files { paths, options, .. } = source else {
+            return Err(internal("a Hudi write that is not to a path"));
+        };
+        let (store, root) = located(self.inputs.paths.as_ref(), paths, options, "Hudi")?;
+        let new = HudiCreate {
+            io: self.inputs.io.clone(),
+            store,
+            root,
+            schema,
+            handle: self.inputs.runtime.clone(),
+        };
+        NewHudiTable::new(new, write)
+    }
+
     /// Opens the table of a planned scan whose analyzed columns are `scanned`.
     ///
     /// # Errors
@@ -149,7 +205,7 @@ impl HudiReads {
         let read = HudiReadOptions::parse(&asked)?;
         let (store, root) = located(self.inputs.paths.as_ref(), paths, &asked, "Hudi")?;
         self.find(&format!("{}\u{0}{read:?}", table_key(&store, &root)))
-            .map(|t| t.provider(options))
+            .map(|t| t.writable(self.inputs.runtime.clone()).provider(options))
             .ok_or_else(|| internal("a Hudi scan whose table was not opened before planning"))
     }
 }

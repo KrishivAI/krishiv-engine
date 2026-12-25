@@ -131,7 +131,7 @@ fn instant(key: &str, text: String) -> Result<String, KrishivError> {
     }
 }
 
-fn invalid(key: &str, value: &str, reason: &str) -> KrishivError {
+pub(crate) fn invalid(key: &str, value: &str, reason: &str) -> KrishivError {
     KrishivInvalidFormatOptionValue {
         value: format!("'{value}'"),
         option: format!("\"{key}\""),
