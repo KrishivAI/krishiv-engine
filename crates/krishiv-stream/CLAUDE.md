@@ -46,7 +46,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   as Spark's `DataType.json` strings), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module.
-- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it).
+- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `time_string.rs` Spark's `JavaUtils.timeStringAsMs`, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it).
 - `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections and filters to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::tasks`.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
@@ -76,7 +76,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   (`CutBound::All`, or the stored record alone), `AvailableNow` (targets, `CutBound::UpTo`, the degrade to Once,
   the wrapper key); `DriverEnv::tick` / `idle` tell the caller of a trigger and of one without data, `before_epoch` may end the query between epochs (the open group is committed first); `DriverConf::from_settings`. The loop's `CutBound` and `available_now_targets` are in `run.rs`;
   `StreamSource::{supports_available_now, prepare_available_now, latest_offset_until}` (memory, file: true).
-- `coordinator/` (S2, S3-B): `adapt.rs` the adaptive epoch policy, pure (`EpochSizer`: doubles while the bottleneck's
+- `coordinator/` (S2, S3-B): `io.rs` `CoordinatorIo` (`read_epoch_units` plans all changed ranges of an epoch in one call, so a source can cut by the size of the epoch, Kafka's `minPartitions`), `adapt.rs` the adaptive epoch policy, pure (`EpochSizer`: doubles while the bottleneck's
   per-epoch work is over half the interval and a task is backpressured, halves back after 3 calm epochs under a tenth;
   integer shares so replays agree), `CheckpointTimer` (a checkpoint barrier once `krishiv.checkpointInterval` has
   passed, S0 §2.4 as amended), `epoch_ceiling` (`krishiv.stream.maxEpochInterval`, at most the checkpoint interval),

@@ -57,7 +57,7 @@ use crate::checkpoint_file::WriterId;
 use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{encode_record, record_path};
-use crate::source::ReadLimit;
+use crate::source::{ReadLimit, ReadUnit};
 use crate::task::{AckKind, SourceControl};
 
 /// `krishiv.stream.minEpochsToRetain`'s default (Spark's `minBatchesToRetain`).
@@ -586,19 +586,28 @@ impl<'a> EpochBatchedLoop<'a> {
         let context = Arc::new(record.context);
         let tasks: Vec<TaskId> = self.core.assignment.tasks().collect();
         self.core.tracker.inject(epoch, tasks.iter().copied())?;
+        // The units of all tasks are planned together: a source may cut by the size of the epoch.
+        let mut ranges = BTreeMap::new();
+        for split in tasks
+            .iter()
+            .flat_map(|t| self.core.assignment.splits_of(*t))
+        {
+            // A split whose end did not move has nothing to read: a no-data epoch's tasks
+            // get empty `units` (R3) whatever the source would cut from an empty range.
+            if let (Some(from), Some(to)) = (starts.get(split), ends.get(split))
+                && from != to
+            {
+                ranges.insert(split.clone(), (from.clone(), to.clone()));
+            }
+        }
+        let mut planned: BTreeMap<SourceSplit, Vec<ReadUnit>> = BTreeMap::new();
+        for (split, unit) in self.core.io.read_epoch_units(&ranges).await? {
+            planned.entry(split).or_default().push(unit);
+        }
         for task in &tasks {
             let mut units = Vec::new();
-            let splits: Vec<SourceSplit> = self.core.assignment.splits_of(*task).cloned().collect();
-            for split in splits {
-                let (Some(from), Some(to)) = (starts.get(&split), ends.get(&split)) else {
-                    continue;
-                };
-                // A split whose end did not move has nothing to read: a no-data epoch's tasks
-                // get empty `units` (R3) whatever the source would cut from an empty range.
-                if from == to {
-                    continue;
-                }
-                for unit in self.core.io.read_units(&split, from, Some(to)).await? {
+            for split in self.core.assignment.splits_of(*task) {
+                for unit in planned.remove(split).unwrap_or_default() {
                     units.push((split.clone(), unit));
                 }
             }

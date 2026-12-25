@@ -41,9 +41,16 @@ The names, checks and messages are those of Spark's Kafka source.
 |---|---|
 | `kafka.bootstrap.servers` | the brokers; required |
 | `subscribe` | topics, separated by commas |
-| `assign` | partitions as JSON, `{"topic":[0,1]}`; give this or `subscribe`, not both |
+| `subscribePattern` | a Java regular expression; the topics in whose name it matches some part, as in Spark; write `^logs$` for one whole name |
+| `assign` | partitions as JSON, `{"topic":[0,1]}` |
 | `startingOffsets` | `latest` (the default), `earliest`, or JSON with an offset per partition |
+| `startingTimestamp` | start at the first record at or after this time, in milliseconds since 1970, in every partition |
+| `startingOffsetsByTimestamp` | the same with a time per partition, as JSON, `{"topic":{"0":1000}}` |
+| `startingOffsetsByTimestampStrategy` | for a partition without a record that late: `error` (the default) fails the query, `latest` starts at its end |
+| `minOffsetsPerTrigger` | fewest new records that start a batch |
+| `maxTriggerDelay` | longest time `minOffsetsPerTrigger` holds a batch back, `15m` by default |
 | `maxOffsetsPerTrigger` | most records in one batch |
+| `minPartitions` | fewest read tasks a batch is planned for; large partitions are split to reach it |
 | `maxRecordsPerPartition` | most records one read task takes from a partition |
 | `failOnDataLoss` | `true` (the default) fails the query when records it has not read are gone; `false` goes on without them |
 | `includeHeaders` | adds the `headers` column |
@@ -51,8 +58,10 @@ The names, checks and messages are those of Spark's Kafka source.
 | `kafkaConsumer.pollTimeoutMs` | how long a read waits for records |
 | `kafka.*` | settings of the Kafka client, such as TLS and SASL; their values never appear in an error |
 
-Refused: `subscribePattern`, `minOffsetsPerTrigger`, `maxTriggerDelay`, `startingTimestamp` and `startingOffsetsByTimestamp`.
-`minPartitions` is ignored with a warning.
+Give exactly one of `subscribe`, `subscribePattern` and `assign`.
+
+With `Trigger.AvailableNow`, `minOffsetsPerTrigger` still applies, as in Spark: when fewer records than that are left
+and the last batch was less than `maxTriggerDelay` ago, the run ends and the next run reads them.
 
 ## Limits
 

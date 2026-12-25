@@ -183,9 +183,9 @@ fn strategy_checks() {
     );
     let e = err(&opts(&[
         ("kafka.bootstrap.servers", "h"),
-        ("subscribePattern", "t.*"),
+        ("subscribePattern", "t("),
     ]));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
     let e = err(&opts(&[
         ("kafka.bootstrap.servers", "h"),
         ("assign", "{\"t\":0}"),
@@ -288,10 +288,17 @@ fn trigger_bounds_checks() {
         reason(&e),
         "The value of minOffsetPerTrigger(5) is higher than the maxOffsetsPerTrigger(4)."
     );
-    let e = err(&base(&[("minOffsetsPerTrigger", "1")]));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    let e = err(&base(&[("maxTriggerDelay", "1s")]));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    let o = KafkaOptions::parse(&base(&[("minOffsetsPerTrigger", "1")])).unwrap();
+    assert_eq!(
+        (o.min_offsets_per_trigger, o.max_trigger_delay),
+        (Some(1), 900_000)
+    );
+    for (text, ms) in [("1s", 1_000), ("15m", 900_000), ("20", 20)] {
+        let o = KafkaOptions::parse(&base(&[("maxTriggerDelay", text)])).unwrap();
+        assert_eq!(o.max_trigger_delay, ms, "{text}");
+    }
+    let e = err(&base(&[("maxTriggerDelay", "soon")]));
+    assert!(reason(&e).contains("soon"), "{e}");
     let e = err(&base(&[("maxOffsetsPerTrigger", "0")]));
     assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
 }
@@ -302,10 +309,7 @@ fn starting_offsets_checks() {
     assert_eq!(reason(&e), "No value found for 'NOPE'");
     let o = KafkaOptions::parse(&base(&[("startingOffsetsByTimestampStrategy", "Latest")]));
     assert_eq!(o.unwrap().starting, StartingOffsets::Latest);
-    let e = err(&base(&[("startingTimestamp", "1")]));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    let e = err(&base(&[("startingOffsetsByTimestamp", "{}")]));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    starting_timestamp_checks();
     for bad in [
         "[1]",
         r#"{"t":1}"#,
@@ -320,6 +324,71 @@ fn starting_offsets_checks() {
             )
         );
     }
+}
+
+fn starting_timestamp_checks() {
+    let starting = |extra: &[(&str, &str)]| KafkaOptions::parse(&base(extra)).unwrap().starting;
+    // The global timestamp comes first, then the one per partition; what comes later is not read.
+    assert_eq!(
+        starting(&[
+            ("startingTimestamp", " 7 "),
+            ("startingOffsetsByTimestamp", "bad"),
+            ("startingOffsets", "bad"),
+        ]),
+        StartingOffsets::Timestamp {
+            at: 7,
+            or_latest: false
+        }
+    );
+    assert_eq!(
+        starting(&[
+            ("startingOffsetsByTimestamp", r#"{"t":{"0":5,"1":6}}"#),
+            ("startingOffsetsByTimestampStrategy", "LATEST"),
+            ("startingOffsets", "bad"),
+        ]),
+        StartingOffsets::ByTimestamp {
+            at: BTreeMap::from([(("t".to_owned(), 0), 5), (("t".to_owned(), 1), 6)]),
+            or_latest: true
+        }
+    );
+    let e = err(&base(&[("startingTimestamp", " x ")]));
+    assert_eq!(reason(&e), "Expected a single long value, got x");
+    let e = err(&base(&[("startingOffsetsByTimestamp", "[1]")]));
+    assert_eq!(
+        reason(&e),
+        "Expected e.g. {\"topicA\": {\"0\": 123456789, \"1\": 123456789},\n\
+         \"topicB\": {\"0\": 123456789, \"1\": 123456789}}, got [1]"
+    );
+}
+
+#[test]
+fn partition_cache_ttl_checks() {
+    let ttl = |v| KafkaOptions::parse(&base(&[("partition.metadata.cache.ttl.ms", v)]));
+    assert_eq!(
+        ttl("250").unwrap().partition_cache_ttl,
+        Some(Duration::from_millis(250))
+    );
+    assert_eq!(ttl("-1").unwrap().partition_cache_ttl, None);
+    for bad in ["0", "-2"] {
+        assert_eq!(
+            reason(&ttl(bad).unwrap_err()),
+            "Option 'partition.metadata.cache.ttl.ms' must be a positive number of milliseconds, \
+             or -1 to disable caching"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_matches_any_part_of_a_topic() {
+    let o = KafkaOptions::parse(&opts(&[
+        ("kafka.bootstrap.servers", "h"),
+        ("subscribePattern", " a.c "),
+    ]));
+    let Strategy::Pattern(pattern) = o.unwrap().strategy else {
+        panic!("not a pattern");
+    };
+    let topics = ["abc", "xabcx", "ab"].map(str::to_owned).to_vec();
+    assert_eq!(pattern.select(topics).unwrap(), ["abc", "xabcx"]);
 }
 
 #[test]

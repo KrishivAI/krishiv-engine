@@ -9,6 +9,7 @@
 #[cfg(feature = "session")]
 mod factory;
 mod options;
+mod ranges;
 mod reader;
 mod source;
 

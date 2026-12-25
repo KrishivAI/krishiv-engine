@@ -151,6 +151,27 @@ pub trait CoordinatorIo: Send + Sync {
         to: Option<&'a SourceOffset>,
     ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>>;
 
+    /// The read units of one bounded epoch, planned over all its splits at once: `ranges` gives
+    /// each split's `[from, to)`. Deterministic, as [`Self::read_units`]. Default: each split's
+    /// own units.
+    ///
+    /// # Errors
+    /// The source's error.
+    fn read_epoch_units<'a>(
+        &'a self,
+        ranges: &'a BTreeMap<SourceSplit, (SourceOffset, SourceOffset)>,
+    ) -> BoxFuture<'a, Result<Vec<(SourceSplit, ReadUnit)>, KrishivError>> {
+        Box::pin(async move {
+            let mut units = Vec::new();
+            for (split, (from, to)) in ranges {
+                for unit in self.read_units(split, from, Some(to)).await? {
+                    units.push((split.clone(), unit));
+                }
+            }
+            Ok(units)
+        })
+    }
+
     /// The source's `combine_positions` for `split`: its units' barrier positions as one offset,
     /// the continuous cut file's entry (R10).
     ///

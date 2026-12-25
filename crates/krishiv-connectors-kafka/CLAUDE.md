@@ -13,11 +13,14 @@ little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
 
 ## Layout
 - `src/lib.rs` crate root and re-exports.
-- `src/options.rs` Spark's Kafka source options: `subscribe`, `assign`, `startingOffsets`, `maxOffsetsPerTrigger`,
-  `maxRecordsPerPartition`, `failOnDataLoss`, `includeHeaders`, `fetchOffset.numRetries`,
-  `fetchOffset.retryIntervalMs`, `kafkaConsumer.pollTimeoutMs`, `kafka.*` client keys, validated with Spark's error
-  classes. Refused: `subscribePattern`, `minOffsetsPerTrigger`, `maxTriggerDelay`, `startingTimestamp`,
-  `startingOffsetsByTimestamp`. `minPartitions` is ignored with a warning. Tests in `src/options/tests.rs`.
+- `src/options.rs` Spark's Kafka source options: `subscribe`, `subscribePattern`, `assign`, `startingOffsets`,
+  `startingTimestamp`, `startingOffsetsByTimestamp` (and `...Strategy`), `minOffsetsPerTrigger`, `maxTriggerDelay`,
+  `maxOffsetsPerTrigger`, `minPartitions`, `maxRecordsPerPartition`, `failOnDataLoss`, `includeHeaders`,
+  `fetchOffset.numRetries`, `fetchOffset.retryIntervalMs`, `kafkaConsumer.pollTimeoutMs`,
+  `partition.metadata.cache.ttl.ms` (Spark 4.3's, accepted for every Spark version), `kafka.*` client keys, validated
+  with Spark's error classes. Patterns are Java regexes on `krishiv-functions`' `Find`. Tests in `src/options/tests.rs`.
+- `src/ranges.rs` Spark's `KafkaOffsetRangeCalculator`: cuts for `maxRecordsPerPartition`, then `minPartitions`. The
+  latter needs all ranges of an epoch, so only `StreamSource::read_epoch_units` applies it, `read_units` does not.
 - `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries), offset
   resolution, read-unit planning, data-loss checks (`failOnDataLoss`), the end offsets
   `Trigger.AvailableNow` fixes at the start (lost ones are `KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`), best-effort group commits that never move the

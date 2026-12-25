@@ -148,6 +148,13 @@ fn strategy_text(strategy: &Strategy, options: &BTreeMap<String, String>) -> Str
                 .collect();
             format!("Subscribe[{}]", topics.join(", "))
         }
+        Strategy::Pattern(_) => {
+            let pattern = options
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("subscribePattern"))
+                .map_or("", |(_, v)| v.trim());
+            format!("SubscribePattern[{pattern}]")
+        }
     }
 }
 

@@ -524,6 +524,24 @@ impl CoordinatorIo for LocalIo {
         })
     }
 
+    fn read_epoch_units<'a>(
+        &'a self,
+        ranges: &'a BTreeMap<SourceSplit, (SourceOffset, SourceOffset)>,
+    ) -> BoxFuture<'a, Result<Vec<(SourceSplit, ReadUnit)>, KrishivError>> {
+        Box::pin(async move {
+            let mut own = BTreeMap::new();
+            for (split, range) in ranges {
+                self.check_source(split.source)?;
+                own.insert(split.split.clone(), range.clone());
+            }
+            let units = self.source.read_epoch_units(&own).await?;
+            Ok(units
+                .into_iter()
+                .map(|unit| (self.source_split(unit.split.clone()), unit))
+                .collect())
+        })
+    }
+
     fn combine_positions(
         &self,
         split: &SourceSplit,

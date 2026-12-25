@@ -124,6 +124,27 @@ async fn available_now_reads_in_limited_batches_and_ends() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn min_partitions_splits_a_batch_and_keeps_each_row_once() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 2);
+    send(&broker, 0, 20).await;
+    let s = session(&[]);
+    let query = read(&s, &broker, &[("minPartitions", "7")])
+        .write_stream()
+        .format("memory")
+        .query_name("cut")
+        .trigger(Trigger::AvailableNow)
+        .start()
+        .await
+        .expect("start");
+    tokio::time::timeout(WAIT, query.await_termination())
+        .await
+        .expect("the query ends")
+        .expect("without an error");
+    holds_each_once(&s, "cut", 20).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_missing_topic_fails_the_query_and_not_load() {
     let broker = FakeBroker::start().await.expect("broker");
     let s = session(&[]);

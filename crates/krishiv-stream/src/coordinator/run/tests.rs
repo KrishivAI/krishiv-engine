@@ -39,9 +39,13 @@ fn task(partition: u32) -> TaskId {
 }
 
 fn split() -> SourceSplit {
+    numbered_split(0)
+}
+
+fn numbered_split(n: u32) -> SourceSplit {
     SourceSplit {
         source: SourceId(0),
-        split: SplitId::new("s0"),
+        split: SplitId::new(&format!("s{n}")),
     }
 }
 
@@ -104,6 +108,12 @@ struct FakeIo {
     generation: AtomicU32,
     /// Every `read_units` range, as (from, to) bytes.
     ranges: Mutex<Vec<(u8, u8)>>,
+    /// The splits of each `read_epoch_units` call.
+    epoch_plans: Mutex<Vec<Vec<SourceSplit>>>,
+    /// The source's splits: `s0`, and `s1` when set to 2.
+    split_count: AtomicU32,
+    /// The units `read_epoch_units` cuts each split into.
+    units_per_split: AtomicU32,
     sent: Mutex<Vec<(TaskId, SourceControl)>>,
     writer: FakeWriter,
     hook: Option<FakeHook>,
@@ -217,6 +227,9 @@ impl FakeIo {
             latest_start: AtomicBool::new(false),
             generation: AtomicU32::new(GEN),
             ranges: Mutex::new(Vec::new()),
+            epoch_plans: Mutex::new(Vec::new()),
+            split_count: AtomicU32::new(1),
+            units_per_split: AtomicU32::new(1),
             sent: Mutex::new(Vec::new()),
             writer: FakeWriter {
                 commits: AtomicUsize::new(0),
@@ -343,7 +356,8 @@ impl CoordinatorIo for FakeIo {
     }
 
     fn splits(&self, _source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
-        Box::pin(async { Ok(vec![split()]) })
+        let count = self.split_count.load(Ordering::SeqCst);
+        Box::pin(async move { Ok((0..count).map(numbered_split).collect()) })
     }
 
     fn read_units<'a>(
@@ -362,6 +376,27 @@ impl CoordinatorIo for FakeIo {
                 version: 1,
                 descriptor: Arc::from(Vec::new()),
             }])
+        })
+    }
+
+    /// The units of the splits in turns, as a planner over the whole epoch may order them.
+    fn read_epoch_units<'a>(
+        &'a self,
+        ranges: &'a BTreeMap<SourceSplit, (SourceOffset, SourceOffset)>,
+    ) -> BoxFuture<'a, Result<Vec<(SourceSplit, ReadUnit)>, KrishivError>> {
+        if let Ok(mut plans) = self.epoch_plans.lock() {
+            plans.push(ranges.keys().cloned().collect());
+        }
+        Box::pin(async move {
+            let mut units = Vec::new();
+            for index in 0..self.units_per_split.load(Ordering::SeqCst) {
+                for (split, (from, to)) in ranges {
+                    for unit in self.read_units(split, from, Some(to)).await? {
+                        units.push((split.clone(), ReadUnit { index, ..unit }));
+                    }
+                }
+            }
+            Ok(units)
         })
     }
 
@@ -483,6 +518,47 @@ async fn epochs_run_from_record_to_commit_and_every_task_gets_start_epoch() {
             "commits/{e} missing or unreadable"
         );
     }
+}
+
+/// A source may cut by the size of the whole epoch (Spark's `minPartitions`), so all tasks' ranges
+/// are planned in one call, and each task gets only its own split's units.
+#[tokio::test]
+async fn one_call_plans_the_units_of_every_task() {
+    let io = FakeIo::new(5);
+    io.split_count.store(2, Ordering::SeqCst);
+    io.units_per_split.store(2, Ordering::SeqCst);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+
+    let plans = io.epoch_plans.lock().map(|p| p.clone()).unwrap_or_default();
+    assert_eq!(plans, vec![vec![numbered_split(0), numbered_split(1)]]);
+    let mut started: Vec<Vec<(SourceSplit, u32)>> = io
+        .sent
+        .lock()
+        .map(|sent| {
+            sent.iter()
+                .filter_map(|(_, m)| match m {
+                    SourceControl::StartEpoch { units, .. } => {
+                        Some(units.iter().map(|(s, u)| (s.clone(), u.index)).collect())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    started.sort();
+    assert_eq!(
+        started,
+        vec![
+            vec![(numbered_split(0), 0), (numbered_split(0), 1)],
+            vec![(numbered_split(1), 0), (numbered_split(1), 1)],
+        ]
+    );
 }
 
 #[tokio::test]

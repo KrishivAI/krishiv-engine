@@ -3636,6 +3636,7 @@ dependencies = [
  "krafka",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-functions",
  "krishiv-session",
  "krishiv-stream",
  "krishiv-types",

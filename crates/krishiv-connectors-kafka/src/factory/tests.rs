@@ -188,4 +188,9 @@ fn the_progress_shows_sparks_text_and_the_read_limit() {
     let built = build(&assign, DeclMode::Embedded).unwrap();
     assert_eq!(built.description, "KafkaV2[Assign[t-0, t-2]]");
     assert_eq!(built.read_limit.as_deref(), Some("MaxRows: 10"));
+
+    let mut pattern = options(&[("subscribePattern", "t[0-9]+")]);
+    pattern.remove("subscribe");
+    let built = build(&pattern, DeclMode::Embedded).unwrap();
+    assert_eq!(built.description, "KafkaV2[SubscribePattern[t[0-9]+]]");
 }
