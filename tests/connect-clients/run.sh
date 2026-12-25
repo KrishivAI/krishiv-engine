@@ -19,7 +19,7 @@ set -euo pipefail
 
 # Pinned by tag and digest; Renovate moves both (renovate.json, "Connect client images").
 # renovate: datasource=docker depName=golang
-GO_IMAGE="golang:1.24@sha256:d2d2bc1c84f7e60d7d2438a3836ae7d0c847f4888464e7ec9ba3a1339a1ee804"
+GO_IMAGE="golang:1.25@sha256:699337d620559a59b4a2bb298ad59611e535d2ee755a34cf2d2a98f37578dc80"
 # renovate: datasource=docker depName=virtuslab/scala-cli
 SCALA_IMAGE="virtuslab/scala-cli:1.19.0@sha256:d1715b5c5085db2d461a293757561f240ec6da955846a4f5d2c0f5cc30ae2f9d"
 
