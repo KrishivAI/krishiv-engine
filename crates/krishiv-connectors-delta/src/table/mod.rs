@@ -545,14 +545,14 @@ impl DeltaTable {
         DeltaScan::new(Arc::clone(&self.inner))
     }
 
-    /// The scan of a row-level statement (it reads row ids), of every live file or of the
-    /// files at `paths` (as the log names them), in the listing's order.
     /// Each file's path in the log, in the order [`TableProvider::data_files`] lists the files.
     pub(crate) fn log_paths(&self) -> Vec<Vec<u8>> {
         let units = self.inner.units.iter();
         units.map(|u| u.path.as_bytes().to_vec()).collect()
     }
 
+    /// The scan of a row-level statement (it reads row ids), of every live file or of the
+    /// files at `paths` (as the log names them), in the listing's order.
     pub(crate) fn row_level_scan(
         &self,
         paths: Option<&std::collections::HashSet<String>>,
