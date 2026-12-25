@@ -373,7 +373,11 @@ async fn a_new_run_fences_the_old_one_off() {
     let error = commit(&first, table, 2, Some(1), vec![late])
         .await
         .unwrap_err();
-    assert!(told(&error).contains("WRITER_CONFLICT"), "{}", told(&error));
+    assert!(
+        told(&error).contains("KRISHIV_SINK_WRITER_CONFLICT"),
+        "{}",
+        told(&error)
+    );
     let txn = stage(&second, 2, &named(&[(2, "y")])).await;
     commit(&second, table, 2, Some(1), vec![txn]).await.unwrap();
     let stored = sql(&["SELECT name FROM live_fence ORDER BY id"]).await;

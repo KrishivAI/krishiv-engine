@@ -290,6 +290,33 @@ async fn other_deliveries_and_an_update_without_a_key_are_refused_before_a_conne
 }
 
 #[tokio::test]
+async fn a_key_without_its_unique_index_is_refused_with_the_statement_that_creates_it() {
+    let server = Server::new();
+    let asked = start(&server, &[("upsertKey", "name"), KEYED[1]]);
+    let told = told(&PostgresSink::start(asked).await.unwrap_err());
+    assert!(
+        told.contains("KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE"),
+        "{told}"
+    );
+    assert!(told.contains("CREATE UNIQUE INDEX"), "{told}");
+    assert_eq!(server.with(|database| database.mark.clone()), None);
+}
+
+#[tokio::test]
+async fn a_key_the_query_is_not_unique_by_is_refused_unless_allowed() {
+    let server = Server::new();
+    let mut asked = start(&server, &KEYED);
+    asked.unique = vec![vec![1]];
+    let told = told(&PostgresSink::start(asked).await.unwrap_err());
+    assert!(told.contains("KRISHIV_STREAM_SINK_KEY_UNPROVEN"), "{told}");
+    assert!(told.contains("unique by (name)"), "{told}");
+
+    let mut asked = start(&server, &[KEYED[0], KEYED[1], ("allowUnprovenKey", "true")]);
+    asked.unique = vec![vec![1]];
+    PostgresSink::start(asked).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_group_is_applied_once_with_its_mark() {
     let server = Server::new();
     let sink = PostgresSink::start(start(&server, &KEYED)).await.unwrap();
@@ -342,7 +369,11 @@ async fn an_older_mark_than_the_checkpoint_is_a_lost_mark() {
     let sink = PostgresSink::start(start(&server, &KEYED)).await.unwrap();
     let txn = stage(&sink, 6, Some(rows(&[(1, None, None)]))).await;
     let error = sink.commit(group(6, Some(5)), vec![txn]).await.unwrap_err();
-    assert!(told(&error).contains("MARK_LOST"), "{}", told(&error));
+    assert!(
+        told(&error).contains("KRISHIV_STREAM_COMMIT_MARK_LOST"),
+        "{}",
+        told(&error)
+    );
     assert!(server.with(|database| database.applied.is_empty()));
 }
 
@@ -363,7 +394,11 @@ async fn another_run_s_mark_is_a_writer_conflict() {
         .commit(group(10, Some(9)), vec![txn])
         .await
         .unwrap_err();
-    assert!(told(&error).contains("WRITER_CONFLICT"), "{}", told(&error));
+    assert!(
+        told(&error).contains("KRISHIV_SINK_WRITER_CONFLICT"),
+        "{}",
+        told(&error)
+    );
     assert!(server.with(|database| database.applied.is_empty()));
 }
 
@@ -393,7 +428,11 @@ async fn a_recovery_claims_the_mark_and_tries_a_busy_server_again() {
         .commit(group(2, Some(1)), vec![txn])
         .await
         .unwrap_err();
-    assert!(told(&error).contains("WRITER_CONFLICT"), "{}", told(&error));
+    assert!(
+        told(&error).contains("KRISHIV_SINK_WRITER_CONFLICT"),
+        "{}",
+        told(&error)
+    );
 
     // One refusal more than the retries allow.
     drop(second.shared.take().await);
