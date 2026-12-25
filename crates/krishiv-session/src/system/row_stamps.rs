@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a statement stamps on its history row after it starts: tags and trace id.
+//! What a statement stamps on its history row after it starts: tags and trace.
 
 use std::sync::Arc;
 
 use super::QueryLog;
+use crate::trace_context::RemoteParent;
 
 impl QueryLog {
     /// The tags row `id` carries now: the snapshot taken when the statement started (the
@@ -26,10 +27,12 @@ impl QueryLog {
         ns
     }
 
-    /// Sets the trace id of row `id` (a statement with a trace of its own).
-    pub(crate) fn set_row_trace(&self, id: &str, trace_id: Option<String>) {
+    /// Sets the trace of row `id` (a statement with a trace of its own).
+    pub(crate) fn set_row_trace(&self, id: &str, trace: Option<RemoteParent>) {
         self.history.update(&self.session_id, id, |row| {
-            row.trace_id = trace_id;
+            row.trace_id = trace.as_ref().map(|t| t.trace_id.clone());
+            row.client_trace_id = row.trace_id.clone();
+            row.client_span_id = trace.map(|t| t.span_id);
         });
     }
 

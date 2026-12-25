@@ -485,7 +485,7 @@ impl FlightSqlServer {
                         .operation_id(op.id())
                         .query_start(query_start),
                     metadata,
-                );
+                )?;
                 session
                     .sql_command_with(&sql, options)
                     .await
@@ -677,7 +677,7 @@ impl FlightSqlServer {
                         // fetch is work the server accepted, which a drain lets finish (T066 §5.1).
                         .admitted_before_drain(),
                     metadata,
-                );
+                )?;
                 let df = session
                     .sql_query_with(&payload.sql, options)
                     .await

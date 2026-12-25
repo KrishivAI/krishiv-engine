@@ -32,13 +32,11 @@ impl Session {
     }
 
     /// Stamps the history row `id` with what this statement adds to it: its request tags and, when
-    /// it has its own trace, the trace id.
+    /// it has its own trace, the trace.
     pub(crate) fn stamp_row(&self, id: &str) {
         self.state.queries.add_request_tags(id, &self.request_tags);
         if self.inbound_trace.is_some() {
-            self.state
-                .queries
-                .set_row_trace(id, self.trace_now().map(|t| t.trace_id));
+            self.state.queries.set_row_trace(id, self.trace_now());
         }
     }
 

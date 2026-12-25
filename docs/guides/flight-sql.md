@@ -43,6 +43,10 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
 
 To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md).
 
+A request's `traceparent` header is recorded as `client_trace_id` and `client_span_id` on the queries and updates
+it runs. Its `krishiv-operation-tags` header (comma-separated) sets their tags: each tag is a key of `tags` in
+`system.queries`, with an empty value. An empty tag is refused with `InvalidArgument`.
+
 ## What is supported
 
 - **Queries and updates**: statements, prepared statements with bound parameters, and updates (`INSERT`, `UPDATE`,

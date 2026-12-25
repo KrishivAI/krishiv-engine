@@ -43,7 +43,7 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 3 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 4 };
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +63,11 @@ pub struct QueryRef {
     pub compute_id: String,
     /// The W3C trace id, if the request carried one.
     pub trace_id: Option<String>,
+    /// The caller's own W3C trace id, from the `traceparent` of the request or the session; kept
+    /// beside `trace_id` so a client's spans can be joined to this query.
+    pub client_trace_id: Option<String>,
+    /// The caller's span that issued the query, from the same `traceparent`.
+    pub client_span_id: Option<String>,
     /// The session's tags and the request's.
     pub tags: Vec<(String, String)>,
     /// The stage the event is about; `None` for an event of the whole query (every event in-process).
@@ -416,6 +421,8 @@ impl QueryEvent {
                 "actor": self.query.actor,
                 "compute_id": self.query.compute_id,
                 "trace_id": self.query.trace_id,
+                "client_trace_id": self.query.client_trace_id,
+                "client_span_id": self.query.client_span_id,
                 "tags": tags,
                 "stage_id": self.query.stage_id,
                 "task_id": self.query.task_id,
@@ -841,6 +848,8 @@ impl EventBus {
             actor: row.actor.clone(),
             compute_id: self.compute_id.clone(),
             trace_id: row.trace_id.clone(),
+            client_trace_id: row.client_trace_id.clone(),
+            client_span_id: row.client_span_id.clone(),
             tags: row.tags.clone(),
             stage_id: None,
             task_id: None,

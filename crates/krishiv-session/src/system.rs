@@ -210,6 +210,8 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
             ("principal", Text, false),
             ("tags", Labels, false),
             ("trace_id", Text, true),
+            ("client_trace_id", Text, true),
+            ("client_span_id", Text, true),
             ("statement_class", Text, true),
             ("state", Text, false),
             ("query_text", Text, true),
@@ -502,6 +504,8 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
             text(rows.iter().map(|r| Some(r.principal.as_str()))),
             labels_column(&rows.iter().map(|r| r.tags.as_slice()).collect::<Vec<_>>()),
             text(rows.iter().map(|r| r.trace_id.as_deref())),
+            text(rows.iter().map(|r| r.client_trace_id.as_deref())),
+            text(rows.iter().map(|r| r.client_span_id.as_deref())),
             text(rows.iter().map(|r| r.statement_class)),
             text(rows.iter().map(|r| Some(r.state))),
             text(rows.iter().map(|r| r.text.as_deref())),
@@ -654,6 +658,9 @@ pub(crate) struct QueryRow {
     pub(crate) owner: String,
     pub(crate) tags: Vec<(String, String)>,
     pub(crate) trace_id: Option<String>,
+    /// The trace and span ids of the caller's `traceparent`.
+    pub(crate) client_trace_id: Option<String>,
+    pub(crate) client_span_id: Option<String>,
     /// `READ`, `WRITE`, `DDL`, `SESSION` or `ADMIN` (T137); `None` when the
     /// statement was refused before it was classified or came from no SQL.
     pub(crate) statement_class: Option<&'static str>,
@@ -987,6 +994,7 @@ impl QueryLog {
                 (Some(shown), cut)
             }
         };
+        let client = self.trace();
         QueryRow {
             id,
             session_id: self.session_id.clone(),
@@ -995,7 +1003,9 @@ impl QueryLog {
             actor: self.actor.clone(),
             owner: self.owner.clone(),
             tags: self.tags(),
-            trace_id: self.trace_id(),
+            trace_id: client.as_ref().map(|t| t.trace_id.clone()),
+            client_trace_id: client.as_ref().map(|t| t.trace_id.clone()),
+            client_span_id: client.map(|t| t.span_id),
             statement_class: class,
             state: "running",
             text,
@@ -1504,6 +1514,8 @@ impl QueryRow {
                 .map(|(k, v)| size_of::<(String, String)>() + k.len() + v.len())
                 .sum::<usize>()
             + opt(&self.trace_id)
+            + opt(&self.client_trace_id)
+            + opt(&self.client_span_id)
             + opt(&self.text)
             + opt(&self.error_class)
             + opt(&self.error_message)

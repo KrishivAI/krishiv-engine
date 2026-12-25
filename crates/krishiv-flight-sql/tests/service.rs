@@ -2213,3 +2213,45 @@ async fn a_requests_traceparent_names_the_trace_of_its_query_and_update() {
     assert_eq!(by_text.get("SELECT 42 AS plain_query"), Some(&vec![None]));
     assert_eq!(by_text.get("SELECT 43 AS odd_header"), Some(&vec![None]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_requests_operation_tags_reach_its_query_history_row() {
+    const TAGS: &str = "krishiv-operation-tags";
+    let mut h = start(FlightSqlConfig::default()).await;
+    let cmd = CommandStatementQuery {
+        query: "SELECT 44 AS tagged_query".to_owned(),
+        transaction_id: None,
+    };
+    let descriptor = FlightDescriptor::new_cmd(cmd.as_any().encode_to_vec());
+    let mut request = authed(descriptor.clone(), OPS, None);
+    let value = "krishiv.ml.run_id=abc, etl".parse().expect("header");
+    request.metadata_mut().insert(TAGS, value);
+    let response = h.client.get_flight_info(request).await.expect("info");
+    let cookie = set_cookie(response.metadata()).expect("cookie");
+    let ticket = ticket(&response.into_inner());
+    fetch(&mut h, OPS, Some(&cookie), ticket)
+        .await
+        .expect("rows");
+
+    let history = "SELECT concat_ws(',', CAST(size(tags) AS STRING), \
+                   tags['krishiv.ml.run_id=abc'], tags['etl']) FROM system.queries \
+                   WHERE query_text = 'SELECT 44 AS tagged_query'";
+    let (info, _) = info(&mut h, OPS, Some(&cookie), history).await.unwrap();
+    let ticket = self::ticket(&info);
+    let batches = fetch(&mut h, OPS, Some(&cookie), ticket)
+        .await
+        .expect("history");
+    let column = batches[0].column(0).as_any().downcast_ref::<StringArray>();
+    assert_eq!(column.expect("strings").value(0), "2,,");
+
+    let mut request = authed(descriptor, OPS, Some(&cookie));
+    request
+        .metadata_mut()
+        .insert(TAGS, "a,,b".parse().expect("header"));
+    let refused = h
+        .client
+        .get_flight_info(request)
+        .await
+        .expect_err("empty tag");
+    assert_eq!(refused.code(), Code::InvalidArgument, "{refused:?}");
+}
