@@ -111,7 +111,7 @@ jobs:
       - name: REST fixture, Polaris and Lakekeeper logs, then remove the containers this run started
         if: always()
         run: |
-          for c in $(docker ps -aq --filter name=krishiv-pyi-interop- --filter name=krishiv-polaris-interop- --filter name=krishiv-lk-interop-); do
+          for c in $(docker ps -aq --filter name=krishiv-pyi-interop- --filter name=krishiv-polaris-interop- --filter name=krishiv-lk-interop- --filter name=krishiv-nessie-interop-); do
             echo "--- $(docker inspect -f '{{.Name}} user={{.Config.User}}' "$c"); runner is $(id) ---"
             docker exec "$c" sh -c 'id; grep -n "$(id -u)" /etc/passwd' 2>&1 || true
             echo "--- last 150 lines ---"
