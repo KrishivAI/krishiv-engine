@@ -9,7 +9,8 @@
 //! views are ever framable, and only by the origins the operator lists (`frame-ancestors`; the default is
 //! `'none'`).
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use krishiv_common::origin::is_origin;
 
@@ -29,6 +30,7 @@ pub struct EmbedPolicy {
     hide_attribution: bool,
     ttl: Duration,
     key: [u8; 32],
+    clock: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl std::fmt::Debug for EmbedPolicy {
@@ -61,7 +63,22 @@ impl EmbedPolicy {
             hide_attribution,
             ttl,
             key,
+            clock: Arc::new(system_secs),
         }
+    }
+
+    /// This policy with another clock (seconds since the epoch) for the issue and the check of links, so a test
+    /// decides when a link ends. The server never sets it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        self.clock = Arc::new(clock);
+        self
+    }
+
+    /// The time links are issued and checked at, in seconds since the epoch: the system clock's.
+    pub(crate) fn now(&self) -> u64 {
+        (self.clock)()
     }
 
     /// The origins that may frame an embeddable view.
@@ -163,6 +180,12 @@ impl EmbedPolicy {
             now,
         )
     }
+}
+
+fn system_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// What a signed link opens (P4-T056): one query (of one session, if named), one stream, one materialized view, or

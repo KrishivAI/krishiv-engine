@@ -1077,12 +1077,6 @@ fn plan_nodes(plan: &Value) -> Option<Value> {
     ))
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// The value of `name` in a query string, percent-decoded.
 pub(crate) fn query_param(raw: Option<&str>, name: &str) -> Option<String> {
     raw?.split('&').find_map(|kv| {
@@ -1165,7 +1159,7 @@ pub(crate) fn signed_link(
             Err(m) => return Err(Box::new(error(StatusCode::BAD_REQUEST, "bad_theme", &m))),
         },
     };
-    let expires = now_secs().saturating_add(ttl);
+    let expires = embed.now().saturating_add(ttl);
     let Some(sig) = embed.sign_scope(scope, expires) else {
         return Err(Box::new(error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1195,7 +1189,10 @@ pub(crate) fn link_opens(s: &UiState, scope: crate::embed::Scope<'_>, raw: Optio
     let exp = query_param(raw, "exp").and_then(|e| e.parse::<u64>().ok());
     let sig = query_param(raw, "sig");
     match (exp, sig) {
-        (Some(exp), Some(sig)) => s.policy.embed().verify_scope(scope, exp, &sig, now_secs()),
+        (Some(exp), Some(sig)) => {
+            let embed = s.policy.embed();
+            embed.verify_scope(scope, exp, &sig, embed.now())
+        }
         _ => false,
     }
 }

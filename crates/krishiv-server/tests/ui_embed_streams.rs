@@ -8,8 +8,9 @@
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use krishiv_server::embed::{EmbedPolicy, Scope};
 use krishiv_server::guard::TokenGuard;
@@ -100,7 +101,16 @@ async fn start() -> (std::net::SocketAddr, EmbedPolicy) {
 }
 
 async fn start_with(source: Arc<dyn UiSource>) -> (std::net::SocketAddr, EmbedPolicy) {
-    let embed = EmbedPolicy::new(vec!["https://console.example.com".to_owned()], false, DAY);
+    start_at(source, Arc::new(AtomicU64::new(NOW))).await
+}
+
+/// The server on a clock the test sets.
+async fn start_at(
+    source: Arc<dyn UiSource>,
+    clock: Arc<AtomicU64>,
+) -> (std::net::SocketAddr, EmbedPolicy) {
+    let embed = EmbedPolicy::new(vec!["https://console.example.com".to_owned()], false, LIFE)
+        .with_clock(move || clock.load(Ordering::SeqCst));
     let app = router_with_ui_policy(
         source,
         Arc::new(TokenGuard::new(TOKEN)),
@@ -134,16 +144,15 @@ async fn get(addr: std::net::SocketAddr, path: &str, auth: bool) -> (u16, Value)
     )
 }
 
-/// The longest life of a link here. Links are checked against the system clock, so the ones a test expects to open
-/// live for half a day: no pause of the test can end them.
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The server's time in these tests, in seconds since the epoch. It moves only when a test moves it.
+const NOW: u64 = 1_800_000_000;
 
+/// The longest life of a link here.
+const LIFE: Duration = Duration::from_secs(300);
+
+/// An expiry within the life of a link.
 fn soon() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + DAY.as_secs() / 2
+    NOW + 60
 }
 
 fn link(embed: &EmbedPolicy, scope: Scope<'_>, exp: u64) -> String {
@@ -155,7 +164,7 @@ async fn a_stream_link_needs_the_token_to_issue_and_opens_its_stream_only() {
     let (addr, _) = start().await;
     let (status, _) = get(addr, "/api/internal/streams/s1/embed-link", false).await;
     assert_eq!(status, 401);
-    let (status, v) = get(addr, "/api/internal/streams/s1/embed-link?ttl=43200", true).await;
+    let (status, v) = get(addr, "/api/internal/streams/s1/embed-link?ttl=60", true).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["stream"], "s1");
     let url = v["url"].as_str().unwrap();
@@ -207,12 +216,7 @@ async fn an_unknown_stream_is_404_for_its_own_link() {
 #[tokio::test]
 async fn an_expired_tampered_or_missing_link_is_refused() {
     let (addr, embed) = start().await;
-    let past = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        - 1;
-    let expired = link(&embed, Scope::Stream("s1"), past);
+    let expired = link(&embed, Scope::Stream("s1"), NOW - 1);
     let good = link(&embed, Scope::Stream("s1"), soon());
     let longer = good.replacen("exp=", "exp=9", 1);
     let mut flipped = good.clone();
@@ -222,6 +226,22 @@ async fn an_expired_tampered_or_missing_link_is_refused() {
         let (status, body) = get(addr, &format!("/api/internal/embed/streams/s1?{q}"), false).await;
         assert_eq!(status, 401, "{q}");
         assert_eq!(body["error"], "unauthorized", "{q}");
+    }
+}
+
+/// A link opens its stream up to the second before its expiry, and no longer.
+#[tokio::test]
+async fn an_issued_link_ends_at_its_expiry() {
+    let clock = Arc::new(AtomicU64::new(NOW));
+    let (addr, _) = start_at(Arc::new(Streams), Arc::clone(&clock)).await;
+    let (status, v) = get(addr, "/api/internal/streams/s1/embed-link?ttl=60", true).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["expires_at"], NOW + 60);
+    let query = v["url"].as_str().unwrap().split_once('?').unwrap().1;
+    let path = format!("/api/internal/embed/streams/s1?{query}");
+    for (now, expected) in [(NOW, 200), (NOW + 59, 200), (NOW + 60, 401)] {
+        clock.store(now, Ordering::SeqCst);
+        assert_eq!(get(addr, &path, false).await.0, expected, "{now}");
     }
 }
 
@@ -307,12 +327,7 @@ async fn a_link_asked_for_by_name_is_for_the_stream_that_has_the_name_now() {
     let row = |id: &str, name: &str| json!({"stream_id": id, "name": name, "state": "running", "started_at": 1});
     let source = Arc::new(Changing(Mutex::new(json!([row("s1", "orders")]))));
     let (addr, _) = start_with(Arc::<Changing>::clone(&source)).await;
-    let (status, v) = get(
-        addr,
-        "/api/internal/streams/orders/embed-link?ttl=43200",
-        true,
-    )
-    .await;
+    let (status, v) = get(addr, "/api/internal/streams/orders/embed-link?ttl=60", true).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["stream"], "s1");
     let url = v["url"].as_str().unwrap();
