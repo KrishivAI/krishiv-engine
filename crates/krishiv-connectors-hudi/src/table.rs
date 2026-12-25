@@ -417,7 +417,8 @@ impl Inner {
             self.format_options.clone(),
             self.scan_options,
             self.splits,
-        );
+        )
+        .with_changed_types();
         if self.told.is_empty() {
             return Ok(scan);
         }

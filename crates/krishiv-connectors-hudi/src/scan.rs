@@ -36,8 +36,8 @@ use krishiv_exec::{
     ScanPushdown, ScanPushdowns, Source, SourceRows, TaskContext,
 };
 use krishiv_io::{
-    ByteRange, ColumnPath, FileRef, MetadataCols, ScanGate, ScanRequest, ScanStream, project_batch,
-    project_schema, scalar_column,
+    ByteRange, ColumnPath, FieldMapping, FileRef, MetadataCols, ScanGate, ScanRequest, ScanStream,
+    project_batch, project_schema, scalar_column,
 };
 use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
@@ -556,6 +556,7 @@ impl SliceSource {
         }
         let paths = names.into_iter().map(ColumnPath::new).collect();
         let mut request = ScanRequest::new(table, paths);
+        request.mapping = FieldMapping::ByNameChangedTypes;
         request.metadata_cols.row_index = by_position;
         let size = file.size;
         ScanStream::open(

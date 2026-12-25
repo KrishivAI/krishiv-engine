@@ -109,6 +109,13 @@ Limits of writes:
 - Old file versions are not cleaned, so storage grows until another engine cleans the table.
 - `krishiv.write.idempotencyKey` is refused.
 
+## Columns that changed their type
+
+When a later write changed a column's type, older files are read with the new type, as Spark with Hudi 1.2.1 reads them: `INT`, `BIGINT`,
+`FLOAT` and `DOUBLE` as `STRING`; whole numbers as `BIGINT`, `FLOAT` or `DOUBLE`; and `FLOAT` as the `DOUBLE` with the same digits
+(`0.1` stays `0.1`). A change inside a struct, array or map from a number to text fails with
+`FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`; Spark fails to read it too.
+
 ## Not supported
 
 - Clustering, change data capture tables, streaming writes, custom key generators, `ALTER TABLE`, bucketed tables, and
@@ -117,8 +124,6 @@ Limits of writes:
 - `TIMESTAMP AS OF` and `VERSION AS OF`: use `as.of.instant`.
 - Table version 5 and older (before Hudi 0.14), metadata-only bootstrap tables, columns renamed or dropped with Hudi's
   schema-on-read, base files that are not Parquet, and tables that leave their partition columns out of the files.
-- A column that later writes changed from a number to text: base files that still store numbers fail with
-  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`. Spark reads them as text.
 - Hudi's metadata table is not used to skip files by column statistics.
 - Distributed execution: a query over a Hudi table runs on one node.
 

@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_session::Session;
+use krishiv_session::functions::expr;
+use krishiv_session::{DataFrame, Session};
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {
@@ -56,7 +57,11 @@ fn read(
     for (k, v) in options {
         reader = reader.option(*k, *v);
     }
-    let df = reader.load([path.to_string_lossy()]);
+    rows(&reader.load([path.to_string_lossy()]), columns)
+}
+
+/// The rows of `df`, as [`read`] gives them.
+fn rows(df: &DataFrame, columns: Option<&str>) -> Result<Vec<String>, KrishivError> {
     let row = match columns {
         None => "to_json(struct(*))".to_owned(),
         Some(c) => format!("to_json(struct({c}), map('ignoreNullFields', 'false'))"),
@@ -122,22 +127,13 @@ fn differs(table: &str, options: &[(&str, &str)], got: &Result<Vec<String>, Kris
             .any(|(k, v)| ends.contains(k) && *v == instant)
     };
     match got {
-        // A column that became text: base files that store numbers are refused by the scan.
-        Err(e) => {
-            let changed = [
-                "timebasedkeygen_epochmillis",
-                "timebasedkeygen_unixtimestamp",
-            ];
-            changed.iter().any(|t| table.contains(t))
-                && e.error_class() == ErrorClass::FailedReadFileParquetColumnDataTypeMismatch
-        }
         // Spark fails with a ClassCastException for the HFile log block.
         Ok(rows) if table == "table_hfile_log_block" => !rows.is_empty(),
         // Spark leaves out the update of the very instant asked for; it shows it for the next one.
         Ok(rows) if table == "table_pending_compaction_v6" => {
             to("20261107230652758") && rows.iter().any(|r| r.contains("20261107230652758"))
         }
-        Ok(_) => false,
+        _ => false,
     }
 }
 
@@ -211,6 +207,44 @@ fn queries_of_every_table_give_the_rows_spark_gives() {
         wrong.len() + same,
         wrong.join("\n")
     );
+}
+
+/// Tables whose column changed its type: old base files hold numbers that Spark reads as text, `float` or
+/// `double`, with filters that the old files' statistics must not answer.
+#[test]
+fn a_column_that_changed_its_type_reads_as_spark_reads_it() {
+    let tables = unpack("changed.zip");
+    let s = session();
+    let mut wrong = Vec::new();
+    let mut same = 0;
+    for (name, table) in &json("CHANGED.json") {
+        let path = tables.path().join(name);
+        for q in table["queries"].as_array().unwrap() {
+            let mut reader = s.read().format("hudi");
+            for (k, v) in q["options"].as_object().unwrap() {
+                reader = reader.option(k.as_str(), v.as_str().unwrap());
+            }
+            let mut df = reader.load([path.to_string_lossy()]);
+            if let Some(condition) = q["where"].as_str() {
+                df = df.filter(expr(condition).unwrap());
+            }
+            let want: Vec<&str> = q["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap())
+                .collect();
+            match rows(&df, Some("id, c")) {
+                Ok(got) if got == want => same += 1,
+                got => wrong.push(format!(
+                    "{name} {} {}: Spark {want:?}, here {got:?}",
+                    q["options"], q["where"]
+                )),
+            }
+        }
+    }
+    assert!(same > 0, "no read was compared");
+    assert!(wrong.is_empty(), "{same} equal\n{}", wrong.join("\n"));
 }
 
 /// A table with log files under the operators around a scan: a filter, an aggregate, a join with itself and
