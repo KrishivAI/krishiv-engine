@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Krishiv pre-commit (ADR 0029): large-file guard, fmt, clippy, cargo-deny.
 # Scoped (merge pipeline): fmt and clippy run only for the crates the commit touches
-# (scope.sh; a root Cargo.toml/Cargo.lock, toolchain, .cargo/, clippy.toml or rustfmt.toml
-# change runs the workspace), cargo deny only when a Cargo.toml changed, workflow-lint when
-# .github changed. KRISHIV_HOOKS_FULL=1 runs the whole workspace. CI always runs everything.
+# (scope.sh), cargo deny when a Cargo.toml, Cargo.lock or deny.toml changed, workflow-lint
+# when .github changed. No workspace build unless KRISHIV_HOOKS_FULL=1: CI runs everything.
 # Enable once per clone:  git config core.hooksPath .githooks
 # Docs-only commits (no staged *.rs / Cargo.* / deny.toml / rust-toolchain.toml)
 # skip clippy and deny automatically; SKIP_CLIPPY=1 forces the skip.
@@ -75,8 +74,8 @@ else
     cargo clippy $clippy_scope --all-targets --locked -- -D warnings
 fi
 
-if [ "$pkgs" != "WORKSPACE" ] && ! printf '%s\n' "$staged" | command grep -qE '(^|/)Cargo\.toml$'; then
-  echo "pre-commit: no Cargo.toml changed; skipping cargo deny (CI runs it)"
+if [ "$pkgs" != "WORKSPACE" ] && ! printf '%s\n' "$staged" | command grep -qE '(^|/)Cargo\.(toml|lock)$|^deny\.toml$'; then
+  echo "pre-commit: no dependency file changed; skipping cargo deny (CI runs it)"
 elif command -v cargo-deny >/dev/null 2>&1; then
   step "cargo deny check" cargo deny check
 else

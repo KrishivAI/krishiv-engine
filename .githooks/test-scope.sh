@@ -32,7 +32,7 @@ expect "two crates and xtask" "-p a -p b -p xtask" "crates/a/src/x.rs
 crates/b/Cargo.toml
 xtask/src/main.rs"
 for f in Cargo.toml Cargo.lock rust-toolchain.toml deny.toml clippy.toml rustfmt.toml .cargo/config.toml; do
-  expect "$f is workspace-wide even beside crate paths" "WORKSPACE" "crates/a/src/x.rs
+  expect "$f beside a crate path selects only the crate" "-p a" "crates/a/src/x.rs
 $f"
 done
 expect "docs only" "" "docs/a.md
