@@ -485,13 +485,40 @@ impl HadoopWarehouse {
         let Some((dir, shown)) = self.metadata_dir(namespace, name, &relation)? else {
             return Ok(None);
         };
-        let Some(version) = self.version(&dir, &relation)? else {
+        self.current_in(&dir, &shown, &relation)
+    }
+
+    /// The current metadata file of the table whose directory is the warehouse root itself (a table opened by its
+    /// path), or `None` when the directory is missing or holds no table. `relation` is how errors name the table.
+    ///
+    /// # Errors
+    /// As [`Self::current`].
+    pub fn current_at_root(&self, relation: &str) -> Result<Option<CurrentMetadata>, KrishivError> {
+        let root = self.local()?;
+        let Some(table) = self.open_dir(root, root, relation)? else {
             return Ok(None);
         };
-        let Some(file) = Self::version_file(&dir, version) else {
+        let shown = root.join("metadata");
+        let Some(dir) = self.open_dir(&table.at.join("metadata"), &shown, relation)? else {
+            return Ok(None);
+        };
+        self.current_in(&dir, &shown, relation)
+    }
+
+    /// The current metadata file of the open metadata directory `dir`, which the caller names `shown`.
+    fn current_in(
+        &self,
+        dir: &Dir,
+        shown: &Path,
+        relation: &str,
+    ) -> Result<Option<CurrentMetadata>, KrishivError> {
+        let Some(version) = self.version(dir, relation)? else {
+            return Ok(None);
+        };
+        let Some(file) = Self::version_file(dir, version) else {
             return Err(failure(
                 &self.catalog,
-                &relation,
+                relation,
                 format!(
                     "the metadata file of version {version}, which its version hint names, is missing"
                 ),

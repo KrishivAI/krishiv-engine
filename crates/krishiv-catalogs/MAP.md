@@ -156,6 +156,17 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `src/declared/local_iceberg.rs` (feature `session`) what `sql.rs` and `hadoop.rs` share: `MetadataReader` (a local metadata file through the
   policy, then `check_opened`, capped at `max_response_bytes`, gzip and object stores `KRISHIV_UNSUPPORTED_FEATURE`), `loaded` (the
   `LoadedDeclared` of a found table) and its `DeclaredTable` (`open_iceberg` at the loaded version).
+- `src/declared/path_tables.rs` (feature `session`) `PathCatalog`, the internal catalog of Iceberg tables opened by their path
+  (`IcebergHadoopFactory::build_paths`); the relation is the qualified path (`file:/a/b`). Local only: an object store's path is
+  `KRISHIV_CATALOG_TABLE_UNSUPPORTED`. The server's location policy is asked about the path before the directory is touched. Rule: every file the
+  table's metadata names must lie in the directory that was asked for and authorized, not in the metadata's `location`: `TableRoot` compares whole
+  path segments and the resolved path, `RootedPolicy` applies it to the metadata file, `RootedPaths` to the `PathLocator` of the scan (on top of
+  the server's `ConfinedPaths`). A refusal names the table, never the outside path. Tests: `path_tables_tests.rs`.
+- `src/declared/path_commit.rs` (feature `session`) `PathPointerStore`: a commit to a table opened by its path, on when the cluster sets
+  `krishiv.iceberg.pathTables.writes` (startup only). The commit is `HadoopWarehouse::commit_at_root`: a hard link to `v<N+1>.metadata.json`, so one of
+  two writers wins and the other retries. Refused before the first byte (`LocalTable::check_path_write`): a `location` that is not the directory asked
+  for, a data path property outside it, `write.metadata.path`, compressed metadata, and `write.metadata.delete-after-commit.enabled` (a limit: the
+  clean-up does not run here). Tests: `path_commit_tests.rs`.
 - `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
   registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` is ignored (as Spark), `storage = vended` (UC-3) builds a
   `VendedRead` per loaded table (keyed as Iceberg REST's, with the catalog's `Instance`) whose first answer is fetched at the first open, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with

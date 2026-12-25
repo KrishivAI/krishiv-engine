@@ -116,6 +116,12 @@ impl IcebergMetadata {
     pub fn location(&self) -> &str {
         self.0.location()
     }
+
+    /// The table's properties, as its metadata records them.
+    #[must_use]
+    pub fn properties(&self) -> &std::collections::HashMap<String, String> {
+        self.0.properties()
+    }
 }
 
 /// An Iceberg table's metadata, read through a [`StorageRegistration`].

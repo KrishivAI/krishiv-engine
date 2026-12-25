@@ -18,6 +18,8 @@ use krishiv_plan::analyzer::{
 };
 use krishiv_session::catalog_registry::{DeclaredTable, LoadedDeclared, ScanInputs};
 
+use super::hadoop_commit::METADATA_PATH;
+use super::path_tables::{RootedPaths, TableRoot};
 use super::table::{OpenTable, open_iceberg};
 use super::{quoted, unsupported};
 use crate::location::{LocationPolicy, check_location};
@@ -135,6 +137,24 @@ pub(super) fn loaded(
     what: &'static str,
     pointer: Option<Arc<dyn PointerStore>>,
 ) -> Result<LoadedDeclared, KrishivError> {
+    loaded_within(catalog, id, version, found, relation, what, pointer, None)
+}
+
+/// [`loaded`], with every file of the table confined to `root` when there is one (a table opened by its path).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`loaded`'s, which names each of them, and the root"
+)]
+pub(super) fn loaded_within(
+    catalog: &str,
+    id: &TableIdent,
+    version: Option<TableVersion>,
+    found: Found,
+    relation: String,
+    what: &'static str,
+    pointer: Option<Arc<dyn PointerStore>>,
+    root: Option<Arc<TableRoot>>,
+) -> Result<LoadedDeclared, KrishivError> {
     let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
     let snapshot = found.metadata.snapshot(&spec)?;
     let mut columns = Vec::new();
@@ -162,6 +182,8 @@ pub(super) fn loaded(
         column_comments,
     };
     let table = LocalTable {
+        catalog: catalog.to_owned(),
+        root,
         relation,
         namespace: id.namespace.clone(),
         name: id.name.clone(),
@@ -183,6 +205,9 @@ pub(super) fn loaded(
 
 /// One loaded table of a catalog without a server, read at the version it was loaded at.
 struct LocalTable {
+    catalog: String,
+    /// The directory every file of the table has to lie in, for a table opened by its path.
+    root: Option<Arc<TableRoot>>,
     relation: String,
     namespace: Vec<String>,
     name: String,
@@ -204,12 +229,81 @@ impl std::fmt::Debug for LocalTable {
     }
 }
 
+/// The properties that place a table's data files.
+const DATA_PATHS: [&str; 3] = [
+    "write.data.path",
+    "write.object-storage.path",
+    "write.folder-storage.path",
+];
+
+impl LocalTable {
+    /// Refuses a write to a table opened by its path that would leave its directory `root`, or that the commit there
+    /// does not carry out.
+    fn check_path_write(&self, root: &TableRoot) -> Result<(), KrishivError> {
+        let metadata = &self.found.metadata;
+        let location = as_uri(metadata.location());
+        check_location(&self.catalog, &self.relation, &location, root)?;
+        let fail = |reason: &str| Err(failure(&self.catalog, &self.relation, reason.to_owned()));
+        if !root.is_at(&location) {
+            return fail("its metadata names another directory as the table's location");
+        }
+        let properties = metadata.properties();
+        for path in DATA_PATHS.iter().filter_map(|p| properties.get(*p)) {
+            check_location(&self.catalog, &self.relation, &as_uri(path), root)?;
+        }
+        if properties.contains_key(METADATA_PATH) {
+            return Err(unsupported(format!(
+                "writing the Iceberg table {} by its path while it sets {METADATA_PATH}",
+                self.relation
+            )));
+        }
+        let on = |key: &str, off: &str| {
+            properties
+                .get(key)
+                .is_some_and(|v| !v.trim().eq_ignore_ascii_case(off))
+        };
+        for (key, off) in [
+            ("write.metadata.compression-codec", "none"),
+            // The clean-up after a commit does not run for a table opened by its path.
+            ("write.metadata.delete-after-commit.enabled", "false"),
+        ] {
+            if on(key, off) {
+                return Err(unsupported(format!(
+                    "writing the Iceberg table {} by its path while its property {key} is not {off}",
+                    self.relation
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl DeclaredTable for LocalTable {
+    fn check_write_target(&self) -> Result<(), KrishivError> {
+        match &self.root {
+            None => Ok(()),
+            Some(_) if self.pointer.is_none() => Err(unsupported(
+                "writing an Iceberg table by its path (krishiv.iceberg.pathTables.writes is off; only the \
+                 cluster's configuration sets it)"
+                    .to_owned(),
+            )),
+            Some(root) => self.check_path_write(root),
+        }
+    }
+
     fn open(
         self: Arc<Self>,
-        inputs: ScanInputs,
+        mut inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
+            if let Some(root) = &self.root {
+                inputs.paths = Arc::new(RootedPaths::new(
+                    Arc::clone(&inputs.paths),
+                    Arc::clone(root),
+                    &self.catalog,
+                    &self.relation,
+                ));
+            }
             let registration =
                 StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
             let table = OpenTable {

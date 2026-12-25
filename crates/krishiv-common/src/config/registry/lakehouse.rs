@@ -138,6 +138,21 @@ pub static ICEBERG_MANIFEST_CACHE_BYTES: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Whether `format("iceberg").save(path)` may write a table that no catalog manages.
+pub static ICEBERG_PATH_TABLES_WRITES: ConfigEntry = ConfigEntry {
+    key: "krishiv.iceberg.pathTables.writes",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether an Iceberg table opened by its path, `format(\"iceberg\").save(path)`, may be \
+          written. No catalog arbitrates such a commit: only turn it on when every writer of the \
+          tables creates the next metadata version without replacing an existing one. Spark's \
+          file-system catalog commits by a rename, which can replace a version on a local disk.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
+    spark_alias: None,
+};
+
 /// Most token exchanges per minute for one principal and one set of exchange claims (P3-T067 §3.3).
 pub static CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE: ConfigEntry = ConfigEntry {
     key: "krishiv.catalog.delegation.maxExchangesPerMinute",

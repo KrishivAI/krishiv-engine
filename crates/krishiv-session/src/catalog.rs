@@ -1576,6 +1576,9 @@ pub(crate) fn expand_temp_views(
 /// What expanding a permanent view needs: its SQL is parsed again with the session's parser options.
 pub(crate) struct StoredViews<'a> {
     pub(crate) parser: krishiv_sql::ParserOptions,
+    /// How the Iceberg paths that temporary views read are qualified; `None` when no table is
+    /// opened by its path.
+    pub(crate) iceberg_paths: Option<&'a crate::iceberg_paths::QualifyPath<'a>>,
     /// Whether `session.v` and `system.session.v` in the query's own text, or in a temporary
     /// function's body, name the temporary view `v` (Spark 4.2 on). Never inside a stored view's
     /// text or a stored function's body, which must not read the reader's temporary views.

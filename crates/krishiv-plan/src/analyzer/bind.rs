@@ -1225,6 +1225,11 @@ fn asked_privilege(
     }
 }
 
+/// What the policy is asked for when a table is read by `path`.
+fn path_securable(path: String) -> Securable {
+    Securable::Path(OptionValue::from_user("path", path))
+}
+
 /// Tells the policy the table reads [`load`] is about to ask (ADR 0049 §3), so a remote provider
 /// decides them in one call: each catalog read's name as located, as written and folded. A hint
 /// ([`AccessPolicy::prefetch`]): the names a bare read finds on the SQL path, the catalog's own
@@ -1240,9 +1245,16 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
             Found::Table(name, _) | Found::Scan(name, ..) => *name,
             _ => continue,
         };
-        let Some((_, ident)) = locate(ctx, crate::table_parts(name)) else {
+        let Some((catalog, ident)) = locate(ctx, crate::table_parts(name)) else {
             continue;
         };
+        if let Some(path) = catalog.path_of(&ident) {
+            let item = (path_securable(path), Privilege::Select);
+            if !items.contains(&item) {
+                items.push(item);
+            }
+            continue;
+        }
         for ident in [fold(&ident, cs), ident] {
             let securable = Securable::Table(ident);
             let privilege = asked_privilege(ctx, &securable, ctx.mode.read_privilege());
@@ -1410,12 +1422,20 @@ async fn load(
             }
         }
         let mut meta = None;
+        // The path of a table read by path: what the policy is asked for.
+        let mut by_path = None;
         for (catalog, ident) in candidates {
             // Asked as written, and folded the way a case-insensitive catalog
             // folds, so no spelling of a name dodges a rule on another (the
             // catalog's own identifier is asked below once the table is loaded).
-            for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
-                authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
+            by_path = catalog.path_of(&ident).map(path_securable);
+            if let Some(path) = &by_path {
+                let select = Privilege::Select;
+                authorize_as(ctx, b, &mut checked, path.clone(), select, origin).await?;
+            } else {
+                for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
+                    authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
+                }
             }
             let failed = |e: krishiv_common::error::KrishivError| {
                 // A delegated catalog's refusal, a catalog limit (P3-T067 §3.3) and a table the
@@ -1477,11 +1497,15 @@ async fn load(
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
-        let securable = match meta.kind {
-            TableKind::Table => Securable::Table(securable_ident(&meta.ident)),
-            TableKind::View => Securable::View(securable_ident(&meta.ident)),
+        let securable = if let Some(path) = by_path {
+            authorize_as(ctx, b, &mut checked, path, Privilege::Select, origin).await?
+        } else {
+            let securable = match meta.kind {
+                TableKind::Table => Securable::Table(securable_ident(&meta.ident)),
+                TableKind::View => Securable::View(securable_ident(&meta.ident)),
+            };
+            authorize(ctx, b, &mut checked, securable, origin).await?
         };
-        let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
         if let Some(v) = meta.version {
             b.pins.entry(meta.ident.clone()).or_insert(v);
         }

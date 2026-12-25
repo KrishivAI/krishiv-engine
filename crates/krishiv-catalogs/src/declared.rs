@@ -358,6 +358,8 @@ mod hive_write_tests;
 mod local_iceberg;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
+mod path_commit;
+mod path_tables;
 #[cfg(feature = "sqlite")]
 mod sql;
 mod table;
@@ -399,6 +401,12 @@ mod hadoop_tests;
 mod hive_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
+#[cfg(test)]
+#[cfg(unix)]
+mod path_commit_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod path_tables_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

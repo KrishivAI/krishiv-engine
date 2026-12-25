@@ -93,14 +93,52 @@ impl HadoopWarehouse {
         let Some((dir, _)) = self.metadata_dir(namespace, name, &relation)? else {
             return Ok(HadoopCommit::Failed("the table is gone".to_owned()));
         };
+        self.commit_in(&dir, &relation, base, staged)
+    }
+
+    /// [`Self::commit`] for the table whose directory is the warehouse root itself (a table opened by its path).
+    /// `relation` is how errors name the table.
+    ///
+    /// # Errors
+    /// Those of [`Self::current_at_root`], from before anything changed.
+    pub(crate) fn commit_at_root(
+        &self,
+        relation: &str,
+        base: &str,
+        staged: &str,
+    ) -> Result<HadoopCommit, KrishivError> {
+        if !is_entry_name(staged) {
+            return Ok(HadoopCommit::Failed(
+                "its staged metadata file has no usable file name".to_owned(),
+            ));
+        }
+        let gone = || Ok(HadoopCommit::Failed("the table is gone".to_owned()));
+        let root = self.local()?;
+        let Some(table) = self.open_dir(root, root, relation)? else {
+            return gone();
+        };
+        let shown = root.join("metadata");
+        let Some(dir) = self.open_dir(&table.at.join("metadata"), &shown, relation)? else {
+            return gone();
+        };
+        self.commit_in(&dir, relation, base, staged)
+    }
+
+    /// The commit in the open metadata directory `dir`.
+    fn commit_in(
+        &self,
+        dir: &Dir,
+        relation: &str,
+        base: &str,
+        staged: &str,
+    ) -> Result<HadoopCommit, KrishivError> {
         let Some(expected) = version_of(base) else {
             return Ok(HadoopCommit::Failed(format!(
                 "its metadata file `{base}` is not a version of a file-system catalog"
             )));
         };
-        let current = self.version(&dir, &relation)?;
-        if current != Some(expected) || Self::version_file(&dir, expected).as_deref() != Some(base)
-        {
+        let current = self.version(dir, relation)?;
+        if current != Some(expected) || Self::version_file(dir, expected).as_deref() != Some(base) {
             return Ok(HadoopCommit::Conflict);
         }
         let Some(next) = expected.checked_add(1) else {
@@ -127,7 +165,7 @@ impl HadoopWarehouse {
             &self.catalog,
             &file,
             &from,
-            &relation,
+            relation,
             &*self.policy,
             "staged metadata file",
         )?;
@@ -144,7 +182,7 @@ impl HadoopWarehouse {
                 other => return Ok(other),
             }
         }
-        self.after_commit(&dir, &relation, next, staged);
+        self.after_commit(dir, relation, next, staged);
         Ok(HadoopCommit::Committed)
     }
 

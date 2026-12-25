@@ -178,7 +178,18 @@ impl DataFrameWriter {
         self.save_or_check(path, None, true).await.map(|_| ())
     }
 
-    async fn save_or_check(
+    /// Boxed, with `Send` named: a save to an Iceberg path runs an insert, which comes back here,
+    /// and the compiler cannot prove `Send` for a future that contains itself.
+    fn save_or_check(
+        self,
+        path: &str,
+        admitted: Option<crate::query_fold::Admitted>,
+        dry: bool,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<String>, KrishivError>> {
+        Box::pin(self.save_or_check_now(path, admitted, dry))
+    }
+
+    async fn save_or_check_now(
         self,
         path: &str,
         admitted: Option<crate::query_fold::Admitted>,
@@ -208,6 +219,24 @@ impl DataFrameWriter {
                 .on_executor(async move {
                     df.session
                         .save_delta(&df, &path, &mode, &options, &partition_by)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
+        if self.format.eq_ignore_ascii_case("iceberg")
+            && self.df.session.declared_catalogs().opens_paths()
+        {
+            self.assert_not_bucketed("save")?;
+            let df = self.df;
+            let session = df.session.clone();
+            let (mode, options, partition_by) = (self.mode, self.options, self.partition_by);
+            let path = path.to_owned();
+            drop(admitted);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .save_iceberg(&df, &path, &mode, &options, &partition_by, dry)
                         .await
                 })
                 .await

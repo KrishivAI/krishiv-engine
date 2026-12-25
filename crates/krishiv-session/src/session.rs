@@ -1350,6 +1350,11 @@ impl Session {
                 resolution.case_sensitive,
                 Some(crate::sql_functions::ViewSource {
                     parser,
+                    iceberg_paths: self.declared_catalogs().opens_paths().then(|| {
+                        let cwd = self.state.cwd.clone();
+                        Arc::new(move |path: &str| crate::session::ops::qualify_path_in(&cwd, path))
+                            as Arc<crate::sql_functions::QualifyPathFn>
+                    }),
                     next_source: {
                         let state = Arc::clone(&self.state);
                         Arc::new(move || {
@@ -1472,6 +1477,15 @@ impl Session {
         crate::access::audit_read(self, env, r)?;
         #[cfg(feature = "delta")]
         let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
+        let qualify_path = |path: &str| self.qualify_path(path);
+        let iceberg_paths: Option<&crate::iceberg_paths::QualifyPath<'_>> = self
+            .declared_catalogs()
+            .opens_paths()
+            .then_some(&qualify_path as _);
+        let plan = &match iceberg_paths {
+            Some(qualify) => crate::iceberg_paths::rewrite(plan, qualify)?,
+            None => Arc::clone(plan),
+        };
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
@@ -1481,6 +1495,7 @@ impl Session {
             env.analysis.conf.case_sensitive,
             Some(&crate::catalog::StoredViews {
                 parser: env.parser,
+                iceberg_paths,
                 session_qualifier: self.session_qualifier(),
                 next_source: &next_source,
                 namespace: env

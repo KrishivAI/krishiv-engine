@@ -74,6 +74,7 @@ mod function_commands;
 pub mod functions;
 pub mod grants;
 mod history;
+mod iceberg_paths;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
