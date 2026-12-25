@@ -73,4 +73,5 @@ out. `UPDATE` and `DELETE` can use them in conditions and new values. The two ve
 - A new table has no fixed-size vector, JSON or spatial columns yet. Writes into a table that already has them keep the column's type.
 
 **Auth.** Credentials are those of the [object store](object-stores.md) the table lives on. Data files that a table keeps outside its own
-folder are read only where the session's path policy allows them.
+folder are read only where the session's path policy allows them. Open only Lance tables you trust
+with your credentials.
