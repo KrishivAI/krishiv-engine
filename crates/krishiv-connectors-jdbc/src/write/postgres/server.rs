@@ -31,14 +31,15 @@ impl Dial for Server {
     fn dial(&self, memory: Reservation) -> BoxFuture<'_, Result<Dialled, DialError>> {
         Box::pin(async move {
             let session = connect(&self.target, |address| (self.allowed)(address), memory).await?;
-            let (target, address) = (Arc::clone(&self.target), session.address);
+            let target = Arc::clone(&self.target);
+            let (address, encrypted) = (session.address, session.encrypted);
             let token = session.client.cancel_token();
             Ok(Dialled {
                 session: Box::new(PgSession::new(session.client, session.connection)),
                 cancel: Arc::new(move || {
                     let (target, token) = (Arc::clone(&target), token.clone());
                     Box::pin(async move {
-                        if let Err(error) = cancel(&target, address, &token).await {
+                        if let Err(error) = cancel(&target, address, encrypted, token).await {
                             tracing::warn!(%error, "a JDBC cancel request was not sent");
                         }
                     })

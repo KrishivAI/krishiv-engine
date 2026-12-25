@@ -94,7 +94,7 @@ A table that the write creates has these types:
 | `BINARY` | `BYTEA` | `BLOB` | `VARBINARY(MAX)` |
 | `DATE` | `DATE` | `DATE` | `DATE` |
 | `TIMESTAMP`, `TIMESTAMP_NTZ` | `TIMESTAMP WITH TIME ZONE`, `TIMESTAMP` | `TIMESTAMP`, `DATETIME` | `DATETIME` |
-| `TIME(p)` and nanosecond timestamps | only with the Spark 4.3 profile | only with the Spark 4.3 profile | only with the Spark 4.3 profile |
+| `TIME(p)`; `TIMESTAMP_NTZ(p)` and `TIMESTAMP_LTZ(p)` with `p` above 6 | `TIME(p)`; `TIMESTAMP(p)`. Only with the Spark 4.3 profile. Values are rounded to six fraction digits. A `TIMESTAMP_LTZ(p)` is written as the wall time of the session time zone, but inside an array as the wall time of UTC, as Spark does | only with the Spark 4.3 profile | only with the Spark 4.3 profile |
 | `ARRAY<T>` | `T[]` | none | none |
 
 Any other type, such as a struct or a map, fails before the server is contacted.
@@ -134,6 +134,7 @@ the password or the parameters of the URL.
 - PostgreSQL, MySQL and SQL Server URLs are accepted; other databases, Oracle among them, are refused with `KRISHIV_UNSUPPORTED_FEATURE`.
 - `numPartitions` above `1` does not limit the connections: a write opens at most one per thread of the engine that has rows. Spark
   coalesces the rows to that number.
+- An array of `TIMESTAMP_NTZ` is written. Spark fails on it with a `NullPointerException`.
 - `numPartitions` below `1` is refused before the table is touched. Spark finds it after the table was emptied or created.
 - MySQL: `sslMode=PREFERRED` fails when the server has no TLS. Connector/J falls back to a connection without encryption.
 - A connection property that changes what is written, trusted or signed in with, and that Krishiv does not follow, is refused by name.

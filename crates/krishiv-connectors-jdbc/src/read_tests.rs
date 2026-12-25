@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A read against a scripted server.
+
+use std::sync::Arc;
+
+use arrow_array::Int32Array;
+use arrow_array::cast::AsArray as _;
+use arrow_array::types::Int32Type;
+use arrow_schema::{DataType, Field, Schema};
+use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::clock::SparkLine;
+use crate::options::Release;
+use crate::sql::Select;
+use crate::url::SslMode;
+
+struct Free;
+
+impl Memory for Free {
+    fn grow(&mut self, _: usize) -> bool {
+        true
+    }
+}
+
+const INT4: u32 = 23;
+const CANCEL: u32 = 80_877_102;
+
+/// What the server answers a `COPY` with.
+#[derive(Clone, Copy)]
+struct Script {
+    rows: i32,
+    /// Whether the `COPY` ends; without it the server stays busy.
+    ends: bool,
+}
+
+/// What the server saw.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Simple(String),
+    Parsed(String),
+    Cancel,
+}
+
+fn frame(out: &mut Vec<u8>, kind: u8, body: &[u8]) {
+    out.push(kind);
+    out.extend_from_slice(&(u32::try_from(body.len()).unwrap() + 4).to_be_bytes());
+    out.extend_from_slice(body);
+}
+
+fn text(body: &[u8]) -> String {
+    let end = body.iter().position(|byte| *byte == 0).unwrap();
+    String::from_utf8(body[..end].to_vec()).unwrap()
+}
+
+fn copy_data(script: Script, out: &mut Vec<u8>) {
+    frame(out, b'H', &[1, 0, 1, 0, 1]);
+    let mut data = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0".to_vec();
+    for value in 0..script.rows {
+        data.extend_from_slice(&1_i16.to_be_bytes());
+        data.extend_from_slice(&4_i32.to_be_bytes());
+        data.extend_from_slice(&value.to_be_bytes());
+    }
+    if script.ends {
+        data.extend_from_slice(&(-1_i16).to_be_bytes());
+    }
+    frame(out, b'd', &data);
+    if script.ends {
+        frame(out, b'c', &[]);
+        frame(out, b'C', b"COPY\0");
+    }
+}
+
+/// One column `n` of `int4`, for every statement that returns rows.
+fn description(query: &str, out: &mut Vec<u8>) {
+    frame(out, b't', &0_i16.to_be_bytes());
+    if query.contains("TO PROGRAM") {
+        return frame(out, b'n', &[]);
+    }
+    let mut body = 1_i16.to_be_bytes().to_vec();
+    body.extend_from_slice(b"n\0");
+    body.extend_from_slice(&[0; 6]);
+    body.extend_from_slice(&INT4.to_be_bytes());
+    body.extend_from_slice(&4_i16.to_be_bytes());
+    body.extend_from_slice(&(-1_i32).to_be_bytes());
+    body.extend_from_slice(&1_i16.to_be_bytes());
+    frame(out, b'T', &body);
+}
+
+async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSender<Seen>) {
+    let length = stream.read_u32().await.unwrap();
+    let mut startup = vec![0; length as usize - 4];
+    stream.read_exact(&mut startup).await.unwrap();
+    if startup.starts_with(&CANCEL.to_be_bytes()) {
+        seen.send(Seen::Cancel).unwrap();
+        return;
+    }
+    let mut out = Vec::new();
+    frame(&mut out, b'R', &0_u32.to_be_bytes());
+    frame(&mut out, b'K', &[0; 8]);
+    frame(&mut out, b'Z', b"I");
+    stream.write_all(&out).await.unwrap();
+    let mut query = String::new();
+    let mut out = Vec::new();
+    while let Ok(kind) = stream.read_u8().await {
+        let length = stream.read_u32().await.unwrap();
+        let mut body = vec![0; length as usize - 4];
+        stream.read_exact(&mut body).await.unwrap();
+        match kind {
+            b'Q' => {
+                seen.send(Seen::Simple(text(&body))).unwrap();
+                frame(&mut out, b'C', b"OK\0");
+                frame(&mut out, b'Z', b"T");
+            }
+            b'P' => {
+                let name = body.iter().position(|byte| *byte == 0).unwrap();
+                query = text(&body[name + 1..]);
+                seen.send(Seen::Parsed(query.clone())).unwrap();
+                frame(&mut out, b'1', &[]);
+            }
+            b'D' => description(&query, &mut out),
+            b'B' => frame(&mut out, b'2', &[]),
+            b'E' if query.starts_with("COPY") => copy_data(script, &mut out),
+            b'E' => frame(&mut out, b'C', b"OK\0"),
+            b'C' => frame(&mut out, b'3', &[]),
+            b'S' => {
+                // A `COPY` that does not end has no `ReadyForQuery` yet.
+                if script.ends || !query.starts_with("COPY") {
+                    frame(&mut out, b'Z', b"T");
+                }
+            }
+            _ => break,
+        }
+        if matches!(kind, b'Q' | b'S') {
+            stream.write_all(&std::mem::take(&mut out)).await.unwrap();
+        }
+    }
+}
+
+async fn server(script: Script) -> (Target, mpsc::UnboundedReceiver<Seen>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (seen, received) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(session(stream, script, seen.clone()));
+        }
+    });
+    let target = Target {
+        host: "127.0.0.1".to_owned(),
+        port,
+        database: None,
+        user: "reader".to_owned(),
+        password: None,
+        settings: Vec::new(),
+        ssl_mode: SslMode::Disable,
+        roots: Vec::new(),
+        scram_only: false,
+        max_message: 1 << 20,
+        timeout: Duration::from_secs(10),
+    };
+    (target, received)
+}
+
+fn options(extra: &[(&str, &str)]) -> Options {
+    let mut given = vec![("url", "jdbc:postgresql://host/db"), ("dbtable", "t")];
+    given.extend_from_slice(extra);
+    Options::parse(given, Release::V4_2).unwrap()
+}
+
+async fn start(target: &Target, options: &Options) -> Result<Rows, ReadError> {
+    let mut reader = Reader::open(target, |_| true, Free).await?;
+    let columns = reader.describe(options).await?;
+    let read: Vec<ReadAs> = columns
+        .iter()
+        .map(|column| ReadAs {
+            decoder: column.decoder(),
+            dimensions: column.dimensions,
+        })
+        .collect();
+    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int32, true)]));
+    let statement = Statement::rows(options, &[Select::Column("n")], &[]);
+    reader
+        .rows(options, &statement, schema, &read, 2, 1 << 20)
+        .await
+}
+
+fn utc() -> ZoneRef {
+    resolve_zone("UTC").unwrap()
+}
+
+fn values(batch: &RecordBatch) -> Vec<i32> {
+    let column: &Int32Array = batch.column(0).as_primitive::<Int32Type>();
+    column.values().to_vec()
+}
+
+#[tokio::test]
+async fn rows_arrive_in_batches_after_the_text_was_parsed_alone() {
+    let (target, mut seen) = server(Script {
+        rows: 3,
+        ends: true,
+    })
+    .await;
+    let zone = utc();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    let mut rows = start(&target, &options(&[])).await.unwrap();
+    let mut batches = Vec::new();
+    while let Some(batch) = rows.next_batch(&clock).await.unwrap() {
+        batches.push(values(&batch));
+    }
+    assert_eq!(batches, [vec![0, 1], vec![2]]);
+    drop(rows);
+    let mut got = Vec::new();
+    while let Ok(event) = seen.try_recv() {
+        got.push(event);
+    }
+    let select = "SELECT \"n\" FROM t".to_owned();
+    assert_eq!(
+        got,
+        [
+            Seen::Parsed("SELECT * FROM t\nWHERE 1=0".to_owned()),
+            Seen::Simple("BEGIN".to_owned()),
+            Seen::Parsed(select.clone()),
+            Seen::Parsed(format!("COPY (\n{select}\n) TO STDOUT (FORMAT binary)")),
+            Seen::Simple("COMMIT".to_owned()),
+        ]
+    );
+}
+
+async fn cancelled(seen: &mut mpsc::UnboundedReceiver<Seen>) {
+    let wait = async { while seen.recv().await != Some(Seen::Cancel) {} };
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("no cancel request");
+}
+
+#[tokio::test]
+async fn a_read_dropped_early_is_cancelled_on_the_server() {
+    let (target, mut seen) = server(Script {
+        rows: 2,
+        ends: false,
+    })
+    .await;
+    let zone = utc();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    let mut rows = start(&target, &options(&[])).await.unwrap();
+    assert!(rows.next_batch(&clock).await.unwrap().is_some());
+    drop(rows);
+    cancelled(&mut seen).await;
+}
+
+#[tokio::test]
+async fn the_query_timeout_stops_a_busy_server() {
+    let (target, mut seen) = server(Script {
+        rows: 0,
+        ends: false,
+    })
+    .await;
+    let zone = utc();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    let mut rows = start(&target, &options(&[("queryTimeout", "1")]))
+        .await
+        .unwrap();
+    let error = rows.next_batch(&clock).await.unwrap_err();
+    assert!(matches!(error, ReadError::TimedOut(1)), "{error}");
+    assert!(rows.next_batch(&clock).await.unwrap().is_none());
+    // Cancelled while the caller still holds the rows.
+    cancelled(&mut seen).await;
+    drop(rows);
+}
+
+#[tokio::test]
+async fn text_that_returns_no_rows_and_a_negative_fetch_size_are_refused() {
+    let (target, _seen) = server(Script {
+        rows: 0,
+        ends: true,
+    })
+    .await;
+    let program = options(&[("prepareQuery", "COPY x TO PROGRAM 'sh' ")]);
+    let error = start(&target, &program).await.unwrap_err();
+    assert!(matches!(error, ReadError::NotRows), "{error}");
+    let error = start(&target, &options(&[("fetchsize", "-1")]))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ReadError::FetchSize(-1)), "{error}");
+}

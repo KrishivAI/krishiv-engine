@@ -32,7 +32,7 @@ pub enum Release {
 }
 
 /// What is read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Source {
     /// The `dbtable` option, trimmed.
     Table(String),
@@ -79,6 +79,16 @@ pub struct Options {
     pub session_init_statement: Option<String>,
     /// `customSchema`, as written.
     pub custom_schema: Option<String>,
+}
+
+/// Names the kind alone: SQL text can hold a password.
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Table(_) => "Table(..)",
+            Self::Query(_) => "Query(..)",
+        })
+    }
 }
 
 impl std::fmt::Debug for Options {

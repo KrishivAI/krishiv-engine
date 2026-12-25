@@ -9,12 +9,12 @@
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
     Date32Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
-    Int64Type, TimestampMicrosecondType,
+    Int64Type, Time64NanosecondType, TimestampMicrosecondType, TimestampNanosecondType,
 };
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
 
-use crate::clock::Clock;
+use crate::clock::{Clock, time_text, timestamp_ntz_nanos_text};
 use crate::dialect::{ColumnType, DateText};
 
 /// Why a value has no parameter. The text names the column by position, never the value.
@@ -147,9 +147,23 @@ pub fn parameter<'a>(
                     DateText::Plain => clock.timestamp_ntz_shifted(a.value(row)),
                 })
             }),
-        ColumnType::Time(_) | ColumnType::TimestampNanos(_) | ColumnType::Array(_) => {
-            return Err(unsupported);
+        ColumnType::Time(_) => array
+            .as_primitive_opt::<Time64NanosecondType>()
+            .map(|a| Parameter::Text(time_text(a.value(row)))),
+        // Only the Arrow type of a `TIMESTAMP_LTZ` has a zone.
+        ColumnType::TimestampNanos(_) => {
+            array
+                .as_primitive_opt::<TimestampNanosecondType>()
+                .map(|a| {
+                    let nanos = a.value(row);
+                    Parameter::Text(if a.timezone().is_some() {
+                        clock.timestamp_nanos_text(nanos)
+                    } else {
+                        timestamp_ntz_nanos_text(nanos)
+                    })
+                })
         }
+        ColumnType::Array(_) => return Err(unsupported),
     };
     value.ok_or(EncodeError::Mismatch { position })
 }
@@ -246,11 +260,15 @@ fn push_element(
         ColumnType::TimestampNtz => values
             .as_primitive_opt::<TimestampMicrosecondType>()
             .map(|a| clock.timestamp_ntz_element(a.value(row))),
+        ColumnType::Time(_) => values
+            .as_primitive_opt::<Time64NanosecondType>()
+            .map(|a| time_text(a.value(row))),
+        // Unlike a column's value, a `TIMESTAMP_LTZ` in an array is sent as the wall time of UTC.
+        ColumnType::TimestampNanos(_) => values
+            .as_primitive_opt::<TimestampNanosecondType>()
+            .map(|a| timestamp_ntz_nanos_text(a.value(row))),
         // pgjdbc refuses a `byte[]` inside an `Object[]`.
-        ColumnType::Binary
-        | ColumnType::Time(_)
-        | ColumnType::TimestampNanos(_)
-        | ColumnType::Array(_) => return Err(ElementError::Unsupported),
+        ColumnType::Binary | ColumnType::Array(_) => return Err(ElementError::Unsupported),
     };
     push_quoted(text, &shown.ok_or(ElementError::Mismatch)?);
     Ok(())

@@ -23,6 +23,8 @@ pub mod limits;
 pub mod mysql;
 pub mod options;
 pub mod partition;
+#[cfg(feature = "postgres")]
+pub mod read;
 pub mod signin;
 pub mod sql;
 #[cfg(feature = "sqlserver")]

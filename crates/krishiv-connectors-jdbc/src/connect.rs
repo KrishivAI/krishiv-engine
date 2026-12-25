@@ -102,7 +102,7 @@ pub(crate) fn server_message(error: &tokio_postgres::Error) -> String {
 }
 
 /// The reason one of the checking streams gave, which the driver carries as the source of its own error.
-fn cause(error: tokio_postgres::Error) -> ConnectError {
+pub(crate) fn cause(error: tokio_postgres::Error) -> ConnectError {
     let mut next = std::error::Error::source(&error);
     while let Some(source) = next {
         if let Some(inner) = source
@@ -239,6 +239,8 @@ pub struct Session<M> {
     pub connection: Connection<Checked<M>, Bound<Checked<M>>>,
     /// The address that was dialled; a cancel request goes to the same one.
     pub address: SocketAddr,
+    /// Whether the session is encrypted, and so a cancel request for it must be.
+    pub encrypted: bool,
 }
 
 impl<M> std::fmt::Debug for Session<M> {
@@ -250,9 +252,20 @@ impl<M> std::fmt::Debug for Session<M> {
     }
 }
 
-/// `name=value` settings as the startup packet's `options`, where a space or backslash is escaped.
+/// `name=value` settings as the startup packet's `options`, where the server splits on white space, so it
+/// and the backslash are escaped.
 fn options(settings: &[(String, String)]) -> String {
-    let escape = |text: &str| text.replace('\\', "\\\\").replace(' ', "\\ ");
+    let escape = |text: &str| {
+        let mut escaped = String::with_capacity(text.len());
+        for character in text.chars() {
+            // C's `isspace`, which has the vertical tab that `char::is_ascii_whitespace` lacks.
+            if matches!(character, ' ' | '\t'..='\r' | '\\') {
+                escaped.push('\\');
+            }
+            escaped.push(character);
+        }
+        escaped
+    };
     settings
         .iter()
         .map(|(name, value)| format!("-c {}={}", escape(name), escape(value)))
@@ -335,6 +348,7 @@ async fn open<M: Memory + Unpin>(
             loopback: is_loopback(address.ip()),
         }
     };
+    let encrypted = matches!(transport, Transport::Tls(_));
     let stream = BoundedStream::new(
         SignInStream::new(transport, policy),
         memory,
@@ -348,7 +362,44 @@ async fn open<M: Memory + Unpin>(
         client,
         connection,
         address,
+        encrypted,
     })
+}
+
+/// Asks the server to stop what the session behind `token` runs, over a connection of its own to
+/// the address the session dialled: the name is not looked up again (design 3).
+pub(crate) async fn cancel(
+    target: &Target,
+    address: SocketAddr,
+    encrypted: bool,
+    token: CancelToken,
+) -> Result<(), ConnectError> {
+    let send = async {
+        let mut stream = TcpStream::connect(address)
+            .await
+            .map_err(DialError::Connect)?;
+        let check = Check::of(target.ssl_mode).filter(|_| encrypted);
+        let transport = match check {
+            None => Transport::Plain(stream),
+            Some(check) => {
+                let tls = client_config(check, &target.roots)?;
+                if !request_tls(&mut stream).await.map_err(ConnectError::Tls)? {
+                    return Err(ConnectError::NoTls);
+                }
+                let stream = handshake(stream, tls, &target.host)
+                    .await
+                    .map_err(ConnectError::Tls)?;
+                Transport::Tls(Box::new(stream))
+            }
+        };
+        token
+            .cancel_query_raw(transport, Done(None))
+            .await
+            .map_err(ConnectError::Server)
+    };
+    tokio::time::timeout(target.timeout, send)
+        .await
+        .map_err(|_| ConnectError::TimedOut(target.timeout))?
 }
 
 /// Opens a session, dialling only addresses `allowed` accepts and reserving every message from `memory`.
@@ -361,31 +412,6 @@ pub async fn connect<M: Memory + Unpin>(
     memory: M,
 ) -> Result<Session<M>, ConnectError> {
     tokio::time::timeout(target.timeout, open(target, &allowed, memory))
-        .await
-        .map_err(|_| ConnectError::TimedOut(target.timeout))?
-}
-
-/// Asks the server at `address` to stop the statement the session of `token` is running. It goes over a
-/// connection of its own, encrypted as the session's was. The server answers nothing: success means only
-/// that the request was sent.
-///
-/// # Errors
-/// [`ConnectError`].
-pub async fn cancel(
-    target: &Target,
-    address: SocketAddr,
-    token: &CancelToken,
-) -> Result<(), ConnectError> {
-    let request = async {
-        let same = address.ip().to_canonical();
-        let check = Check::of(target.ssl_mode);
-        let (stream, ..) = transport(target, check, &|ip: IpAddr| ip == same).await?;
-        token
-            .cancel_query_raw(stream, Done(None))
-            .await
-            .map_err(ConnectError::Server)
-    };
-    tokio::time::timeout(target.timeout, request)
         .await
         .map_err(|_| ConnectError::TimedOut(target.timeout))?
 }

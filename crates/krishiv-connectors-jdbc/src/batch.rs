@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
-use arrow_schema::{ArrowError, SchemaRef};
+use arrow_schema::{ArrowError, DataType, SchemaRef};
 
 use crate::array::ArrayColumn;
 use crate::binary::ValueError;
@@ -20,6 +20,8 @@ const VALUE_OVERHEAD: usize = 16;
 /// What an array's bytes on the wire can grow to: a NULL element takes four there, and its slot
 /// in a builder up to sixteen.
 const ARRAY_GROWTH: usize = 4;
+/// `bit(n)` arrives eight bits to a byte and is held as one byte for each bit.
+const BITS_UNPACKED: usize = 8;
 
 /// How one column's fields are read.
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +30,15 @@ pub struct ReadAs {
     pub decoder: Decoder,
     /// The dimensions of an array column; 0 for a column that is not an array.
     pub dimensions: usize,
+}
+
+/// Whether a column of `data_type`, or its elements, holds wall times without a zone.
+fn is_ntz(data_type: &DataType) -> bool {
+    match data_type {
+        DataType::Timestamp(_, zone) => zone.is_none(),
+        DataType::List(element) => is_ntz(element.data_type()),
+        _ => false,
+    }
 }
 
 #[derive(Debug)]
@@ -83,6 +94,8 @@ pub enum BatchError {
 pub struct Batches {
     schema: SchemaRef,
     columns: Vec<Builder>,
+    /// For each column, the bytes held for one byte of its field.
+    unpacked: Vec<usize>,
     max_rows: usize,
     max_bytes: usize,
     rows: usize,
@@ -90,15 +103,15 @@ pub struct Batches {
 }
 
 impl Batches {
-    /// Batches of `schema`, its columns read as `columns` says, in order; `ntz` as in
-    /// [`Decoder::arrow_type`]. A schema without columns, as for a count, takes rows of any width.
+    /// Batches of `schema`, its columns read as `columns` says, in order. A column whose schema
+    /// type is a timestamp without a zone is read as `TIMESTAMP_NTZ`. A schema without columns, as
+    /// for a count, takes rows of any width.
     ///
     /// # Errors
     /// [`BatchError`] when there is not one [`ReadAs`] for each column of the schema.
     pub fn new(
         schema: SchemaRef,
         columns: &[ReadAs],
-        ntz: bool,
         max_rows: usize,
         max_bytes: usize,
     ) -> Result<Self, BatchError> {
@@ -108,10 +121,19 @@ impl Batches {
                 found: columns.len(),
             });
         }
+        let unpacked = columns
+            .iter()
+            .map(|read| match read.decoder {
+                Decoder::Bits => BITS_UNPACKED,
+                _ => 1,
+            })
+            .collect();
         let columns = columns
             .iter()
+            .zip(schema.fields())
             .enumerate()
-            .map(|(column, read)| {
+            .map(|(column, (read, field))| {
+                let ntz = is_ntz(field.data_type());
                 match read.dimensions {
                     0 => Column::new(read.decoder, ntz).map(Builder::Value),
                     dimensions => {
@@ -124,6 +146,7 @@ impl Batches {
         Ok(Self {
             schema,
             columns,
+            unpacked,
             max_rows,
             max_bytes,
             rows: 0,
@@ -152,7 +175,8 @@ impl Batches {
                 found: row.len(),
             });
         }
-        for (column, values) in self.columns.iter_mut().enumerate() {
+        let columns = self.columns.iter_mut().zip(&self.unpacked);
+        for (column, (values, unpacked)) in columns.enumerate() {
             let field = row.field(column);
             values
                 .append(field, clock)
@@ -163,7 +187,11 @@ impl Batches {
             };
             self.bytes = self
                 .bytes
-                .saturating_add(field.map_or(0, <[u8]>::len).saturating_mul(growth))
+                .saturating_add(
+                    field
+                        .map_or(0, <[u8]>::len)
+                        .saturating_mul(growth * unpacked),
+                )
                 .saturating_add(VALUE_OVERHEAD);
         }
         self.rows += 1;

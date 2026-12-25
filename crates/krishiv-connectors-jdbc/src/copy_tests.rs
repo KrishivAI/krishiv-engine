@@ -113,3 +113,13 @@ fn a_row_over_the_limit_is_refused_before_it_arrives() {
     long.extend(tuple(&[Some(&[7; 40]), Some(&[7; 40])]));
     assert_eq!(read(2, 64, &[&long]), Err(CopyError::RowTooLong(64)));
 }
+
+#[test]
+fn the_row_limit_does_not_count_the_header() {
+    let mut bytes = b"PGCOPY\n\xff\r\n\0".to_vec();
+    bytes.extend([0; 8]);
+    bytes.extend((-1_i16).to_be_bytes());
+    let (start, end) = bytes.split_at(12);
+    assert!(read(1, 8, &[&bytes]).is_ok());
+    assert!(read(1, 8, &[start, end]).is_ok());
+}

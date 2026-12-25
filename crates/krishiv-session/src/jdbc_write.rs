@@ -615,7 +615,9 @@ fn column_type(data_type: &DataType) -> Option<ColumnType> {
         DataType::Timestamp => ColumnType::Timestamp,
         DataType::TimestampNtz => ColumnType::TimestampNtz,
         DataType::Time { precision } => ColumnType::Time(*precision),
-        DataType::TimestampNanos { precision } => ColumnType::TimestampNanos(*precision),
+        DataType::TimestampNanos { precision } | DataType::TimestampNtzNanos { precision } => {
+            ColumnType::TimestampNanos(*precision)
+        }
         DataType::Array(array) => ColumnType::Array(Box::new(column_type(array.element_type())?)),
         _ => return None,
     })

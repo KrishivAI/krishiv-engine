@@ -130,7 +130,9 @@ async fn a_cancel_request_names_the_session() {
     let target = target(port, SslMode::Disable);
     let session = connect(&target, |_| true, Unlimited).await.unwrap();
     let token = session.client.cancel_token();
-    cancel(&target, session.address, &token).await.unwrap();
+    cancel(&target, session.address, session.encrypted, token)
+        .await
+        .unwrap();
     assert_eq!(server.await.unwrap(), CANCEL);
 }
 
@@ -149,7 +151,9 @@ async fn a_cancel_request_is_encrypted_as_the_session_was() {
     let target = target(port, SslMode::Require);
     let session = connect(&target, |_| true, Unlimited).await.unwrap();
     let token = session.client.cancel_token();
-    cancel(&target, session.address, &token).await.unwrap();
+    cancel(&target, session.address, session.encrypted, token)
+        .await
+        .unwrap();
     assert_eq!(server.await.unwrap(), CANCEL);
 }
 
@@ -157,6 +161,8 @@ async fn a_cancel_request_is_encrypted_as_the_session_was() {
 fn settings_are_escaped() {
     let settings = [("a".to_owned(), "b c\\".to_owned())];
     assert_eq!(options(&settings), "-c a=b\\ c\\\\");
+    let settings = [("a".to_owned(), "b\t\nc".to_owned())];
+    assert_eq!(options(&settings), "-c a=b\\\t\\\nc");
 }
 
 #[tokio::test]
@@ -177,10 +183,15 @@ async fn the_stream_checks_reach_the_caller_as_themselves() {
     server.await.unwrap();
 
     let (second, port) = listener().await;
-    let server = tokio::spawn(plain_server(
-        second,
-        vec![(b'R', authentication(0, &vec![0; 2 << 20]))],
-    ));
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = second.accept().await.unwrap();
+        startup(&mut stream).await;
+        // Only the header of a 2 MiB message: the length alone is refused.
+        let header = [&b"R"[..], &(2_i32 << 20).to_be_bytes()].concat();
+        stream.write_all(&header).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest).await;
+    });
     let too_large = connect(&target(port, SslMode::Disable), |_| true, Unlimited).await;
     assert!(
         matches!(
