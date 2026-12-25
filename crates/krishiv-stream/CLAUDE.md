@@ -55,6 +55,11 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   again, the replay, new epochs, `.end`. The session's only entry; `Stateless` is the
   `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
+- `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
+  `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
+  data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),
+  `timers.rs` timers and what is due, `group_state.rs` one state per group and its timeout, `overlay.rs` the writes since
+  the last commit over the state handle, `layout.rs` the key and value bytes (the table is in its module doc).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
   seam: `FrameInput::next` yields `(input index, frame)` and `barrier_cut`; `FrameStep::accept` then `next_output`
   one output at a time, each sent before the next is asked for (one output in flight per task); after a sent `Barrier`
