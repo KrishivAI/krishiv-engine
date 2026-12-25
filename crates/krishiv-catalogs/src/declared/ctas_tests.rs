@@ -138,3 +138,32 @@ fn a_ctas_of_an_existing_table_fails_or_is_skipped() {
     .unwrap();
     assert_eq!(posts(&server, TARGET), 0);
 }
+
+/// As Spark 4.1.0 with Iceberg 1.12.0 (run, see `hive_ddl_tests.rs`): without `USING` the table names no file format, and
+/// `NOT NULL` is the schema's `required`.
+#[test]
+fn a_rest_create_table_keeps_not_null_and_names_a_format_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = catalog(dir.path(), false);
+    let s = session(&server);
+    for using in ["", "USING iceberg", "USING parquet"] {
+        let sql = format!("CREATE TABLE lake.db.c (id BIGINT NOT NULL, d DATE) {using}");
+        run(&s, &sql).unwrap();
+    }
+    let bodies: Vec<Value> = server
+        .seen()
+        .iter()
+        .filter(|r| r.method == "POST" && path(r) == TABLES)
+        .map(|r| serde_json::from_str(&r.body).unwrap())
+        .collect();
+    let formats: Vec<_> = bodies
+        .iter()
+        .map(|b| b["properties"]["write.format.default"].as_str())
+        .collect();
+    assert_eq!(formats, [None, None, Some("parquet")]);
+    for body in &bodies {
+        let fields = body["schema"]["fields"].as_array().unwrap();
+        let required: Vec<_> = fields.iter().map(|f| f["required"].as_bool()).collect();
+        assert_eq!(required, [Some(true), Some(false)], "{body}");
+    }
+}

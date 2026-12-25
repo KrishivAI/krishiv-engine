@@ -43,6 +43,14 @@ pub(super) fn assign(
     // `INSERT .. BY NAME` also matches the fields of a nested struct by name (Spark's `reorderColumnsByName`).
     let names = by_name.then_some(case_sensitive);
     let eq = |a: &str, b: &str| names_match(a, b, case_sensitive);
+    for (at, name) in listed.iter().enumerate() {
+        if listed.iter().take(at).any(|before| eq(before, name)) {
+            return Err(krishiv_common::error::ColumnAlreadyExists {
+                column_name: format!("`{name}`"),
+            }
+            .into());
+        }
+    }
     let quoted_names = |names: Vec<&str>| {
         names
             .iter()

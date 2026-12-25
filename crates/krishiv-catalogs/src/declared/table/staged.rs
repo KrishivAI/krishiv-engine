@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::{RestCatalog, RestCommitter, RestTable, VendedOp};
 use crate::declared::rest_caller;
 use crate::iceberg_rest::LoadedTable;
+use crate::iceberg_rest::types::CatalogConfig;
 
 /// What the one commit of a staged table does before the write's own changes.
 pub(super) enum StagedCommit {
@@ -110,6 +111,7 @@ fn create_updates(metadata: &Value) -> Option<Vec<Value>> {
 impl RestCatalog {
     /// The table staged as `found`, loaded for writing its first rows: its committer makes the
     /// one commit that `commit` describes. Nothing of it is cached, as the catalog does not hold it yet.
+    /// `server` as in [`Self::keep`].
     ///
     /// # Errors
     /// An answer Krishiv cannot read, as a loaded table's.
@@ -119,6 +121,7 @@ impl RestCatalog {
         namespace: &[String],
         name: &str,
         mut found: LoadedTable,
+        server: Option<&CatalogConfig>,
         commit: StagedCommit,
     ) -> Result<LoadedDeclared, KrishivError> {
         // A staged table has no metadata file; only its directory is used.
@@ -128,7 +131,7 @@ impl RestCatalog {
                 found.location.trim_end_matches('/')
             )
         });
-        let loaded = Arc::new(self.keep(namespace, name, found, self.vended.drops())?);
+        let loaded = Arc::new(self.keep(namespace, name, found, server, self.vended.drops())?);
         let mut columns = Vec::new();
         let mut column_comments = std::collections::BTreeMap::new();
         for f in loaded

@@ -105,6 +105,30 @@ pub(super) fn class(e: &KrishivError) -> &'static str {
 }
 
 #[test]
+fn opens_end_on_few_blocking_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let _file = catalog_file(dir.path(), &table.metadata_location);
+    let uri = uri(dir.path());
+    for (threads, at_once) in super::read_tests::FEW_THREADS {
+        let s = session(
+            DeclMode::Embedded,
+            &[
+                ("krishiv.catalog.lake.type", "sql"),
+                ("krishiv.catalog.lake.uri", uri.as_str()),
+            ],
+            &[("krishiv.io.blockingThreads", threads)],
+        );
+        super::read_tests::every_open_ends(
+            s,
+            "SELECT id, name FROM lake.db.t",
+            at_once,
+            super::read_tests::pairs(&[(1, "a"), (2, "b"), (3, "c")]),
+        );
+    }
+}
+
+#[test]
 fn a_session_reads_a_table_of_the_file_and_sees_the_next_commit() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();

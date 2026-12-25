@@ -20,6 +20,8 @@ pub mod catalog;
 pub mod client;
 pub mod config;
 pub mod credentials;
+#[cfg(test)]
+mod drop_tests;
 pub mod error;
 #[cfg(test)]
 mod fixture_tests;

@@ -69,6 +69,7 @@ unity = [
     "tokio/sync",
     "dep:krishiv-store",
     "krishiv-store/cloud",
+    "dep:getrandom",
 ]
 
 # Test helpers for other crates' tests (`testing::serve_s3`, a loopback S3 stand-in, and `write_s3_table`).
@@ -119,6 +120,7 @@ tokio = { workspace = true, features = ["rt"], optional = true }
 reqwest = { workspace = true, features = ["rustls"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
 url = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 

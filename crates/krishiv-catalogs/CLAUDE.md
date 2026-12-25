@@ -22,9 +22,10 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/iceberg_hadoop/` `HadoopWarehouse`, Iceberg's file-system ("Hadoop") catalog layout, read-only
 - `src/opened.rs` the file or directory that is open goes through the location policy (`check_opened`, `anchored`)
 - `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns
-- `src/unity/` the Unity Catalog read-only client for the OSS UC REST API
+- `src/unity/` the Unity Catalog client for the OSS UC REST API; a drop renames to a private name first, never deletes by the table's own
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
+- `src/declared/store_options.rs` the store options `allowConfigKeys` lets an Iceberg REST catalog set
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
 - `src/declared/sql_commit.rs` `SqlPointerStore`, the connector's `PointerStore` over a SQL catalog's row
 - `src/declared/sql_ddl.rs` the DDL of a `sql` catalog; `src/declared/iceberg_ddl.rs` what CREATE and REPLACE TABLE, plain and `AS SELECT`, share with Hive and Glue

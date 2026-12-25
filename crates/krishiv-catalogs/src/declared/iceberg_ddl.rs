@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What CREATE TABLE and REPLACE TABLE of an Iceberg table share between the declared catalogs that keep a pointer
-//! to the current metadata file (Hive, Glue, the SQL catalog), and the threads their connector calls run on.
+//! to the current metadata file (Hive, Glue, the SQL catalog).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use krishiv_session::catalog_registry::{LoadedDeclared, ScanInputs};
 use krishiv_types::{StructField, StructType};
 
 use super::local_iceberg::staged;
-use super::unsupported;
+use super::table::on_io;
 
 /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` on `relation`.
 pub(super) fn refused(relation: &str, operation: &str) -> KrishivError {
@@ -86,11 +86,11 @@ async fn create_iceberg(
 ) -> Result<CreateOutcome, KrishivError> {
     let columns = struct_of(new.columns);
     let (io, paths) = (inputs.io.clone(), Arc::clone(&inputs.paths));
-    on_io(inputs, move |handle| {
+    on_io(inputs, "the new Iceberg table", async move {
         let table = NewTable::new(&new.location, &columns)
             .partitioned_by(&new.partition_columns)
             .with_properties(new.properties);
-        block_on(handle, create_table(creator.as_ref(), io, paths, table))
+        create_table(creator.as_ref(), io, paths, table).await
     })
     .await
 }
@@ -142,21 +142,19 @@ async fn replace_iceberg(
     let columns = struct_of(new.columns);
     let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
     let config = Arc::clone(&inputs.config);
-    on_io(inputs, move |handle| {
-        block_on(handle, async move {
-            let base = StagedBase::read(store, &registration, &config).await?;
-            let location = new.location.unwrap_or_else(|| base.location().to_owned());
-            let table = NewTable::new(&location, &columns)
-                .partitioned_by(&new.partition_columns)
-                .with_properties(new.properties);
-            let staged = Arc::new(base.replace(table)?);
-            if define {
-                Arc::clone(&staged)
-                    .commit_definition(&registration, &config)
-                    .await?;
-            }
-            Ok(staged)
-        })
+    on_io(inputs, "the replaced Iceberg table", async move {
+        let base = StagedBase::read(store, &registration, &config).await?;
+        let location = new.location.unwrap_or_else(|| base.location().to_owned());
+        let table = NewTable::new(&location, &columns)
+            .partitioned_by(&new.partition_columns)
+            .with_properties(new.properties);
+        let staged = Arc::new(base.replace(table)?);
+        if define {
+            Arc::clone(&staged)
+                .commit_definition(&registration, &config)
+                .await?;
+        }
+        Ok(staged)
     })
     .await
 }
@@ -297,45 +295,4 @@ fn already_exists(relation_name: String) -> KrishivError {
 pub(super) fn written(id: &TableIdent) -> String {
     let parts: Vec<String> = id.namespace.iter().chain([&id.name]).cloned().collect();
     krishiv_common::names::quote_parts(&parts)
-}
-
-/// Runs `work` on a blocking thread of the query's I/O runtime (the connectors' futures are not
-/// provably `Send`, so they are driven there with `block_on` on the handle `work` is given), else
-/// on the current runtime's, else here.
-pub(super) async fn on_io<T: Send + 'static>(
-    inputs: &ScanInputs,
-    work: impl FnOnce(Option<tokio::runtime::Handle>) -> Result<T, KrishivError> + Send + 'static,
-) -> Result<T, KrishivError> {
-    let handle = inputs
-        .io
-        .scheduler()
-        .runtime()
-        .cloned()
-        .or_else(|| tokio::runtime::Handle::try_current().ok());
-    match handle {
-        Some(h) => {
-            let inner = h.clone();
-            h.spawn_blocking(move || work(Some(inner)))
-                .await
-                .map_err(|_| {
-                    unsupported("the call to the catalog (it did not finish)".to_owned())
-                })?
-        }
-        None => work(None),
-    }
-}
-
-/// `open` driven to its end on `handle`, or on a runtime of its own.
-pub(super) fn block_on<T>(
-    handle: Option<tokio::runtime::Handle>,
-    open: impl std::future::Future<Output = Result<T, KrishivError>>,
-) -> Result<T, KrishivError> {
-    match handle {
-        Some(h) => h.block_on(open),
-        None => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| unsupported(format!("starting the request ({e})")))?
-            .block_on(open),
-    }
 }

@@ -246,8 +246,8 @@ impl Session {
             }
             None => (self.columns_of(t, original)?, None),
         };
-        // An Iceberg table keeps NOT NULL, of nested fields too; a query's columns declare none.
-        let iceberg = write.creates_iceberg() || is("iceberg");
+        // An Iceberg table keeps NOT NULL, of nested fields too. A CTAS declares no column and keeps none.
+        let iceberg = t.as_query.is_none() && (write.creates_iceberg() || is("iceberg"));
         let not_null = t
             .elements
             .iter()

@@ -15,7 +15,10 @@ use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_session::catalog_registry::IdentityKey;
 use krishiv_store::CacheScope;
 
-use super::{Key, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_identity, cache_scope};
+use super::{
+    Key, StoreOptions, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_identity,
+    cache_scope,
+};
 use crate::iceberg_rest::vended::VendedPrefix;
 
 fn user(name: &str, tenant: Option<&str>) -> Principal {
@@ -356,6 +359,7 @@ fn data_file_outside_vended_prefix_refused() {
             VendedPrefix::parse("s3://b/wh/t").unwrap(),
             VendedPrefix::parse("gs://g").unwrap(),
         ],
+        options: StoreOptions::default(),
         catalog: "cat".to_owned(),
         relation: "`cat`.`db`.`t`".to_owned(),
     };

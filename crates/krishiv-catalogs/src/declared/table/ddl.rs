@@ -175,6 +175,13 @@ impl RestCatalog {
         let Some((mut found, replacement)) = self.replacement(caller, info, mode).await? else {
             return Ok(None);
         };
+        // As a load: the store options of the catalog's own configuration apply here too.
+        let server = if self.allow_config_keys.is_empty() {
+            None
+        } else {
+            let who = rest_caller(caller);
+            Some(self.blocking(move |c| c.catalog_config_as(&who)).await?)
+        };
         found.metadata = replacement.metadata()?;
         if let Some(location) = found.metadata.get("location").and_then(|v| v.as_str()) {
             location.clone_into(&mut found.location);
@@ -196,6 +203,7 @@ impl RestCatalog {
             &info.ident.namespace,
             &info.ident.name,
             found,
+            server.as_ref(),
             commit,
         )
         .map(Some)
@@ -203,6 +211,10 @@ impl RestCatalog {
 }
 
 impl CallerWrite for RestCatalog {
+    fn creates_iceberg(&self) -> bool {
+        true
+    }
+
     fn create_namespace<'a>(
         &'a self,
         caller: &'a CatalogCaller,
@@ -306,10 +318,6 @@ impl CallerWrite for RestCatalog {
         true
     }
 
-    fn creates_iceberg(&self) -> bool {
-        true
-    }
-
     fn create_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
@@ -383,14 +391,29 @@ impl CallerWrite for RestCatalog {
                 }
                 Err(error) => return Err(error),
             };
-            let answer = self
-                .blocking(move |c| c.stage_create_table_as(&who, &namespace, &table, &body))
+            // As a load: the store options of the catalog's own configuration apply to a staged table too.
+            let with_config = !self.allow_config_keys.is_empty();
+            let (answer, server) = self
+                .blocking(move |c| {
+                    let answer = c.stage_create_table_as(&who, &namespace, &table, &body)?;
+                    let server = (with_config && matches!(answer, Staged::Table(_)))
+                        .then(|| c.catalog_config_as(&who))
+                        .transpose()?;
+                    Ok((answer, server))
+                })
                 .await?;
             match answer {
                 Staged::Table(found) => {
                     let commit = StagedCommit::Create(found.metadata.clone());
-                    self.staged_table(caller, &id.namespace, &id.name, *found, commit)
-                        .map(Some)
+                    self.staged_table(
+                        caller,
+                        &id.namespace,
+                        &id.name,
+                        *found,
+                        server.as_ref(),
+                        commit,
+                    )
+                    .map(Some)
                 }
                 Staged::Exists if mode == CreateMode::IgnoreIfExists => Ok(None),
                 Staged::Exists => Err(TableOrViewAlreadyExists {
