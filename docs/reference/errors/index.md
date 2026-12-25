@@ -1849,6 +1849,8 @@ Krishiv raises.
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
 | [`KRISHIV_OBSERVATION_REUSED`](krishiv.md#krishiv_observation_reused) | `42K0E` |
 | [`KRISHIV_OPERATION_LIMIT`](krishiv.md#krishiv_operation_limit) | `53400` |
+| [`KRISHIV_PARQUET_DECRYPTION_FAILED`](krishiv.md#krishiv_parquet_decryption_failed) | `KD001` |
+| [`KRISHIV_PARQUET_KEY_UNAVAILABLE`](krishiv.md#krishiv_parquet_key_unavailable) | `42704` |
 | [`KRISHIV_PYTHON_ARTIFACT_REFUSED`](krishiv.md#krishiv_python_artifact_refused) | `22023` |
 | [`KRISHIV_PYTHON_DATA_SOURCE_LIMIT`](krishiv.md#krishiv_python_data_source_limit) | `53400` |
 | [`KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH`](krishiv.md#krishiv_python_udf_eval_type_mismatch) | `39000` |
@@ -1874,6 +1876,8 @@ Krishiv raises.
 | [`KRISHIV_ROLE_NOT_FOUND`](krishiv.md#krishiv_role_not_found) | `42704` |
 | [`KRISHIV_ROW_TOO_LARGE_TO_READ`](krishiv.md#krishiv_row_too_large_to_read) | `54000` |
 | [`KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE`](krishiv.md#krishiv_sample_fraction_out_of_range) | `22023` |
+| [`KRISHIV_SECRET_NOT_FOUND`](krishiv.md#krishiv_secret_not_found) | `42704` |
+| [`KRISHIV_SECRET_UNAVAILABLE`](krishiv.md#krishiv_secret_unavailable) | `08000` |
 | [`KRISHIV_SERVER_DRAINING`](krishiv.md#krishiv_server_draining) | `08004` |
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
 | [`KRISHIV_SESSION_MODE_NOT_ALLOWED`](krishiv.md#krishiv_session_mode_not_allowed) | `42501` |

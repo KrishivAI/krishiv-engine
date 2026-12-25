@@ -740,6 +740,22 @@ SQLSTATE `53400`.
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
 ~~~
 
+## KRISHIV_PARQUET_DECRYPTION_FAILED
+
+SQLSTATE `KD001`.
+
+~~~text
+The encrypted Parquet file could not be decrypted: <reason>.
+~~~
+
+## KRISHIV_PARQUET_KEY_UNAVAILABLE
+
+SQLSTATE `42704`.
+
+~~~text
+The encryption key <keyId> of a Parquet file is not available: <reason>.
+~~~
+
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
 
 SQLSTATE `22023`.
@@ -938,6 +954,22 @@ SQLSTATE `22023`.
 
 ~~~text
 requirement failed: Sampling fraction (<fraction>) must be on interval [0, 1] without replacement
+~~~
+
+## KRISHIV_SECRET_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`).
+~~~
+
+## KRISHIV_SECRET_UNAVAILABLE
+
+SQLSTATE `08000`.
+
+~~~text
+The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason.
 ~~~
 
 ## KRISHIV_SERVER_DRAINING
