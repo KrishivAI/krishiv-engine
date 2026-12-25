@@ -364,6 +364,9 @@ impl<'s> Parser<'s> {
                 span: self.span_from(start),
             });
         }
+        if self.at_index_action() {
+            return self.index_action();
+        }
         if self.kw_at(0, "CREATE") || self.kw_at(0, "REPLACE") {
             return self.alter_create_ref(start);
         }

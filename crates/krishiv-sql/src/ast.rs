@@ -214,6 +214,8 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// `SHOW INDEXES FROM|IN table` (a Krishiv extension, as the Lance connector for Spark has it).
+    ShowIndexes(ShowIndexes),
 }
 
 impl Statement {
@@ -269,6 +271,7 @@ impl Statement {
             Self::AccessControl(a) => a.span,
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
+            Self::ShowIndexes(s) => s.span,
         }
     }
 }
