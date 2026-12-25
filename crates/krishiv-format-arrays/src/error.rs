@@ -7,7 +7,7 @@ use krishiv_io::FormatError;
 /// Longest name from a file repeated in an error.
 const MAX_NAME: usize = 64;
 
-/// The metadata of a store cannot be decoded.
+/// The metadata of a store or file cannot be decoded.
 pub(crate) fn bad_metadata(reason: impl Into<String>) -> FormatError {
     FormatError::CorruptFooter(reason.into())
 }
@@ -15,6 +15,14 @@ pub(crate) fn bad_metadata(reason: impl Into<String>) -> FormatError {
 /// A chunk or shard cannot be decoded.
 pub(crate) fn bad_chunk(reason: impl Into<String>) -> FormatError {
     FormatError::Corrupt(reason.into())
+}
+
+/// The chunk decodes to more than the caller allows.
+pub(crate) fn too_large(codec: &str, limit: usize) -> FormatError {
+    FormatError::ChunkTooLarge {
+        codec: codec.to_owned(),
+        limit,
+    }
 }
 
 /// The store uses something this reader does not support.

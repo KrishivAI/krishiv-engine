@@ -7,8 +7,8 @@
 
 use krishiv_io::FormatResult;
 
-use super::bounded;
-use crate::error::{bad_chunk, unsupported};
+use crate::bounded;
+use crate::error::{bad_chunk, too_large, unsupported};
 
 const HEADER: usize = 16;
 const BYTE_SHUFFLE: u8 = 0x1;
@@ -37,7 +37,7 @@ fn corrupt() -> krishiv_io::FormatError {
 }
 
 /// The bytes of the frame `src`, of which there may be at most `cap`.
-pub(super) fn decode(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
+pub(crate) fn decode(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     let (Some(&flags), Some(&type_size)) = (src.get(2), src.get(3)) else {
         return Err(corrupt());
     };
@@ -47,7 +47,7 @@ pub(super) fn decode(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     let stored_size = length_at(src, 12)?;
     let src = src.get(..stored_size).ok_or_else(corrupt)?;
     if total > cap {
-        return Err(super::too_large("blosc", cap));
+        return Err(too_large("blosc", cap));
     }
     if total == 0 {
         return Ok(Vec::new());
@@ -150,7 +150,7 @@ fn fill(out: &mut [u8], bytes: &[u8]) -> usize {
 
 /// Puts byte `b` of element `i`, stored at `b * elements + i`, back. Bytes
 /// after the last whole element are not shuffled.
-pub(super) fn unshuffle(src: &[u8], size: usize, out: &mut [u8]) {
+pub(crate) fn unshuffle(src: &[u8], size: usize, out: &mut [u8]) {
     let elements = out.len() / size;
     let whole = elements * size;
     if elements > 0 {

@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use krishiv_io::FormatResult;
 use serde_json::{Map, Value};
 
-use crate::assemble::Elements;
 use crate::codec::CodecChain;
 use crate::dtype::ElementType;
+use crate::elements::Elements;
 use crate::error::bad_metadata;
 use crate::grid::{ChunkGrid, ChunkKeys};
 

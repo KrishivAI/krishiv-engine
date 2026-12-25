@@ -177,8 +177,8 @@ mod tests {
 
     use super::super::NodeMeta;
     use super::{node, parse};
-    use crate::assemble::Elements;
     use crate::dtype::ElementType;
+    use crate::elements::Elements;
 
     fn array() -> Value {
         json!({
