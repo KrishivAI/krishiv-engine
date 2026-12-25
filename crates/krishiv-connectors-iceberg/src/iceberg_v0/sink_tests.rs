@@ -212,7 +212,11 @@ impl ExecNode for Write {
     }
 }
 
-/// A source of `batches`, one per driver (so as many drivers as batches),
+/// The compute threads of a test's query, whatever the machine has: a query runs at most this many
+/// drivers.
+const DRIVERS: usize = 4;
+
+/// A source of `batches`, one per driver (so as many drivers as batches, at most [`DRIVERS`]),
 /// that never ends after them when `stall`.
 pub(super) struct PerDriver {
     pub(super) schema: SchemaRef,
@@ -228,6 +232,10 @@ impl Source for PerDriver {
         Ok(Arc::new(std::sync::atomic::AtomicUsize::new(0)))
     }
     fn max_parallelism(&self, _global: &GlobalState) -> usize {
+        assert!(
+            self.batches.len() <= DRIVERS,
+            "a batch without a driver is never read"
+        );
         self.batches.len()
     }
     fn local_state(
@@ -380,7 +388,11 @@ pub(super) fn run_in(
         ExecConfig::default(),
         Arc::clone(&pool),
     );
-    let runner = QueryRunner::new(TokioExecutor::new(&ExecutorConfig::default()).unwrap());
+    let executor = ExecutorConfig {
+        compute_threads: DRIVERS,
+        ..ExecutorConfig::default()
+    };
+    let runner = QueryRunner::new(TokioExecutor::new(&executor).unwrap());
     let node = Arc::new(Write {
         input: Arc::new(Scan(input)),
         sink,

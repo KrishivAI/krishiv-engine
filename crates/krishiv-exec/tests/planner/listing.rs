@@ -155,3 +155,52 @@ fn a_query_reads_each_footer_once_when_the_cache_is_too_small() {
         "{reads} footer reads for {FILES} files"
     );
 }
+
+/// A driver that reads several files reads each footer once even when neither the cache nor the
+/// table keeps it: the footer read ahead of the next file is held until that file is opened.
+#[test]
+fn a_footer_read_ahead_is_not_read_again() {
+    use krishiv_exec::ExecutorConfig;
+    use krishiv_memory::{MemoryConfig, TreePool};
+    use std::sync::atomic::Ordering;
+
+    // Enough for several files in each of the table's partitions: a file is read ahead only of
+    // another one of its morsel.
+    const FILES: usize = 60;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/planner/t.parquet");
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..FILES).map(|i| format!("part-{i:03}.parquet")).collect();
+    for n in &names {
+        std::fs::copy(&fixture, dir.path().join(n)).unwrap();
+    }
+    // On, but with room for no footer.
+    let io_config = krishiv_io::IoConfig {
+        metadata_cache_bytes: 1,
+        ..krishiv_io::IoConfig::default()
+    };
+    let (tables, io) =
+        super::tpch::parquet_files_io(dir.path(), &[("v", names)], true, &[], io_config, &rt);
+    let plan = tables.plan_sql("SELECT sum(id) FROM v").unwrap();
+    drop(tables.files[0].take_footers());
+    assert_eq!(
+        io.scheduler().pinned_metadata_bytes(),
+        0,
+        "no one holds the footers"
+    );
+
+    let misses = || io.counters().cache_misses.load(Ordering::Relaxed);
+    let before = misses();
+    // One driver, so it reads all the files.
+    let one = ExecutorConfig {
+        compute_threads: 1,
+        ..ExecutorConfig::default()
+    };
+    let out = super::run_on(&plan, &TreePool::new(&MemoryConfig::default()), &one).0;
+    assert_eq!(rows(&out.unwrap()), [(36 * FILES).to_string()]);
+    assert_eq!(misses() - before, FILES as u64);
+}
