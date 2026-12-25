@@ -78,18 +78,12 @@ fn refused(confs: &[&str]) -> String {
 /// Design P3-T067 §2.3: declarations are parsed and checked at startup, and a refusal stops it.
 #[test]
 fn catalog_declarations_are_checked_at_startup() {
-    // A type no factory of this build builds is refused by name, never skipped.
-    let err = refused(&[
-        "krishiv.catalog.h.type=hive",
-        "krishiv.catalog.h.uri=thrift://metastore:9083",
-    ]);
-    assert!(err.contains("`hive`") && err.contains("`h`"), "{err}");
+    // A type no factory of this build builds is refused by name, never skipped (no server build has one for `memory`).
+    let err = refused(&["krishiv.catalog.h.type=memory"]);
+    assert!(err.contains("`memory`") && err.contains("`h`"), "{err}");
     // In any letter case (review 58a2 B1): never dropped, never a silently wider catalog.
-    let err = refused(&[
-        "KRISHIV.CATALOG.h.type=hive",
-        "krishiv.catalog.h.uri=thrift://metastore:9083",
-    ]);
-    assert!(err.contains("`hive`"), "{err}");
+    let err = refused(&["KRISHIV.CATALOG.h.type=memory"]);
+    assert!(err.contains("`memory`"), "{err}");
     let err = refused(&[
         "krishiv.catalog.lake.type=iceberg-rest",
         "krishiv.catalog.lake.uri=https://catalog.example.com/api",
@@ -98,12 +92,15 @@ fn catalog_declarations_are_checked_at_startup() {
     if cfg!(feature = "catalog-iceberg-rest") {
         assert!(err.contains("empty tenant list"), "{err}");
     }
-    let err = refused(&[
-        "Spark.SQL.Catalog.h=org.apache.iceberg.spark.SparkCatalog",
-        "spark.sql.catalog.h.type=hive",
-        "spark.sql.catalog.h.uri=thrift://metastore:9083",
-    ]);
-    assert!(err.contains("`hive`"), "{err}");
+    // With `catalog-hive` this declaration is accepted and the server would run on.
+    if !cfg!(feature = "catalog-hive") {
+        let err = refused(&[
+            "Spark.SQL.Catalog.h=org.apache.iceberg.spark.SparkCatalog",
+            "spark.sql.catalog.h.type=hive",
+            "spark.sql.catalog.h.uri=thrift://metastore:9083",
+        ]);
+        assert!(err.contains("`hive`"), "{err}");
+    }
     // Spark's default-catalog key in any letter case reaches the registry (review 58a2 N3): a
     // default no declaration names stops startup.
     let err = refused(&["SPARK.SQL.DEFAULTCATALOG=nosuch"]);
@@ -1260,6 +1257,50 @@ fn tls_serves_the_admin_listener_and_reloads_on_sighup() {
     let (leaf, answer) = tls_healthz_on(before);
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert_eq!(leaf, first, "the old connection keeps its certificate");
+    let _ = server.child.kill();
+}
+
+/// A Secret mounted by Kubernetes: `tls.crt` and `tls.key` lead through `..data` to a dated directory, and
+/// an update swaps `..data`. The new pair is served with no signal.
+#[cfg(unix)]
+#[test]
+fn tls_follows_a_swapped_kubernetes_secret() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mount = dir.path().join("tls");
+    let version = |name: &str, fixture: &str| {
+        let to = mount.join(name);
+        std::fs::create_dir_all(&to).expect("version directory");
+        std::fs::copy(tls_fixture(&format!("{fixture}.pem")), to.join("tls.crt")).expect("cert");
+        let key = to.join("tls.key");
+        std::fs::copy(tls_fixture(&format!("{fixture}.key")), &key).expect("key");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    };
+    version("..1", "server");
+    symlink("..1", mount.join("..data")).expect("..data");
+    for file in ["tls.crt", "tls.key"] {
+        symlink(format!("..data/{file}"), mount.join(file)).expect("link");
+    }
+    let conf = [
+        format!("krishiv.server.tls.certFile={}/tls.crt", mount.display()),
+        format!("krishiv.server.tls.keyFile={}/tls.key", mount.display()),
+    ];
+    let mut server = start_with(dir.path(), &conf);
+    let first = std::fs::read(tls_fixture("server.der")).expect("der");
+    assert_eq!(tls_healthz(&server.admin).0, first);
+    version("..2", "server2");
+    symlink("..2", mount.join("..data_tmp")).expect("..data_tmp");
+    std::fs::rename(mount.join("..data_tmp"), mount.join("..data")).expect("swap");
+    let second = std::fs::read(tls_fixture("server2.der")).expect("der 2");
+    let start = Instant::now();
+    while tls_healthz(&server.admin).0 != second {
+        // The files are looked at every 10 s.
+        assert!(
+            start.elapsed() < Duration::from_secs(40),
+            "the swapped Secret was not loaded"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let _ = server.child.kill();
 }
 
