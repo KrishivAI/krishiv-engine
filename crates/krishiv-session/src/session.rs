@@ -25,9 +25,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{FileReads, LocalPaths, ObjectPaths, PathLocator as _};
 use krishiv_exec::physical::{SpillScopes, WorkerContext, WritePlan};
 use krishiv_exec::planner::{PhysicalPlan, PhysicalPlanner, PlanningContext, ProviderStatistics};
-use krishiv_exec::{
-    ExecConfig, Executor, MetricsSnapshot, QueryContext, QueryId, Scheduler, WorkloadClass,
-};
+use krishiv_exec::{ExecConfig, Executor, QueryContext, QueryId, Scheduler, WorkloadClass};
 use krishiv_io::{
     DirectoryWrite, IoScheduler, SaveMode, StoreId, StoreRegistry, is_spark_file_source,
     parse_object_url,
@@ -1941,23 +1939,6 @@ impl Session {
                 Ok((stream, query, row_id))
             }
         }
-    }
-
-    /// The engine's metrics snapshot: the folded series of ended queries
-    /// plus the gauges read now. Query series appear only when
-    /// `krishiv.metrics.enabled` was true as the queries ran. Only queries
-    /// that reached execution are counted: statements that fail in parsing,
-    /// analysis or an access check are not.
-    ///
-    /// ```
-    /// let session = krishiv_session::Session::new()?;
-    /// let snapshot = session.metrics();
-    /// assert!(snapshot.gauges.iter().any(|g| g.name == "krishiv.build.info"));
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn metrics(&self) -> MetricsSnapshot {
-        self.state.runtime.metrics.snapshot()
     }
 }
 
