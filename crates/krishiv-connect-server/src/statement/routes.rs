@@ -413,6 +413,8 @@ enum ReadFailure {
     Internal(KrishivError),
     /// More list or map elements than a JSON answer holds: Arrow serves it.
     TooManyElements,
+    /// A kept chunk could not be fetched from the object store: `503`, as for Arrow.
+    Unavailable(KrishivError),
 }
 
 fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
@@ -434,6 +436,11 @@ async fn read_json(
     let id = record.id.clone();
     let chunks = manifest.chunks.len();
     let types: Vec<_> = manifest.columns.iter().map(|c| c.spark.clone()).collect();
+    match fetch_missing(inner, &id, 0..chunks).await {
+        Ok(true) => {}
+        Ok(false) => return Err(ReadFailure::Gone),
+        Err(e) => return Err(ReadFailure::Unavailable(e)),
+    }
     // The permit moves into the job: a request dropped mid-read leaves the read running, and its
     // slot stays taken until the job ends.
     tokio::task::spawn_blocking(move || {
@@ -480,7 +487,7 @@ async fn statement_answer(inner: &Arc<StatementInner>, record: &Record) -> Respo
         }
         Ok(None) => json_response(StatusCode::OK, &record.to_json(&snapshot, ttl, None)),
         Err(failure) => {
-            if let ReadFailure::Internal(e) = failure {
+            if let ReadFailure::Internal(e) | ReadFailure::Unavailable(e) = failure {
                 tracing::error!(statement_id = %record.id, error = %e, "inline result rows");
             }
             // The result may have been removed since the state was read: answer the state now.
@@ -1117,6 +1124,9 @@ async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) 
                 Err(ReadFailure::Gone) => gone(id),
                 Err(ReadFailure::Internal(e)) => internal_error(&e),
                 Err(ReadFailure::TooManyElements) => too_large_for_json(&manifest),
+                Err(ReadFailure::Unavailable(e)) => {
+                    error_response(StatusCode::SERVICE_UNAVAILABLE, &e)
+                }
             }
         }
         None if accepted(&parts.headers, &[Format::Json]).is_some() => {
