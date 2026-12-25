@@ -432,8 +432,9 @@ pub enum RunTrigger {
 pub struct RunRequest {
     /// Which pipeline.
     pub key: PipelineKey,
-    /// Members to refresh; empty with no other selection means all. A
-    /// selection runs exactly the datasets it names, as in Spark.
+    /// Members to refresh; empty with no other selection means all. A run
+    /// also refreshes the members downstream of a selected one, so that readers see one state;
+    /// Spark runs only the named datasets.
     pub refresh_selection: Vec<DatasetName>,
     /// Members to fully refresh.
     pub full_refresh_selection: Vec<DatasetName>,

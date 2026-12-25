@@ -28,9 +28,12 @@ const MAX_UNREFRESHED_VERSIONS: usize = 1_000;
 
 /// Whether runs of a pipeline start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[expect(
-    dead_code,
-    reason = "pause and stop come with the lifecycle (M4 commit 5)"
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "pause and stop come with the lifecycle (M4 commit 5)"
+    )
 )]
 pub(crate) enum PipelineState {
     #[default]

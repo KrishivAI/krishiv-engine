@@ -325,3 +325,7 @@ fn joined(one: &Selections, other: &Selections, members: &BTreeSet<DatasetName>)
         full_refresh_all: false,
     }
 }
+
+#[cfg(test)]
+#[path = "runs_tests.rs"]
+mod tests;
