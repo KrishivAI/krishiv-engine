@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
+use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_ipc::CompressionType;
 use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::{IpcWriteOptions, StreamWriter};
@@ -106,7 +106,7 @@ fn write_stream(schema: &SchemaRef, batches: &[RecordBatch]) -> Result<Vec<u8>, 
 pub fn decode_segment(bytes: &[u8]) -> Result<Segment, CheckpointFileError> {
     let (reader, head, schema) = open(bytes)?;
     let batches = reader
-        .map(|b| b.and_then(|b| b.with_schema(Arc::clone(&schema))))
+        .map(|b| b.and_then(|b| with_receiver_schema(&b, &schema)))
         .collect::<Result<Vec<_>, _>>()
         .map_err(body_error)?;
     let rows: u64 = batches.iter().map(|b| b.num_rows() as u64).sum();
@@ -121,6 +121,17 @@ pub fn decode_segment(bytes: &[u8]) -> Result<Segment, CheckpointFileError> {
         schema,
         batches,
     })
+}
+
+/// Gives a batch the receiver's schema: the same fields, without the segment's own metadata.
+///
+/// `RecordBatch::with_schema` refuses this, because it only ever adds metadata.
+fn with_receiver_schema(
+    batch: &RecordBatch,
+    schema: &SchemaRef,
+) -> Result<RecordBatch, ArrowError> {
+    let rows = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+    RecordBatch::try_new_with_options(Arc::clone(schema), batch.columns().to_vec(), &rows)
 }
 
 /// Checks a segment file and reads only what it says about itself.

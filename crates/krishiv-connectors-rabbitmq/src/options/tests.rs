@@ -309,6 +309,14 @@ fn a_login_is_complete() {
     let key = ("tlsClientKey", "hunter2");
     refused(of(&[certificate]), &["tlsClientKey"]);
     refused(of(&[key]), &["tlsClientCertificate"]);
+    // The name of a file is refused here, not at the first connection.
+    refused(of(&[certificate, key]), &["tlsClientCertificate", "PEM"]);
+    let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    let certificate = ("tlsClientCertificate", pem);
+    refused(
+        of(&[certificate, key, ("tlsCaCertificate", "/etc/ca.pem")]),
+        &["tlsCaCertificate", "PEM"],
+    );
     assert!(
         of(&[certificate, key])
             .unwrap()

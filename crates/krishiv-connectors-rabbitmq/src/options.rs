@@ -13,7 +13,7 @@ use krishiv_stream::inbox::receive::InboxLimits;
 use serde_json::Value;
 
 use crate::broker::Settings;
-use crate::connect::{Login, Tls, Wire, service_url};
+use crate::connect::{Login, Tls, Wire, holds_certificates, service_url};
 use crate::error::RabbitError;
 
 /// The name of the format.
@@ -442,6 +442,13 @@ fn connection<'a>(get: &impl Fn(&str) -> Option<&'a str>, wire: Wire) -> Result<
         }
         (None, None) => None,
     };
+    // Said here, not at the first connection.
+    for name in ["tlsCaCertificate", "tlsClientCertificate"] {
+        if get(name).is_some_and(|pem| !holds_certificates(pem)) {
+            let reason = "it must be the text of PEM certificates, not the name of a file";
+            return Err(invalid(name, REDACTED, reason));
+        }
+    }
     let (user, password) = (get("username"), get("password"));
     match (user, password) {
         (Some(_), None) => return Err(invalid("password", "", "`username` needs it")),

@@ -133,6 +133,11 @@ async fn a_commit_deletes_what_was_read_except_the_last_segment() {
     let (source, _alive) = open(&mut rig, &[&[&[1], &[2], &[3]]]).await;
     assert!(source.committed_is_destructive() && source.replayable());
     assert!(source.refuses_bounded_triggers());
+    // The segments were written behind the receiver's back: a cut finds them.
+    assert_eq!(
+        cut_at(&source, &[], &ReadLimit::All).await,
+        offsets(&[(0, 4)])
+    );
     let full = source.state.backlog();
     source.committed(&offsets(&[(0, 2)])).await.unwrap();
     assert_eq!(rig.files(0).await, [2, 3]);
