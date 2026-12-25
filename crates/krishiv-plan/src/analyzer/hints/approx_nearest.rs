@@ -84,7 +84,9 @@ impl Hints {
             PlanNode::Scan(s) => match &s.source {
                 ReadSource::Table { name, .. } => name.clone(),
                 // Neither a file read nor a local relation has a table name.
-                ReadSource::Files { .. } | ReadSource::Local(_) => Vec::new(),
+                ReadSource::Files { .. } | ReadSource::Local(_) | ReadSource::Connector { .. } => {
+                    Vec::new()
+                }
             },
             PlanNode::CteRef(r) => vec![r.name.clone()],
             PlanNode::WithCte { .. } => return Arc::clone(p),
