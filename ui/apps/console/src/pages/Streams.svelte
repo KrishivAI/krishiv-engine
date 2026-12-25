@@ -77,7 +77,6 @@
     { key: "state", label: "State" },
     { key: "lag", label: "Lag", num: true },
     { key: "watermark", label: "Watermark lag", num: true },
-    { key: "freshness", label: "Freshness", num: true },
     { key: "throughput", label: "Throughput" },
     { key: "checkpoint", label: "Checkpoint", wrap: true },
     { key: "pressure", label: "Backpressure", num: true },
@@ -114,8 +113,9 @@
           <div class="text-xs text-muted-foreground">progress {elapsed(s.last_progress_at, now)} ago</div>
         {/if}
       {:else if c.key === "lag"}{count(s.source_lag)}
-      {:else if c.key === "watermark"}{ms(s.watermark_lag_ms)}
-      {:else if c.key === "freshness"}{ms(s.freshness_ms)}
+      {:else if c.key === "watermark"}
+          {ms(s.watermark_lag_ms)}
+          <div class="text-xs whitespace-nowrap text-muted-foreground">fresh {ms(s.freshness_ms)}</div>
       {:else if c.key === "throughput"}
         <span class="mono">{rate(s.input_rows_per_sec)}</span>
         {#if points(rates[s.stream_id])}
