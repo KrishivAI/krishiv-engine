@@ -25,7 +25,8 @@ pub(super) struct Mapped {
 pub(super) struct MappingEdits {
     /// The present name of each field that was renamed or otherwise updated.
     pub(super) updated: HashMap<i32, String>,
-    /// The fields added under each parent; `None` is the top level.
+    /// The fields added under each parent; `None` is the top level. No edit is of a field inside one of these: a
+    /// statement does not reach into a column it adds itself.
     pub(super) added: HashMap<Option<i32>, Vec<Mapped>>,
 }
 

@@ -2,8 +2,9 @@
 //! The column changes of an `ALTER TABLE`, applied in order to a working copy of the table's current schema (Iceberg's
 //! `SchemaUpdate`, with the checks Spark's analyzer makes before it).
 //!
-//! A field that stays keeps its id; a new one takes the next id after the table's last. Names are matched ignoring
-//! case, as Spark resolves them.
+//! A field that stays keeps its id; a new one takes the next id after the table's last. Names are matched as
+//! `spark.sql.caseSensitive` says; ignoring case, a name that fits several fields is refused, as in Spark's
+//! `StructType.findNestedField`.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -13,9 +14,9 @@ use iceberg::spec::{
     VariantType,
 };
 use krishiv_common::error::{
-    CannotUpdateFieldArrayType, CannotUpdateFieldIntervalType, CannotUpdateFieldMapType,
-    CannotUpdateFieldStructType, ColumnAlreadyExists, FieldAlreadyExists, FieldNotFound,
-    InvalidFieldName, KrishivError, LegacyErrorTemp2330, NotSupportedChangeColumn,
+    AmbiguousColumnOrField, CannotUpdateFieldArrayType, CannotUpdateFieldIntervalType,
+    CannotUpdateFieldMapType, CannotUpdateFieldStructType, ColumnAlreadyExists, FieldAlreadyExists,
+    FieldNotFound, InvalidFieldName, KrishivError, LegacyErrorTemp2330, NotSupportedChangeColumn,
     UnresolvedColumnWithSuggestion,
 };
 use krishiv_common::names::quote_parts;
@@ -66,6 +67,8 @@ enum Miss {
     Missing,
     /// The first `n` names lead to something that has no such fields.
     NotStruct(usize),
+    /// A name fits `n` fields.
+    Ambiguous(usize),
 }
 
 impl Field {
@@ -167,15 +170,17 @@ impl Node {
         })
     }
 
-    fn locate(&self, path: &[String]) -> Result<Vec<Step>, Miss> {
+    fn locate(&self, path: &[String], case_sensitive: bool) -> Result<Vec<Step>, Miss> {
         let mut node = self;
         let mut steps = Vec::with_capacity(path.len());
         for (depth, name) in path.iter().enumerate() {
             let step = match node {
-                Self::Struct(fields) => Step::Field(position(fields, name).ok_or(Miss::Missing)?),
-                Self::List(_) if equals_ignore_case(name, "element") => Step::Element,
-                Self::Map(..) if equals_ignore_case(name, "key") => Step::Key,
-                Self::Map(..) if equals_ignore_case(name, "value") => Step::Value,
+                Self::Struct(fields) => {
+                    Step::Field(position(fields, name, case_sensitive)?.ok_or(Miss::Missing)?)
+                }
+                Self::List(_) if name == "element" => Step::Element,
+                Self::Map(..) if name == "key" => Step::Key,
+                Self::Map(..) if name == "value" => Step::Value,
                 _ => return Err(Miss::NotStruct(depth)),
             };
             node = &node.child(step).ok_or(Miss::Missing)?.node;
@@ -185,16 +190,23 @@ impl Node {
     }
 }
 
-fn position(fields: &[Field], name: &str) -> Option<usize> {
-    fields
-        .iter()
-        .position(|f| equals_ignore_case(&f.name, name))
+/// The field called `name`; more than one is a [`Miss::Ambiguous`].
+fn position(fields: &[Field], name: &str, case_sensitive: bool) -> Result<Option<usize>, Miss> {
+    let fits = |f: &Field| f.name == name || (!case_sensitive && equals_ignore_case(&f.name, name));
+    let mut found = fields.iter().enumerate().filter(|(_, f)| fits(f));
+    let first = found.next().map(|(i, _)| i);
+    match found.count() {
+        0 => Ok(first),
+        more => Err(Miss::Ambiguous(more + 1)),
+    }
 }
 
 /// The working schema of one attempt and what the changes did to it.
 pub(super) struct Columns<'a> {
     table: &'a str,
     base: &'a SchemaRef,
+    /// `spark.sql.caseSensitive` of the statement.
+    case_sensitive: bool,
     /// The columns, as a struct.
     root: Node,
     last_id: i32,
@@ -209,10 +221,16 @@ pub(super) struct Columns<'a> {
 }
 
 impl<'a> Columns<'a> {
-    pub(super) fn new(table: &'a str, base: &'a SchemaRef, last_column_id: i32) -> Self {
+    pub(super) fn new(
+        table: &'a str,
+        base: &'a SchemaRef,
+        last_column_id: i32,
+        case_sensitive: bool,
+    ) -> Self {
         Self {
             table,
             base,
+            case_sensitive,
             root: root_of(base),
             last_id: last_column_id,
             new_ids: HashSet::new(),
@@ -314,8 +332,14 @@ impl<'a> Columns<'a> {
             }
             TableChange::DeleteColumn { path, if_exists } => return self.delete(path, *if_exists),
             TableChange::DeleteAllColumns => {
+                // By id: two names may differ only in case.
                 for field in self.base.as_struct().fields() {
-                    self.delete(std::slice::from_ref(&field.name), false)?;
+                    let Node::Struct(fields) = &self.root else {
+                        break;
+                    };
+                    if let Some(at) = fields.iter().position(|f| f.id == field.id) {
+                        self.delete_at(&[Step::Field(at)], std::slice::from_ref(&field.name))?;
+                    }
                 }
             }
             TableChange::SetIdentifierFields { columns } => self.identify(columns)?,
@@ -349,6 +373,11 @@ impl<'a> Columns<'a> {
             Miss::NotStruct(depth) => {
                 not_a_struct(path, looked_up.get(..*depth).unwrap_or(looked_up))
             }
+            Miss::Ambiguous(n) => AmbiguousColumnOrField {
+                name: quote_parts(looked_up),
+                n: n.to_string(),
+            }
+            .into(),
         }
     }
 
@@ -357,8 +386,21 @@ impl<'a> Columns<'a> {
             return Err(self.missing(path));
         }
         self.root
-            .locate(path)
+            .locate(path, self.case_sensitive)
             .map_err(|m| self.miss(&m, path, path))
+    }
+
+    /// The field `name` beside the last field of `path`.
+    fn sibling(
+        &self,
+        siblings: &[Field],
+        path: &[String],
+        name: &str,
+    ) -> Result<Option<usize>, KrishivError> {
+        position(siblings, name, self.case_sensitive).map_err(|m| {
+            let named = beside(path, name);
+            self.miss(&m, &named, &named)
+        })
     }
 
     fn field(&self, steps: &[Step], path: &[String]) -> Result<&Field, KrishivError> {
@@ -497,12 +539,21 @@ impl<'a> Columns<'a> {
         };
         let steps = self
             .root
-            .locate(parent)
+            .locate(parent, self.case_sensitive)
             .map_err(|m| self.miss(&m, parent, path))?;
+        // Spark looks the parent up in the table as it was before the statement.
+        let new = |n: usize| {
+            let field = steps.get(..n).and_then(|s| self.field(s, parent).ok());
+            field.is_some_and(|f| self.new_ids.contains(&f.id))
+        };
+        if (1..=steps.len()).any(new) {
+            return Err(self.missing(parent));
+        }
         let Some(Node::Struct(siblings)) = self.root.at(&steps) else {
             return Err(not_a_struct(path, parent));
         };
-        if let Some(found) = position(siblings, name).and_then(|i| siblings.get(i)) {
+        let found = self.sibling(siblings, path, name)?;
+        if let Some(found) = found.and_then(|i| siblings.get(i)) {
             if self.new_ids.contains(&found.id) {
                 return Err(ColumnAlreadyExists {
                     column_name: quote_parts(std::slice::from_ref(name)),
@@ -514,7 +565,7 @@ impl<'a> Columns<'a> {
         let index = match place {
             None => siblings.len(),
             Some(ColumnPosition::First) => 0,
-            Some(ColumnPosition::After(after)) => match position(siblings, after) {
+            Some(ColumnPosition::After(after)) => match self.sibling(siblings, path, after)? {
                 Some(i) => i + 1,
                 None => {
                     let names: Vec<_> = siblings.iter().map(|f| f.name.as_str()).collect();
@@ -580,12 +631,8 @@ impl<'a> Columns<'a> {
             let of = self.root.at(parent).map(node_text).unwrap_or_default();
             return Err(self.refused(&format!("Cannot rename {} of {of}", path.join("."))));
         };
-        if position(siblings, new_name).is_some() {
-            let mut target = path.to_vec();
-            if let Some(last) = target.last_mut() {
-                new_name.clone_into(last);
-            }
-            return Err(self.exists("rename", &target)?);
+        if self.sibling(siblings, path, new_name)?.is_some() {
+            return Err(self.exists("rename", &beside(path, new_name))?);
         }
         let from = self.dotted(&steps);
         self.update(&steps, path, |f| new_name.clone_into(&mut f.name))?;
@@ -661,7 +708,7 @@ impl<'a> Columns<'a> {
         if !nullable {
             return Err(LegacyErrorTemp2330 { field_name: name }.into());
         }
-        if self.base.identifier_field_ids().any(|id| id == field.id) {
+        if self.identifiers.contains(&field.id) {
             let message =
                 format!("Cannot add field {name} as an identifier field: not a required field");
             return Err(self.refused(&message));
@@ -682,12 +729,8 @@ impl<'a> Columns<'a> {
         let to = match place {
             ColumnPosition::First => 0,
             ColumnPosition::After(after) => {
-                let Some(at) = position(siblings, after) else {
-                    let mut named = path.to_vec();
-                    if let Some(last) = named.last_mut() {
-                        last.clone_from(after);
-                    }
-                    return Err(self.missing(&named));
+                let Some(at) = self.sibling(siblings, path, after)? else {
+                    return Err(self.missing(&beside(path, after)));
                 };
                 if at == from {
                     return Err(
@@ -709,14 +752,19 @@ impl<'a> Columns<'a> {
     }
 
     fn delete(&mut self, path: &[String], if_exists: bool) -> Result<(), KrishivError> {
-        let steps = match self.root.locate(path) {
+        let steps = match self.root.locate(path, self.case_sensitive) {
             Err(Miss::Missing) if if_exists => return Ok(()),
             _ => self.locate(path)?,
         };
+        self.delete_at(&steps, path)
+    }
+
+    /// Deletes the field `steps` lead to, `path` in the statement.
+    fn delete_at(&mut self, steps: &[Step], path: &[String]) -> Result<(), KrishivError> {
         let Some((last, parent)) = steps.split_last() else {
             return Err(self.missing(path));
         };
-        self.check_keys(&steps, "delete")?;
+        self.check_keys(steps, "delete")?;
         let of = || self.root.at(parent).map(node_text).unwrap_or_default();
         let index = match last {
             Step::Field(i) => *i,
@@ -729,7 +777,7 @@ impl<'a> Columns<'a> {
                 return Err(self.refused(&format!("Cannot delete value type from map: {}", of())));
             }
         };
-        let field = self.field(&steps, path)?;
+        let field = self.field(steps, path)?;
         let mut identifiers: Vec<_> = self.identifiers.iter().copied().collect();
         identifiers.sort_unstable();
         if identifiers.contains(&field.id) {
@@ -749,7 +797,7 @@ impl<'a> Columns<'a> {
                 field_text(inner)
             )));
         }
-        let name = self.dotted(&steps);
+        let name = self.dotted(steps);
         let Some(siblings) = self.fields_mut(parent).filter(|s| index < s.len()) else {
             return Err(self.missing(path));
         };
@@ -821,6 +869,12 @@ impl<'a> Columns<'a> {
         }
         Ok(())
     }
+}
+
+/// `path` with its last name replaced by `name`.
+fn beside(path: &[String], name: &str) -> Vec<String> {
+    let parent = path.split_last().map_or(&[][..], |(_, parent)| parent);
+    parent.iter().cloned().chain([name.to_owned()]).collect()
 }
 
 /// The field with the full name `name`, case-sensitive, after the fields it is in, outermost first. As in Java's name

@@ -4,6 +4,16 @@
 use super::*;
 use crate::ast::ChangeColumnAction;
 
+/// What a column definition of `ALTER TABLE .. ADD COLUMNS` or `REPLACE COLUMNS` says beyond its
+/// [`ColumnDef`].
+#[derive(Debug, Default)]
+pub(super) struct AlteredColumn {
+    /// `FIRST` or `AFTER column` (the first one, when repeated).
+    pub(super) position: Option<ChangeColumnAction>,
+    /// Every descriptor as written, repeats included: its name in Spark's messages and its text.
+    pub(super) descriptors: Vec<(&'static str, Span)>,
+}
+
 impl Parser<'_> {
     /// `CREATE ...`: a temporary view, a table (or `TABLE ... LIKE`), a
     /// function, or a namespace. Anything else (`CREATE VIEW`,
@@ -760,15 +770,16 @@ impl Parser<'_> {
         self.table_column_at(None)
     }
 
-    /// A column definition; with `position` (`ALTER TABLE .. ADD COLUMNS`) a `FIRST` or `AFTER column` is one of
-    /// the descriptors, in any order (Spark's `colDefinitionDescriptorWithPosition`); a second one is a repeat.
+    /// A column definition; with `altered` (`ALTER TABLE .. ADD COLUMNS` and `REPLACE COLUMNS`) a
+    /// `FIRST` or `AFTER column` is one of the descriptors, in any order (Spark's
+    /// `colDefinitionDescriptorWithPosition`); a second one is a repeat.
     pub(super) fn table_column_at(
         &mut self,
-        mut position: Option<&mut Option<ChangeColumnAction>>,
+        mut altered: Option<&mut AlteredColumn>,
     ) -> PR<ColumnDef> {
         let start = self.start();
         // `ADD COLUMNS` takes a dotted path to a nested field.
-        let name = if position.is_some() {
+        let name = if altered.is_some() {
             self.column_path()?
         } else {
             self.column_name()?
@@ -789,7 +800,8 @@ impl Parser<'_> {
         let mut seen: Vec<&'static str> = Vec::new();
         let mut duplicate_descriptor = None;
         loop {
-            let positioned = position.is_some() && self.any_kw_at(0, &["FIRST", "AFTER"]);
+            let descriptor_start = self.start();
+            let positioned = altered.is_some() && self.any_kw_at(0, &["FIRST", "AFTER"]);
             let descriptor = if positioned {
                 Some("FIRST|AFTER")
             } else if self.kw_at(0, "NOT") {
@@ -821,10 +833,8 @@ impl Parser<'_> {
                     self.pos += 1;
                     ChangeColumnAction::After(self.column_name()?)
                 };
-                if let Some(slot) = position.as_deref_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(this);
+                if let Some(altered) = altered.as_deref_mut() {
+                    altered.position.get_or_insert(this);
                 }
             } else if self.eat_kw("NOT") {
                 not_null = true;
@@ -855,6 +865,10 @@ impl Parser<'_> {
                 constraints.push(self.column_constraint()?);
             } else {
                 break;
+            }
+            if let (Some(altered), Some(d)) = (altered.as_deref_mut(), descriptor) {
+                let span = self.span_from(descriptor_start);
+                altered.descriptors.push((d, span));
             }
         }
         Ok(ColumnDef {

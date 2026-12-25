@@ -186,12 +186,13 @@ impl<'a> Spec<'a> {
         if let Some(collection) = collection_around(self.meta.current_schema(), &term.column) {
             return Err(self.refused(format!("Invalid partition field parent: {collection}")));
         }
-        if let Some(existing) = self.find(&bound).and_then(|i| self.fields.get_mut(i)) {
+        let found = self.find(&bound);
+        if let Some((at, existing)) = found.and_then(|i| Some((i, self.fields.get(i)?))) {
             if self.removed == Some(existing.field_id) {
                 // Removed and added again: it stays, under the new name.
                 self.removed = None;
                 if let Some(name) = name {
-                    name.clone_into(&mut existing.name);
+                    self.rename(at, name);
                 }
                 return Ok(());
             }
@@ -216,17 +217,42 @@ impl<'a> Spec<'a> {
             },
             Ok::<_, KrishivError>,
         )?;
-        if let Some(holder) = self.fields.iter_mut().find(|f| f.name == added.name) {
+        let holder = self.fields.iter().position(|f| f.name == added.name);
+        if let Some((at, holder)) = holder.and_then(|i| Some((i, self.fields.get_mut(i)?))) {
             if self.removed != Some(holder.field_id) && holder.transform != Transform::Void {
                 return Err(self.refused(format!(
                     "Cannot add duplicate partition field name: {}",
                     name.unwrap_or("null")
                 )));
             }
-            holder.name = format!("{}_{}", holder.name, holder.field_id);
+            let retired = format!("{}_{}", holder.name, holder.field_id);
+            if holder.transform == Transform::Void {
+                self.rename(at, &retired);
+            } else {
+                holder.name = retired;
+            }
         }
         self.added = Some(added);
         Ok(())
+    }
+
+    /// Renames the field at `at`. A void field that has the new name already gives it up for `<name>_<field id>`, and so
+    /// on for that name (Java's `renameField`).
+    fn rename(&mut self, mut at: usize, name: &str) {
+        let mut name = name.to_owned();
+        loop {
+            let mut holders = self.fields.iter().enumerate();
+            let holder = holders
+                .find(|(i, f)| *i != at && f.transform == Transform::Void && f.name == name)
+                .map(|(i, f)| (i, format!("{}_{}", f.name, f.field_id)));
+            if let Some(field) = self.fields.get_mut(at) {
+                field.name = name;
+            }
+            let Some((next, retired)) = holder else {
+                return;
+            };
+            (at, name) = (next, retired);
+        }
     }
 
     /// The field an earlier spec had for the same transform, with the same name if one is asked for. Java takes any of

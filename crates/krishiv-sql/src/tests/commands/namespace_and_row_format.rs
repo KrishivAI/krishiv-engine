@@ -5,6 +5,7 @@
 //! `probe11.py`, `probe12.py` in krishiv-internal).
 
 use super::*;
+use crate::ast::AlterTableAction;
 use krishiv_common::error::ErrorClass;
 
 fn err(sql: &str) -> ParseError {
@@ -14,9 +15,10 @@ fn err(sql: &str) -> ParseError {
     }
 }
 
-fn ok(sql: &str) {
-    if let Err(e) = parse_statement(sql, &ParserOptions::default()) {
-        panic!("{sql}: {}", e.error);
+fn ok(sql: &str) -> Statement {
+    match parse_statement(sql, &ParserOptions::default()) {
+        Ok(s) => s,
+        Err(e) => panic!("{sql}: {}", e.error),
     }
 }
 
@@ -422,12 +424,50 @@ fn reserved_table_properties_are_refused() {
         ErrorClass::DuplicateKey
     );
     // Other keys, another case, and the lists Spark does not clean.
-    for sql in [
-        "ALTER TABLE t SET TBLPROPERTIES ('comment'='c')",
-        "ALTER TABLE t SET TBLPROPERTIES ('Owner'='me')",
-        "ALTER TABLE t SET SERDEPROPERTIES ('owner'='me')",
-        "CREATE VIEW v TBLPROPERTIES ('owner'='me') AS SELECT 1",
+    for (sql, kind, key, value) in [
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('comment'='c')",
+            "table",
+            "comment",
+            "c",
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('Owner'='me')",
+            "table",
+            "Owner",
+            "me",
+        ),
+        (
+            "ALTER TABLE t SET SERDEPROPERTIES ('owner'='me')",
+            "serde",
+            "owner",
+            "me",
+        ),
+        (
+            "CREATE VIEW v TBLPROPERTIES ('owner'='me') AS SELECT 1",
+            "view",
+            "owner",
+            "me",
+        ),
     ] {
-        ok(sql);
+        let (parsed, options) = match ok(sql) {
+            Statement::AlterTable(a) => match a.action {
+                AlterTableAction::SetTblProperties(o) => ("table", o),
+                AlterTableAction::SetSerdeProperties(o) => ("serde", o),
+                other => panic!("{sql}: {other:?}"),
+            },
+            Statement::CreatePermanentView(v) => ("view", v.tblproperties),
+            other => panic!("{sql}: {other:?}"),
+        };
+        assert_eq!(parsed, kind, "{sql}");
+        let [option] = options.as_slice() else {
+            panic!("{sql}: {options:?}");
+        };
+        let [part] = option.key.parts.as_slice() else {
+            panic!("{sql}: {options:?}");
+        };
+        assert_eq!(part.value, key, "{sql}");
+        let written = option.value.as_ref().map(|v| &sql[v.span.range()]);
+        assert_eq!(written, Some(format!("'{value}'").as_str()), "{sql}");
     }
 }

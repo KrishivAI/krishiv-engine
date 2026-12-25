@@ -34,6 +34,7 @@ use super::commit_tests::TestClock;
 use super::maintenance::alter::alter_table;
 
 mod fields;
+mod names;
 
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
@@ -200,6 +201,14 @@ impl CommitTable for Memory {
 }
 
 fn run(on: &Memory, changes: &[TableChange]) -> Result<(), KrishivError> {
+    run_with(on, changes, false)
+}
+
+fn run_with(
+    on: &Memory,
+    changes: &[TableChange],
+    case_sensitive: bool,
+) -> Result<(), KrishivError> {
     let clock = TestClock {
         now: AtomicI64::new(0),
         waits: Mutex::default(),
@@ -210,7 +219,7 @@ fn run(on: &Memory, changes: &[TableChange]) -> Result<(), KrishivError> {
         clock: &clock,
         max_metadata_bytes: 1 << 20,
     };
-    futures::executor::block_on(alter_table(on, cx, changes))
+    futures::executor::block_on(alter_table(on, cx, changes, case_sensitive))
 }
 
 /// Table metadata of a golden state, which records only what `ALTER TABLE` can change.
@@ -652,7 +661,7 @@ fn base() -> TableMetadata {
 
 /// The updates another writer's `changes` would commit on `meta`.
 fn others(meta: &TableMetadata, changes: &[TableChange]) -> Before {
-    let request = super::maintenance::alter::resolve("cat.db.t", meta, changes).unwrap();
+    let request = super::maintenance::alter::resolve("cat.db.t", meta, changes, false).unwrap();
     Before::Other(request.unwrap().1)
 }
 

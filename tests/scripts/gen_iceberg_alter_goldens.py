@@ -22,15 +22,18 @@ Run it from the repository root, once per Spark version (``out`` must be writabl
 
 import glob
 import json
-import os
 import re
+import shutil
 import sys
+import tempfile
 from typing import Any
 
 from pyspark.sql import SparkSession
 
 OUT = sys.argv[1]
-WH = "/tmp/alter-wh"
+# Kept in a variable: the folder is removed when the script ends, after Spark has stopped.
+WAREHOUSE = tempfile.TemporaryDirectory(prefix="alter-wh-")
+WH = WAREHOUSE.name
 T = "cat.db.t"
 
 spark = (
@@ -360,7 +363,7 @@ def clean(text: str) -> str:
 
 
 def error_of(e: Any) -> dict:
-    """The error's Java class, condition, SQLSTATE and message; a parse error keeps its first paragraph."""
+    """The error's Java class, condition, SQLSTATE, parameters and message (a parse error: its first paragraph)."""
     j = getattr(e, "_origin", None) or getattr(e, "java_exception", None)
     out: dict[str, Any] = {"class": type(e).__name__}
     if j is not None:
@@ -378,6 +381,12 @@ def error_of(e: Any) -> dict:
             value = None
         if value:
             out[key] = value
+    try:
+        parameters = e.getMessageParameters()
+    except Exception:
+        parameters = None
+    if parameters:
+        out["parameters"] = {str(k): clean(str(v)) for k, v in dict(parameters).items()}
     return out
 
 
@@ -416,7 +425,7 @@ def metadata() -> tuple[int, dict | None]:
 
 def run(case: str, setup: list[str], statements: list[str]) -> dict:
     spark.sql(f"DROP TABLE IF EXISTS {T} PURGE")
-    os.system(f"rm -rf {WH}/db/t")
+    shutil.rmtree(f"{WH}/db/t", ignore_errors=True)
     for s in setup:
         spark.sql(s)
     version, before = metadata()

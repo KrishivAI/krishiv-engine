@@ -60,6 +60,7 @@ pub(crate) async fn alter_table(
     table: &dyn CommitTable,
     cx: CommitContext<'_>,
     changes: &[TableChange],
+    case_sensitive: bool,
 ) -> Result<(), KrishivError> {
     let mut meta = table.load(true).await?;
     let started = cx.clock.now_ms();
@@ -70,7 +71,7 @@ pub(crate) async fn alter_table(
         .or_else(|_| Budget::from_properties(&HashMap::new()))?;
     let mut attempts = 0_u32;
     loop {
-        let Some((requirements, updates)) = resolve(&name, &meta, changes)? else {
+        let Some((requirements, updates)) = resolve(&name, &meta, changes, case_sensitive)? else {
             return Ok(());
         };
         attempts = attempts.saturating_add(1);
@@ -108,13 +109,19 @@ pub(crate) async fn alter_table(
     }
 }
 
-/// Resolves `changes` against `meta`; `None` when they change nothing.
+/// Resolves `changes` against `meta`; `None` when they change nothing. `case_sensitive` is how column names match.
 pub(crate) fn resolve(
     table: &str,
     meta: &TableMetadata,
     changes: &[TableChange],
+    case_sensitive: bool,
 ) -> Result<Option<Change>, KrishivError> {
-    let mut columns = Columns::new(table, meta.current_schema(), meta.last_column_id());
+    let mut columns = Columns::new(
+        table,
+        meta.current_schema(),
+        meta.last_column_id(),
+        case_sensitive,
+    );
     let mut properties = Properties {
         table,
         meta,

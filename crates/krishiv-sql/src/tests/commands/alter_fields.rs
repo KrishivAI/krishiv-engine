@@ -208,6 +208,19 @@ fn replace_columns_takes_plain_columns() {
             "REPLACE COLUMNS (p.x int)",
             "Replacing with a nested column is not supported in Hive-style REPLACE COLUMNS.",
         ),
+        // The nested name first, then the descriptors as written, then the next column.
+        (
+            "REPLACE COLUMNS (p.x int NOT NULL)",
+            "Replacing with a nested column is not supported in Hive-style REPLACE COLUMNS.",
+        ),
+        (
+            "REPLACE COLUMNS (id bigint FIRST NOT NULL)",
+            "Column position is not supported in Hive-style REPLACE COLUMNS.",
+        ),
+        (
+            "REPLACE COLUMNS (id bigint NOT NULL DEFAULT 1, p.x int)",
+            "NOT NULL is not supported in Hive-style REPLACE COLUMNS.",
+        ),
     ] {
         let whole = format!("ALTER TABLE t {sql}");
         let e = err(&whole);
@@ -215,6 +228,30 @@ fn replace_columns_takes_plain_columns() {
         assert!(e.error.to_string().contains(message), "{sql}: {}", e.error);
         assert_eq!(e.span.range(), 0..whole.len(), "{sql}");
     }
+}
+
+#[test]
+fn replace_columns_refuses_a_default_and_a_second_comment() {
+    let sql = "ALTER TABLE t REPLACE COLUMNS (id bigint DEFAULT 1 NOT NULL)";
+    let e = err(sql);
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::UnsupportedDefaultValueWithoutSuggestion
+    );
+    assert_eq!(e.span.range(), 0..sql.len());
+
+    let sql = "ALTER TABLE t REPLACE COLUMNS (id bigint COMMENT 'a' COMMENT 'b' FIRST)";
+    let e = err(sql);
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::AlterTableColumnDescriptorDuplicate
+    );
+    let message = e.error.to_string();
+    assert!(
+        message.contains("ALTER TABLE REPLACE column id specifies descriptor \"COMMENT\""),
+        "{message}"
+    );
+    assert_eq!(&sql[e.span.range()], "COMMENT 'b'");
 }
 
 #[test]

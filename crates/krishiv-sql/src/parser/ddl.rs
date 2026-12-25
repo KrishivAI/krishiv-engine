@@ -11,19 +11,20 @@
 //! `DESCRIBE` classes, `_LEGACY_ERROR_TEMP_0035`, ...) are raised here or
 //! in validation with Spark's class and SQLSTATE.
 
+use super::create::AlteredColumn;
 use super::metric_view::ViewHead;
 use super::{Close, Fail, PR, Parser};
 use crate::ast::{
     AddResource, AlterNamespace, AlterNamespaceAction, AlterTable, AlterTableAction, AlterView,
-    AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache, CacheKind, Call,
-    ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName, Delete, Describe,
-    DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView, FunctionScope, Ident, Insert,
-    InsertClause, InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause,
-    MergeInsert, MergeMatched, MergeSource, NamespaceKind, NumKind, PartitionSpec,
-    PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef, RefMode, Refresh,
-    RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding,
-    SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement,
-    Truncate, Update, UpdateAssignment,
+    AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache, CacheKind, Call, ColumnDef,
+    ColumnName, CreatePermanentView, DdlName, Delete, Describe, DescribeKind, DescribeMode,
+    DirectoryFormat, DropPermanentView, FunctionScope, Ident, Insert, InsertClause,
+    InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause, MergeInsert,
+    MergeMatched, MergeSource, NamespaceKind, NumKind, PartitionSpec, PartitionSpecPart,
+    PartitionWithLocation, PermanentViewColumn, Query, RefDef, RefMode, Refresh, RefreshKind,
+    Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause,
+    SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement, Truncate, Update,
+    UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -593,18 +594,18 @@ impl<'s> Parser<'s> {
         } else {
             self.comma_sep(Self::positioned_column)?
         };
-        let (defs, positions) = columns.into_iter().unzip();
+        let (defs, positions) = columns.into_iter().map(|(d, a)| (d, a.position)).unzip();
         Ok(AlterTableAction::AddColumns(defs, positions))
     }
 
-    /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
+    /// A column of `ADD COLUMNS` or `REPLACE COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
     /// (a repeat is flagged on the column, which the validator reports as Spark does in its analysis).
-    pub(super) fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
+    pub(super) fn positioned_column(&mut self) -> PR<(ColumnDef, AlteredColumn)> {
         let start = self.start();
-        let mut position = None;
-        let mut def = self.table_column_at(Some(&mut position))?;
+        let mut altered = AlteredColumn::default();
+        let mut def = self.table_column_at(Some(&mut altered))?;
         def.span = self.span_from(start);
-        Ok((def, position))
+        Ok((def, altered))
     }
 
     /// `DROP [COLUMN|COLUMNS]` columns: one column or a parenthesized

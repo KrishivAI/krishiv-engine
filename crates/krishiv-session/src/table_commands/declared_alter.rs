@@ -73,6 +73,7 @@ impl Session {
         let args = vec![
             ProcedureValue::String(shown.clone()),
             ProcedureValue::String(changes),
+            ProcedureValue::Boolean(statement.case_sensitive),
         ];
         let view = self.declared_catalogs();
         let Some(built) = view.built(catalog) else {

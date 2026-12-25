@@ -245,7 +245,7 @@
   },
   "KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN" : {
     "message" : [
-      "The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema and properties before running it again."
+      "The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema, partition spec, sort order and properties before running it again."
     ],
     "sqlState" : "40003"
   },

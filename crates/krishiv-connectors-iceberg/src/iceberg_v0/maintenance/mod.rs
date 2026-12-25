@@ -178,9 +178,13 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
     "older_than",
 ];
 
-/// `changes` is the JSON form of the plan's `TableChange` list (`table_changes_to_json`).
-const ALTER_TABLE_PARAMETERS: &[ProcedureParameter] =
-    &[req("table", T::String), req("changes", T::String)];
+/// `changes` is the JSON form of the plan's `TableChange` list (`table_changes_to_json`); `case_sensitive` is how the
+/// names of columns match (default: ignoring case).
+const ALTER_TABLE_PARAMETERS: &[ProcedureParameter] = &[
+    req("table", T::String),
+    req("changes", T::String),
+    opt("case_sensitive", T::Boolean),
+];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
 const NAMES: [&str; 11] = [
@@ -459,7 +463,8 @@ impl Maintenance {
             clock: clock.as_ref(),
             max_metadata_bytes: t.max_metadata_bytes(),
         };
-        alter::alter_table(committer.as_ref(), cx, &changes).await?;
+        let case_sensitive = matches!(args.get(2), Some(ProcedureValue::Boolean(true)));
+        alter::alter_table(committer.as_ref(), cx, &changes, case_sensitive).await?;
         Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
     }
 

@@ -9,6 +9,9 @@ use crate::ast::{
 };
 use crate::error;
 use crate::lexer::Sym;
+use krishiv_common::error::{
+    AlterTableColumnDescriptorDuplicate, UnsupportedDefaultValueWithoutSuggestion,
+};
 
 impl Parser<'_> {
     /// One of this module's actions, or `None` when none starts here. `start` is where the action
@@ -197,22 +200,44 @@ impl Parser<'_> {
     /// `visitHiveReplaceColumns`, column by column and in its order.
     fn replace_columns(&mut self, statement_start: usize) -> PR<AlterTableAction> {
         let columns = self.paren_list(Self::positioned_column)?;
-        for (def, position) in &columns {
-            let refused = if def.not_null {
-                "NOT NULL"
-            } else if matches!(def.name, ColumnName::Path(_)) {
-                "Replacing with a nested column"
-            } else if position.is_some() {
-                "Column position"
-            } else {
-                continue;
-            };
-            return Self::fatal(error::legacy_error_temp_0034(
-                refused,
+        let whole = self.span_from(statement_start);
+        let refuse = |what| {
+            Self::fatal(error::legacy_error_temp_0034(
+                what,
                 "REPLACE COLUMNS",
                 None,
-                self.span_from(statement_start),
-            ));
+                whole,
+            ))
+        };
+        for (def, altered) in &columns {
+            if matches!(def.name, ColumnName::Path(_)) {
+                return refuse("Replacing with a nested column");
+            }
+            let mut commented = false;
+            for (descriptor, span) in &altered.descriptors {
+                match *descriptor {
+                    "NOT NULL" => return refuse("NOT NULL"),
+                    "FIRST|AFTER" => return refuse("Column position"),
+                    "DEFAULT" => {
+                        return Self::fatal(error::at(
+                            UnsupportedDefaultValueWithoutSuggestion {},
+                            whole,
+                        ));
+                    }
+                    "COMMENT" if commented => {
+                        return Self::fatal(error::at(
+                            AlterTableColumnDescriptorDuplicate {
+                                r#type: "REPLACE".to_owned(),
+                                column_name: def.name.error_label(),
+                                option_name: "COMMENT".to_owned(),
+                            },
+                            *span,
+                        ));
+                    }
+                    "COMMENT" => commented = true,
+                    _ => {}
+                }
+            }
         }
         Ok(AlterTableAction::ReplaceColumns(
             columns.into_iter().map(|(def, _)| def).collect(),
