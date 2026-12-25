@@ -11,5 +11,6 @@
   "sdk": "Connector SDK (Rust)",
   "kafka": "Kafka",
   "kinesis": "Amazon Kinesis",
+  "rabbitmq": "RabbitMQ",
   "cdc": "Change data capture"
 }
