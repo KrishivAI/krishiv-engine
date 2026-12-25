@@ -221,6 +221,26 @@ async fn a_hidden_pipeline_is_not_found() {
     assert_eq!(body["pipeline"]["state"], "active");
 }
 
+/// The lifecycle calls share one path, told apart by their verb; any other verb is no route.
+#[tokio::test]
+async fn an_unknown_verb_is_no_route_and_changes_nothing() {
+    let server = Server::new().await;
+    for verb in ["", ":", ":start", ":run:"] {
+        let path = format!("/pipelines/{}{verb}", server.id);
+        let (status, body) = server.call(OWNER, "POST", &path, "{}").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{verb}: {body}");
+        assert!(body.to_string().contains("no such route"), "{verb}: {body}");
+    }
+    let (_, body) = server
+        .get(OWNER, &format!("/pipelines/{}", server.id))
+        .await;
+    assert_eq!(body["pipeline"]["state"], "active");
+    let (_, runs) = server
+        .get(OWNER, &format!("/pipelines/{}/runs", server.id))
+        .await;
+    assert!(runs["runs"].as_array().is_none_or(Vec::is_empty), "{runs}");
+}
+
 #[tokio::test]
 async fn a_run_is_recorded_with_who_started_it() {
     let server = Server::new().await;
