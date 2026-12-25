@@ -97,6 +97,14 @@ service AdminService {
   // The streaming queries of this server, the rows of `system.streams`. The caller's own streams;
   // with `Monitor`, everybody's.
   rpc ListStreams(ListStreamsRequest) returns (ListStreamsResponse);
+
+  // One query with its operators, its plan and its hints. The caller's own query; with `Monitor`,
+  // anybody's. A query the caller may not see answers like one that does not exist.
+  rpc GetQuery(GetQueryRequest) returns (GetQueryResponse);
+
+  // The columns worth partitioning each table by, drawn from the kept history of everybody's
+  // queries. Needs `Monitor`.
+  rpc ListPartitionAdvice(ListPartitionAdviceRequest) returns (ListPartitionAdviceResponse);
 }
 
 message GetVersionRequest {}
@@ -109,6 +117,10 @@ message GetVersionResponse {
   int64 admin_v1_revision = 2;
   // True until the first release that ships admin.v1 (design D8): the surface may still change.
   bool preview = 3;
+  // The commit the server was built from; empty when the build did not record one.
+  string commit = 4;
+  // The build is not a release: `version` alone does not say what it holds.
+  bool development_build = 5;
 }
 
 message GetCapabilitiesRequest {}
@@ -146,6 +158,11 @@ message Session {
   map<string, string> tags = 11;
   int64 queries_running = 12;
   int64 queries_started = 13;
+  // Where an unqualified table name is looked up.
+  string current_catalog = 14;
+  string current_namespace = 15;
+  // The session ends after this long without a request; unset when it never does.
+  optional int64 idle_timeout_ms = 16;
 }
 
 message ListSessionsRequest {
@@ -189,6 +206,26 @@ message Query {
   string error_class = 10;
   string resource_group = 11;
   map<string, string> tags = 12;
+  // The numbers below are unset while they are not known, never 0 for "unknown".
+  // Time spent waiting for admission.
+  optional int64 queued_ns = 13;
+  optional int64 planning_ns = 14;
+  optional int64 wall_ns = 15;
+  optional int64 cpu_ns = 16;
+  // The most memory it had reserved at once.
+  optional int64 peak_memory_bytes = 17;
+  // Rows it returned.
+  optional int64 rows_produced = 18;
+  // What its scans read.
+  optional int64 rows_read = 19;
+  optional int64 bytes_read = 20;
+  optional int64 files_read = 21;
+  // What it wrote to a table or path.
+  optional int64 rows_written = 22;
+  optional int64 bytes_written = 23;
+  optional int64 files_written = 24;
+  optional int64 spill_bytes = 25;
+  optional int64 spill_files = 26;
 }
 
 message ListQueriesRequest {
@@ -574,4 +611,104 @@ message ListStreamsRequest {
 message ListStreamsResponse {
   repeated Stream streams = 1;
   string next_page_token = 2;
+}
+
+message GetQueryRequest {
+  string query_id = 1;
+  // A client chooses its operation ids, so two sessions can use the same one: keeps the run of this
+  // session. Empty means the newest run the caller may see.
+  string session_id = 2;
+}
+
+message GetQueryResponse {
+  // Every literal in its `text` is replaced by `?`.
+  Query query = 1;
+  // By operator id. Empty until the query ends, and for one that was refused before it ran.
+  repeated QueryOperator operators = 2;
+  // The operator with the most compute time.
+  optional int32 hot_operator_id = 3;
+  // The physical plan, the root first. Empty when the server keeps no query history.
+  repeated QueryPlanNode plan = 4;
+  // The query just ended and its plan is about to be stored: ask again in a second.
+  bool plan_pending = 5;
+  // The plan is left out because another session the caller may see used the same query id, and a
+  // stored plan does not say which session it belongs to.
+  bool plan_withheld = 6;
+  // What would make the query faster. Look at `hints_ready` before reading "none" from an empty list.
+  repeated QueryHint hints = 7;
+  // The hints were worked out, so an empty list means that there are none.
+  bool hints_ready = 8;
+}
+
+message QueryOperator {
+  int32 operator_id = 1;
+  // The plan node it runs, if one.
+  optional int32 node_id = 2;
+  string name = 3;
+  // The part it has in its node, such as `build` or `probe`.
+  string role = 4;
+  // How many threads of work ran it.
+  int64 drivers = 5;
+  int64 rows_in = 6;
+  int64 rows_out = 7;
+  int64 batches_in = 8;
+  int64 batches_out = 9;
+  // Summed over the drivers.
+  int64 compute_ns = 10;
+  // The busiest driver: far above `compute_ns / drivers` means skew.
+  int64 max_driver_compute_ns = 11;
+  int64 blocked_io_ns = 12;
+  int64 blocked_memory_ns = 13;
+  int64 blocked_sink_ns = 14;
+  int64 peak_reserved_bytes = 15;
+  int64 spills = 16;
+  // Bytes of memory it spilled, before encoding.
+  int64 spilled_bytes = 17;
+  int64 spill_files = 18;
+  // Bytes it wrote to spill files.
+  int64 spill_write_bytes = 19;
+}
+
+// A node's name and its place in the tree, nothing of the plan's own text: that can hold literals.
+message QueryPlanNode {
+  int32 node_id = 1;
+  string name = 2;
+  repeated int32 children = 3;
+}
+
+message QueryHint {
+  // A stable code, such as `MISSING_STATISTICS`.
+  string code = 1;
+  optional int32 node_id = 2;
+  optional int32 operator_id = 3;
+  string message = 4;
+}
+
+message ListPartitionAdviceRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+  // Keeps the advice for this table, named as the advice names it.
+  string table = 3;
+}
+
+// By table, the best column first. Empty when the server keeps no query history.
+message ListPartitionAdviceResponse {
+  repeated PartitionAdvice advice = 1;
+  string next_page_token = 2;
+}
+
+// One column worth partitioning a table by.
+message PartitionAdvice {
+  string table = 1;
+  // The queries on that table the advice was drawn from.
+  int64 table_queries = 2;
+  // The column's place among the table's columns, from 1 (the best).
+  int32 rank = 3;
+  string column = 4;
+  // The queries that filtered on it.
+  int64 queries = 5;
+  // Its distinct values, as estimated.
+  int64 distinct_values = 6;
+  // The share of the rows partitioning would have skipped, from 0 to 1.
+  double pruned_fraction = 7;
 }

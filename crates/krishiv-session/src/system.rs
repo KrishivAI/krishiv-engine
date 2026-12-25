@@ -1663,4 +1663,6 @@ pub(crate) use text::TextPolicy;
 use text::*;
 
 use capabilities::capability_rows;
-pub use capabilities::{capabilities, register_build_features, register_format, register_surface};
+pub use capabilities::{
+    capabilities, register_build_features, register_console_view, register_format, register_surface,
+};

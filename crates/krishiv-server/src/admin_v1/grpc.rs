@@ -18,10 +18,11 @@ use super::{
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
     DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
     GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
-    GetLoadResponse, GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
-    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
-    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
-    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    GetLoadResponse, GetQueryRequest, GetQueryResponse, GetReadinessRequest, GetReadinessResponse,
+    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
+    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
+    LiftRevocationResponse, ListPartitionAdviceRequest, ListPartitionAdviceResponse,
+    ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
     ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
     ListStreamsRequest, ListStreamsResponse, ReloadResourceGroupConfigRequest,
     ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
@@ -233,6 +234,20 @@ impl AdminService for Service {
         request: tonic::Request<ListStreamsRequest>,
     ) -> Result<tonic::Response<ListStreamsResponse>, Status> {
         self.run("ListStreams", request).await
+    }
+
+    async fn get_query(
+        &self,
+        request: tonic::Request<GetQueryRequest>,
+    ) -> Result<tonic::Response<GetQueryResponse>, Status> {
+        self.run("GetQuery", request).await
+    }
+
+    async fn list_partition_advice(
+        &self,
+        request: tonic::Request<ListPartitionAdviceRequest>,
+    ) -> Result<tonic::Response<ListPartitionAdviceResponse>, Status> {
+        self.run("ListPartitionAdvice", request).await
     }
 }
 

@@ -21,5 +21,7 @@
   {"rpc": "LiftRevocation", "method": "POST", "path": "/revocations:lift", "privilege": "authenticated"},
   {"rpc": "ListRevocations", "method": "GET", "path": "/revocations", "privilege": "authenticated"},
   {"rpc": "GetLoad", "method": "GET", "path": "/load", "privilege": "authenticated"},
-  {"rpc": "ListStreams", "method": "GET", "path": "/streams", "privilege": "authenticated"}
+  {"rpc": "ListStreams", "method": "GET", "path": "/streams", "privilege": "authenticated"},
+  {"rpc": "GetQuery", "method": "GET", "path": "/queries/{query_id}", "privilege": "authenticated"},
+  {"rpc": "ListPartitionAdvice", "method": "GET", "path": "/partitionAdvice", "privilege": "authenticated"}
 ]

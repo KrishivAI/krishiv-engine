@@ -1146,9 +1146,7 @@ impl EngineRuntime {
                 ("version".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
                 (
                     "git_sha".to_owned(),
-                    option_env!("KRISHIV_GIT_SHA")
-                        .unwrap_or("unknown")
-                        .to_owned(),
+                    crate::build_info().commit.unwrap_or("unknown").to_owned(),
                 ),
             ],
             || Some(1),
