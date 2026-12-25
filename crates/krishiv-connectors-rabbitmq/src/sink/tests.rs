@@ -234,7 +234,7 @@ async fn what_the_broker_did_not_confirm_is_sent_again() {
 async fn a_message_without_a_queue_is_an_error() {
     let fake = start().await;
     let error = failure(&fake, &[("routingKey", "nobody")], &values(&["a"])).await;
-    assert_eq!(error.class(), ErrorClass::KrishivRabbitmqClientError);
+    assert_eq!(error.error_class(), ErrorClass::KrishivRabbitmqClientError);
     assert!(error.to_string().contains("312"), "{error}");
 }
 
@@ -245,7 +245,7 @@ async fn a_refusal_has_the_code_and_not_the_servers_text() {
         fake.fault(kind, Fault::Code(code));
         let error = failure(&fake, &[KEY], &values(&["a"])).await;
         let text = format!("{error} {error:?}");
-        assert_eq!(error.class(), ErrorClass::KrishivRabbitmqClientError);
+        assert_eq!(error.error_class(), ErrorClass::KrishivRabbitmqClientError);
         assert!(text.contains("403"), "{text}");
         assert!(!text.contains("server text"), "{text}");
         assert!(!text.contains("secret"), "{text}");

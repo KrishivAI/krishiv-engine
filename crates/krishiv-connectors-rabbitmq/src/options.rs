@@ -158,22 +158,12 @@ impl QueueOptions {
         let own = [QUEUE_ONLY, &[HEADERS]].concat();
         check_names(options, &own, "reading a queue has no such option")?;
         let get = getter(options);
-        let defaults = InboxLimits::default();
         Ok(Self {
             connection: connection(&get, Wire::Amqp)?,
             queue: name(&get, QUEUE)?.unwrap_or_default(),
             receivers: receivers(&get)?,
             include_headers: flag(&get, HEADERS, false)?,
-            limits: InboxLimits {
-                max_bytes: match number(&get, "inboxMaxBytes")? {
-                    Some(n) => usize::try_from(n).unwrap_or(usize::MAX),
-                    None => defaults.max_bytes,
-                },
-                max_delay: timeout(&get, "inboxMaxDelay")?.unwrap_or(defaults.max_delay),
-                max_backlog_bytes: number(&get, "inboxMaxBacklogBytes")?
-                    .unwrap_or(defaults.max_backlog_bytes),
-                ..defaults
-            },
+            limits: InboxLimits::from_options("rabbitmq", options)?,
         })
     }
 }

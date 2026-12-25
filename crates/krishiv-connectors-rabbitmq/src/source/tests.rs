@@ -4,6 +4,7 @@
 use arrow_array::Array as _;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int64Type, TimestampMicrosecondType};
+use bytes::Bytes;
 use krishiv_common::error::ErrorClass;
 use krishiv_stream::source::SplitEvent;
 use krishiv_types::batch::Batch;

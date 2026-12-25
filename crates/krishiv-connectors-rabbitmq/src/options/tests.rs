@@ -19,21 +19,21 @@ fn map(first: Given<'_>, more: Given<'_>) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn queue(more: Given<'_>) -> krishiv_common::error::Result<QueueOptions> {
+fn queue(more: Given<'_>) -> krishiv_exec::Result<QueueOptions> {
     QueueOptions::parse(&map(&[AMQP, ("queue", "work")], more))
 }
 
-fn stream(more: Given<'_>) -> krishiv_common::error::Result<StreamOptions> {
+fn stream(more: Given<'_>) -> krishiv_exec::Result<StreamOptions> {
     StreamOptions::parse(&map(&[STREAM, ORDERS], more))
 }
 
-fn sink(more: Given<'_>) -> krishiv_common::error::Result<SinkOptions> {
+fn sink(more: Given<'_>) -> krishiv_exec::Result<SinkOptions> {
     SinkOptions::parse(&map(&[AMQP], more))
 }
 
 /// The refusal has all the texts and no password.
 #[track_caller]
-fn refused<T>(result: krishiv_common::error::Result<T>, texts: &[&str]) {
+fn refused<T>(result: krishiv_exec::Result<T>, texts: &[&str]) {
     let error = result.err().expect("a refusal").to_string();
     for text in texts {
         assert!(error.contains(text), "`{text}` is not in: {error}");
@@ -231,14 +231,14 @@ fn an_unknown_or_repeated_option_is_refused_without_its_value() {
 
 #[test]
 fn values_out_of_range_are_refused() {
-    for name in [
-        "receivers",
-        "inboxMaxBytes",
-        "inboxMaxDelay",
-        "requestTimeoutMs",
+    for (name, rule) in [
+        ("receivers", "whole number above 0"),
+        ("inboxMaxBytes", "size from 1 byte to 1g"),
+        ("inboxMaxDelay", "time from 1ms to 1h"),
+        ("requestTimeoutMs", "whole number above 0"),
     ] {
         for wrong in ["0", "-1", "", "many"] {
-            refused(queue(&[(name, wrong)]), &[name, "whole number above 0"]);
+            refused(queue(&[(name, wrong)]), &[name, rule]);
         }
     }
     refused(
